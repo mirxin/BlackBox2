@@ -19,7 +19,7 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
 
     fun previewInstalledList() {
         launchOnUI{
-            repo.previewInstallList()
+            repo.previewInstallList(previewingLiveData, appsLiveData)
         }
     }
 

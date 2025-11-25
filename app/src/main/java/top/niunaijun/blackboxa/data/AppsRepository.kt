@@ -27,39 +27,68 @@ class AppsRepository {
     private var isLoading = true
 
 
-    fun previewInstallList() {
+    fun previewInstallList(previewingLiveData: MutableLiveData<Boolean>, appsLiveData: MutableLiveData<List<AppInfo>>) {
         isLoading = true
-        val installedApplications: List<ApplicationInfo> = getPackageManager().getInstalledApplications(0)
-        val installedList = mutableListOf<AppInfo>()
 
-        for (installedApplication in installedApplications) {
-            val file = File(installedApplication.sourceDir)
+        // 在后台线程中分批加载，避免阻塞 UI
+        Thread {
+            previewingLiveData.postValue(true)
 
-            if ((installedApplication.flags and  ApplicationInfo.FLAG_SYSTEM) != 0) continue
+            val installedApplications: List<ApplicationInfo> = try {
+                getPackageManager().getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                getPackageManager().getInstalledApplications(0)
+            }
 
-            if (!AbiUtils.isSupport(file)) continue
+            val installedList = mutableListOf<AppInfo>()
 
-            val isXpModule = BlackBoxCore.get().isXposedModule(file)
+            val batchSize = 20
+            var processed = 0
 
-            val info = AppInfo(
-                    installedApplication.loadLabel(getPackageManager()).toString(),
-                    installedApplication.loadIcon(getPackageManager()),
-                    installedApplication.packageName,
-                    installedApplication.sourceDir,
-                    isXpModule
-            )
-            installedList.add(info)
-        }
+            for (installedApplication in installedApplications) {
+                try {
+                    val file = File(installedApplication.sourceDir)
 
-        this.mInstalledList = installedList
-        isLoading = false
+                    if ((installedApplication.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue
+
+                    if (!AbiUtils.isSupport(file)) continue
+
+                    val isXpModule = BlackBoxCore.get().isXposedModule(file)
+
+                    val info = AppInfo(
+                            installedApplication.loadLabel(getPackageManager()).toString(),
+                            installedApplication.loadIcon(getPackageManager()),
+                            installedApplication.packageName,
+                            installedApplication.sourceDir,
+                            isXpModule
+                    )
+                    installedList.add(info)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+
+                processed++
+                if (processed % batchSize == 0) {
+                    // 每处理一批就发布一次，供 UI 增量显示
+                    this.mInstalledList = ArrayList(installedList)
+                    appsLiveData.postValue(ArrayList(this.mInstalledList))
+                }
+            }
+
+            // 发布剩余和完成状态
+            this.mInstalledList = installedList
+            appsLiveData.postValue(ArrayList(this.mInstalledList))
+            isLoading = false
+            previewingLiveData.postValue(false)
+        }.start()
     }
 
     fun getInstalledAppList(previewingLiveData: MutableLiveData<Boolean>, appsLiveData: MutableLiveData<List<AppInfo>>) {
         previewingLiveData.postValue(isLoading)
         if (isLoading) {
-            Thread.sleep(500)
-            getInstalledAppList(previewingLiveData, appsLiveData)
+            // 正在加载中，UI 已通过 previewInstallList 的增量更新获取数据，直接返回即可
+            return
         } else {
             previewingLiveData.postValue(isLoading)
             appsLiveData.postValue(ArrayList(mInstalledList))
@@ -67,11 +96,9 @@ class AppsRepository {
     }
 
     fun getInstalledModuleList(previewingLiveData: MutableLiveData<Boolean>, appsLiveData: MutableLiveData<List<AppInfo>>) {
-
         previewingLiveData.postValue(isLoading)
         if (isLoading) {
-            Thread.sleep(500)
-            getInstalledModuleList(previewingLiveData, appsLiveData)
+            return
         } else {
             previewingLiveData.postValue(isLoading)
             val moduleList = mInstalledList.filter {
@@ -108,12 +135,12 @@ class AppsRepository {
     }
 
     private fun isInstalledXpModule(packageName: String): Boolean {
-        BlackBoxCore.get().installedXPModules.forEach {
-            if (packageName == it.packageName) {
-                return@isInstalledXpModule true
+        val modules = BlackBoxCore.get().installedXPModules
+        for (m in modules) {
+            if (packageName == m.packageName) {
+                return true
             }
         }
-
         return false
     }
 

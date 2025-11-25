@@ -54,8 +54,5 @@ dependencies {
     // 使用支持Android 14的HiddenApiBypass
     implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
     implementation project(':Bcore:xposed')
-    // implementation 'com.swift.sandhook:hooklib:4.2.0'
-//     implementation 'com.github.asLody:SanHook:hooklib-4.2.1'
     implementation project(':Bcore:hooklib')
-    // implementation project(':Bcore:lsplant')
 }
