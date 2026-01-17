@@ -16,4 +16,6 @@
     <string name="hider">伪装</string>
     <string name="hide_root">隐藏Root</string>
     <string name="hide_xposed">隐藏Xposed框架</string>
+    <string name="save_log">保存日志到文件</string>
+    <string name="save_log_summary">将虚拟应用日志保存到 /sdcard/blackbox/(name+pid).log</string>
 </resources>

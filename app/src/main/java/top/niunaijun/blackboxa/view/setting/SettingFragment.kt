@@ -24,6 +24,8 @@ class SettingFragment : PreferenceFragmentCompat() {
 
     private lateinit var xpModule: Preference
 
+    private lateinit var saveLogPref: SwitchPreferenceCompat
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.setting, rootKey)
 
@@ -47,6 +49,20 @@ class SettingFragment : PreferenceFragmentCompat() {
         xpModule.setOnPreferenceClickListener {
             val intent = Intent(requireActivity(), XpActivity::class.java)
             requireContext().startActivity(intent)
+            true
+        }
+
+        saveLogPref = findPreference("save_log")!!
+        val sharedPreferences = requireContext().getSharedPreferences(requireContext().packageName + "_preferences", android.content.Context.MODE_PRIVATE)
+        saveLogPref.isChecked = sharedPreferences.getBoolean("save_log", false)
+
+        saveLogPref.setOnPreferenceChangeListener { _, newValue ->
+            val enable = newValue as? Boolean ?: false
+            if (enable) {
+                requireContext().toast("开启后日志将保存到 /sdcard/blackbox/(name-pid).log，可能需要存储权限")
+            } else {
+                requireContext().toast("已关闭日志保存")
+            }
             true
         }
     }

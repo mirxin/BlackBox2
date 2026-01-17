@@ -14,6 +14,10 @@
                 app:summary="@string/jump_module"
                 app:title="@string/module_setting" />
 
+        <SwitchPreferenceCompat
+                app:key="save_log"
+                app:title="@string/save_log"
+                app:summary="@string/save_log_summary" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/hider">

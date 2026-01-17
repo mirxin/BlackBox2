@@ -1,11 +1,12 @@
 apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
 
 android {
     compileSdk 35
     namespace 'top.niunaijun.blackbox'
 
     defaultConfig {
-        minSdkVersion 34
+        minSdkVersion 21
         targetSdkVersion 34
         versionCode 1
         versionName "1.0"
@@ -33,17 +34,22 @@ android {
     buildFeatures {
         aidl true
         buildConfig true
+        prefab true
     }
     
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
 }
 
 dependencies {
     implementation fileTree(dir: "libs", include: ["*.jar"])
     implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
 
     // 使用支持Android 14的HiddenApiBypass
     implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
@@ -51,4 +57,5 @@ dependencies {
     // implementation 'com.swift.sandhook:hooklib:4.2.0'
 //     implementation 'com.github.asLody:SanHook:hooklib-4.2.1'
     implementation project(':Bcore:hooklib')
+    // implementation project(':Bcore:lsplant')
 }

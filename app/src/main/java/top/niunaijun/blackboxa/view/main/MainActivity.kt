@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.Menu
+import android.widget.Toast
 import android.view.MenuItem
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -11,6 +12,8 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.databinding.ActivityMainBinding
 import top.niunaijun.blackboxa.util.inflate
+import top.niunaijun.blackboxa.util.RequestPermissions
+import android.os.Environment
 import top.niunaijun.blackboxa.view.apps.AppsFragment
 import top.niunaijun.blackboxa.view.base.BaseActivity
 import top.niunaijun.blackboxa.view.list.ListActivity
@@ -29,9 +32,28 @@ class MainActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
+        RequestPermissions.requestIfNeeded(this, requireAllGranted = true, onComplete = { granted: Boolean ->
+            if (!granted) {
+                Toast.makeText(this, "未授予必要权限，应用将退出", Toast.LENGTH_SHORT).show()
+            }
+        })
         initToolbar(viewBinding.toolbarLayout.toolbar,R.string.app_name)
         initViewPager()
         initFab()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            try {
+                if (Environment.isExternalStorageManager()) {
+                    // 已获得所有文件访问权限，可在此处继续需要的操作
+                } else {
+                    Toast.makeText(this, "请授予“所有文件访问权限”以保存日志", Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun initViewPager() {

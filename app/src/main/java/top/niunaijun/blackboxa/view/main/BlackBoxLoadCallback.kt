@@ -3,6 +3,7 @@ package top.niunaijun.blackboxa.view.main
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import top.niunaijun.blackboxa.util.VirtualAppLogger
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.client.ClientConfiguration
 import top.niunaijun.blackbox.client.hook.AppLifecycleCallback
@@ -43,6 +44,11 @@ class BlackBoxLoadCallback {
         BlackBoxCore.get().appLifecycleCallback = object : AppLifecycleCallback() {
             override fun beforeCreateApplication(packageName: String?, processName: String?, context: Context?) {
                 Log.d(App.TAG, "beforeCreateApplication: pkg $packageName, processName $processName")
+                try {
+                    context?.let { VirtualAppLogger.startLogging(it, packageName, processName) }
+                } catch (e: Exception) {
+                    Log.e(App.TAG, "startLogging failed", e)
+                }
             }
 
             override fun beforeApplicationOnCreate(packageName: String?, processName: String?, application: Application?) {
