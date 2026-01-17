@@ -12,9 +12,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.afollestad.materialdialogs.MaterialDialog
+import android.app.ProgressDialog
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.switchmaterial.SwitchMaterial
-import com.roger.catloadinglibrary.CatLoadingView
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.utils.compat.BuildCompat
 import top.niunaijun.blackboxa.R
@@ -36,7 +36,7 @@ class XpActivity : BaseActivity() {
 
     private val viewBinding: ActivityXpBinding by inflate()
 
-    private lateinit var loadingView: CatLoadingView
+    private var loadingDialog: ProgressDialog? = null
 
     private lateinit var viewModel: XpViewModel
 
@@ -170,18 +170,15 @@ class XpActivity : BaseActivity() {
     }
 
     private fun showLoading() {
-        if (!this::loadingView.isInitialized) {
-            loadingView = CatLoadingView()
+        if (loadingDialog == null) {
+            loadingDialog = LoadingUtil.createLoadingDialog(this)
         }
-
-        LoadingUtil.showLoading(loadingView, supportFragmentManager)
+        loadingDialog?.let { LoadingUtil.showLoading(it) }
     }
 
 
     private fun hideLoading() {
-        if (this::loadingView.isInitialized) {
-            loadingView.dismiss()
-        }
+        LoadingUtil.hideLoading(loadingDialog)
     }
 
 

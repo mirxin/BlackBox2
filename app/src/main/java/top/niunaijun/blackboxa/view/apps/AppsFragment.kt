@@ -1,5 +1,6 @@
 package top.niunaijun.blackboxa.view.apps
 
+import android.app.ProgressDialog
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.LayoutInflater
@@ -11,7 +12,6 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import com.afollestad.materialdialogs.MaterialDialog
-import com.roger.catloadinglibrary.CatLoadingView
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackboxa.databinding.FragmentAppsBinding
 import top.niunaijun.blackboxa.util.InjectionUtil
@@ -38,7 +38,7 @@ class AppsFragment constructor(private val userID:Int) : Fragment() {
 
     private val viewBinding: FragmentAppsBinding by inflate()
 
-    private lateinit var loadingView: CatLoadingView
+    private var loadingDialog: ProgressDialog? = null
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,18 +138,15 @@ class AppsFragment constructor(private val userID:Int) : Fragment() {
     }
 
     private fun showLoading() {
-        if (!this::loadingView.isInitialized) {
-            loadingView = CatLoadingView()
+        if (loadingDialog == null) {
+            loadingDialog = LoadingUtil.createLoadingDialog(requireContext())
         }
-
-        LoadingUtil.showLoading(loadingView, childFragmentManager)
+        loadingDialog?.let { LoadingUtil.showLoading(it) }
     }
 
 
     private fun hideLoading() {
-        if (this::loadingView.isInitialized) {
-            loadingView.dismiss()
-        }
+        LoadingUtil.hideLoading(loadingDialog)
     }
 
 }

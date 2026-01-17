@@ -1,9 +1,8 @@
 package top.niunaijun.blackboxa.util
 
+import android.app.ProgressDialog
+import android.content.Context
 import android.view.KeyEvent
-import androidx.fragment.app.FragmentManager
-import com.roger.catloadinglibrary.CatLoadingView
-import top.niunaijun.blackboxa.R
 
 /**
  *
@@ -13,17 +12,29 @@ import top.niunaijun.blackboxa.R
  */
 object LoadingUtil {
 
-    fun showLoading(loadingView: CatLoadingView, fragmentManager: FragmentManager) {
-        if (!loadingView.isAdded) {
-            loadingView.setBackgroundColor(R.color.primary)
-            loadingView.show(fragmentManager, "")
-            fragmentManager.executePendingTransactions()
-            loadingView.setClickCancelAble(false)
-            loadingView.dialog?.setOnKeyListener { _, keyCode, _ ->
+    fun createLoadingDialog(context: Context): ProgressDialog {
+        return ProgressDialog(context).apply {
+            setMessage("加载中...")
+            setCancelable(false)
+            setOnKeyListener { _, keyCode, _ ->
                 if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
                     return@setOnKeyListener true
                 }
                 false
+            }
+        }
+    }
+
+    fun showLoading(dialog: ProgressDialog) {
+        if (!dialog.isShowing) {
+            dialog.show()
+        }
+    }
+
+    fun hideLoading(dialog: ProgressDialog?) {
+        dialog?.let {
+            if (it.isShowing) {
+                it.dismiss()
             }
         }
     }

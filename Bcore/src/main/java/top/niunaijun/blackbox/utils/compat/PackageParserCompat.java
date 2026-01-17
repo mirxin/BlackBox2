@@ -39,7 +39,23 @@ public class PackageParserCompat {
     public static final int[] GIDS = new int[]{};
     private static final int API_LEVEL = Build.VERSION.SDK_INT;
     private static final int myUserId = 0;
-    private static final Object sUserState = API_LEVEL >= JELLY_BEAN_MR1 ? PackageUserState.ctor.newInstance() : null;
+    private static final Object sUserState = createUserState();
+
+    private static Object createUserState() {
+        if (API_LEVEL >= JELLY_BEAN_MR1) {
+            try {
+                if (PackageUserState.ctor != null) {
+                    return PackageUserState.ctor.newInstance();
+                }
+                // Fallback: 直接通过反射创建
+                Class<?> clazz = Class.forName("android.content.pm.PackageUserState");
+                return clazz.getDeclaredConstructor().newInstance();
+            } catch (Throwable e) {
+                e.printStackTrace();
+            }
+        }
+        return null;
+    }
 
 
     public static PackageParser createParser(File packageFile) {

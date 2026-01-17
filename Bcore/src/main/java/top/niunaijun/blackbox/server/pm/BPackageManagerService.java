@@ -647,7 +647,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
             if (aPackage == null) {
-                return result.installError("parser apk error.");
+                String errorMsg = mParserError != null ? mParserError : "parser apk error.";
+                return result.installError(errorMsg);
             }
             result.packageName = aPackage.packageName;
 
@@ -679,13 +680,39 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return result;
     }
 
+    private String mParserError;
+
     private PackageParser.Package parserApk(String file) {
+        mParserError = null;
         try {
-            PackageParser parser = PackageParserCompat.createParser(new File(file));
-            PackageParser.Package aPackage = PackageParserCompat.parsePackage(parser, new File(file), 0);
+            File apkFile = new File(file);
+            if (!apkFile.exists()) {
+                mParserError = "APK file not found: " + file;
+                Slog.e(TAG, mParserError);
+                return null;
+            }
+            if (!apkFile.canRead()) {
+                mParserError = "Cannot read APK file: " + file;
+                Slog.e(TAG, mParserError);
+                return null;
+            }
+            PackageParser parser = PackageParserCompat.createParser(apkFile);
+            if (parser == null) {
+                mParserError = "Failed to create PackageParser";
+                Slog.e(TAG, mParserError);
+                return null;
+            }
+            PackageParser.Package aPackage = PackageParserCompat.parsePackage(parser, apkFile, 0);
+            if (aPackage == null) {
+                mParserError = "Failed to parse APK package";
+                Slog.e(TAG, mParserError);
+                return null;
+            }
             PackageParserCompat.collectCertificates(parser, aPackage, 0);
             return aPackage;
         } catch (Throwable t) {
+            mParserError = "Parse APK error: " + t.getMessage();
+            Slog.e(TAG, mParserError, t);
             t.printStackTrace();
         }
         return null;
