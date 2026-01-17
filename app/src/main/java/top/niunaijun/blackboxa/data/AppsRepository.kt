@@ -83,19 +83,26 @@ class AppsRepository {
 
 
     fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
-        val applicationList = BlackBoxCore.get().getInstalledApplications(0, userId)
+        // 使用轻量级的 InstalledPackage 列表来避免 Binder IPC 传输大小限制
+        val installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
 
         val appInfoList = mutableListOf<AppInfo>()
-        applicationList.forEach {
-            val info = AppInfo(
-                    it.loadLabel(getPackageManager()).toString(),
-                    it.loadIcon(getPackageManager()),
-                    it.packageName,
-                    it.sourceDir,
-                    isInstalledXpModule(it.packageName)
-            )
-
-            appInfoList.add(info)
+        installedPackages.forEach { installedPackage ->
+            try {
+                val applicationInfo = installedPackage.application
+                if (applicationInfo != null) {
+                    val info = AppInfo(
+                            applicationInfo.loadLabel(getPackageManager()).toString(),
+                            applicationInfo.loadIcon(getPackageManager()),
+                            applicationInfo.packageName,
+                            applicationInfo.sourceDir,
+                            isInstalledXpModule(applicationInfo.packageName)
+                    )
+                    appInfoList.add(info)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
         }
         appsLiveData.postValue(appInfoList)
     }
@@ -149,7 +156,8 @@ class AppsRepository {
 
         val id = userList.last().id
 
-        if (blackBoxCore.getInstalledApplications(0, id).isEmpty()) {
+        // 使用轻量级的 getInstalledPackagesAsUser 来避免 Binder IPC 传输大小限制
+        if (BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(id).isEmpty()) {
             blackBoxCore.deleteUser(id)
             scanUser()
         }

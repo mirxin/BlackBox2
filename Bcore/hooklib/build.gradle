@@ -46,7 +46,7 @@ android {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
-    api project(':annotation')
+    api project(':Bcore:annotation')
 }
 
 // apply plugin: 'com.novoda.bintray-release'
