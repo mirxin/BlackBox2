@@ -42,6 +42,14 @@ public class CopyExecutor implements Executor {
                 } else {
                     FileUtils.copyFile(origFile, newFile);
                 }
+                try {
+                    int mode = FileUtils.FileMode.MODE_IRUSR
+                            | FileUtils.FileMode.MODE_IRGRP
+                            | FileUtils.FileMode.MODE_IROTH;
+                    FileUtils.chmod(newFile.getAbsolutePath(), mode);
+                } catch (Exception chmodException) {
+                    chmodException.printStackTrace();
+                }
                 // update baseCodePath
                 ps.pkg.baseCodePath = newFile.getAbsolutePath();
             } catch (IOException e) {
