@@ -17,6 +17,7 @@ import top.niunaijun.blackbox.entity.pm.InstalledPackage;
 
 
 interface IBPackageManagerService {
+    // long flags methods (for Android 13+)
     ResolveInfo resolveService(in Intent intent, long flags, String resolvedType, int userId);
     ResolveInfo resolveActivity(in Intent intent, long flags, String resolvedType, int userId);
     ProviderInfo resolveContentProvider(String authority, long flag, int userId);
@@ -34,6 +35,25 @@ interface IBPackageManagerService {
     List<ResolveInfo> queryIntentActivities(in Intent intent, long flags, String resolvedType, int userId);
     List<ResolveInfo> queryBroadcastReceivers(in Intent intent, long flags, String resolvedType, int userId);
     List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId);
+
+    // int flags methods (for Android 12 and below)
+    ResolveInfo resolveServiceInt(in Intent intent, int flags, String resolvedType, int userId);
+    ResolveInfo resolveActivityInt(in Intent intent, int flags, String resolvedType, int userId);
+    ProviderInfo resolveContentProviderInt(String authority, int flag, int userId);
+    ResolveInfo resolveIntentInt(in Intent intent, String resolvedType, int flags, int userId);
+
+    ApplicationInfo getApplicationInfoInt(String packageName, int flags, int userId);
+    PackageInfo getPackageInfoInt(String packageName, int flags, int userId);
+    ServiceInfo getServiceInfoInt(in ComponentName component, int flags, int userId);
+    ActivityInfo getReceiverInfoInt(in ComponentName componentName, int flags, int userId);
+    ActivityInfo getActivityInfoInt(in ComponentName component, int flags, int userId);
+    ProviderInfo getProviderInfoInt(in ComponentName component, int flags, int userId);
+    List<ApplicationInfo> getInstalledApplicationsInt(int flags, int userId);
+    List<PackageInfo> getInstalledPackagesInt(int flags, int userId);
+
+    List<ResolveInfo> queryIntentActivitiesInt(in Intent intent, int flags, String resolvedType, int userId);
+    List<ResolveInfo> queryBroadcastReceiversInt(in Intent intent, int flags, String resolvedType, int userId);
+    List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId);
 
     InstallResult installPackageAsUser(String file, in InstallOption option, int userId);
     void uninstallPackageAsUser(String packageName, int userId);

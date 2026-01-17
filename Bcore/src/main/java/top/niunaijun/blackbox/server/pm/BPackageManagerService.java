@@ -781,4 +781,81 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             mComponentResolver.addAllComponents(value.pkg);
         }
     }
+
+    // ==================== int flags methods (for Android 12 and below) ====================
+
+    @Override
+    public ResolveInfo resolveServiceInt(Intent intent, int flags, String resolvedType, int userId) {
+        return resolveService(intent, (long) flags, resolvedType, userId);
+    }
+
+    @Override
+    public ResolveInfo resolveActivityInt(Intent intent, int flags, String resolvedType, int userId) {
+        return resolveActivity(intent, (long) flags, resolvedType, userId);
+    }
+
+    @Override
+    public ProviderInfo resolveContentProviderInt(String authority, int flags, int userId) {
+        return resolveContentProvider(authority, (long) flags, userId);
+    }
+
+    @Override
+    public ResolveInfo resolveIntentInt(Intent intent, String resolvedType, int flags, int userId) {
+        return resolveIntent(intent, resolvedType, (long) flags, userId);
+    }
+
+    @Override
+    public ApplicationInfo getApplicationInfoInt(String packageName, int flags, int userId) {
+        return getApplicationInfo(packageName, (long) flags, userId);
+    }
+
+    @Override
+    public PackageInfo getPackageInfoInt(String packageName, int flags, int userId) {
+        return getPackageInfo(packageName, (long) flags, userId);
+    }
+
+    @Override
+    public ServiceInfo getServiceInfoInt(ComponentName component, int flags, int userId) {
+        return getServiceInfo(component, (long) flags, userId);
+    }
+
+    @Override
+    public ActivityInfo getReceiverInfoInt(ComponentName componentName, int flags, int userId) {
+        return getReceiverInfo(componentName, (long) flags, userId);
+    }
+
+    @Override
+    public ActivityInfo getActivityInfoInt(ComponentName component, int flags, int userId) {
+        return getActivityInfo(component, (long) flags, userId);
+    }
+
+    @Override
+    public ProviderInfo getProviderInfoInt(ComponentName component, int flags, int userId) {
+        return getProviderInfo(component, (long) flags, userId);
+    }
+
+    @Override
+    public List<ApplicationInfo> getInstalledApplicationsInt(int flags, int userId) {
+        return getInstalledApplications((long) flags, userId);
+    }
+
+    @Override
+    public List<PackageInfo> getInstalledPackagesInt(int flags, int userId) {
+        return getInstalledPackages((long) flags, userId);
+    }
+
+    @Override
+    public List<ResolveInfo> queryIntentActivitiesInt(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+        return queryIntentActivities(intent, (long) flags, resolvedType, userId);
+    }
+
+    @Override
+    public List<ResolveInfo> queryBroadcastReceiversInt(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+        return queryBroadcastReceivers(intent, (long) flags, resolvedType, userId);
+    }
+
+    @Override
+    public List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId) throws RemoteException {
+        return queryContentProviders(processName, uid, (long) flags, userId);
+    }
 }

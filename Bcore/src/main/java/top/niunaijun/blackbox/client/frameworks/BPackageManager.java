@@ -245,6 +245,143 @@ public class BPackageManager {
         return Collections.emptyList();
     }
 
+    // ==================== int flags methods (for Android 12 and below) ====================
+
+    public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
+        try {
+            return getService().resolveServiceInt(intent, flags, resolvedType, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ResolveInfo resolveActivity(Intent intent, int flags, String resolvedType, int userId) {
+        try {
+            return getService().resolveActivityInt(intent, flags, resolvedType, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ProviderInfo resolveContentProvider(String authority, int flags, int userId) {
+        try {
+            return getService().resolveContentProviderInt(authority, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ResolveInfo resolveIntent(Intent intent, String resolvedType, int flags, int userId) {
+        try {
+            return getService().resolveIntentInt(intent, resolvedType, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
+        try {
+            return getService().getApplicationInfoInt(packageName, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
+        try {
+            return getService().getPackageInfoInt(packageName, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
+        try {
+            return getService().getServiceInfoInt(component, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ActivityInfo getReceiverInfo(ComponentName componentName, int flags, int userId) {
+        try {
+            return getService().getReceiverInfoInt(componentName, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
+        try {
+            return getService().getActivityInfoInt(component, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
+        try {
+            return getService().getProviderInfoInt(component, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
+        try {
+            return getService().getInstalledApplicationsInt(flags, userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return Collections.emptyList();
+    }
+
+    public List<PackageInfo> getInstalledPackages(int flags, int userId) {
+        try {
+            return getService().getInstalledPackagesInt(flags, userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return Collections.emptyList();
+    }
+
+    public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) {
+        try {
+            return getService().queryIntentActivitiesInt(intent, flags, resolvedType, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags, String resolvedType, int userId) {
+        try {
+            return getService().queryBroadcastReceiversInt(intent, flags, resolvedType, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags, int userId) {
+        try {
+            return getService().queryContentProvidersInt(processName, uid, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
     private void crash(Throwable e) {
         e.printStackTrace();
     }
