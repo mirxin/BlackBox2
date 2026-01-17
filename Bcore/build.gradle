@@ -1,21 +1,20 @@
 apply plugin: 'com.android.library'
 
 android {
-    compileSdkVersion 28
-    buildToolsVersion "28.0.2"
+    compileSdk 35
     namespace 'top.niunaijun.blackbox'
 
     defaultConfig {
-        minSdkVersion 21
-        targetSdkVersion 28
+        minSdkVersion 34
+        targetSdkVersion 34
         versionCode 1
         versionName "1.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles "consumer-rules.pro"
         ndk {
-            // 设置支持的SO库架构
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+            // 移除32位，仅支持64位
+            abiFilters 'arm64-v8a'
         }
     }
 
@@ -33,14 +32,21 @@ android {
 
     buildFeatures {
         aidl true
+        buildConfig true
+    }
+    
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
 }
 
 dependencies {
     implementation fileTree(dir: "libs", include: ["*.jar"])
-    implementation 'androidx.appcompat:appcompat:1.2.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
 
-    implementation 'com.github.tiann:FreeReflection:3.1.0'
+    // 使用支持Android 14的HiddenApiBypass
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
     implementation project(':Bcore:xposed')
     // implementation 'com.swift.sandhook:hooklib:4.2.0'
 //     implementation 'com.github.asLody:SanHook:hooklib-4.2.1'

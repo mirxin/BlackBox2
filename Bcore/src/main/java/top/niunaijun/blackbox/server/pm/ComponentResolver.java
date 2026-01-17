@@ -224,13 +224,13 @@ public class ComponentResolver {
         }
     }
 
-    List<ResolveInfo> queryActivities(Intent intent, String resolvedType, int flags, int userId) {
+    List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags, int userId) {
         synchronized (mLock) {
             return mActivities.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
-    List<ResolveInfo> queryActivities(Intent intent, String resolvedType, int flags,
+    List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags,
                                       List<BPackage.Activity> activities, int userId) {
         synchronized (mLock) {
             return mActivities.queryIntentForPackage(
@@ -238,20 +238,20 @@ public class ComponentResolver {
         }
     }
 
-    List<ResolveInfo> queryProviders(Intent intent, String resolvedType, int flags, int userId) {
+    List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags, int userId) {
         synchronized (mLock) {
             return mProviders.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
-    List<ResolveInfo> queryProviders(Intent intent, String resolvedType, int flags,
+    List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags,
                                      List<BPackage.Provider> providers, int userId) {
         synchronized (mLock) {
             return mProviders.queryIntentForPackage(intent, resolvedType, flags, providers, userId);
         }
     }
 
-    List<ProviderInfo> queryProviders(String processName, String metaDataKey, int flags,
+    List<ProviderInfo> queryProviders(String processName, String metaDataKey, long flags,
                                       int userId) {
         List<ProviderInfo> providerList = new ArrayList<>();
         synchronized (mLock) {
@@ -285,7 +285,7 @@ public class ComponentResolver {
         return providerList;
     }
 
-    ProviderInfo queryProvider(String authority, int flags, int userId) {
+    ProviderInfo queryProvider(String authority, long flags, int userId) {
         synchronized (mLock) {
             final BPackage.Provider p = mProvidersByAuthority.get(authority);
             if (p == null) {
@@ -296,26 +296,26 @@ public class ComponentResolver {
         }
     }
 
-    List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, int flags, int userId) {
+    List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags, int userId) {
         synchronized (mLock) {
             return mReceivers.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
-    List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, int flags,
+    List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags,
                                      List<BPackage.Activity> receivers, int userId) {
         synchronized (mLock) {
             return mReceivers.queryIntentForPackage(intent, resolvedType, flags, receivers, userId);
         }
     }
 
-    List<ResolveInfo> queryServices(Intent intent, String resolvedType, int flags, int userId) {
+    List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags, int userId) {
         synchronized (mLock) {
             return mServices.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
-    List<ResolveInfo> queryServices(Intent intent, String resolvedType, int flags,
+    List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags,
                                     List<BPackage.Service> services, int userId) {
         synchronized (mLock) {
             return mServices.queryIntentForPackage(intent, resolvedType, flags, services, userId);
@@ -332,7 +332,7 @@ public class ComponentResolver {
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
-        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, int flags,
+        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
                                       int userId) {
             mFlags = flags;
             return super.queryIntent(intent, resolvedType,
@@ -341,7 +341,7 @@ public class ComponentResolver {
         }
 
         List<ResolveInfo> queryIntentForPackage(Intent intent, String resolvedType,
-                                                int flags, List<BPackage.Service> packageServices, int userId) {
+                                                long flags, List<BPackage.Service> packageServices, int userId) {
             if (packageServices == null) {
                 return null;
             }
@@ -421,7 +421,7 @@ public class ComponentResolver {
 
         // Keys are String (activity class name), values are Activity.
         private final ArrayMap<ComponentName, BPackage.Service> mServices = new ArrayMap<>();
-        private int mFlags;
+        private long mFlags;
     }
 
 
@@ -434,7 +434,7 @@ public class ComponentResolver {
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
-        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, int flags,
+        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
                                       int userId) {
             mFlags = flags;
             return super.queryIntent(intent, resolvedType,
@@ -443,7 +443,7 @@ public class ComponentResolver {
         }
 
         List<ResolveInfo> queryIntentForPackage(Intent intent, String resolvedType,
-                                                int flags, List<BPackage.Activity> packageActivities, int userId) {
+                                                long flags, List<BPackage.Activity> packageActivities, int userId) {
             if (packageActivities == null) {
                 return null;
             }
@@ -528,7 +528,7 @@ public class ComponentResolver {
         // Keys are String (activity class name), values are Activity.
         private final ArrayMap<ComponentName, BPackage.Activity> mActivities =
                 new ArrayMap<>();
-        private int mFlags;
+        private long mFlags;
     }
 
     private static final class ProviderIntentResolver
@@ -540,7 +540,7 @@ public class ComponentResolver {
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
-        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, int flags,
+        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
                                       int userId) {
             mFlags = flags;
             return super.queryIntent(intent, resolvedType,
@@ -549,7 +549,7 @@ public class ComponentResolver {
         }
 
         List<ResolveInfo> queryIntentForPackage(Intent intent, String resolvedType,
-                                                int flags, List<BPackage.Provider> packageProviders, int userId) {
+                                                long flags, List<BPackage.Provider> packageProviders, int userId) {
             if (packageProviders == null) {
                 return null;
             }
@@ -642,6 +642,6 @@ public class ComponentResolver {
         }
 
         private final ArrayMap<ComponentName, BPackage.Provider> mProviders = new ArrayMap<>();
-        private int mFlags;
+        private long mFlags;
     }
 }

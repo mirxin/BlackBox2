@@ -67,7 +67,7 @@ public class BPackageManager {
         return intent;
     }
 
-    public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
+    public ResolveInfo resolveService(Intent intent, long flags, String resolvedType, int userId) {
         try {
             return getService().resolveService(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
@@ -76,7 +76,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ResolveInfo resolveActivity(Intent intent, int flags, String resolvedType, int userId) {
+    public ResolveInfo resolveActivity(Intent intent, long flags, String resolvedType, int userId) {
         try {
             return getService().resolveActivity(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
@@ -85,7 +85,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ProviderInfo resolveContentProvider(String authority, int flags, int userId) {
+    public ProviderInfo resolveContentProvider(String authority, long flags, int userId) {
         try {
             return getService().resolveContentProvider(authority, flags, userId);
         } catch (RemoteException e) {
@@ -94,7 +94,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ResolveInfo resolveIntent(Intent intent, String resolvedType, int flags, int userId) {
+    public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
         try {
             return getService().resolveIntent(intent, resolvedType, flags, userId);
         } catch (RemoteException e) {
@@ -103,7 +103,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
+    public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
         try {
             return getService().getApplicationInfo(packageName, flags, userId);
         } catch (RemoteException e) {
@@ -112,7 +112,7 @@ public class BPackageManager {
         return null;
     }
 
-    public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
+    public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
         try {
             return getService().getPackageInfo(packageName, flags, userId);
         } catch (RemoteException e) {
@@ -121,7 +121,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
+    public ServiceInfo getServiceInfo(ComponentName component, long flags, int userId) {
         try {
             return getService().getServiceInfo(component, flags, userId);
         } catch (RemoteException e) {
@@ -130,7 +130,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ActivityInfo getReceiverInfo(ComponentName componentName, int flags, int userId) {
+    public ActivityInfo getReceiverInfo(ComponentName componentName, long flags, int userId) {
         try {
             return getService().getReceiverInfo(componentName, flags, userId);
         } catch (RemoteException e) {
@@ -139,7 +139,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
+    public ActivityInfo getActivityInfo(ComponentName component, long flags, int userId) {
         try {
             return getService().getActivityInfo(component, flags, userId);
         } catch (RemoteException e) {
@@ -148,7 +148,7 @@ public class BPackageManager {
         return null;
     }
 
-    public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
+    public ProviderInfo getProviderInfo(ComponentName component, long flags, int userId) {
         try {
             return getService().getProviderInfo(component, flags, userId);
         } catch (RemoteException e) {
@@ -157,7 +157,7 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) {
+    public List<ResolveInfo> queryIntentActivities(Intent intent, long flags, String resolvedType, int userId) {
         try {
             return getService().queryIntentActivities(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
@@ -166,7 +166,7 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags, String resolvedType, int userId) {
+    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, long flags, String resolvedType, int userId) {
         try {
             return getService().queryBroadcastReceivers(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
@@ -175,7 +175,7 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags, int userId) {
+    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) {
         try {
             return getService().queryContentProviders(processName, uid, flags, userId);
         } catch (RemoteException e) {
@@ -193,7 +193,7 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
+    public List<ApplicationInfo> getInstalledApplications(long flags, int userId) {
         try {
             return getService().getInstalledApplications(flags, userId);
         } catch (RemoteException e) {
@@ -202,7 +202,7 @@ public class BPackageManager {
         return Collections.emptyList();
     }
 
-    public List<PackageInfo> getInstalledPackages(int flags, int userId) {
+    public List<PackageInfo> getInstalledPackages(long flags, int userId) {
         try {
             return getService().getInstalledPackages(flags, userId);
         } catch (RemoteException e) {

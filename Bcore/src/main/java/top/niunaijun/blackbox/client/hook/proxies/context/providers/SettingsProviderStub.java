@@ -1,11 +1,15 @@
 package top.niunaijun.blackbox.client.hook.proxies.context.providers;
 
+import android.os.Build;
 import android.os.IInterface;
+import android.os.Process;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.client.hook.ClassInvocationStub;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/8/21.
@@ -16,6 +20,7 @@ import top.niunaijun.blackbox.client.hook.ClassInvocationStub;
  * 此处无Bug
  */
 public class SettingsProviderStub extends ClassInvocationStub implements VContentProvider {
+    private static final String TAG = "SettingsProviderStub";
     private IInterface mBase;
 
     @Override
@@ -50,10 +55,108 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         if ("asBinder".equals(method.getName())) {
             return method.invoke(mBase, args);
         }
-        if (args != null && args.length > 0 && args[0] instanceof String) {
-            String pkg = (String) args[0];
-            args[0] = BlackBoxCore.getHostPkg();
+        
+        if (args != null && args.length > 0) {
+            // Android 12+ (API 31+) 使用 AttributionSource 代替简单的包名字符串
+            if (Build.VERSION.SDK_INT >= 31) {
+                replaceAttributionSource(args);
+            } else {
+                // 低版本 Android 直接替换包名字符串
+                if (args[0] instanceof String) {
+                    args[0] = BlackBoxCore.getHostPkg();
+                }
+            }
         }
-        return method.invoke(mBase, args);
+        
+        try {
+            return method.invoke(mBase, args);
+        } catch (Throwable e) {
+            Throwable cause = e.getCause();
+            if (cause != null) {
+                throw cause;
+            }
+            throw e;
+        }
+    }
+    
+    /**
+     * 替换 AttributionSource 中的包名和 UID 为宿主应用的值
+     * Android 12+ 引入了 AttributionSource 来验证调用者身份
+     */
+    private void replaceAttributionSource(Object[] args) {
+        if (args == null || args.length == 0) return;
+        
+        for (int i = 0; i < args.length; i++) {
+            Object arg = args[i];
+            if (arg == null) continue;
+            
+            String className = arg.getClass().getName();
+            if ("android.content.AttributionSource".equals(className)) {
+                try {
+                    // 获取 AttributionSourceState 字段
+                    Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
+                    stateField.setAccessible(true);
+                    Object state = stateField.get(arg);
+                    
+                    if (state != null) {
+                        // 修改 uid 为宿主应用的 uid
+                        Field uidField = state.getClass().getDeclaredField("uid");
+                        uidField.setAccessible(true);
+                        uidField.setInt(state, Process.myUid());
+                        
+                        // 修改 packageName 为宿主应用的包名
+                        Field pkgField = state.getClass().getDeclaredField("packageName");
+                        pkgField.setAccessible(true);
+                        pkgField.set(state, BlackBoxCore.getHostPkg());
+                        
+                        // 递归处理 next AttributionSource（如果存在链式调用）
+                        try {
+                            Field nextField = state.getClass().getDeclaredField("next");
+                            nextField.setAccessible(true);
+                            Object nextState = nextField.get(state);
+                            if (nextState != null) {
+                                // 将链式的 next 也替换
+                                replaceAttributionSourceState(nextState);
+                            }
+                        } catch (NoSuchFieldException ignored) {
+                            // next 字段可能不存在
+                        }
+                    }
+                } catch (Exception e) {
+                    Slog.e(TAG, "Failed to replace AttributionSource: " + e.getMessage());
+                }
+                break;
+            }
+        }
+    }
+    
+    /**
+     * 递归替换 AttributionSourceState 中的身份信息
+     */
+    private void replaceAttributionSourceState(Object state) {
+        if (state == null) return;
+        
+        try {
+            Field uidField = state.getClass().getDeclaredField("uid");
+            uidField.setAccessible(true);
+            uidField.setInt(state, Process.myUid());
+            
+            Field pkgField = state.getClass().getDeclaredField("packageName");
+            pkgField.setAccessible(true);
+            pkgField.set(state, BlackBoxCore.getHostPkg());
+            
+            // 继续处理链式的 next
+            try {
+                Field nextField = state.getClass().getDeclaredField("next");
+                nextField.setAccessible(true);
+                Object nextState = nextField.get(state);
+                if (nextState != null) {
+                    replaceAttributionSourceState(nextState);
+                }
+            } catch (NoSuchFieldException ignored) {
+            }
+        } catch (Exception e) {
+            Slog.e(TAG, "Failed to replace AttributionSourceState: " + e.getMessage());
+        }
     }
 }

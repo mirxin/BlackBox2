@@ -23,7 +23,7 @@ class XpRepository {
                     it.name,
                     it.desc,
                     it.packageName,
-                    it.packageInfo.versionName,
+                    it.packageInfo.versionName ?: "",
                     it.enable,
                     it.application.loadIcon(getPackageManager())
             )

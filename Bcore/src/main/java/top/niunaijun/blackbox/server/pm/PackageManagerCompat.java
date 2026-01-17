@@ -38,7 +38,7 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
 @SuppressLint("SdCardPath")
 public class PackageManagerCompat {
 
-    public static PackageInfo generatePackageInfo(BPackageSettings ps, int flags, BPackageUserState state, int userId) {
+    public static PackageInfo generatePackageInfo(BPackageSettings ps, long flags, BPackageUserState state, int userId) {
         if (ps == null) {
             return null;
         }
@@ -54,14 +54,14 @@ public class PackageManagerCompat {
         return null;
     }
 
-    public static PackageInfo generatePackageInfo(BPackage p, int flags, long firstInstallTime, long lastUpdateTime, BPackageUserState state, int userId) {
+    public static PackageInfo generatePackageInfo(BPackage p, long flags, long firstInstallTime, long lastUpdateTime, BPackageUserState state, int userId) {
         if (!checkUseInstalledOrHidden(flags, state, p.applicationInfo)) {
             return null;
         }
 
         PackageInfo pi = null;
         try {
-            pi = BlackBoxCore.getPackageManager().getPackageInfo(BlackBoxCore.getHostPkg(), flags);
+            pi = BlackBoxCore.getPackageManager().getPackageInfo(BlackBoxCore.getHostPkg(), PackageManager.PackageInfoFlags.of(flags));
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
         }
@@ -206,7 +206,7 @@ public class PackageManagerCompat {
         return pi;
     }
 
-    public static ActivityInfo generateActivityInfo(BPackage.Activity a, int flags, BPackageUserState state, int userId) {
+    public static ActivityInfo generateActivityInfo(BPackage.Activity a, long flags, BPackageUserState state, int userId) {
         if (!checkUseInstalledOrHidden(flags, state, a.info.applicationInfo)) {
             return null;
         }
@@ -218,7 +218,7 @@ public class PackageManagerCompat {
         return ai;
     }
 
-    public static final ServiceInfo generateServiceInfo(BPackage.Service s, int flags, BPackageUserState state, int userId) {
+    public static final ServiceInfo generateServiceInfo(BPackage.Service s, long flags, BPackageUserState state, int userId) {
         if (!checkUseInstalledOrHidden(flags, state, s.info.applicationInfo)) {
             return null;
         }
@@ -230,7 +230,7 @@ public class PackageManagerCompat {
         return si;
     }
 
-    public static final ProviderInfo generateProviderInfo(BPackage.Provider p, int flags, BPackageUserState state, int userId) {
+    public static final ProviderInfo generateProviderInfo(BPackage.Provider p, long flags, BPackageUserState state, int userId) {
         if (!checkUseInstalledOrHidden(flags, state, p.info.applicationInfo)) {
             return null;
         }
@@ -248,7 +248,7 @@ public class PackageManagerCompat {
     }
 
     public static final PermissionInfo generatePermissionInfo(
-            BPackage.Permission p, int flags) {
+            BPackage.Permission p, long flags) {
         if (p == null) return null;
         if ((flags & PackageManager.GET_META_DATA) == 0) {
             return p.info;
@@ -259,7 +259,7 @@ public class PackageManagerCompat {
     }
 
     public static final InstrumentationInfo generateInstrumentationInfo(
-            BPackage.Instrumentation i, int flags) {
+            BPackage.Instrumentation i, long flags) {
         if (i == null) return null;
         if ((flags & PackageManager.GET_META_DATA) == 0) {
             return i.info;
@@ -269,13 +269,13 @@ public class PackageManagerCompat {
         return ii;
     }
 
-    public static ApplicationInfo generateApplicationInfo(BPackage p, int flags, BPackageUserState state, int userId) {
+    public static ApplicationInfo generateApplicationInfo(BPackage p, long flags, BPackageUserState state, int userId) {
         if (!checkUseInstalledOrHidden(flags, state, p.applicationInfo)) {
             return null;
         }
         ApplicationInfo baseApplication;
         try {
-            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(BlackBoxCore.getHostPkg(), flags);
+            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(BlackBoxCore.getHostPkg(), PackageManager.ApplicationInfoFlags.of(flags));
         } catch (Exception e) {
             return null;
         }
@@ -321,7 +321,7 @@ public class PackageManagerCompat {
         return ai;
     }
 
-    private static boolean checkUseInstalledOrHidden(int flags, BPackageUserState state,
+    private static boolean checkUseInstalledOrHidden(long flags, BPackageUserState state,
                                                      ApplicationInfo appInfo) {
         if (ClientSystemEnv.isBlackPackage(appInfo.packageName))
             return false;

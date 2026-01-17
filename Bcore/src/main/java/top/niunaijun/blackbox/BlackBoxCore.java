@@ -44,7 +44,7 @@ import java.util.List;
 import java.util.Map;
 
 
-import me.weishu.reflection.Reflection;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import mirror.android.app.ActivityThread;
 import top.niunaijun.blackbox.client.frameworks.BStorageManager;
 import top.niunaijun.blackbox.client.hook.delegate.ContentProviderDelegate;
@@ -101,7 +101,10 @@ public class BlackBoxCore extends ClientConfiguration {
             throw new IllegalArgumentException("ClientConfiguration is null!");
         }
         mClientConfiguration = clientConfiguration;
-        Reflection.unseal(context);
+        // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            HiddenApiBypass.addHiddenApiExemptions("");
+        }
         sContext = context;
         String processName = getProcessName(getContext());
         if (processName.equals(BlackBoxCore.getHostPkg())) {
