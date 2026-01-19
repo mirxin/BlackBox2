@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -59,11 +60,11 @@ public class DaemonService extends Service {
     }
 
     private void showNotification() {
-//        Intent activity = new Intent(getApplicationContext(), MainActivity.class);
-//        activity.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-//
-//        PendingIntent pendingIntent = PendingIntent.getActivity(getApplicationContext(),
-//                0, activity, PendingIntent.FLAG_UPDATE_CURRENT);
+    //    Intent activity = new Intent(getApplicationContext(), MainActivity.class);
+    //    activity.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+
+    //    PendingIntent pendingIntent = PendingIntent.getActivity(getApplicationContext(),
+    //            0, activity, PendingIntent.FLAG_UPDATE_CURRENT);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), getPackageName() + ".blackbox")
                 .setPriority(NotificationCompat.PRIORITY_MAX);

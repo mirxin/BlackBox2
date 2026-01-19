@@ -274,22 +274,22 @@ public class BClient extends IBClient.Stub {
         } catch (Throwable ignored) {
         }
 
-        Log.e("MicroLog", "=== handleBindApplication START ===");
-        Log.e("MicroLog", "packageName: " + packageName + ", processName: " + processName);
+
+
 
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName,
                 PackageManager.GET_PROVIDERS, BClient.getUserId());
-        Log.e("MicroLog", "packageInfo: " + (packageInfo != null ? "not null" : "NULL"));
+
 
         if (packageInfo == null) {
-            Log.e("MicroLog", "ERROR: packageInfo is null!");
+
             throw new RuntimeException("packageInfo is null");
         }
 
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
-        Log.e("MicroLog", "applicationInfo: " + (applicationInfo != null ? "not null" : "NULL"));
-        Log.e("MicroLog", "appInfo package: " + (applicationInfo != null ? applicationInfo.packageName : "null"));
-        Log.e("MicroLog", "appInfo className: " + (applicationInfo != null ? applicationInfo.className : "null"));
+
+
+
 
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[] {};
@@ -297,21 +297,21 @@ public class BClient extends IBClient.Stub {
         mProviders.addAll(Arrays.asList(packageInfo.providers));
 
         Object boundApplication = ActivityThread.mBoundApplication.get(BlackBoxCore.mainThread());
-        Log.e("MicroLog", "boundApplication: " + (boundApplication != null ? "not null" : "NULL"));
+
 
         Context packageContext = createPackageContext(applicationInfo);
-        Log.e("MicroLog", "packageContext: " + (packageContext != null ? "not null" : "NULL"));
+
 
         Object loadedApk = ContextImpl.mPackageInfo.get(packageContext);
-        Log.e("MicroLog", "loadedApk: " + (loadedApk != null ? "not null" : "NULL"));
+
 
         LoadedApk.mSecurityViolation.set(loadedApk, false);
         // fix applicationInfo
         LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
-        Log.e("MicroLog", "Set loadedApk.mApplicationInfo");
+
 
         int targetSdkVersion = applicationInfo.targetSdkVersion;
-        Log.e("MicroLog", "targetSdkVersion: " + targetSdkVersion);
+
 
         if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
             StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())
@@ -326,9 +326,9 @@ public class BClient extends IBClient.Stub {
 
         try {
             VMRuntime.setTargetSdkVersion.call(VMRuntime.getRuntime.call(), applicationInfo.targetSdkVersion);
-            Log.e("MicroLog", "VMRuntime.setTargetSdkVersion success");
+
         } catch (Exception e) {
-            Log.e("MicroLog", "VMRuntime.setTargetSdkVersion failed", e);
+
         }
 
         VMCore.init(Build.VERSION.SDK_INT);
@@ -341,9 +341,9 @@ public class BClient extends IBClient.Stub {
         bindData.info = loadedApk;
         bindData.providers = mProviders;
 
-        Log.e("MicroLog", "bindData created");
-        Log.e("MicroLog", "bindData.appInfo: " + bindData.appInfo);
-        Log.e("MicroLog", "bindData.info: " + bindData.info);
+
+
+
 
         try {
             ActivityThread.AppBindData.instrumentationName.set(boundApplication,
@@ -352,18 +352,9 @@ public class BClient extends IBClient.Stub {
             ActivityThread.AppBindData.info.set(boundApplication, bindData.info);
             ActivityThread.AppBindData.processName.set(boundApplication, bindData.processName);
             ActivityThread.AppBindData.providers.set(boundApplication, bindData.providers);
-            Log.e("MicroLog", "All AppBindData fields set successfully");
+
         } catch (Exception e) {
-            Log.e("MicroLog", "Failed to set AppBindData fields", e);
-            // 打印每个字段的设置情况
-            try {
-                Log.e("MicroLog", "Checking instrumentationName: "
-                        + ActivityThread.AppBindData.instrumentationName.get(boundApplication));
-                Log.e("MicroLog", "Checking appInfo: " + ActivityThread.AppBindData.appInfo.get(boundApplication));
-                Log.e("MicroLog", "Checking info: " + ActivityThread.AppBindData.info.get(boundApplication));
-            } catch (Exception ex) {
-                Log.e("MicroLog", "Failed to check AppBindData fields", ex);
-            }
+
         }
 
         mBoundApplication = bindData;
@@ -376,17 +367,17 @@ public class BClient extends IBClient.Stub {
 
         Application application = null;
         try {
-            Log.e("MicroLog", "=== Before makeApplication ===");
-            Log.e("MicroLog", "loadedApk before makeApplication: " + loadedApk);
+
+
 
             BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(packageName, processName,
                     packageContext);
 
             try {
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
-                Log.e("MicroLog", "makeApplication.call() returned: " + (application != null ? "not null" : "NULL"));
+
             } catch (Exception e) {
-                Log.e("MicroLog", "makeApplication.call() threw exception", e);
+
                 // 尝试调试 makeApplication 内部
                 try {
                     // 尝试调用 makeApplication 的非反射版本
@@ -394,77 +385,75 @@ public class BClient extends IBClient.Stub {
                             Instrumentation.class);
                     makeAppMethod.setAccessible(true);
                     application = (Application) makeAppMethod.invoke(loadedApk, false, null);
-                    Log.e("MicroLog",
-                            "Direct makeApplication returned: " + (application != null ? "not null" : "NULL"));
+
                 } catch (Exception e2) {
-                    Log.e("MicroLog", "Direct makeApplication also failed", e2);
+
                 }
             }
 
             if (application == null) {
-                Log.e("MicroLog", "CRITICAL: application is null after makeApplication!");
+
                 // 检查 loadedApk 的 mApplication 字段
                 try {
                     Field mApplicationField = loadedApk.getClass().getDeclaredField("mApplication");
                     mApplicationField.setAccessible(true);
                     Object loadedApkApp = mApplicationField.get(loadedApk);
-                    Log.e("MicroLog", "loadedApk.mApplication field: " + (loadedApkApp != null ? "not null" : "NULL"));
+
 
                     // 检查 ApplicationInfo 中的 className
-                    Log.e("MicroLog", "applicationInfo.className: " + applicationInfo.className);
+
 
                     // 尝试手动创建 Application
                     if (applicationInfo.className != null) {
                         try {
                             Class<?> appClass = packageContext.getClassLoader().loadClass(applicationInfo.className);
                             application = (Application) appClass.newInstance();
-                            Log.e("MicroLog",
-                                    "Manually created application: " + (application != null ? "success" : "failed"));
+
                         } catch (Exception e) {
-                            Log.e("MicroLog", "Failed to manually create application", e);
+
                         }
                     }
                 } catch (Exception e) {
-                    Log.e("MicroLog", "Failed to inspect loadedApk", e);
+
                 }
             }
 
             mInitialApplication = application;
-            Log.e("MicroLog", "mInitialApplication set: " + (mInitialApplication != null ? "not null" : "NULL"));
+
 
             ActivityThread.mInitialApplication.set(BlackBoxCore.mainThread(), mInitialApplication);
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BlackBoxCore.mainThread()));
             ContextFixer.fix(mInitialApplication);
 
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
-            Log.e("MicroLog", "Providers installed");
+
 
             BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(packageName, processName,
                     application);
 
             if (application == null) {
-                Log.e("MicroLog", "ERROR: application is null, cannot call onCreate!");
+
                 throw new NullPointerException("application is null");
             }
 
             AppInstrumentation.get().callApplicationOnCreate(application);
             BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(packageName, processName,
                     application);
-            Log.e("MicroLog", "Application onCreate called successfully");
+
 
             registerReceivers(mInitialApplication);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());
             HookManager.get().checkEnv(HCallbackStub.class);
 
-            Log.e("MicroLog", "=== handleBindApplication END SUCCESS ===");
+
         } catch (Exception e) {
-            Log.e("MicroLog", "=== handleBindApplication FAILED ===", e);
+
             e.printStackTrace();
             throw new RuntimeException("Unable to makeApplication", e);
         }
 
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
-        Log.e("MicroLog", "VirtualRuntime.setupRuntime called");
+
     }
 
     private Context createPackageContext(ApplicationInfo info) {
@@ -497,47 +486,49 @@ public class BClient extends IBClient.Stub {
     public void loadXposed(Context context) {
         // String vPackageName = getVPackageName();
         // String vProcessName = getVProcessName();
-        // if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) && BXposedManager.get().isXPEnable()) {
-        //     assert vPackageName != null;
-        //     assert vProcessName != null;
+        // if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) &&
+        // BXposedManager.get().isXPEnable()) {
+        // assert vPackageName != null;
+        // assert vProcessName != null;
 
-        //     XposedCompat.packageName = vPackageName;
-        //     XposedCompat.processName = vProcessName;
-        //     XposedCompat.cacheDir = new File(context.getCacheDir(), vProcessName);
-        //     FileUtils.mkdirs(XposedCompat.cacheDir);
-        //     XposedCompat.context = context;
-        //     XposedCompat.classLoader = context.getClassLoader();
-        //     XposedCompat.isFirstApplication = vPackageName.equals(vProcessName);
+        // XposedCompat.packageName = vPackageName;
+        // XposedCompat.processName = vProcessName;
+        // XposedCompat.cacheDir = new File(context.getCacheDir(), vProcessName);
+        // FileUtils.mkdirs(XposedCompat.cacheDir);
+        // XposedCompat.context = context;
+        // XposedCompat.classLoader = context.getClassLoader();
+        // XposedCompat.isFirstApplication = vPackageName.equals(vProcessName);
 
-        //     SandHook.disableVMInline();
-        //     // android Q
-        //     if (BuildCompat.isQ()) {
-        //         XposedCompat.useInternalStub = false;
-        //         XposedCompat.cacheDir = XposedCompat.context.getCacheDir();
-        //     }
+        // SandHook.disableVMInline();
+        // // android Q
+        // if (BuildCompat.isQ()) {
+        // XposedCompat.useInternalStub = false;
+        // XposedCompat.cacheDir = XposedCompat.context.getCacheDir();
+        // }
 
-        //     List<InstalledModule> installedModules = BXposedManager.get().getInstalledModules();
-        //     for (InstalledModule installedModule : installedModules) {
-        //         if (!installedModule.enable) {
-        //             continue;
-        //         }
-        //         try {
-        //             XposedCompat.loadModule(installedModule.getApplication().sourceDir,
-        //                     context.getCacheDir().getAbsolutePath(),
-        //                     installedModule.getApplication().nativeLibraryDir,
-        //                     BlackBoxCore.getContext().getClassLoader());
-        //         } catch (Throwable e) {
-        //             e.printStackTrace();
-        //         }
-        //     }
-        //     try {
-        //         XposedCompat.callXposedModuleInit();
-        //     } catch (Throwable throwable) {
-        //         throwable.printStackTrace();
-        //     }
+        // List<InstalledModule> installedModules =
+        // BXposedManager.get().getInstalledModules();
+        // for (InstalledModule installedModule : installedModules) {
+        // if (!installedModule.enable) {
+        // continue;
+        // }
+        // try {
+        // XposedCompat.loadModule(installedModule.getApplication().sourceDir,
+        // context.getCacheDir().getAbsolutePath(),
+        // installedModule.getApplication().nativeLibraryDir,
+        // BlackBoxCore.getContext().getClassLoader());
+        // } catch (Throwable e) {
+        // e.printStackTrace();
+        // }
+        // }
+        // try {
+        // XposedCompat.callXposedModuleInit();
+        // } catch (Throwable throwable) {
+        // throwable.printStackTrace();
+        // }
         // }
         // if (BlackBoxCore.get().isHideXposed()) {
-        //     VMCore.hideXposed();
+        // VMCore.hideXposed();
         // }
     }
 

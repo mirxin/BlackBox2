@@ -50,113 +50,132 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         return false;
     }
 
-    @Override
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        if ("asBinder".equals(method.getName())) {
-            return method.invoke(mBase, args);
-        }
-        
-        if (args != null && args.length > 0) {
-            // Android 12+ (API 31+) 使用 AttributionSource 代替简单的包名字符串
-            if (Build.VERSION.SDK_INT >= 31) {
-                replaceAttributionSource(args);
-            } else {
-                // 低版本 Android 直接替换包名字符串
-                if (args[0] instanceof String) {
-                    args[0] = BlackBoxCore.getHostPkg();
-                }
-            }
-        }
-        
-        try {
-            return method.invoke(mBase, args);
-        } catch (Throwable e) {
-            Throwable cause = e.getCause();
-            if (cause != null) {
-                throw cause;
-            }
-            throw e;
-        }
-    }
-    
     /**
      * 替换 AttributionSource 中的包名和 UID 为宿主应用的值
      * Android 12+ 引入了 AttributionSource 来验证调用者身份
      */
     private void replaceAttributionSource(Object[] args) {
         if (args == null || args.length == 0) return;
-        
+
         for (int i = 0; i < args.length; i++) {
             Object arg = args[i];
             if (arg == null) continue;
-            
+
             String className = arg.getClass().getName();
             if ("android.content.AttributionSource".equals(className)) {
                 try {
-                    // 获取 AttributionSourceState 字段
                     Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
                     stateField.setAccessible(true);
                     Object state = stateField.get(arg);
-                    
+
                     if (state != null) {
-                        // 修改 uid 为宿主应用的 uid
-                        Field uidField = state.getClass().getDeclaredField("uid");
-                        uidField.setAccessible(true);
-                        uidField.setInt(state, Process.myUid());
-                        
-                        // 修改 packageName 为宿主应用的包名
-                        Field pkgField = state.getClass().getDeclaredField("packageName");
-                        pkgField.setAccessible(true);
-                        pkgField.set(state, BlackBoxCore.getHostPkg());
-                        
-                        // 递归处理 next AttributionSource（如果存在链式调用）
-                        try {
-                            Field nextField = state.getClass().getDeclaredField("next");
-                            nextField.setAccessible(true);
-                            Object nextState = nextField.get(state);
-                            if (nextState != null) {
-                                // 将链式的 next 也替换
-                                replaceAttributionSourceState(nextState);
+                        if (state.getClass().isArray()) {
+                            Object[] stateArray = (Object[]) state;
+                            for (Object stateItem : stateArray) {
+                                replaceAttributionSourceState(stateItem);
                             }
-                        } catch (NoSuchFieldException ignored) {
-                            // next 字段可能不存在
+                        } else {
+                            replaceAttributionSourceState(state);
                         }
                     }
                 } catch (Exception e) {
-                    Slog.e(TAG, "Failed to replace AttributionSource: " + e.getMessage());
+                    Slog.e(TAG, "Failed to replace AttributionSource: " + e.getMessage(), e);
                 }
                 break;
             }
         }
     }
-    
+
     /**
      * 递归替换 AttributionSourceState 中的身份信息
      */
     private void replaceAttributionSourceState(Object state) {
         if (state == null) return;
-        
+
+        if (state.getClass().isArray()) {
+            Object[] stateArray = (Object[]) state;
+            for (Object stateItem : stateArray) {
+                replaceAttributionSourceState(stateItem);
+            }
+            return;
+        }
+
         try {
-            Field uidField = state.getClass().getDeclaredField("uid");
-            uidField.setAccessible(true);
-            uidField.setInt(state, Process.myUid());
-            
-            Field pkgField = state.getClass().getDeclaredField("packageName");
-            pkgField.setAccessible(true);
-            pkgField.set(state, BlackBoxCore.getHostPkg());
-            
-            // 继续处理链式的 next
-            try {
-                Field nextField = state.getClass().getDeclaredField("next");
-                nextField.setAccessible(true);
-                Object nextState = nextField.get(state);
-                if (nextState != null) {
-                    replaceAttributionSourceState(nextState);
+            Field[] fields = state.getClass().getDeclaredFields();
+            for (Field field : fields) {
+                field.setAccessible(true);
+                String fieldName = field.getName();
+
+                if (fieldName.toLowerCase().contains("uid")) {
+                    // 这里必须使用真实进程 UID，才能通过 AttributionSource.enforceCallingUid 的校验
+                    field.setInt(state, Process.myUid());
+                    Slog.d(TAG, "Replaced UID field: " + fieldName + " = " + field.getInt(state));
+                } else if ("packageName".equals(fieldName)) {
+                    field.set(state, BlackBoxCore.getHostPkg());
+                    Slog.d(TAG, "Replaced packageName: " + field.get(state));
+                } else if ("next".equals(fieldName)) {
+                    Object nextState = field.get(state);
+                    if (nextState != null) {
+                        replaceAttributionSourceState(nextState);
+                    }
+                } else if (field.getType().isArray()) {
+                    Object arrayField = field.get(state);
+                    if (arrayField != null && arrayField.getClass().getComponentType() != null) {
+                        Object[] array = (Object[]) arrayField;
+                        for (Object item : array) {
+                            replaceAttributionSourceState(item);
+                        }
+                    }
                 }
-            } catch (NoSuchFieldException ignored) {
+            }
+
+            // 验证替换结果
+            for (Field field : fields) {
+                field.setAccessible(true);
+                Slog.d(TAG, "Field " + field.getName() + " = " + field.get(state));
             }
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to replace AttributionSourceState: " + e.getMessage());
+            Slog.e(TAG, "Failed to replace AttributionSourceState dynamically: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        Slog.d(TAG, "Invoking method: " + method.getName());
+        if (args != null) {
+            for (int i = 0; i < args.length; i++) {
+                Slog.d(TAG, "Arg[" + i + "]: " + args[i]);
+            }
+        }
+
+        if ("asBinder".equals(method.getName())) {
+            return method.invoke(mBase, args);
+        }
+
+        if (args != null && args.length > 0) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                replaceAttributionSource(args);
+            } else {
+                if (args[0] instanceof String) {
+                    args[0] = BlackBoxCore.getHostPkg();
+                }
+            }
+        }
+
+        try {
+            return method.invoke(mBase, args);
+        } catch (Throwable e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof SecurityException) {
+                // 某些 ROM 上 settings provider 会严格校验 AttributionSource 的 uid，
+                // 这里直接吞掉异常，返回 null，避免在初始化阶段导致宿主崩溃。
+                Slog.e(TAG, "Ignored SecurityException in SettingsProviderStub.call: " + cause.getMessage(), cause);
+                return null;
+            }
+            if (cause != null) {
+                throw cause;
+            }
+            throw e;
         }
     }
 }

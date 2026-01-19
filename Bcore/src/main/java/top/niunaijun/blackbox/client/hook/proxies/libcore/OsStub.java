@@ -1,7 +1,9 @@
 package top.niunaijun.blackbox.client.hook.proxies.libcore;
 
+import android.system.ErrnoException;
 import android.util.Log;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import mirror.libcore.io.Libcore;
@@ -40,6 +42,7 @@ public class OsStub extends ClassInvocationStub {
     @Override
     protected void onBindMethod() {
         addMethodHook(new Getuid());
+        addMethodHook(new Connect());
     }
 
     @Override
@@ -77,7 +80,6 @@ public class OsStub extends ClassInvocationStub {
 //            if (!BClient.getClient().isInit()) {
 //                return uid;
 //            }
-//            return BClient.getBaseVUid();
             return uid;
         }
     }
@@ -95,7 +97,41 @@ public class OsStub extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Throwable e) {
-                throw e.getCause();
+                if (e instanceof InvocationTargetException) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof ErrnoException) {
+                        throw new SecurityException("Access denied: " + cause.getMessage());
+                    } else {
+                        throw cause;
+                    }
+                } else {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    static class Connect extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "connect";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable e) {
+                if (e instanceof InvocationTargetException) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof ErrnoException && ((ErrnoException) cause).errno == 115) {
+                        throw new java.net.SocketException("Connection in progress");
+                    } else {
+                        throw cause;
+                    }
+                } else {
+                    throw e;
+                }
             }
         }
     }

@@ -78,6 +78,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new StopService());
         addMethodHook(new BindService());
         addMethodHook(new BindIsolatedService());
+        addMethodHook(new BindServiceInstance());
         addMethodHook(new UnbindService());
         addMethodHook(new GetRunningAppProcesses());
         addMethodHook(new GetIntentSender());
@@ -263,6 +264,23 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
+            // instanceName
+            args[6] = null;
+            return super.beforeHook(who, method, args);
+        }
+    }
+
+    // Android 14+
+    static class BindServiceInstance extends BindService {
+        @Override
+        protected String getMethodName() {
+            return "bindServiceInstance";
+        }
+
+        @Override
+        protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
+            // callingPackage - use host package to pass UID ownership check
+            args[7] = BlackBoxCore.getHostPkg();
             // instanceName
             args[6] = null;
             return super.beforeHook(who, method, args);

@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.client.hook;
 import android.util.Log;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
@@ -64,7 +65,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 log(method, args, invoke, "afterHook");
                 return invoke;
             } catch (Throwable e) {
-                throw e.getCause();
+                if (e instanceof InvocationTargetException) {
+                    throw e.getCause();
+                } else {
+                    throw e;
+                }
             }
         }
 
