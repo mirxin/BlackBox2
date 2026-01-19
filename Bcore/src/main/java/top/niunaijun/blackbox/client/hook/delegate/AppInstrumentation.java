@@ -13,12 +13,12 @@ import android.os.IBinder;
 import android.os.UserHandle;
 import android.util.Log;
 
-import com.swift.sandhook.xposedcompat.XposedCompat;
+// import com.swift.sandhook.xposedcompat.XposedCompat;
 
 import java.lang.reflect.Field;
 
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+// import de.robv.android.xposed.XposedBridge;
+// import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import mirror.android.app.ActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.client.BClient;
@@ -209,15 +209,15 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     public void setupXposed(Context context, ClassLoader classLoader, String processName) {
         if (processName == null)
             return;
-        XposedCompat.context = context;
-        XposedCompat.classLoader = classLoader;
-        XposedCompat.isFirstApplication = processName.equals(context.getPackageName());
-        XC_LoadPackage.LoadPackageParam packageParam = new XC_LoadPackage.LoadPackageParam(new XposedBridge.CopyOnWriteSortedSet<XC_LoadPackage>());
-        packageParam.appInfo = context.getApplicationInfo();
-        packageParam.classLoader = classLoader;
-        packageParam.packageName = context.getPackageName();
-        packageParam.isFirstApplication = processName.equals(context.getPackageName());
-        packageParam.processName = processName;
+        // XposedCompat.context = context;
+        // XposedCompat.classLoader = classLoader;
+        // XposedCompat.isFirstApplication = processName.equals(context.getPackageName());
+        // XC_LoadPackage.LoadPackageParam packageParam = new XC_LoadPackage.LoadPackageParam(new XposedBridge.CopyOnWriteSortedSet<XC_LoadPackage>());
+        // packageParam.appInfo = context.getApplicationInfo();
+        // packageParam.classLoader = classLoader;
+        // packageParam.packageName = context.getPackageName();
+        // packageParam.isFirstApplication = processName.equals(context.getPackageName());
+        // packageParam.processName = processName;
 
         try {
 //            XposedHelpers.findAndHookMethod(classLoader.loadClass("android.provider.Settings$NameValueCache"), "getStringForUser" , ContentResolver.class,
