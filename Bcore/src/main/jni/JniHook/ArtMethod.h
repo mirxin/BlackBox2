@@ -7,6 +7,8 @@
 #define ARTHOOK_ART_METHOD_H
 
 #define __ANDROID_API_R__ 30
+#define __ANDROID_API_Q__ 29
+#define __ANDROID_API_P__ 28
 
 static constexpr uint32_t kAccPublic =       0x0001;  // class, field, method, ic
 static constexpr uint32_t kAccPrivate =      0x0002;  // field, method, ic

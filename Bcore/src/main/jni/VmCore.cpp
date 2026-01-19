@@ -50,6 +50,10 @@ jobject VmCore::redirectPathFile(JNIEnv *env, jobject path) {
     return env->CallStaticObjectMethod(VMEnv.VMCoreClass, VMEnv.redirectPathFile, path);
 }
 
+JavaVM *VmCore::getJavaVM() {
+    return VMEnv.vm;
+}
+
 void nativeHook(JNIEnv *env) {
     BaseHook::init(env);
     UnixFileSystemHook::init(env);
