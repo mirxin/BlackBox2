@@ -88,6 +88,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new PublishService());
         addMethodHook(new PeekService());
         addMethodHook(new SendIntentSender());
+        addMethodHook(new RegisterReceiverWithFeature());
         addMethodHook(new RegisterReceiver());
         addMethodHook(new GrantUriPermission());
 
@@ -344,6 +345,18 @@ public class ActivityManagerStub extends ClassInvocationStub {
             MethodParameterUtils.replaceFirstAppPkg(args);
             Intent[] intents = (Intent[]) args[getIntentsIndex()];
 
+            // Fix PendingIntent flags for compatibility with low targetSdk apps
+            int flagsIndex = getIntentsIndex() + 2; // flags is 2 positions after intents
+            if (args.length > flagsIndex && args[flagsIndex] instanceof Integer) {
+                int flags = (int) args[flagsIndex];
+                // Check if FLAG_IMMUTABLE or FLAG_MUTABLE is set
+                if ((flags & 0x06000000) == 0) {
+                    // Neither is set, add FLAG_IMMUTABLE (0x04000000)
+                    flags |= 0x04000000;
+                    args[flagsIndex] = flags;
+                }
+            }
+
             // todo
             for (Intent intent : intents) {
                 intent.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), StubActivity.P0.class.getName()));
@@ -478,6 +491,23 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            MethodParameterUtils.replaceLastUserId(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    static class RegisterReceiverWithFeature extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "registerReceiverWithFeature";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // flags is args[8], set to RECEIVER_NOT_EXPORTED if 0
+            if (args.length >= 9 && args[8] instanceof Integer && ((Integer) args[8]) == 0) {
+                args[8] = 2; // RECEIVER_NOT_EXPORTED
+            }
             MethodParameterUtils.replaceLastUserId(args);
             return method.invoke(who, args);
         }
