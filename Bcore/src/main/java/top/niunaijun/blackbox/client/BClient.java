@@ -274,9 +274,6 @@ public class BClient extends IBClient.Stub {
         } catch (Throwable ignored) {
         }
 
-
-
-
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName,
                 PackageManager.GET_PROVIDERS, BClient.getUserId());
 
@@ -297,22 +294,12 @@ public class BClient extends IBClient.Stub {
         mProviders.addAll(Arrays.asList(packageInfo.providers));
 
         Object boundApplication = ActivityThread.mBoundApplication.get(BlackBoxCore.mainThread());
-
-
         Context packageContext = createPackageContext(applicationInfo);
-
-
         Object loadedApk = ContextImpl.mPackageInfo.get(packageContext);
-
-
         LoadedApk.mSecurityViolation.set(loadedApk, false);
         // fix applicationInfo
         LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
-
-
         int targetSdkVersion = applicationInfo.targetSdkVersion;
-
-
         if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
             StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())
                     .permitNetwork().build();
@@ -326,9 +313,7 @@ public class BClient extends IBClient.Stub {
 
         try {
             VMRuntime.setTargetSdkVersion.call(VMRuntime.getRuntime.call(), applicationInfo.targetSdkVersion);
-
         } catch (Exception e) {
-
         }
 
         VMCore.init(Build.VERSION.SDK_INT);
@@ -341,10 +326,6 @@ public class BClient extends IBClient.Stub {
         bindData.info = loadedApk;
         bindData.providers = mProviders;
 
-
-
-
-
         try {
             ActivityThread.AppBindData.instrumentationName.set(boundApplication,
                     new ComponentName(bindData.appInfo.packageName, Instrumentation.class.getName()));
@@ -356,7 +337,6 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
 
         }
-
         mBoundApplication = bindData;
 
         // ssl适配
@@ -367,12 +347,8 @@ public class BClient extends IBClient.Stub {
 
         Application application = null;
         try {
-
-
-
             BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(packageName, processName,
                     packageContext);
-
             try {
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
 
@@ -399,10 +375,6 @@ public class BClient extends IBClient.Stub {
                     mApplicationField.setAccessible(true);
                     Object loadedApkApp = mApplicationField.get(loadedApk);
 
-
-                    // 检查 ApplicationInfo 中的 className
-
-
                     // 尝试手动创建 Application
                     if (applicationInfo.className != null) {
                         try {
@@ -419,15 +391,10 @@ public class BClient extends IBClient.Stub {
             }
 
             mInitialApplication = application;
-
-
             ActivityThread.mInitialApplication.set(BlackBoxCore.mainThread(), mInitialApplication);
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BlackBoxCore.mainThread()));
             ContextFixer.fix(mInitialApplication);
-
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
-
-
             BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(packageName, processName,
                     application);
 
@@ -435,25 +402,19 @@ public class BClient extends IBClient.Stub {
 
                 throw new NullPointerException("application is null");
             }
-
             AppInstrumentation.get().callApplicationOnCreate(application);
             BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(packageName, processName,
                     application);
 
-
             registerReceivers(mInitialApplication);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());
             HookManager.get().checkEnv(HCallbackStub.class);
-
-
         } catch (Exception e) {
 
             e.printStackTrace();
             throw new RuntimeException("Unable to makeApplication", e);
         }
-
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
-
     }
 
     private Context createPackageContext(ApplicationInfo info) {

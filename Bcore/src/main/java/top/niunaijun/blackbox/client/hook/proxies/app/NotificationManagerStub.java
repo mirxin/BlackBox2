@@ -9,12 +9,13 @@ import mirror.android.app.NotificationManager;
 import top.niunaijun.blackbox.client.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.client.hook.MethodHook;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/2/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -75,6 +76,8 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Slog.i("MicroLogXX", "createNotificationChannels called args: " + java.util.Arrays.toString(args)); // 打印内容
+
             MethodParameterUtils.replaceLastAppPkg(args);
             return method.invoke(who, args);
         }
