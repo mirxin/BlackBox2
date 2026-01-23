@@ -12,6 +12,10 @@ import top.niunaijun.blackbox.BlackBoxCore;
  * しーＪ
  * 此处无Bug
  */
+
+/**
+ * 用来格式化名字的...
+ */
 public class StubManifest {
     public static final int FREE_COUNT = 100;
 

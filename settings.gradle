@@ -1,5 +1,6 @@
 //Core Moudle
 include ':Bcore'
+include ':Bcore:android-mirror'
 include ':app'
 
 rootProject.name = "BlackBox"

@@ -39,7 +39,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityThread;
 import mirror.android.app.ActivityThreadNMR1;
@@ -89,69 +88,6 @@ public class BClient extends IBClient.Stub {
     public static final int HANDLE_NEW_INTENT = 0;
 
     private final Handler mH = new Handler(Looper.getMainLooper());
-
-    public static BClient getClient() {
-        if (sBClient == null) {
-            synchronized (BClient.class) {
-                if (sBClient == null) {
-                    sBClient = new BClient();
-                }
-            }
-        }
-        return sBClient;
-    }
-
-    public static synchronized ClientConfig getClientConfig() {
-        return getClient().mClientConfig;
-    }
-
-    public static List<ProviderInfo> getProviders() {
-        return getClient().mProviders;
-    }
-
-    public static String getVProcessName() {
-        if (getClientConfig() != null) {
-            return getClientConfig().processName;
-        } else if (getClient().mBoundApplication != null) {
-            return getClient().mBoundApplication.processName;
-        } else {
-            return null;
-        }
-    }
-
-    public static String getVPackageName() {
-        if (getClientConfig() != null) {
-            return getClientConfig().packageName;
-        } else if (getClient().mInitialApplication != null) {
-            return getClient().mInitialApplication.getPackageName();
-        } else {
-            return null;
-        }
-    }
-
-    public static Application getApplication() {
-        return getClient().mInitialApplication;
-    }
-
-    public static int getVPid() {
-        return getClientConfig() == null ? -1 : getClientConfig().vpid;
-    }
-
-    public static int getVUid() {
-        return getClientConfig() == null ? 10000 : getClientConfig().vuid;
-    }
-
-    public static int getBaseVUid() {
-        return getClientConfig() == null ? 10000 : getClientConfig().baseVUid;
-    }
-
-    public static int getUid() {
-        return getClientConfig() == null ? -1 : getClientConfig().uid;
-    }
-
-    public static int getUserId() {
-        return getClientConfig() == null ? 0 : getClientConfig().userId;
-    }
 
     public void initProcess(ClientConfig clientConfig) {
         if (this.mClientConfig != null) {
@@ -245,6 +181,16 @@ public class BClient extends IBClient.Stub {
         }
     }
 
+    //=============================
+    // Application Loader
+    //=============================
+    @Override
+    public void bindApplication() {
+        if (!isInit()) {
+            bindApplication(getVPackageName(), getVProcessName());
+        }
+    }
+
     public void bindApplication(final String packageName, final String processName) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             final ConditionVariable conditionVariable = new ConditionVariable();
@@ -305,7 +251,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
-        VMCore.init(Build.VERSION.SDK_INT);//初始化Native
+        VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         assert packageContext != null;
         IOManager.get().enableRedirect(packageContext);
 
@@ -406,6 +352,7 @@ public class BClient extends IBClient.Stub {
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
     }
 
+    // util method
     private Context createPackageContext(ApplicationInfo info) {
         try {
             return BlackBoxCore.getContext().createPackageContext(info.packageName,
@@ -416,6 +363,7 @@ public class BClient extends IBClient.Stub {
         return null;
     }
 
+    // util method is used by handleBindApplication
     private void installProviders(Context context, String processName, List<ProviderInfo> provider) {
         long origId = Binder.clearCallingIdentity();
         try {
@@ -433,44 +381,7 @@ public class BClient extends IBClient.Stub {
         }
     }
 
-    @Override
-    public IBinder getActivityThread() {
-        return ActivityThread.getApplicationThread.call(BlackBoxCore.mainThread());
-    }
-
-    @Override
-    public void bindApplication() {
-        if (!isInit()) {
-            bindApplication(getVPackageName(), getVProcessName());
-        }
-    }
-
-    @Override
-    public void stopService(ComponentName componentName) {
-        ClientServiceManager.get().stopService(componentName);
-    }
-
-    @Override
-    public void restartJobService(String selfId) throws RemoteException {
-
-    }
-
-    @Override
-    public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
-        if (!isInit()) {
-            bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
-        }
-        ContentProviderClient contentProviderClient = BlackBoxCore.getContext()
-                .getContentResolver().acquireContentProviderClient(providerInfo.authority);
-
-        IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider
-                .get(contentProviderClient);
-        if (iInterface == null)
-            return null;
-        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
-        return proxyIInterface.asBinder();
-    }
-
+    // util method is used by handleBindApplication
     public void registerReceivers(Application application) {
         try {
             Intent intent = new Intent();
@@ -495,6 +406,40 @@ public class BClient extends IBClient.Stub {
         } catch (Throwable throwable) {
             throwable.printStackTrace();
         }
+    }
+
+    //=============================
+
+    @Override
+    public IBinder getActivityThread() {
+        return ActivityThread.getApplicationThread.call(BlackBoxCore.mainThread());
+    }
+
+    @Override
+    public void stopService(ComponentName componentName) {
+        ClientServiceManager.get().stopService(componentName);
+    }
+
+    // todo unfinish
+    @Override
+    public void restartJobService(String selfId) throws RemoteException {
+
+    }
+
+    @Override
+    public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
+        if (!isInit()) {
+            bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
+        }
+        ContentProviderClient contentProviderClient = BlackBoxCore.getContext()
+                .getContentResolver().acquireContentProviderClient(providerInfo.authority);
+
+        IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider
+                .get(contentProviderClient);
+        if (iInterface == null)
+            return null;
+        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+        return proxyIInterface.asBinder();
     }
 
     @Override
@@ -557,11 +502,77 @@ public class BClient extends IBClient.Stub {
         });
     }
 
+    // =============================
+    // Getter
+    // =============================
     public static class AppBindData {
         int vpid;
         String processName;
         ApplicationInfo appInfo;
         List<ProviderInfo> providers;
         Object info;
+    }
+
+    public static BClient getClient() {
+        if (sBClient == null) {
+            synchronized (BClient.class) {
+                if (sBClient == null) {
+                    sBClient = new BClient();
+                }
+            }
+        }
+        return sBClient;
+    }
+
+    public static synchronized ClientConfig getClientConfig() {
+        return getClient().mClientConfig;
+    }
+
+    public static List<ProviderInfo> getProviders() {
+        return getClient().mProviders;
+    }
+
+    public static String getVProcessName() {
+        if (getClientConfig() != null) {
+            return getClientConfig().processName;
+        } else if (getClient().mBoundApplication != null) {
+            return getClient().mBoundApplication.processName;
+        } else {
+            return null;
+        }
+    }
+
+    public static String getVPackageName() {
+        if (getClientConfig() != null) {
+            return getClientConfig().packageName;
+        } else if (getClient().mInitialApplication != null) {
+            return getClient().mInitialApplication.getPackageName();
+        } else {
+            return null;
+        }
+    }
+
+    public static Application getApplication() {
+        return getClient().mInitialApplication;
+    }
+
+    public static int getVPid() {
+        return getClientConfig() == null ? -1 : getClientConfig().vpid;
+    }
+
+    public static int getVUid() {
+        return getClientConfig() == null ? 10000 : getClientConfig().vuid;
+    }
+
+    public static int getBaseVUid() {
+        return getClientConfig() == null ? 10000 : getClientConfig().baseVUid;
+    }
+
+    public static int getUid() {
+        return getClientConfig() == null ? -1 : getClientConfig().uid;
+    }
+
+    public static int getUserId() {
+        return getClientConfig() == null ? 0 : getClientConfig().userId;
     }
 }

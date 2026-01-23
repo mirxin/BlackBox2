@@ -4,7 +4,8 @@ plugins {
 }
 
 android {
-    compileSdk 35
+    compileSdkVersion rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
 
     namespace 'top.niunaijun.blackboxa'
 
