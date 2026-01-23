@@ -1,17 +1,14 @@
 package top.niunaijun.blackbox.client.hook;
 
-import android.util.Log;
+import android.text.TextUtils;
 
 import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
-import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 3/30/21.
@@ -24,15 +21,18 @@ import top.niunaijun.blackbox.utils.Slog;
 public abstract class ClassInvocationStub implements InvocationHandler, IInjectHook {
     public static final String TAG = ClassInvocationStub.class.getSimpleName();
 
-    private Map<String, MethodHook> mMethodHookMap = new HashMap<>();
+    private final Map<String, MethodHook> mMethodHookMap = new HashMap<>();
     private Object mBase;
     private Object mProxyInvocation;
+    private boolean onlyProxy;
 
     protected abstract Object getWho();
 
     protected abstract void inject(Object baseInvocation, Object proxyInvocation);
 
-    protected abstract void onBindMethod();
+    protected void onBindMethod() {
+
+    }
 
     protected Object getProxyInvocation() {
         return mProxyInvocation;
@@ -42,70 +42,83 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         return mBase;
     }
 
+    protected void onlyProxy(boolean o) {
+        onlyProxy = o;
+    }
+
     @Override
     public void injectHook() {
         mBase = getWho();
         mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
-        inject(mBase, mProxyInvocation);
+        if (!onlyProxy) {
+            inject(mBase, mProxyInvocation);
+        }
 
         onBindMethod();
+        Class<?>[] declaredClasses = this.getClass().getDeclaredClasses();
+        for (Class<?> declaredClass : declaredClasses) {
+            initAnnotation(declaredClass);
+        }
+        ScanClass scanClass = this.getClass().getAnnotation(ScanClass.class);
+        if (scanClass != null) {
+            for (Class<?> aClass : scanClass.value()) {
+                for (Class<?> declaredClass : aClass.getDeclaredClasses()) {
+                    initAnnotation(declaredClass);
+                }
+            }
+        }
+    }
+
+    protected void initAnnotation(Class<?> clazz) {
+        ProxyMethod proxyMethod = clazz.getAnnotation(ProxyMethod.class);
+        if (proxyMethod != null) {
+            final String name = proxyMethod.value();
+            if (!TextUtils.isEmpty(name)) {
+                try {
+                    addMethodHook(name, (MethodHook) clazz.newInstance());
+                } catch (Throwable t) {
+                    t.printStackTrace();
+                }
+            }
+        }
+        ProxyMethods proxyMethods = clazz.getAnnotation(ProxyMethods.class);
+        if (proxyMethods != null) {
+            String[] value = proxyMethods.value();
+            for (String name : value) {
+                try {
+                    addMethodHook(name, (MethodHook) clazz.newInstance());
+                } catch (Throwable t) {
+                    t.printStackTrace();
+                }
+            }
+        }
     }
 
     protected void addMethodHook(MethodHook methodHook) {
         mMethodHookMap.put(methodHook.getMethodName(), methodHook);
     }
 
+    protected void addMethodHook(String name, MethodHook methodHook) {
+        mMethodHookMap.put(name, methodHook);
+    }
+
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         MethodHook methodHook = mMethodHookMap.get(method.getName());
-        if (methodHook == null || !method.getName().equals(methodHook.getMethodName())) {
+        if (methodHook == null || !methodHook.isEnable()) {
             try {
-                log(method, args, null, "beforeHook");
-                Object invoke = method.invoke(mBase, args);
-                log(method, args, invoke, "afterHook");
-                return invoke;
+                return method.invoke(mBase, args);
             } catch (Throwable e) {
-                if (e instanceof InvocationTargetException) {
-                    throw e.getCause();
-                } else {
-                    throw e;
-                }
+                throw e.getCause();
             }
         }
 
-        log(method, args, null, "beforeHook");
         Object result = methodHook.beforeHook(mBase, method, args);
         if (result != null) {
             return result;
         }
         result = methodHook.hook(mBase, method, args);
         result = methodHook.afterHook(result);
-        log(method, args, result, "afterHook");
         return result;
-    }
-
-    private void log(Method method, Object[] args, Object result, String event) {
-//        String argStr;
-//        // Arguments to string is done before the method is called because the method might actually change it
-//        try {
-//            argStr = Arrays.toString(args);
-//            argStr = argStr.substring(1, argStr.length() - 1);
-//        } catch (Throwable e) {
-//            argStr = "" + e.getMessage();
-//        }
-//
-//        String retString;
-//        if (method.getReturnType().equals(void.class)) {
-//            retString = "void";
-//        } else {
-//            retString = String.valueOf(result);
-//        }
-//        if (enableLog()) {
-//            Slog.d(TAG, event + "  " + method.getDeclaringClass().getSimpleName() + "." + method.getName() + "(" + argStr + ") => " + retString);
-//        }
-    }
-
-    protected boolean enableLog() {
-        return false;
     }
 }

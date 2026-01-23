@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.client.hook;
 
 import java.lang.reflect.Method;
+import top.niunaijun.blackbox.BlackBoxCore;
 
 /**
  * Created by Milk on 3/30/21.
@@ -11,7 +12,9 @@ import java.lang.reflect.Method;
  * 此处无Bug
  */
 public abstract class MethodHook {
-    protected abstract String getMethodName();
+    protected String getMethodName() {
+        return null;
+    }
 
     protected Object afterHook(Object result) throws Throwable {
         return result;
@@ -22,4 +25,8 @@ public abstract class MethodHook {
     }
 
     protected abstract Object hook(Object who, Method method, Object[] args) throws Throwable;
+
+    protected boolean isEnable() {
+        return BlackBoxCore.get().isVirtualProcess();
+    }
 }
