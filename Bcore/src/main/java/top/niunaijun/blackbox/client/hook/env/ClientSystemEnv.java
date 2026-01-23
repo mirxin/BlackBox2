@@ -18,7 +18,6 @@ import top.niunaijun.blackbox.BlackBoxCore;
 public class ClientSystemEnv {
     private static final List<String> sSystemPackages = new ArrayList<>();
     private static final List<String> sSuPackages = new ArrayList<>();
-    private static final List<String> sXposedPackages = new ArrayList<>();
     private static final List<String> sPreInstallPackages = new ArrayList<>();
 
     static {
@@ -41,8 +40,6 @@ public class ClientSystemEnv {
         sSuPackages.add("com.thirdparty.superuser");
         sSuPackages.add("com.yellowes.su");
 
-        sXposedPackages.add("de.robv.android.xposed.installer");
-
         sPreInstallPackages.add("com.huawei.hwid");
     }
 
@@ -56,8 +53,6 @@ public class ClientSystemEnv {
 
     public static boolean isBlackPackage(String packageName) {
         if (BlackBoxCore.get().isHideRoot() && sSuPackages.contains(packageName)) {
-            return true;
-        } else if (BlackBoxCore.get().isHideXposed() && sXposedPackages.contains(packageName)) {
             return true;
         }
         return false;

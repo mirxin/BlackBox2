@@ -13,12 +13,8 @@ import android.os.IBinder;
 import android.os.UserHandle;
 import android.util.Log;
 
-// import com.swift.sandhook.xposedcompat.XposedCompat;
 
 import java.lang.reflect.Field;
-
-// import de.robv.android.xposed.XposedBridge;
-// import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import mirror.android.app.ActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.client.BClient;
@@ -114,7 +110,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextFixer.fix(context);
-        BClient.getClient().loadXposed(context);
         return super.newApplication(cl, className, context);
     }
 

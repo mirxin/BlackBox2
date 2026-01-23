@@ -17,12 +17,10 @@ import android.os.Process;
 import top.niunaijun.blackbox.client.ClientConfiguration;
 import top.niunaijun.blackbox.client.StubManifest;
 import top.niunaijun.blackbox.client.frameworks.BUserManager;
-import top.niunaijun.blackbox.client.frameworks.BXposedManager;
 import top.niunaijun.blackbox.client.hook.AppLifecycleCallback;
 import top.niunaijun.blackbox.client.hook.HookManager;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
-import top.niunaijun.blackbox.entity.pm.InstalledModule;
 import top.niunaijun.blackbox.server.DaemonService;
 import top.niunaijun.blackbox.server.user.BUserHandle;
 import top.niunaijun.blackbox.server.user.BUserInfo;
@@ -30,7 +28,6 @@ import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.ShellUtils;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.BundleCompat;
-import top.niunaijun.blackbox.utils.compat.XposedParserCompat;
 import top.niunaijun.blackbox.utils.provider.ProviderCall;
 import top.niunaijun.blackbox.client.frameworks.BActivityManager;
 import top.niunaijun.blackbox.client.frameworks.BJobManager;
@@ -217,59 +214,6 @@ public class BlackBoxCore extends ClientConfiguration {
         return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(), userId);
     }
 
-    public InstallResult installXPModule(File apk) {
-        return getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage().makeXposed(), BUserHandle.USER_XPOSED);
-    }
-
-    public InstallResult installXPModule(Uri apk) {
-        return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage()
-                .makeXposed()
-                .makeUriFile(), BUserHandle.USER_XPOSED);
-    }
-
-    public InstallResult installXPModule(String packageName) {
-        try {
-            PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
-            String path = packageInfo.applicationInfo.sourceDir;
-            return getBPackageManager().installPackageAsUser(path, InstallOption.installBySystem().makeXposed(), BUserHandle.USER_XPOSED);
-        } catch (PackageManager.NameNotFoundException e) {
-            e.printStackTrace();
-            return new InstallResult().installError(e.getMessage());
-        }
-    }
-
-    public void uninstallXPModule(String packageName) {
-        uninstallPackage(packageName);
-    }
-
-    public boolean isXPEnable() {
-        return BXposedManager.get().isXPEnable();
-    }
-
-    public void setXPEnable(boolean enable) {
-        BXposedManager.get().setXPEnable(enable);
-    }
-
-    public boolean isXposedModule(File file) {
-        return XposedParserCompat.isXPModule(file.getAbsolutePath());
-    }
-
-    public boolean isInstalledXposedModule(String packageName) {
-        return isInstalled(packageName, BUserHandle.USER_XPOSED);
-    }
-
-    public boolean isModuleEnable(String packageName) {
-        return BXposedManager.get().isModuleEnable(packageName);
-    }
-
-    public void setModuleEnable(String packageName, boolean enable) {
-        BXposedManager.get().setModuleEnable(packageName, enable);
-    }
-
-    public List<InstalledModule> getInstalledXPModules() {
-        return BXposedManager.get().getInstalledModules();
-    }
-
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
         return getBPackageManager().getInstalledApplications(flags, userId);
     }
@@ -343,16 +287,6 @@ public class BlackBoxCore extends ClientConfiguration {
 
     public boolean isServerProcess() {
         return mProcessType == ProcessType.Server;
-    }
-
-    @Override
-    public boolean isHideRoot() {
-        return mClientConfiguration.isHideRoot();
-    }
-
-    @Override
-    public boolean isHideXposed() {
-        return mClientConfiguration.isHideXposed();
     }
 
     @Override

@@ -62,11 +62,6 @@ void nativeHook(JNIEnv *env) {
     BinderHook::init(env);
 }
 
-void hideXposed(JNIEnv *env, jclass clazz) {
-    ALOGD("set hideXposed");
-    VMClassLoaderHook::hideXposed();
-}
-
 void init(JNIEnv *env, jclass clazz, jint api_level) {
     ALOGD("VmCore init.");
     VMEnv.VMCoreClass = (jclass) env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
@@ -86,7 +81,6 @@ void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
 }
 
 static JNINativeMethod gMethods[] = {
-        {"hideXposed",      "()V",                               (void *) hideXposed},
         {"addIORule", "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
         {"init",      "(I)V",                                    (void *) init},
 };

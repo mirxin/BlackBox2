@@ -58,11 +58,7 @@ class AppsFragment constructor(private val userID:Int) : Fragment() {
         }
 
         mAdapter.setOnItemLongClick { _, _, data ->
-            if (data.isXpModule) {
-                requireContext().toast("Xposed模块请在管理界面卸载")
-            } else {
-                unInstallApk(data.packageName)
-            }
+            unInstallApk(data.packageName)
         }
         return viewBinding.root
     }

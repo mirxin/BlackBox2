@@ -18,7 +18,6 @@ import top.niunaijun.blackboxa.view.apps.AppsFragment
 import top.niunaijun.blackboxa.view.base.BaseActivity
 import top.niunaijun.blackboxa.view.list.ListActivity
 import top.niunaijun.blackboxa.view.setting.SettingActivity
-import top.niunaijun.blackboxa.view.xp.XpActivity
 
 
 class MainActivity : BaseActivity() {

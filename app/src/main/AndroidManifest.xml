@@ -31,7 +31,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".view.list.ListActivity" />
-        <activity android:name=".view.xp.XpActivity" />
 
         <activity android:name=".view.main.MainActivity"
             android:exported="true">

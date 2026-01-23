@@ -57,14 +57,11 @@ class AppsRepository {
 
                     if (!AbiUtils.isSupport(file)) continue
 
-                    val isXpModule = BlackBoxCore.get().isXposedModule(file)
-
                     val info = AppInfo(
                             installedApplication.loadLabel(getPackageManager()).toString(),
                             installedApplication.loadIcon(getPackageManager()),
                             installedApplication.packageName,
-                            installedApplication.sourceDir,
-                            isXpModule
+                            installedApplication.sourceDir
                     )
                     installedList.add(info)
                 } catch (e: Exception) {
@@ -98,18 +95,6 @@ class AppsRepository {
         }
     }
 
-    fun getInstalledModuleList(previewingLiveData: MutableLiveData<Boolean>, appsLiveData: MutableLiveData<List<AppInfo>>) {
-        previewingLiveData.postValue(isLoading)
-        if (isLoading) {
-            return
-        } else {
-            previewingLiveData.postValue(isLoading)
-            val moduleList = mInstalledList.filter {
-                it.isXpModule
-            }
-            appsLiveData.postValue(moduleList)
-        }
-    }
 
 
     fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
@@ -125,8 +110,7 @@ class AppsRepository {
                             applicationInfo.loadLabel(getPackageManager()).toString(),
                             applicationInfo.loadIcon(getPackageManager()),
                             applicationInfo.packageName,
-                            applicationInfo.sourceDir,
-                            isInstalledXpModule(applicationInfo.packageName)
+                            applicationInfo.sourceDir
                     )
                     appInfoList.add(info)
                 }
@@ -135,16 +119,6 @@ class AppsRepository {
             }
         }
         appsLiveData.postValue(appInfoList)
-    }
-
-    private fun isInstalledXpModule(packageName: String): Boolean {
-        val modules = BlackBoxCore.get().installedXPModules
-        for (m in modules) {
-            if (packageName == m.packageName) {
-                return true
-            }
-        }
-        return false
     }
 
     //

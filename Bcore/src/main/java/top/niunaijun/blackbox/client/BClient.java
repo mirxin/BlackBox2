@@ -29,10 +29,6 @@ import android.os.StrictMode;
 import android.text.TextUtils;
 import android.util.Log;
 
-// import com.swift.sandhook.SandHook;
-// import com.swift.sandhook.SandHookConfig;
-// import com.swift.sandhook.xposedcompat.XposedCompat;
-
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -43,8 +39,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-// import de.robv.android.xposed.XC_MethodHook;
-// import de.robv.android.xposed.XposedHelpers;
+
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityThread;
 import mirror.android.app.ActivityThreadNMR1;
@@ -54,7 +49,6 @@ import mirror.android.app.LoadedApk;
 import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
-import top.niunaijun.blackbox.client.frameworks.BXposedManager;
 import top.niunaijun.blackbox.client.hook.HookManager;
 import top.niunaijun.blackbox.client.hook.IOManager;
 import top.niunaijun.blackbox.client.hook.env.VirtualRuntime;
@@ -66,7 +60,6 @@ import top.niunaijun.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import top.niunaijun.blackbox.client.hook.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.client.hook.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.entity.ClientConfig;
-import top.niunaijun.blackbox.entity.pm.InstalledModule;
 import top.niunaijun.blackbox.server.ClientServiceManager;
 import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.Slog;
@@ -312,7 +305,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
-        VMCore.init(Build.VERSION.SDK_INT);
+        VMCore.init(Build.VERSION.SDK_INT);//初始化Native
         assert packageContext != null;
         IOManager.get().enableRedirect(packageContext);
 
@@ -439,57 +432,6 @@ public class BClient extends IBClient.Stub {
             ContentProviderDelegate.init();
         }
     }
-
-    // @formatter:off
-    public void loadXposed(Context context) {
-    /*
-        String vPackageName = getVPackageName();
-        String vProcessName = getVProcessName();
-        if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) &&
-                BXposedManager.get().isXPEnable()) {
-            assert vPackageName != null;
-            assert vProcessName != null;
-
-            XposedCompat.packageName = vPackageName;
-            XposedCompat.processName = vProcessName;
-            XposedCompat.cacheDir = new File(context.getCacheDir(), vProcessName);
-            FileUtils.mkdirs(XposedCompat.cacheDir);
-            XposedCompat.context = context;
-            XposedCompat.classLoader = context.getClassLoader();
-            XposedCompat.isFirstApplication = vPackageName.equals(vProcessName);
-
-            SandHook.disableVMInline();
-            // android Q
-            if (BuildCompat.isQ()) {
-                XposedCompat.useInternalStub = false;
-                XposedCompat.cacheDir = XposedCompat.context.getCacheDir();
-            }
-
-            List<InstalledModule> installedModules = BXposedManager.get().getInstalledModules();
-            for (InstalledModule installedModule : installedModules) {
-                if (!installedModule.enable) {
-                    continue;
-                }
-                try {
-                    XposedCompat.loadModule(installedModule.getApplication().sourceDir,
-                            context.getCacheDir().getAbsolutePath(),
-                            installedModule.getApplication().nativeLibraryDir,
-                            BlackBoxCore.getContext().getClassLoader());
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
-            }
-            try {
-                XposedCompat.callXposedModuleInit();
-            } catch (Throwable throwable) {
-                throwable.printStackTrace();
-            }
-        }
-        if (BlackBoxCore.get().isHideXposed()) {
-            VMCore.hideXposed();
-        } */
-    }
-    // @formatter:on
 
     @Override
     public IBinder getActivityThread() {

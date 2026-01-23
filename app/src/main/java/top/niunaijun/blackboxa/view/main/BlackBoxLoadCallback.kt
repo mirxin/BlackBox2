@@ -22,7 +22,6 @@ class BlackBoxLoadCallback {
         val sharedPreferences = context.getSharedPreferences(context.packageName+"_preferences",Context.MODE_PRIVATE)
 
         val isHideRoot = sharedPreferences.getBoolean("root_hide",false)
-        val isHideXp = sharedPreferences.getBoolean("xp_hide",false)
 
         BlackBoxCore.get().doAttachBaseContext(context, object : ClientConfiguration() {
             override fun getHostPackageName(): String {
@@ -31,10 +30,6 @@ class BlackBoxLoadCallback {
 
             override fun isHideRoot(): Boolean {
                 return isHideRoot
-            }
-
-            override fun isHideXposed(): Boolean {
-                return isHideXp
             }
         })
     }

@@ -34,11 +34,6 @@ class App : Application() {
             callback.attachBaseContext(context)
             callback.addLifecycleCallback()
 
-            if(BuildCompat.isR()){
-                BlackBoxCore.get().isXPEnable = false
-            }
-            //android 11 先屏蔽xp
-
         } catch (e: Exception) {
             e.printStackTrace()
         }

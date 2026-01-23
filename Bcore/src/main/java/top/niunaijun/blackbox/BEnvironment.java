@@ -50,10 +50,6 @@ public class BEnvironment {
         return new File(getSystemDir(), "uid.conf");
     }
 
-    public static File getXPModuleConf() {
-        return new File(getSystemDir(), "xposed-module.conf");
-    }
-
     public static File getPackageConf(String packageName) {
         return new File(getAppDir(packageName), "package.conf");
     }

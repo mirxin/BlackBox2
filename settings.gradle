@@ -1,7 +1,4 @@
 //Core Moudle
-include ':Bcore:xposed'
-include ':Bcore:hooklib'
-include ':Bcore:annotation'
 include ':Bcore'
 include ':app'
 

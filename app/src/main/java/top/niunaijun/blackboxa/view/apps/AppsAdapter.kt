@@ -23,10 +23,6 @@ class AppsAdapter : BaseAdapter<ItemAppBinding, AppInfo>() {
     override fun initView(binding: ItemAppBinding, position: Int, data: AppInfo) {
         binding.icon.setImageDrawable(data.icon)
         binding.name.text = data.name
-        if(data.isXpModule){
-            binding.cornerLabel.visibility = View.VISIBLE
-        }else{
             binding.cornerLabel.visibility = View.INVISIBLE
-        }
     }
 }

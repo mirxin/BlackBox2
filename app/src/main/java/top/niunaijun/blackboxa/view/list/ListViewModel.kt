@@ -29,10 +29,4 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
         }
     }
 
-    fun getInstalledModules(){
-        launchOnUI {
-            repo.getInstalledModuleList(previewingLiveData,appsLiveData)
-        }
-    }
-
 }

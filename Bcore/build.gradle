@@ -53,8 +53,4 @@ dependencies {
 
     // 使用支持Android 14的HiddenApiBypass
     implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
-    // implementation project(':Bcore:xposed')
-    // implementation project(':Bcore:hooklib')
-    // implementation project(':Bcore:pine-core')
-    // implementation "org.lsposed.lsplant:lsplant:+"
 }

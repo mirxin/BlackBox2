@@ -65,18 +65,13 @@ class ListActivity : BaseActivity() {
 
     private fun initViewModel() {
         viewModel = ViewModelProvider(this, InjectionUtil.getListFactory()).get(ListViewModel::class.java)
-        val onlyShowXp = intent.getBooleanExtra("onlyShowXp", false)
 
         // 启动预览加载（后台分批加载），再请求当前列表
         viewModel.previewInstalledList()
 
-        if (onlyShowXp) {
-            viewModel.getInstalledModules()
-            viewBinding.toolbarLayout.toolbar.setTitle(R.string.installed_module)
-        } else {
-            viewModel.getInstallAppList()
-            viewBinding.toolbarLayout.toolbar.setTitle(R.string.installed_app)
-        }
+        viewModel.getInstallAppList()
+        viewBinding.toolbarLayout.toolbar.setTitle(R.string.installed_app)
+        
 
         viewModel.previewingLiveData.observe(this) {
             if (it) {

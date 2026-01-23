@@ -42,16 +42,14 @@ import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.ObjectsCompat;
 import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
-import top.niunaijun.blackbox.utils.compat.XposedParserCompat;
 
 import static android.content.pm.PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
-
 
 /**
  * Created by Milk on 4/1/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -84,7 +82,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (!TextUtils.isEmpty(action)) {
-                if ("android.intent.action.PACKAGE_ADDED".equals(action) || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
+                if ("android.intent.action.PACKAGE_ADDED".equals(action)
+                        || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
                     mSettings.scanPackage();
                 }
             }
@@ -93,10 +92,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         if (ObjectsCompat.equals(packageName, BlackBoxCore.getHostPkg())) {
             try {
-                return BlackBoxCore.getPackageManager().getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(flags));
+                return BlackBoxCore.getPackageManager().getApplicationInfo(packageName,
+                        PackageManager.ApplicationInfoFlags.of(flags));
             } catch (PackageManager.NameNotFoundException e) {
                 e.printStackTrace();
             }
@@ -117,7 +118,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ResolveInfo resolveService(Intent intent, long flags, String resolvedType, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         List<ResolveInfo> query = queryIntentServicesInternal(
                 intent, resolvedType, flags, userId);
         if (query != null) {
@@ -171,26 +173,29 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ResolveInfo resolveActivity(Intent intent, long flags, String resolvedType, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         List<ResolveInfo> resolves = queryIntentActivities(intent, resolvedType, flags, userId);
         return chooseBestActivity(intent, resolvedType, flags, resolves);
     }
 
     @Override
     public ProviderInfo resolveContentProvider(String authority, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         return mComponentResolver.queryProvider(authority, flags, userId);
     }
 
     @Override
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         List<ResolveInfo> resolves = queryIntentActivities(intent, resolvedType, flags, userId);
         return chooseBestActivity(intent, resolvedType, flags, resolves);
     }
 
     private ResolveInfo chooseBestActivity(Intent intent, String resolvedType,
-                                           long flags, List<ResolveInfo> query) {
+            long flags, List<ResolveInfo> query) {
         if (query != null) {
             final int N = query.size();
             if (N == 1) {
@@ -213,7 +218,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private List<ResolveInfo> queryIntentActivities(Intent intent,
-                                                    String resolvedType, long flags, int userId) {
+            String resolvedType, long flags, int userId) {
         final String pkgName = intent.getPackage();
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -247,16 +252,16 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return Collections.emptyList();
     }
 
-
     private ActivityInfo getActivity(ComponentName component, long flags,
-                                     int userId) {
+            int userId) {
         flags = updateFlags(flags, userId);
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getActivity(component);
 
             if (a != null) {
                 BPackageSettings ps = mSettings.mPackages.get(component.getPackageName());
-                if (ps == null) return null;
+                if (ps == null)
+                    return null;
                 return PackageManagerCompat.generateActivityInfo(a, flags, ps.readUserState(userId), userId);
             }
         }
@@ -265,10 +270,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         if (ObjectsCompat.equals(packageName, BlackBoxCore.getHostPkg())) {
             try {
-                return BlackBoxCore.getPackageManager().getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags));
+                return BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+                        PackageManager.PackageInfoFlags.of(flags));
             } catch (PackageManager.NameNotFoundException e) {
                 e.printStackTrace();
             }
@@ -289,12 +296,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ServiceInfo getServiceInfo(ComponentName component, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         synchronized (mPackages) {
             BPackage.Service s = mComponentResolver.getService(component);
             if (s != null) {
                 BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
+                if (ps == null)
+                    return null;
                 return PackageManagerCompat.generateServiceInfo(
                         s, flags, ps.readUserState(userId), userId);
             }
@@ -304,12 +313,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ActivityInfo getReceiverInfo(ComponentName component, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getReceiver(component);
             if (a != null) {
                 BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
+                if (ps == null)
+                    return null;
                 return PackageManagerCompat.generateActivityInfo(
                         a, flags, ps.readUserState(userId), userId);
             }
@@ -319,13 +330,15 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ActivityInfo getActivityInfo(ComponentName component, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getActivity(component);
 
             if (a != null) {
                 BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
+                if (ps == null)
+                    return null;
                 return PackageManagerCompat.generateActivityInfo(
                         a, flags, ps.readUserState(userId), userId);
             }
@@ -335,12 +348,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ProviderInfo getProviderInfo(ComponentName component, long flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        if (!sUserManager.exists(userId))
+            return null;
         synchronized (mPackages) {
             BPackage.Provider p = mComponentResolver.getProvider(component);
             if (p != null) {
                 BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
+                if (ps == null)
+                    return null;
                 return PackageManagerCompat.generateProviderInfo(
                         p, flags, ps.readUserState(userId), userId);
             }
@@ -356,22 +371,23 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public List<PackageInfo> getInstalledPackages(long flags, int userId) {
         final int callingUid = Binder.getCallingUid();
-//        if (getInstantAppPackageName(callingUid) != null) {
-//            return ParceledListSlice.emptyList();
-//        }
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+        // if (getInstantAppPackageName(callingUid) != null) {
+        // return ParceledListSlice.emptyList();
+        // }
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
 
         // writer
         synchronized (mPackages) {
             ArrayList<PackageInfo> list;
             list = new ArrayList<>(mPackages.size());
             for (BPackageSettings ps : mPackages.values()) {
-//                if (filterSharedLibPackageLPr(ps, callingUid, userId, flags)) {
-//                    continue;
-//                }
-//                if (filterAppAccessLPr(ps, callingUid, userId)) {
-//                    continue;
-//                }
+                // if (filterSharedLibPackageLPr(ps, callingUid, userId, flags)) {
+                // continue;
+                // }
+                // if (filterAppAccessLPr(ps, callingUid, userId)) {
+                // continue;
+                // }
                 final PackageInfo pi = getPackageInfo(ps.pkg.packageName, flags, userId);
                 if (pi != null) {
                     list.add(pi);
@@ -382,8 +398,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private List<ApplicationInfo> getInstalledApplicationsListInternal(long flags, int userId,
-                                                                       int callingUid) {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+            int callingUid) {
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
 
         // writer
         synchronized (mPackages) {
@@ -391,12 +408,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             list = new ArrayList<>(mPackages.size());
             Collection<BPackageSettings> packageSettings = mPackages.values();
             for (BPackageSettings ps : packageSettings) {
-//                if (filterSharedLibPackageLPr(ps, Binder.getCallingUid(), userId, flags)) {
-//                    continue;
-//                }
-//                if (filterAppAccessLPr(ps, callingUid, userId)) {
-//                    continue;
-//                }
+                // if (filterSharedLibPackageLPr(ps, Binder.getCallingUid(), userId, flags)) {
+                // continue;
+                // }
+                // if (filterAppAccessLPr(ps, callingUid, userId)) {
+                // continue;
+                // }
                 ApplicationInfo ai = PackageManagerCompat.generateApplicationInfo(ps.pkg, flags,
                         ps.readUserState(userId), userId);
                 if (ai != null) {
@@ -408,8 +425,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     @Override
-    public List<ResolveInfo> queryIntentActivities(Intent intent, long flags, String resolvedType, int userId) throws RemoteException {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+    public List<ResolveInfo> queryIntentActivities(Intent intent, long flags, String resolvedType, int userId)
+            throws RemoteException {
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
         final String pkgName = intent.getPackage();
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -460,8 +479,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     @Override
-    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, long flags, String resolvedType, int userId) throws RemoteException {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, long flags, String resolvedType, int userId)
+            throws RemoteException {
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
 
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -499,8 +520,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     @Override
-    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) throws RemoteException {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId)
+            throws RemoteException {
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
 
         List<ProviderInfo> providers = new ArrayList<>();
         if (TextUtils.isEmpty(processName))
@@ -521,9 +544,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         synchronized (mInstallLock) {
             synchronized (mPackages) {
                 BPackageSettings ps = mPackages.get(packageName);
-                if (ps == null)
-                    return;
-                if (ps.installOption.isFlag(InstallOption.FLAG_Xposed) && userId != BUserHandle.USER_XPOSED) {
+                if (ps == null) {
                     return;
                 }
                 if (!isInstalled(packageName, userId)) {
@@ -557,22 +578,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 if (ps == null)
                     return;
                 BProcessManager.get().killAllByPackageName(packageName);
-                if (ps.installOption.isFlag(InstallOption.FLAG_Xposed)) {
-                    for (BUserInfo user : BUserManagerService.get().getAllUsers()) {
-                        int i = BPackageInstallerService.get().uninstallPackageAsUser(ps, true, user.id);
-                        if (i < 0) {
-                            continue;
-                        }
-                        onPackageUninstalled(packageName, user.id);
+                for (Integer userId : ps.getUserIds()) {
+                    int i = BPackageInstallerService.get().uninstallPackageAsUser(ps, true, userId);
+                    if (i < 0) {
+                        continue;
                     }
-                } else {
-                    for (Integer userId : ps.getUserIds()) {
-                        int i = BPackageInstallerService.get().uninstallPackageAsUser(ps, true, userId);
-                        if (i < 0) {
-                            continue;
-                        }
-                        onPackageUninstalled(packageName, userId);
-                    }
+                    onPackageUninstalled(packageName, userId);
                 }
                 mPackages.remove(packageName);
                 mComponentResolver.removeAllComponents(ps.pkg);
@@ -592,7 +603,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public boolean isInstalled(String packageName, int userId) {
-        if (!sUserManager.exists(userId)) return false;
+        if (!sUserManager.exists(userId))
+            return false;
         synchronized (mPackages) {
             BPackageSettings ps = mPackages.get(packageName);
             if (ps == null)
@@ -603,7 +615,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
+        if (!sUserManager.exists(userId))
+            return Collections.emptyList();
         synchronized (mPackages) {
             List<InstalledPackage> installedPackages = new ArrayList<>();
             for (BPackageSettings ps : mPackages.values()) {
@@ -627,22 +640,17 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 apkFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID().toString() + ".apk");
-                InputStream inputStream = BlackBoxCore.getContext().getContentResolver().openInputStream(Uri.parse(file));
+                InputStream inputStream = BlackBoxCore.getContext().getContentResolver()
+                        .openInputStream(Uri.parse(file));
                 FileUtils.copyFile(inputStream, apkFile);
             } else {
                 apkFile = new File(file);
             }
 
-            if (option.isFlag(InstallOption.FLAG_Xposed) && userId != BUserHandle.USER_XPOSED) {
-                return new InstallResult().installError("Please install the XP module in XP module management");
-            }
-            if (option.isFlag(InstallOption.FLAG_Xposed) && !XposedParserCompat.isXPModule(apkFile.getAbsolutePath())) {
-                return new InstallResult().installError("not a XP module");
-            }
-
             boolean support = AbiUtils.isSupport(apkFile);
             if (!support) {
-                return result.installError(BlackBoxCore.is64Bit() ? "not support armeabi-v7a abi" : "not support arm64-v8a abi");
+                return result.installError(
+                        BlackBoxCore.is64Bit() ? "not support armeabi-v7a abi" : "not support arm64-v8a abi");
             }
 
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
@@ -782,7 +790,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
     }
 
-    // ==================== int flags methods (for Android 12 and below) ====================
+    // ==================== int flags methods (for Android 12 and below)
+    // ====================
 
     @Override
     public ResolveInfo resolveServiceInt(Intent intent, int flags, String resolvedType, int userId) {
@@ -845,17 +854,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     @Override
-    public List<ResolveInfo> queryIntentActivitiesInt(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+    public List<ResolveInfo> queryIntentActivitiesInt(Intent intent, int flags, String resolvedType, int userId)
+            throws RemoteException {
         return queryIntentActivities(intent, (long) flags, resolvedType, userId);
     }
 
     @Override
-    public List<ResolveInfo> queryBroadcastReceiversInt(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+    public List<ResolveInfo> queryBroadcastReceiversInt(Intent intent, int flags, String resolvedType, int userId)
+            throws RemoteException {
         return queryBroadcastReceivers(intent, (long) flags, resolvedType, userId);
     }
 
     @Override
-    public List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId) throws RemoteException {
+    public List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId)
+            throws RemoteException {
         return queryContentProviders(processName, uid, (long) flags, userId);
     }
 }
