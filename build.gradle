@@ -42,6 +42,16 @@ task clean(type: Delete) {
 ext {
     versionName = '1.0'
     versionCode = 1
-
     xVersion = '1.1.0'
+
+    compileSdkVersion = 35
+    targetSdkVersion = 34
+    minSdk = 21
+
+
+
+
+
+    blackReflection = '1.1.2'
+    hiddenApiBypass = '4.3'
 }

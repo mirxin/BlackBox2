@@ -16,6 +16,9 @@ import java.io.File
  * @Description:
  * @Author: wukaicheng
  * @CreateDate: 2021/4/29 23:05
+ * 
+ * 列出系统已安装的应用
+ * 也负责提供launch API
  */
 
 class AppsRepository {
@@ -144,6 +147,9 @@ class AppsRepository {
         return false
     }
 
+    //
+    // Launch Or More API
+    //
     fun installApk(source: String, userId: Int, resultLiveData: MutableLiveData<String>) {
         val blackBoxCore = BlackBoxCore.get()
         val installResult = if (URLUtil.isValidUrl(source)) {

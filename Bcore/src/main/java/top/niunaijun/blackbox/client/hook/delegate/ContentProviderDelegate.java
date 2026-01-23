@@ -28,12 +28,30 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
  * しーＪ
  * 此处无Bug
  */
+
+/**
+ * 用于隔离虚拟 Provider 和真实 Provider
+ * 简单解释：
+ * 原始调用：虚拟微信 -> 系统Settings Provider
+ * content://settings/system
+ * 
+ * Hook后：虚拟微信 -> 代理Provider -> 虚拟环境数据
+ * content://settings/system -> 重定向到 -> 虚拟微信的私有数据
+ */
+// @formatter:off
 public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
     private static Set<String> sInjected = new HashSet<>();
 
     private IInterface mProvider;
 
+    /**
+     * 更新ContentProviderHolder中的ContentProvider实例
+     * 将原始Provider替换为代理版本
+     * 
+     * @param holder ContentProviderHolder对象
+     * @param auth   ContentProvider的authority（如"settings"）
+     */
     public static void update(Object holder, String auth) {
         IInterface iInterface;
         if (BuildCompat.isOreo()) {
@@ -142,3 +160,5 @@ public class ContentProviderDelegate {
 //        return false;
 //    }
 }
+
+// @formatter:on

@@ -96,6 +96,7 @@ public class BlackBoxCore extends ClientConfiguration {
         mExceptionHandler = exceptionHandler;
     }
 
+    //Callback 内容
     public void doAttachBaseContext(Context context, ClientConfiguration clientConfiguration) {
         if (clientConfiguration == null) {
             throw new IllegalArgumentException("ClientConfiguration is null!");
@@ -109,7 +110,7 @@ public class BlackBoxCore extends ClientConfiguration {
         String processName = getProcessName(getContext());
         if (processName.equals(BlackBoxCore.getHostPkg())) {
             mProcessType = ProcessType.Main;
-            startLogcat();
+            // startLogcat();
             initJarEnv();
         } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
             mProcessType = ProcessType.Server;
@@ -118,9 +119,9 @@ public class BlackBoxCore extends ClientConfiguration {
         }
         if (BlackBoxCore.get().isVirtualProcess()) {
             if (processName.endsWith("p0")) {
-//                android.os.Debug.waitForDebugger();
+            //    android.os.Debug.waitForDebugger();
             }
-//            android.os.Debug.waitForDebugger();
+        //    android.os.Debug.waitForDebugger();
         }
         if (isServerProcess()) {
             Intent intent = new Intent();
@@ -134,6 +135,8 @@ public class BlackBoxCore extends ClientConfiguration {
         HookManager.get().init();
     }
 
+    // Core: 初始化
+    // 必须调用
     public void doCreate() {
         // fix contentProvider
         if (isVirtualProcess()) {
@@ -317,15 +320,15 @@ public class BlackBoxCore extends ClientConfiguration {
      */
     private enum ProcessType {
         /**
-         * Server process
+         * Server process / 服务线程(例如通知)
          */
         Server,
         /**
-         * Virtual app process
+         * Virtual app process / 虚拟应用线程(子线程)
          */
         BAppClient,
         /**
-         * Main process
+         * Main process / 主线程
          */
         Main,
     }

@@ -25,7 +25,7 @@ import top.niunaijun.blackbox.server.pm.IBPackageManagerService;
  * Created by Milk on 4/14/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -38,32 +38,41 @@ public class BPackageManager {
     }
 
     public Intent getLaunchIntentForPackage(String packageName, int userId) {
+        // 1. 创建初始Intent：查找带有"应用信息"类别的Activity
         Intent intentToResolve = new Intent(Intent.ACTION_MAIN);
-        intentToResolve.addCategory(Intent.CATEGORY_INFO);
-        intentToResolve.setPackage(packageName);
+        intentToResolve.addCategory(Intent.CATEGORY_INFO); // 应用信息页面
+        intentToResolve.setPackage(packageName); // 指定包名
+
+        // 2. 查询匹配的Activity列表
         List<ResolveInfo> ris = queryIntentActivities(intentToResolve,
                 0,
                 intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getContext().getContentResolver()),
                 userId);
 
-        // Otherwise, try to find a main launcher activity.
+        // 3. 如果没有找到CATEGORY_INFO的Activity，则查找LAUNCHER
         if (ris == null || ris.size() <= 0) {
-            // reuse the intent instance
+            // 重用同一个Intent实例
             intentToResolve.removeCategory(Intent.CATEGORY_INFO);
-            intentToResolve.addCategory(Intent.CATEGORY_LAUNCHER);
+            intentToResolve.addCategory(Intent.CATEGORY_LAUNCHER); // 桌面图标
             intentToResolve.setPackage(packageName);
+
             ris = queryIntentActivities(intentToResolve,
                     0,
                     intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getContext().getContentResolver()),
                     userId);
         }
+
+        // 4. 如果仍然没有找到，返回null
         if (ris == null || ris.size() <= 0) {
             return null;
         }
+
+        // 5. 构建最终的启动Intent
         Intent intent = new Intent(intentToResolve);
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK); // 在新任务栈中启动
         intent.setClassName(ris.get(0).activityInfo.packageName,
-                ris.get(0).activityInfo.name);
+                ris.get(0).activityInfo.name); // 设置具体的Activity类名
+
         return intent;
     }
 
@@ -245,7 +254,8 @@ public class BPackageManager {
         return Collections.emptyList();
     }
 
-    // ==================== int flags methods (for Android 12 and below) ====================
+    // ==================== int flags methods (for Android 12 and below)
+    // ====================
 
     public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
         try {
@@ -390,7 +400,8 @@ public class BPackageManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBPackageManagerService.Stub.asInterface(BlackBoxCore.get().getService(ServiceManager.PACKAGE_MANAGER));
+        mService = IBPackageManagerService.Stub
+                .asInterface(BlackBoxCore.get().getService(ServiceManager.PACKAGE_MANAGER));
         return getService();
     }
 }

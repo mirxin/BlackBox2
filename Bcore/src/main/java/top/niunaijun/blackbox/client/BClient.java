@@ -277,16 +277,12 @@ public class BClient extends IBClient.Stub {
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName,
                 PackageManager.GET_PROVIDERS, BClient.getUserId());
 
-
         if (packageInfo == null) {
 
             throw new RuntimeException("packageInfo is null");
         }
 
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
-
-
-
 
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[] {};
@@ -444,54 +440,56 @@ public class BClient extends IBClient.Stub {
         }
     }
 
+    // @formatter:off
     public void loadXposed(Context context) {
-        // String vPackageName = getVPackageName();
-        // String vProcessName = getVProcessName();
-        // if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) &&
-        // BXposedManager.get().isXPEnable()) {
-        // assert vPackageName != null;
-        // assert vProcessName != null;
+    /*
+        String vPackageName = getVPackageName();
+        String vProcessName = getVProcessName();
+        if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) &&
+                BXposedManager.get().isXPEnable()) {
+            assert vPackageName != null;
+            assert vProcessName != null;
 
-        // XposedCompat.packageName = vPackageName;
-        // XposedCompat.processName = vProcessName;
-        // XposedCompat.cacheDir = new File(context.getCacheDir(), vProcessName);
-        // FileUtils.mkdirs(XposedCompat.cacheDir);
-        // XposedCompat.context = context;
-        // XposedCompat.classLoader = context.getClassLoader();
-        // XposedCompat.isFirstApplication = vPackageName.equals(vProcessName);
+            XposedCompat.packageName = vPackageName;
+            XposedCompat.processName = vProcessName;
+            XposedCompat.cacheDir = new File(context.getCacheDir(), vProcessName);
+            FileUtils.mkdirs(XposedCompat.cacheDir);
+            XposedCompat.context = context;
+            XposedCompat.classLoader = context.getClassLoader();
+            XposedCompat.isFirstApplication = vPackageName.equals(vProcessName);
 
-        // SandHook.disableVMInline();
-        // // android Q
-        // if (BuildCompat.isQ()) {
-        // XposedCompat.useInternalStub = false;
-        // XposedCompat.cacheDir = XposedCompat.context.getCacheDir();
-        // }
+            SandHook.disableVMInline();
+            // android Q
+            if (BuildCompat.isQ()) {
+                XposedCompat.useInternalStub = false;
+                XposedCompat.cacheDir = XposedCompat.context.getCacheDir();
+            }
 
-        // List<InstalledModule> installedModules =
-        // BXposedManager.get().getInstalledModules();
-        // for (InstalledModule installedModule : installedModules) {
-        // if (!installedModule.enable) {
-        // continue;
-        // }
-        // try {
-        // XposedCompat.loadModule(installedModule.getApplication().sourceDir,
-        // context.getCacheDir().getAbsolutePath(),
-        // installedModule.getApplication().nativeLibraryDir,
-        // BlackBoxCore.getContext().getClassLoader());
-        // } catch (Throwable e) {
-        // e.printStackTrace();
-        // }
-        // }
-        // try {
-        // XposedCompat.callXposedModuleInit();
-        // } catch (Throwable throwable) {
-        // throwable.printStackTrace();
-        // }
-        // }
-        // if (BlackBoxCore.get().isHideXposed()) {
-        // VMCore.hideXposed();
-        // }
+            List<InstalledModule> installedModules = BXposedManager.get().getInstalledModules();
+            for (InstalledModule installedModule : installedModules) {
+                if (!installedModule.enable) {
+                    continue;
+                }
+                try {
+                    XposedCompat.loadModule(installedModule.getApplication().sourceDir,
+                            context.getCacheDir().getAbsolutePath(),
+                            installedModule.getApplication().nativeLibraryDir,
+                            BlackBoxCore.getContext().getClassLoader());
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+            }
+            try {
+                XposedCompat.callXposedModuleInit();
+            } catch (Throwable throwable) {
+                throwable.printStackTrace();
+            }
+        }
+        if (BlackBoxCore.get().isHideXposed()) {
+            VMCore.hideXposed();
+        } */
     }
+    // @formatter:on
 
     @Override
     public IBinder getActivityThread() {

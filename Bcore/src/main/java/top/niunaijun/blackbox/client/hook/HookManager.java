@@ -12,7 +12,6 @@ import top.niunaijun.blackbox.client.hook.proxies.app.AlarmManagerStub;
 import top.niunaijun.blackbox.client.hook.proxies.app.HCallbackStub;
 import top.niunaijun.blackbox.client.hook.proxies.app.JobServiceStub;
 import top.niunaijun.blackbox.client.hook.proxies.app.NotificationManagerStub;
-import top.niunaijun.blackbox.client.hook.proxies.app.PendingIntentStub;
 import top.niunaijun.blackbox.client.hook.proxies.appos.AppOpsManagerStub;
 import top.niunaijun.blackbox.client.hook.proxies.context.ContentServiceStub;
 import top.niunaijun.blackbox.client.hook.proxies.context.RestrictionsManagerStub;
@@ -64,7 +63,6 @@ public class HookManager {
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
             addInjector(new NotificationManagerStub());
-            addInjector(new PendingIntentStub());
             addInjector(new AlarmManagerStub());
             addInjector(new AppWidgetManagerStub());
             addInjector(new ContentServiceStub());

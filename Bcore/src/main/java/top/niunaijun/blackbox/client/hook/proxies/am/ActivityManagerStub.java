@@ -342,6 +342,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            
+                    // Log.d(TAG, "hook gGGGGGGGGGGGGGGG");
+
             MethodParameterUtils.replaceFirstAppPkg(args);
             Intent[] intents = (Intent[]) args[getIntentsIndex()];
 

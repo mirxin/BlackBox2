@@ -13,6 +13,8 @@ import java.io.File
  * @Description:
  * @Author: wukaicheng
  * @CreateDate: 2021/5/2 20:55
+ * 
+ * 列出已安装的xp模块
  */
 class XpRepository {
     fun getInstallModules(modulesLiveData: MutableLiveData<List<XpModuleInfo>>) {

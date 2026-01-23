@@ -4,7 +4,7 @@ import android.text.TextUtils;
 
 import top.niunaijun.blackbox.utils.Reflector;
 
-
+//prop获取实用方法
 public class SystemPropertiesCompat {
 
     public static String get(String key, String def) {

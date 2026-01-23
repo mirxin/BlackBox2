@@ -13,6 +13,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
+/**
+ * 权限请求Utils
+ */
 object RequestPermissions {
     private val defaultPermissions = arrayOf(
         Manifest.permission.WRITE_EXTERNAL_STORAGE,
