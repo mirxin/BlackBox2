@@ -74,6 +74,16 @@ import top.niunaijun.blackbox.utils.compat.StrictModeCompat;
  * しーＪ
  * 此处无Bug
  */
+/**
+ * 
+ * 绑定虚拟应用程序（bindApplication）
+ * 
+ * 创建虚拟服务（createService/createJobService）
+ * 
+ * 管理ContentProvider代理
+ * 
+ * 处理Activity生命周期
+ */
 public class BClient extends IBClient.Stub {
     public static final String TAG = "BClient";
 
@@ -181,9 +191,9 @@ public class BClient extends IBClient.Stub {
         }
     }
 
-    //=============================
+    // =============================
     // Application Loader
-    //=============================
+    // =============================
     @Override
     public void bindApplication() {
         if (!isInit()) {
@@ -204,6 +214,27 @@ public class BClient extends IBClient.Stub {
             conditionVariable.block();
         } else {
             handleBindApplication(packageName, processName);
+        }
+    }
+
+    public static class CrashHandler implements Thread.UncaughtExceptionHandler {
+        private Thread.UncaughtExceptionHandler mDefaultHandler;
+
+        public static void create() {
+            new CrashHandler();
+        }
+
+        public CrashHandler() {
+            mDefaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler(this);
+        }
+
+        @Override
+        public void uncaughtException(Thread t, Throwable e) {
+            if (BlackBoxCore.get().getExceptionHandler() != null) {
+                BlackBoxCore.get().getExceptionHandler().uncaughtException(t, e);
+            }
+            mDefaultHandler.uncaughtException(t, e);
         }
     }
 
@@ -408,7 +439,7 @@ public class BClient extends IBClient.Stub {
         }
     }
 
-    //=============================
+    // =============================
 
     @Override
     public IBinder getActivityThread() {

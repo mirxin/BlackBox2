@@ -27,6 +27,7 @@ import top.niunaijun.blackbox.utils.compat.ApplicationThreadCompat;
 import top.niunaijun.blackbox.utils.compat.BundleCompat;
 import top.niunaijun.blackbox.utils.provider.ProviderCall;
 import top.niunaijun.blackbox.client.IBClient;
+import top.niunaijun.blackbox.server.notification.BNotificationManagerService;
 
 /**
  * Created by Milk on 4/2/21.
@@ -210,6 +211,7 @@ public class BProcessManager {
             if (remove != null)
                 remove.remove(record.processName);
             mPidsSelfLocked.remove(record);
+            BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
         }
     }
 

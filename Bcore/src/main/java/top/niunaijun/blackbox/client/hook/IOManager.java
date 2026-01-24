@@ -32,6 +32,8 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
  * しーＪ
  * 此处无Bug
  */
+
+//单例
 @SuppressLint("SdCardPath")
 public class IOManager {
     private static IOManager sIOManager = new IOManager();

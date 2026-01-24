@@ -10,6 +10,8 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.utils.compat.BuildCompat
 import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.util.toast
+import xin.micro.jvmhooklib.HookManager
+import xin.micro.jvmhooklib.HookCallback
 
 /**
  *
@@ -39,6 +41,59 @@ class SettingFragment : PreferenceFragmentCompat() {
                 requireContext().toast("已关闭日志保存")
             }
             true
+        }
+
+        // 测试 Hook 按钮
+        val testHookPref = findPreference<Preference>("test_hook")
+        testHookPref?.setOnPreferenceClickListener {
+            testHookFunction()
+            true
+        }
+    }
+
+    private fun testHookFunction() {
+        try {
+            // 初始化 HookManager
+            val hookManager = HookManager.get()
+            hookManager.initNative()
+
+            // 创建一个简单的测试类
+            class TestClass {
+                var value: String = "original"
+                fun testMethod(): String {
+                    return "test"
+                }
+            }
+
+            // 创建 Hook 回调
+            val callback = object : HookCallback() {
+                override fun onBefore(thisObj: Any?, args: Array<Any>?): Array<Any>? {
+                    requireContext().toast("Hook before: ${thisObj?.javaClass?.simpleName}")
+                    return args
+                }
+
+                override fun onAfter(thisObj: Any?, result: Any?): Any? {
+                    requireContext().toast("Hook after: $result")
+                    return "hooked"
+                }
+            }
+
+            // Hook 测试方法
+            val hookId = hookManager.hookMethod(TestClass::class.java, "testMethod", callback)
+            if (hookId != -1) {
+                requireContext().toast("Hook 成功，ID: $hookId")
+                // 调用被 Hook 的方法
+                val obj = TestClass()
+                val result = obj.testMethod()
+                requireContext().toast("调用结果: $result")
+                // 取消 Hook
+                hookManager.unhook(hookId)
+            } else {
+                requireContext().toast("Hook 失败")
+            }
+        } catch (e: Exception) {
+            requireContext().toast("测试出错: ${e.message}")
+            e.printStackTrace()
         }
     }
 }

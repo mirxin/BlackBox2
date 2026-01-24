@@ -10,6 +10,7 @@ import top.niunaijun.blackbox.server.am.BJobManagerService;
 import top.niunaijun.blackbox.server.os.BStorageManagerService;
 import top.niunaijun.blackbox.server.pm.BPackageManagerService;
 import top.niunaijun.blackbox.server.user.BUserManagerService;
+import top.niunaijun.blackbox.server.notification.BNotificationManagerService;
 
 /**
  * Created by Milk on 3/31/21.
@@ -27,6 +28,7 @@ public class ServiceManager {
     public static final String STORAGE_MANAGER = "storage_manager";
     public static final String USER_MANAGER = "user_manager";
     public static final String V_SERVICE = "v_service";
+    public static final String NOTIFICATION_MANAGER = "notification_manager";
 
     private Map<String, IBinder> mCaches = new HashMap<>();
 
@@ -51,6 +53,9 @@ public class ServiceManager {
         mCaches.put(PACKAGE_MANAGER, BPackageManagerService.get());
         mCaches.put(STORAGE_MANAGER, BStorageManagerService.get());
         mCaches.put(USER_MANAGER, BUserManagerService.get());
+        // mCaches.put(ACCOUNT_MANAGER, BAccountManagerService.get());
+        // mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
+        mCaches.put(NOTIFICATION_MANAGER, BNotificationManagerService.get());
     }
 
     public IBinder getServiceInternal(String name) {

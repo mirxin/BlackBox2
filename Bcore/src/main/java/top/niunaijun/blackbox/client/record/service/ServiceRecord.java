@@ -17,6 +17,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * しーＪ
  * 此处无Bug
  */
+/**
+ * 用于管理 Android Service 绑定的记录类
+ */
 public class ServiceRecord {
     private Service mService;
     private Map<Intent.FilterComparison, BoundInfo> mBounds = new HashMap<>();

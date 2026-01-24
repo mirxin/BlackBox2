@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+
+    <!-- #region Permission -->
     <!-- unknown -->
     <uses-permission android:name="android.permission.WRITE_SOCIAL_STREAM" />
     <uses-permission android:name="android.permission.READ_SOCIAL_STREAM" />
@@ -18,9 +20,12 @@
     <uses-permission android:name="com.sec.android.app.voicenote.Controller" />
     <uses-permission android:name="com.sec.android.permission.VOIP_INTERFACE" />
     <uses-permission android:name="com.sec.android.permission.LAUNCH_PERSONAL_PAGE_SERVICE" />
-    <uses-permission android:name="com.samsung.android.providers.context.permission.WRITE_USE_APP_FEATURE_SURVEY" />
-    <uses-permission android:name="com.samsung.android.providers.context.permission.READ_RECORD_AUDIO" />
-    <uses-permission android:name="com.samsung.android.providers.context.permission.WRITE_RECORD_AUDIO" />
+    <uses-permission
+        android:name="com.samsung.android.providers.context.permission.WRITE_USE_APP_FEATURE_SURVEY" />
+    <uses-permission
+        android:name="com.samsung.android.providers.context.permission.READ_RECORD_AUDIO" />
+    <uses-permission
+        android:name="com.samsung.android.providers.context.permission.WRITE_RECORD_AUDIO" />
     <uses-permission android:name="com.sec.android.settings.permission.SOFT_RESET" />
     <uses-permission android:name="sec.android.permission.READ_MSG_PREF" />
     <uses-permission android:name="com.samsung.android.scloud.backup.lib.read" />
@@ -311,7 +316,8 @@
     <uses-permission
         android:name="android.permission.HARDWARE_TEST"
         tools:ignore="ProtectedPermissions" />
-
+    <!-- #endregion -->
+     
     <application>
         <provider
             android:name="top.niunaijun.blackbox.server.BindProvider"
@@ -329,7 +335,8 @@
             </intent-filter>
         </receiver>
 
-        <!--file provider-->
+        <!--file
+        provider-->
         <provider
             android:name="top.niunaijun.blackbox.client.hook.provider.FileProvider"
             android:authorities="${applicationId}.blackbox.FileProvider"
@@ -360,6 +367,7 @@
                 android:value="virtualEngine" />
         </service>
 
+        <!-- #region StubActivity -->
         <activity
             android:name="top.niunaijun.blackbox.client.stub.StubActivity$P0"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale"
@@ -1061,7 +1069,9 @@
             android:taskAffinity="top.niunaijun.blackbox.task_affinity"
             android:theme="@style/BTheme" />
 
+        <!-- #endregion -->
 
+        <!-- #region StubService -->
         <service
             android:name="top.niunaijun.blackbox.client.stub.StubService$P0"
             android:exported="true"
@@ -1463,7 +1473,9 @@
             android:exported="true"
             android:process=":p99" />
 
+        <!-- #endregion -->
 
+        <!-- #region StubContentProvider -->
         <provider
             android:name="top.niunaijun.blackbox.client.stub.StubContentProvider$StubContentProviderP0"
             android:authorities="${applicationId}.stub_content_provider_0"
@@ -1965,6 +1977,9 @@
             android:exported="true"
             android:process=":p99" />
 
+        <!-- #endregion -->
+
+        <!-- #region StubJobService -->
         <service
             android:name="top.niunaijun.blackbox.client.stub.StubJobService$P0"
             android:exported="true"
@@ -2564,5 +2579,7 @@
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:process=":p99" />
+
+        <!-- #endregion -->
     </application>
 </manifest>
