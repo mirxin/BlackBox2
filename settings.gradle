@@ -1,6 +1,7 @@
 //Core Moudle
 include ':Bcore'
 include ':Bcore:android-mirror'
+include ':Bcore:pine-core'
 include ':Bcore:jvmhooklib'
 include ':app'
 
