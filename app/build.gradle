@@ -85,7 +85,8 @@ dependencies {
 
 
     implementation project(':Bcore')
-    implementation project(':Bcore:jvmhooklib')//TODO: need remove
+    // implementation project(':Bcore:jvmhooklib')//TODO: need remove
+    // implementation project(':Bcore:pine-core')//TODO: need remove
 
 
     implementation 'com.tbuonomo:dotsindicator:4.2'

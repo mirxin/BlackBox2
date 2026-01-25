@@ -40,7 +40,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import mirror.android.app.ActivityThread;
 import top.niunaijun.blackbox.client.frameworks.BStorageManager;
@@ -53,110 +52,48 @@ import static top.niunaijun.blackbox.BEnvironment.JUNIT_JAR;
  * Created by Milk on 3/30/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
 @SuppressLint("StaticFieldLeak")
 public class BlackBoxCore extends ClientConfiguration {
-    public static final String TAG = "BlackBoxCore";
+    /**
+     * Process type
+     */
+    private enum ProcessType {
+        /**
+         * Server process / 服务线程(例如通知)
+         */
+        Server,
+        /**
+         * Virtual app process / 虚拟应用线程(子线程)
+         */
+        BAppClient,
+        /**
+         * Main process / 主线程
+         */
+        Main,
+    }
 
+    public static final String TAG = "BlackBoxCore";
     private static BlackBoxCore sBlackBoxCore = new BlackBoxCore();
     private static Context sContext;
-    private ProcessType mProcessType;
-    private Map<String, IBinder> mServices = new HashMap<>();
-    private Thread.UncaughtExceptionHandler mExceptionHandler;
-    private ClientConfiguration mClientConfiguration;
-    private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
-
     public static BlackBoxCore get() {
         return sBlackBoxCore;
     }
-
     public static PackageManager getPackageManager() {
         return sContext.getPackageManager();
     }
-
     public static String getHostPkg() {
         return get().getHostPackageName();
     }
-
     public static Context getContext() {
         return sContext;
     }
 
-    public Thread.UncaughtExceptionHandler getExceptionHandler() {
-        return mExceptionHandler;
-    }
-
-    public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
-        mExceptionHandler = exceptionHandler;
-    }
-
-    //Callback 内容
-    public void doAttachBaseContext(Context context, ClientConfiguration clientConfiguration) {
-        if (clientConfiguration == null) {
-            throw new IllegalArgumentException("ClientConfiguration is null!");
-        }
-        mClientConfiguration = clientConfiguration;
-        // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            HiddenApiBypass.addHiddenApiExemptions("");
-        }
-        sContext = context;
-        String processName = getProcessName(getContext());
-        if (processName.equals(BlackBoxCore.getHostPkg())) {
-            mProcessType = ProcessType.Main;
-            // startLogcat();
-            initJarEnv();
-        } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
-            mProcessType = ProcessType.Server;
-        } else {
-            mProcessType = ProcessType.BAppClient;
-        }
-        if (BlackBoxCore.get().isVirtualProcess()) {
-            if (processName.endsWith("p0")) {
-            //    android.os.Debug.waitForDebugger();
-            }
-        //    android.os.Debug.waitForDebugger();
-        }
-        if (isServerProcess()) {
-            Intent intent = new Intent();
-            intent.setClass(getContext(), DaemonService.class);
-            if (BuildCompat.isOreo()) {
-                getContext().startForegroundService(intent);
-            } else {
-                getContext().startService(intent);
-            }
-        }
-        HookManager.get().init();
-    }
-
-    // Core: 初始化
-    // 必须调用
-    public void doCreate() {
-        // fix contentProvider
-        if (isVirtualProcess()) {
-            ContentProviderDelegate.init();
-        }
-        if (!isServerProcess()) {
-            initService();
-        }
-    }
-
-    private void initService() {
-        get().getService(ServiceManager.ACTIVITY_MANAGER);
-        get().getService(ServiceManager.PACKAGE_MANAGER);
-        get().getService(ServiceManager.STORAGE_MANAGER);
-        get().getService(ServiceManager.JOB_MANAGER);
-    }
-
     public static Object mainThread() {
         return ActivityThread.currentActivityThread.call();
-    }
-
-    public void startActivity(Intent intent, int userId) {
-        getBActivityManager().startActivity(intent, userId);
     }
 
     public static BJobManager getBJobManager() {
@@ -173,6 +110,117 @@ public class BlackBoxCore extends ClientConfiguration {
 
     public static BStorageManager getBStorageManager() {
         return BStorageManager.get();
+    }
+
+    public static boolean is64Bit() {
+        if (BuildCompat.isM()) {
+            return Process.is64Bit();
+        } else {
+            return Build.CPU_ABI.equals("arm64-v8a");
+        }
+    }
+
+    private static String getProcessName(Context context) {
+        int pid = Process.myPid();
+        String processName = null;
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+            if (info.pid == pid) {
+                processName = info.processName;
+                break;
+            }
+        }
+        if (processName == null) {
+            throw new RuntimeException("processName = null");
+        }
+        return processName;
+    }
+
+    private ProcessType mProcessType;
+
+    private Map<String, IBinder> mServices = new HashMap<>();
+
+    private Thread.UncaughtExceptionHandler mExceptionHandler;
+
+    private ClientConfiguration mClientConfiguration;
+
+    private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
+
+    private BlackBoxCore(){
+        
+    }
+
+    public Thread.UncaughtExceptionHandler getExceptionHandler() {
+        return mExceptionHandler;
+    }
+
+    @Deprecated
+    public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
+        mExceptionHandler = exceptionHandler;
+    }
+
+    /**
+     * Core: 主初始化
+     * 时机：在 Application.onCreate() 之前调用
+     * 
+     * 顺序：Application构造函数 → attachBaseContext() → onCreate()
+     * 
+     * 特点：这是 Application 获取 Context 的最早时机
+     * 
+     * @param context
+     * @param clientConfiguration
+     */
+    public void doAttachBaseContext(Context context, ClientConfiguration clientConfiguration) {
+        if (clientConfiguration == null) {
+            throw new IllegalArgumentException("ClientConfiguration is null!");
+        }
+        mClientConfiguration = clientConfiguration;
+        // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            HiddenApiBypass.addHiddenApiExemptions("");
+        }
+        sContext = context;
+        String processName = getProcessName(getContext());
+        if (processName.equals(BlackBoxCore.getHostPkg())) {
+            mProcessType = ProcessType.Main;
+            initJarEnv();
+        } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
+            mProcessType = ProcessType.Server;
+        } else {
+            mProcessType = ProcessType.BAppClient;
+        }
+        if (BlackBoxCore.get().isVirtualProcess()) {
+            if (processName.endsWith("p0")) {
+                // android.os.Debug.waitForDebugger();
+            }
+            // android.os.Debug.waitForDebugger();
+        }
+        if (isServerProcess()) {
+            Intent intent = new Intent();
+            intent.setClass(getContext(), DaemonService.class);
+            if (BuildCompat.isOreo()) {
+                getContext().startForegroundService(intent);
+            } else {
+                getContext().startService(intent);
+            }
+        }
+        HookManager.get().init();
+    }
+
+    // Core: 副初始化
+    // MainActivity onCreate时调用
+    public void doCreate() {
+        // fix contentProvider
+        if (isVirtualProcess()) {
+            ContentProviderDelegate.init();
+        }
+        if (!isServerProcess()) {
+            initService();
+        }
+    }
+
+    public void startActivity(Intent intent, int userId) {
+        getBActivityManager().startActivity(intent, userId);
     }
 
     public boolean launchApk(String packageName, int userId) {
@@ -199,7 +247,8 @@ public class BlackBoxCore extends ClientConfiguration {
     public InstallResult installPackageAsUser(String packageName, int userId) {
         try {
             PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
-            return getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
+            return getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir,
+                    InstallOption.installBySystem(), userId);
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
             return new InstallResult().installError(e.getMessage());
@@ -207,11 +256,13 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public InstallResult installPackageAsUser(File apk, int userId) {
-        return getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(), userId);
+        return getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(),
+                userId);
     }
 
     public InstallResult installPackageAsUser(Uri apk, int userId) {
-        return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(), userId);
+        return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(),
+                userId);
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
@@ -245,6 +296,7 @@ public class BlackBoxCore extends ClientConfiguration {
         mAppLifecycleCallback = appLifecycleCallback;
     }
 
+    // getService 通过ipc跨进程binder
     public IBinder getService(String name) {
         IBinder binder = mServices.get(name);
         if (binder != null && binder.isBinderAlive()) {
@@ -259,24 +311,6 @@ public class BlackBoxCore extends ClientConfiguration {
         return binder;
     }
 
-    /**
-     * Process type
-     */
-    private enum ProcessType {
-        /**
-         * Server process / 服务线程(例如通知)
-         */
-        Server,
-        /**
-         * Virtual app process / 虚拟应用线程(子线程)
-         */
-        BAppClient,
-        /**
-         * Main process / 主线程
-         */
-        Main,
-    }
-
     public boolean isVirtualProcess() {
         return mProcessType == ProcessType.BAppClient;
     }
@@ -289,9 +323,17 @@ public class BlackBoxCore extends ClientConfiguration {
         return mProcessType == ProcessType.Server;
     }
 
+    // ================
     @Override
     public String getHostPackageName() {
         return mClientConfiguration.getHostPackageName();
+    }
+
+    private void initService() {
+        get().getService(ServiceManager.ACTIVITY_MANAGER);
+        get().getService(ServiceManager.PACKAGE_MANAGER);
+        get().getService(ServiceManager.STORAGE_MANAGER);
+        get().getService(ServiceManager.JOB_MANAGER);
     }
 
     private void initJarEnv() {
@@ -300,37 +342,6 @@ public class BlackBoxCore extends ClientConfiguration {
             FileUtils.copyFile(open, JUNIT_JAR);
         } catch (IOException e) {
             e.printStackTrace();
-        }
-    }
-
-    private void startLogcat() {
-        File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), getContext().getPackageName() + "_logcat.txt");
-        FileUtils.deleteDir(file);
-        ShellUtils.execCommand("logcat -c", false);
-        ShellUtils.execCommand("logcat >> " + file.getAbsolutePath() + " &", false);
-    }
-
-    private static String getProcessName(Context context) {
-        int pid = Process.myPid();
-        String processName = null;
-        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.pid == pid) {
-                processName = info.processName;
-                break;
-            }
-        }
-        if (processName == null) {
-            throw new RuntimeException("processName = null");
-        }
-        return processName;
-    }
-
-    public static boolean is64Bit() {
-        if (BuildCompat.isM()) {
-            return Process.is64Bit();
-        } else {
-            return Build.CPU_ABI.equals("arm64-v8a");
         }
     }
 }

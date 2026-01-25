@@ -34,7 +34,7 @@ import static android.content.pm.PackageManager.GET_META_DATA;
 public class BActivityManagerService extends IBActivityManagerService.Stub implements ISystemService {
     public static final String TAG = "VActivityManagerService";
     private static BActivityManagerService sService = new BActivityManagerService();
-    private final Map<Integer, UserSpace> mUserSpace = new HashMap<>();
+    private final Map<Integer, UserSpace> mUserSpaceMap = new HashMap<>();
 
     public static BActivityManagerService get() {
         return sService;
@@ -237,12 +237,12 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     private UserSpace getOrCreateSpaceLocked(int userId) {
-        synchronized (mUserSpace) {
-            UserSpace userSpace = mUserSpace.get(userId);
+        synchronized (mUserSpaceMap) {
+            UserSpace userSpace = mUserSpaceMap.get(userId);
             if (userSpace != null)
                 return userSpace;
             userSpace = new UserSpace();
-            mUserSpace.put(userId, userSpace);
+            mUserSpaceMap.put(userId, userSpace);
             return userSpace;
         }
     }

@@ -1,6 +1,14 @@
 apply plugin: 'com.android.library'
 apply plugin: 'org.jetbrains.kotlin.android'
 
+// sourceSets {
+//     main {
+//         java {
+//             srcDirs = ['src/main/java']
+//         }
+//     }
+// }
+
 android {
     compileSdk 35
     namespace 'top.niunaijun.blackbox'
@@ -69,4 +77,5 @@ dependencies {
 
     // 使用支持Android 14的HiddenApiBypass
     implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
+    implementation project(':Bcore:pine-core')
 }

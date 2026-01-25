@@ -8,6 +8,9 @@ package top.niunaijun.blackbox.client;
  * しーＪ
  * 此处无Bug
  */
+/**
+ * 似乎用于Create BlackCore的传参
+ */
 public abstract class ClientConfiguration {
 
     public boolean isHideRoot() {

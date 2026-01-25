@@ -110,6 +110,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextFixer.fix(context);
+        //曾在这里loadXposed
         return super.newApplication(cl, className, context);
     }
 

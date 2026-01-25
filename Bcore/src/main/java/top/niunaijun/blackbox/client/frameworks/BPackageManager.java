@@ -49,7 +49,7 @@ public class BPackageManager {
                 intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getContext().getContentResolver()),
                 userId);
 
-        // 3. 如果没有找到CATEGORY_INFO的Activity，则查找LAUNCHER
+        // 3. 如果没有找到CATEGORY_INFO的Activity，则查找LAUNCHER (桌面图标)
         if (ris == null || ris.size() <= 0) {
             // 重用同一个Intent实例
             intentToResolve.removeCategory(Intent.CATEGORY_INFO);
