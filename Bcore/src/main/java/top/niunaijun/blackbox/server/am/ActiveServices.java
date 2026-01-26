@@ -52,7 +52,7 @@ public class ActiveServices {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                BlackBoxCore.getContext().startService(stubServiceIntent);
+                BlackBoxCore.getInstance().getContext().startService(stubServiceIntent);
             }
         }).start();
     }

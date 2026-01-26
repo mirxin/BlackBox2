@@ -128,7 +128,7 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = BlackBoxCore.getContext().createPackageContext(
+            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
@@ -167,7 +167,7 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = BlackBoxCore.getContext().createPackageContext(
+            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
@@ -386,7 +386,7 @@ public class BClient extends IBClient.Stub {
     // util method
     private Context createPackageContext(ApplicationInfo info) {
         try {
-            return BlackBoxCore.getContext().createPackageContext(info.packageName,
+            return BlackBoxCore.getInstance().getContext().createPackageContext(info.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         } catch (Exception e) {
             e.printStackTrace();
@@ -462,7 +462,7 @@ public class BClient extends IBClient.Stub {
         if (!isInit()) {
             bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
         }
-        ContentProviderClient contentProviderClient = BlackBoxCore.getContext()
+        ContentProviderClient contentProviderClient = BlackBoxCore.getInstance().getContext()
                 .getContentResolver().acquireContentProviderClient(providerInfo.authority);
 
         IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider

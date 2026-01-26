@@ -73,7 +73,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         filter.addAction("android.intent.action.PACKAGE_ADDED");
         filter.addAction("android.intent.action.PACKAGE_REMOVED");
         filter.addDataScheme("package");
-        BlackBoxCore.getContext()
+        BlackBoxCore.getInstance().getContext()
                 .registerReceiver(mPackageChangedHandler, filter);
     }
 
@@ -640,7 +640,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 apkFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID().toString() + ".apk");
-                InputStream inputStream = BlackBoxCore.getContext().getContentResolver()
+                InputStream inputStream = BlackBoxCore.getInstance().getContext().getContentResolver()
                         .openInputStream(Uri.parse(file));
                 FileUtils.copyFile(inputStream, apkFile);
             } else {

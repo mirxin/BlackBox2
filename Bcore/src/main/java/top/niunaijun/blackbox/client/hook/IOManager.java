@@ -108,7 +108,7 @@ public class IOManager {
             rule.put("/data/data/" + packageName, packageInfo.dataDir);
             rule.put("/data/user/0/" + packageName, packageInfo.dataDir);
 
-            if (BlackBoxCore.getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
+            if (BlackBoxCore.getInstance().getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
                 File external = context.getExternalCacheDir().getParentFile();
 
                 // sdcard

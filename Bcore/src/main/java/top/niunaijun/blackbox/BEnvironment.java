@@ -14,8 +14,8 @@ import top.niunaijun.blackbox.utils.FileUtils;
  * 此处无Bug
  */
 public class BEnvironment {
-    private static File sVirtualRoot = new File(BlackBoxCore.getContext().getCacheDir().getParent(), "virtual");
-    private static File sExternalVirtualRoot = BlackBoxCore.getContext().getExternalFilesDir("virtual");
+    private static File sVirtualRoot = new File(BlackBoxCore.getInstance().getContext().getCacheDir().getParent(), "virtual");
+    private static File sExternalVirtualRoot = BlackBoxCore.getInstance().getContext().getExternalFilesDir("virtual");
 
     public static File JUNIT_JAR = new File(getCacheDir(), "junit.jar");
 

@@ -30,7 +30,7 @@ graph TD
     K -->|现有任务| M[复用现有任务]
     L --> N[生成影子 Intent]
     M --> N
-    N --> O["调用 BlackBoxCore.getContext().startActivity(shadow)"]
+    N --> O["调用 BlackBoxCore.getInstance().getContext().startActivity(shadow)"]
     O --> P[宿主启动 StubActivity]
     P --> Q[AppInstrumentation 接管]
     Q --> R[调用虚拟 Activity 的 onCreate/onResume]
@@ -81,7 +81,7 @@ public void startActivity(Intent intent, int userId) {
 
 ### 4. 启动宿主 Activity
 
-生成影子 Intent 后，通过 `BlackBoxCore.getContext().startActivity(shadow)` 在宿主进程中启动一个真实的 Android Activity（StubActivity）。这个 StubActivity 是 BlackBox 预先注册在宿主 Manifest 中的透明 Activity。
+生成影子 Intent 后，通过 `BlackBoxCore.getInstance().getContext().startActivity(shadow)` 在宿主进程中启动一个真实的 Android Activity（StubActivity）。这个 StubActivity 是 BlackBox 预先注册在宿主 Manifest 中的透明 Activity。
 
 ### 5. 接管虚拟 Activity 生命周期
 

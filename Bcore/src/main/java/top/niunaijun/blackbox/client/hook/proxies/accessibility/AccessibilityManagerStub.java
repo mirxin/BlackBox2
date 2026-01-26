@@ -71,7 +71,7 @@ public class AccessibilityManagerStub extends BinderInvocationStub {
                 int index = args.length - 1;
                 Object arg = args[index];
                 if (arg instanceof Integer) {
-                    ApplicationInfo applicationInfo = BlackBoxCore.getContext().getApplicationInfo();
+                    ApplicationInfo applicationInfo = BlackBoxCore.getInstance().getContext().getApplicationInfo();
                     args[index] = BUserHandle.getUserId(applicationInfo.uid);
                 }
             }

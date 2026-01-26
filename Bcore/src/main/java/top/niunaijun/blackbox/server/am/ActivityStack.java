@@ -47,7 +47,7 @@ public class ActivityStack {
     private final Set<ActivityRecord> mLaunchingActivities = new HashSet<>();
 
     public ActivityStack() {
-        mAms = (ActivityManager) BlackBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        mAms = (ActivityManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
     }
 
     public boolean containsFlag(Intent intent, int flag) {
@@ -263,7 +263,7 @@ public class ActivityStack {
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 
-        BlackBoxCore.getContext().startActivity(shadow);
+        BlackBoxCore.getInstance().getContext().startActivity(shadow);
         return 0;
     }
 

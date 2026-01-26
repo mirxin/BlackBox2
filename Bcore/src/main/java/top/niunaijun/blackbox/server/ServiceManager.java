@@ -16,7 +16,7 @@ import top.niunaijun.blackbox.server.notification.BNotificationManagerService;
  * Created by Milk on 3/31/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -56,6 +56,8 @@ public class ServiceManager {
         // mCaches.put(ACCOUNT_MANAGER, BAccountManagerService.get());
         // mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
         mCaches.put(NOTIFICATION_MANAGER, BNotificationManagerService.get());
+
+        int pid = android.os.Process.myPid();
     }
 
     public IBinder getServiceInternal(String name) {

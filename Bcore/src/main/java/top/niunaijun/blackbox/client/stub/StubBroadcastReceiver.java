@@ -24,6 +24,6 @@ public class StubBroadcastReceiver extends BroadcastReceiver {
         StubBroadcastRecord record = StubBroadcastRecord.create(intent);
         Log.d(TAG, "onReceive: " + intent);
 
-        BlackBoxCore.getContext().sendBroadcast(record.mIntent);
+        BlackBoxCore.getInstance().getContext().sendBroadcast(record.mIntent);
     }
 }

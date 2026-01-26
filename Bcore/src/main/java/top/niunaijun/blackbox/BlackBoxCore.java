@@ -56,6 +56,10 @@ import static top.niunaijun.blackbox.BEnvironment.JUNIT_JAR;
  * しーＪ
  * 此处无Bug
  */
+/**
+ * 多进程 - 单例模式
+ * 每个线程都会有一个BlackBoxCore
+ */
 @SuppressLint("StaticFieldLeak")
 public class BlackBoxCore extends ClientConfiguration {
     /**
@@ -77,19 +81,27 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public static final String TAG = "BlackBoxCore";
-    private static BlackBoxCore sBlackBoxCore = new BlackBoxCore();
-    private static Context sContext;
+    private static BlackBoxCore instance = new BlackBoxCore();
+    private Context sContext;
+
+    // @Deprecated
     public static BlackBoxCore get() {
-        return sBlackBoxCore;
+        return instance;
     }
+    public static BlackBoxCore getInstance() {
+        return instance;
+    }
+
     public static PackageManager getPackageManager() {
-        return sContext.getPackageManager();
+        return instance.sContext.getPackageManager();
     }
+
     public static String getHostPkg() {
-        return get().getHostPackageName();
+        return instance.getHostPackageName();
     }
-    public static Context getContext() {
-        return sContext;
+
+    public Context getContext() {
+        return instance.sContext;
     }
 
     public static Object mainThread() {
@@ -146,8 +158,8 @@ public class BlackBoxCore extends ClientConfiguration {
 
     private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
 
-    private BlackBoxCore(){
-        
+    private BlackBoxCore() {
+
     }
 
     public Thread.UncaughtExceptionHandler getExceptionHandler() {
@@ -167,6 +179,8 @@ public class BlackBoxCore extends ClientConfiguration {
      * 
      * 特点：这是 Application 获取 Context 的最早时机
      * 
+     * 重要: 实际中这个方法会在 Main Service VirtualApp 创建时多次调用
+     * 
      * @param context
      * @param clientConfiguration
      */
@@ -174,37 +188,39 @@ public class BlackBoxCore extends ClientConfiguration {
         if (clientConfiguration == null) {
             throw new IllegalArgumentException("ClientConfiguration is null!");
         }
-        mClientConfiguration = clientConfiguration;
+        this.mClientConfiguration = clientConfiguration;
         // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             HiddenApiBypass.addHiddenApiExemptions("");
         }
-        sContext = context;
-        String processName = getProcessName(getContext());
+        this.sContext = context;
+        String processName = getProcessName(this.sContext);
+
         if (processName.equals(BlackBoxCore.getHostPkg())) {
             mProcessType = ProcessType.Main;
             initJarEnv();
-        } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
+        } else if (processName.endsWith(this.sContext.getString(R.string.black_box_service_name))) {
             mProcessType = ProcessType.Server;
         } else {
             mProcessType = ProcessType.BAppClient;
         }
-        if (BlackBoxCore.get().isVirtualProcess()) {
-            if (processName.endsWith("p0")) {
-                // android.os.Debug.waitForDebugger();
-            }
+
+        if (this.mProcessType == ProcessType.BAppClient) {
+            // if (processName.endsWith("p0")) {
             // android.os.Debug.waitForDebugger();
+            // }
+            // android.os.Debug.waitForDebugger();
+            HookManager.get().init();
         }
-        if (isServerProcess()) {
+        if (this.mProcessType == ProcessType.Server) {
             Intent intent = new Intent();
-            intent.setClass(getContext(), DaemonService.class);
+            intent.setClass(this.sContext, DaemonService.class);
             if (BuildCompat.isOreo()) {
-                getContext().startForegroundService(intent);
+                this.sContext.startForegroundService(intent);
             } else {
-                getContext().startService(intent);
+                this.sContext.startService(intent);
             }
         }
-        HookManager.get().init();
     }
 
     // Core: 副初始化
@@ -330,15 +346,15 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     private void initService() {
-        get().getService(ServiceManager.ACTIVITY_MANAGER);
-        get().getService(ServiceManager.PACKAGE_MANAGER);
-        get().getService(ServiceManager.STORAGE_MANAGER);
-        get().getService(ServiceManager.JOB_MANAGER);
+        this.instance.getService(ServiceManager.ACTIVITY_MANAGER);
+        this.instance.getService(ServiceManager.PACKAGE_MANAGER);
+        this.instance.getService(ServiceManager.STORAGE_MANAGER);
+        this.instance.getService(ServiceManager.JOB_MANAGER);
     }
 
     private void initJarEnv() {
         try {
-            InputStream open = getContext().getAssets().open("junit.jar");
+            InputStream open = sContext.getAssets().open("junit.jar");
             FileUtils.copyFile(open, JUNIT_JAR);
         } catch (IOException e) {
             e.printStackTrace();

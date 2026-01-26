@@ -32,7 +32,7 @@ public class BlackBoxApi {
     
     // 获取上下文
     public static Context getContext() {
-        return BlackBoxCore.getContext();
+        return BlackBoxCore.getInstance().getContext();
     }
     
     // 获取主线程

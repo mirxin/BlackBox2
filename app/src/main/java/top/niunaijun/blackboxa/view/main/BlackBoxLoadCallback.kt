@@ -35,6 +35,7 @@ class BlackBoxLoadCallback {
     }
 
 
+    //可以设定Event : 一切之前 onCreate前 onCreate后
     fun addLifecycleCallback(){
         BlackBoxCore.get().appLifecycleCallback = object : AppLifecycleCallback() {
             override fun beforeCreateApplication(packageName: String?, processName: String?, context: Context?) {

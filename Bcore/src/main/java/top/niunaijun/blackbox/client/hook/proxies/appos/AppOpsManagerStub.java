@@ -36,7 +36,7 @@ public class AppOpsManagerStub extends BinderInvocationStub {
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
         if (mirror.android.app.AppOpsManager.mService != null) {
-            AppOpsManager appOpsManager = (AppOpsManager) BlackBoxCore.getContext().getSystemService(Context.APP_OPS_SERVICE);
+            AppOpsManager appOpsManager = (AppOpsManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.APP_OPS_SERVICE);
             try {
                 mirror.android.app.AppOpsManager.mService.set(appOpsManager, (IInterface) getProxyInvocation());
             } catch (Exception e) {

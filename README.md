@@ -29,6 +29,7 @@ QQ | 无网 | 仍在努力中，可能姿势不对
 ### Step 1.初始化，在Application中加入以下代码初始化
 
 ```java
+    //实际中这个方法会在 Main Service VirtualApp 创建时多次调用
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
@@ -60,7 +61,7 @@ QQ | 无网 | 仍在努力中，可能姿势不对
     BlackBoxCore.get().installPackageAsUser(new File("/sdcard/com.tencent.mm.apk"), userId);
 ```
 
-### Step 2.运行黑盒内的应用
+### Step 2+1.运行黑盒内的应用
 ```java
    BlackBoxCore.get().launchApk("com.tencent.mm", userId);
 ```
@@ -82,8 +83,7 @@ QQ | 无网 | 仍在努力中，可能姿势不对
 
 
 #### Xposed相关
-- 已支持使用XP模块
-- Xposed已粗略过检测，[Xposed Checker](https://www.coolapk.com/apk/190247)、[XposedDetector](https://github.com/vvb2060/XposedDetector) 均无法检测
+- **不支持**使用XP模块
 
 
 ## 如何参与开发？
