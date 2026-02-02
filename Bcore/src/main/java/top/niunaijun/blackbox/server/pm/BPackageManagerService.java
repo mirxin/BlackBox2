@@ -38,6 +38,7 @@ import top.niunaijun.blackbox.server.user.BUserHandle;
 import top.niunaijun.blackbox.server.user.BUserInfo;
 import top.niunaijun.blackbox.server.user.BUserManagerService;
 import top.niunaijun.blackbox.utils.AbiUtils;
+import top.niunaijun.blackbox.utils.ProcessUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.ObjectsCompat;
@@ -650,7 +651,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             boolean support = AbiUtils.isSupport(apkFile);
             if (!support) {
                 return result.installError(
-                        BlackBoxCore.is64Bit() ? "not support armeabi-v7a abi" : "not support arm64-v8a abi");
+                        ProcessUtils.is64Bit() ? "not support armeabi-v7a abi" : "not support arm64-v8a abi");
             }
 
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());

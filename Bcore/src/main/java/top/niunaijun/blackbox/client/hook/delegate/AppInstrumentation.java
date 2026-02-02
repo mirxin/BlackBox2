@@ -48,6 +48,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     public AppInstrumentation() {
     }
 
+    //AddInject核心方法 可理解runOnVirtualApplication
     @Override
     public void injectHook() {
         try {
@@ -116,7 +117,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
-        HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
+        // HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkActivityCallback();
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
         ActivityInfo info = mirror.android.app.Activity.mActivityInfo.get(activity);

@@ -85,7 +85,7 @@ dependencies {
 
 
     implementation project(':Bcore')
-    // implementation project(':Bcore:jvmhooklib')//TODO: need remove
+    implementation project(':Bcore:box-share')
     // implementation project(':Bcore:pine-core')//TODO: need remove
 
 

@@ -11,7 +11,6 @@ import top.niunaijun.blackbox.client.BClient;
 import top.niunaijun.blackbox.client.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.client.hook.IOManager;
 import top.niunaijun.blackbox.client.hook.MethodHook;
-import top.niunaijun.blackbox.utils.compat.ObjectsCompat;
 
 /**
  * Created by Milk on 4/9/21.
@@ -59,7 +58,7 @@ public class OsStub extends ClassInvocationStub {
                 if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
                     String orig = (String) args[i];
                     args[i] = IOManager.get().redirectPath(orig);
-//                    if (!ObjectsCompat.equals(orig, args[i])) {
+//                    if (!ObjectsCompat.equals(orig, args[i])) { //import top.niunaijun.blackbox.utils.compat.ObjectsCompat;
 //                        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
 //                    }
                 }

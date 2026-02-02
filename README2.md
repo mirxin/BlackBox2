@@ -1,0 +1,28 @@
+# 这是一个没用的readme
+我是Micro(mail@micro.xin) 一个继续开发这个项目的人 只能说 BlackBox很好我很喜欢 代码很久没维护 纯吐槽泄愤而已
+以2026年的视角 BBox的代码真的 很烂很烂 at:(a5619e507226fcc630763f52b4f185604ea7d6c8)
+这里的代码大抵是这样的
+- --
+|A.java
+|-dir1\
+|--B.java
+|--dir2\
+|---C.java
+
+正常的开发观念是这样的
+A->B->C
+A用B B用C
+但是BBox是这样的
+A->C
+C->A
+B被两边用
+这是真的 A特指(BlackBoxCore)
+- --
+这让代码之间的耦合强的离谱 牵一发动全身
+
+其次是奇妙的变量名 用很久之前的变量名命名方法 匈牙利命名法（Hungarian Notation）
+mContext - 成员变量
+sContext - static变量
+用就算了 还不完全遵守 基本就是和普通命名方法杂糅在一起 看的脑壳疼
+
+

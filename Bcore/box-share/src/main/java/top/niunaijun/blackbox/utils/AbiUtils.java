@@ -9,7 +9,8 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.utils.ProcessUtils;
+import top.niunaijun.blackbox.utils.CloseUtils;
 
 /**
  * Created by Milk on 3/2/21.
@@ -33,7 +34,7 @@ public class AbiUtils {
             return true;
         }
 
-        if (BlackBoxCore.is64Bit()) {
+        if (ProcessUtils.is64Bit()) {
             return abiUtils.is64Bit();
         } else {
             return abiUtils.is32Bit();

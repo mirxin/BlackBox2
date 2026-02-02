@@ -4,8 +4,8 @@ import androidx.annotation.Keep;
 
 import java.io.File;
 
-import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.client.hook.IOManager;
+import top.niunaijun.blackbox.utils.ProcessUtils;
 
 /**
  * Created by Milk on 4/9/21.
@@ -20,7 +20,7 @@ public class VMCore {
 
     static {
         new File("");
-        if (BlackBoxCore.is64Bit()) {
+        if (ProcessUtils.is64Bit()) {
             try {
                 System.loadLibrary("vm64");
             } catch (Throwable e) {

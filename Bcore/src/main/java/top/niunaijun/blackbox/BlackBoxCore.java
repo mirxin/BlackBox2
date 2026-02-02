@@ -29,6 +29,7 @@ import top.niunaijun.blackbox.utils.ShellUtils;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.BundleCompat;
 import top.niunaijun.blackbox.utils.provider.ProviderCall;
+import top.niunaijun.blackbox.utils.ProcessUtils;
 import top.niunaijun.blackbox.client.frameworks.BActivityManager;
 import top.niunaijun.blackbox.client.frameworks.BJobManager;
 import top.niunaijun.blackbox.client.frameworks.BPackageManager;
@@ -122,14 +123,6 @@ public class BlackBoxCore extends ClientConfiguration {
 
     public static BStorageManager getBStorageManager() {
         return BStorageManager.get();
-    }
-
-    public static boolean is64Bit() {
-        if (BuildCompat.isM()) {
-            return Process.is64Bit();
-        } else {
-            return Build.CPU_ABI.equals("arm64-v8a");
-        }
     }
 
     private static String getProcessName(Context context) {
