@@ -74,7 +74,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 //                throw new RuntimeException("Unable to create process " + resolve.activityInfo.name);
                 continue;
             }
-            processRecord.client.bindApplication();
+            processRecord.client.bindApplication(); //IBClient -> bindApplication (IPC)
         }
 
         if (intent.getPackage() != null) {

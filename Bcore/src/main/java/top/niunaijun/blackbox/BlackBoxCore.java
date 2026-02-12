@@ -33,6 +33,7 @@ import top.niunaijun.blackbox.utils.ProcessUtils;
 import top.niunaijun.blackbox.client.frameworks.BActivityManager;
 import top.niunaijun.blackbox.client.frameworks.BJobManager;
 import top.niunaijun.blackbox.client.frameworks.BPackageManager;
+import top.niunaijun.blackbox.client.ClientMain;
 
 import java.io.File;
 import java.io.IOException;
@@ -83,7 +84,7 @@ public class BlackBoxCore extends ClientConfiguration {
 
     public static final String TAG = "BlackBoxCore";
     private static BlackBoxCore instance = new BlackBoxCore();
-    private Context sContext;
+    private Context context;
 
     // @Deprecated
     public static BlackBoxCore get() {
@@ -193,9 +194,9 @@ public class BlackBoxCore extends ClientConfiguration {
             mProcessType = ProcessType.Main;
             initJarEnv();
         } else if (processName.endsWith(this.sContext.getString(R.string.black_box_service_name))) {
-            mProcessType = ProcessType.Server;
+            mProcessType = ProcessType.Server;//服务进程
         } else {
-            mProcessType = ProcessType.BAppClient;
+            mProcessType = ProcessType.BAppClient;//虚拟APP
         }
 
         if (this.mProcessType == ProcessType.BAppClient) {
@@ -204,6 +205,7 @@ public class BlackBoxCore extends ClientConfiguration {
             // }
             // android.os.Debug.waitForDebugger();
             HookManager.get().init();
+            ClientMain.getInstance().init();
         }
         if (this.mProcessType == ProcessType.Server) {
             Intent intent = new Intent();
