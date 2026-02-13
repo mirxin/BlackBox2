@@ -5,7 +5,7 @@ plugins {
 android {
     compileSdkVersion rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
-    namespace "top.niunaijun.android_mirror"
+    namespace "xin.micro.android_mirror"
 
     aidlPackageWhiteList "android/app/IServiceConnection.aidl"
     aidlPackageWhiteList "android/accounts/IAccountManagerResponse.aidl"

@@ -1,0 +1,61 @@
+package xin.micro.blackboxa.view.main
+
+import android.app.Application
+import android.content.Context
+import android.util.Log
+import xin.micro.blackboxa.util.VirtualAppLogger
+import xin.micro.blackbox.BlackBoxCore
+import xin.micro.blackbox.client.ClientConfiguration
+import xin.micro.blackbox.client.hook.AppLifecycleCallback
+import xin.micro.blackboxa.App
+
+/**
+ *
+ * @Description:
+ * @Author: wukaicheng
+ * @CreateDate: 2021/5/6 23:38
+ */
+class BlackBoxLoadCallback {
+
+    fun attachBaseContext(context: Context){
+
+        val sharedPreferences = context.getSharedPreferences(context.packageName+"_preferences",Context.MODE_PRIVATE)
+
+        val isHideRoot = sharedPreferences.getBoolean("root_hide",false)
+
+        BlackBoxCore.get().doAttachBaseContext(context, object : ClientConfiguration() {
+            override fun getHostPackageName(): String {
+                return context.packageName
+            }
+
+            override fun isHideRoot(): Boolean {
+                return isHideRoot
+            }
+        })
+    }
+
+
+    //可以设定Event : 一切之前 onCreate前 onCreate后
+    fun addLifecycleCallback(){
+        BlackBoxCore.get().appLifecycleCallback = object : AppLifecycleCallback() {
+            override fun beforeCreateApplication(packageName: String?, processName: String?, context: Context?) {
+                Log.d(App.TAG, "beforeCreateApplication: pkg $packageName, processName $processName")
+                try {
+                    context?.let { VirtualAppLogger.startLogging(it, packageName, processName) }
+                } catch (e: Exception) {
+                    Log.e(App.TAG, "startLogging failed", e)
+                }
+            }
+
+            override fun beforeApplicationOnCreate(packageName: String?, processName: String?, application: Application?) {
+                Log.d(App.TAG, "beforeApplicationOnCreate: pkg $packageName, processName $processName")
+            }
+
+            override fun afterApplicationOnCreate(packageName: String?, processName: String?, application: Application?) {
+                Log.d(App.TAG, "afterApplicationOnCreate: pkg $packageName, processName $processName")
+            }
+        }
+
+    }
+
+}

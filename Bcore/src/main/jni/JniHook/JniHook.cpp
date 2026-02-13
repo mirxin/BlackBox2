@@ -189,7 +189,7 @@ __attribute__((section (".mytext")))  JNICALL void set_field_accessible
 }
 
 void registerNative(JNIEnv *env) {
-    jclass clazz = env->FindClass("top/niunaijun/jnihook/jni/JniHook");
+    jclass clazz = env->FindClass("xin/micro/jnihook/jni/JniHook");
     JNINativeMethod gMethods[] = {
             {"nativeOffset",  "()V",                                            (void *) native_offset},
             {"nativeOffset2", "()V",                                            (void *) native_offset2},
@@ -205,7 +205,7 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
     registerNative(env);
     HookEnv.api_level = api_level;
 
-    jclass clazz = env->FindClass("top/niunaijun/jnihook/jni/JniHook");
+    jclass clazz = env->FindClass("xin/micro/jnihook/jni/JniHook");
     jmethodID nativeOffsetId = env->GetStaticMethodID(clazz, "nativeOffset", "()V");
     jmethodID nativeOffset2Id = env->GetStaticMethodID(clazz, "nativeOffset2", "()V");
 
@@ -265,7 +265,7 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
         }
     }
 
-    HookEnv.method_utils_class = env->FindClass("top/niunaijun/jnihook/MethodUtils");
+    HookEnv.method_utils_class = env->FindClass("xin/micro/jnihook/MethodUtils");
     HookEnv.get_method_desc_id = env->GetStaticMethodID(HookEnv.method_utils_class, "getDesc",
                                                         "(Ljava/lang/reflect/Method;)Ljava/lang/String;");
     HookEnv.get_method_declaring_class_id = env->GetStaticMethodID(HookEnv.method_utils_class,

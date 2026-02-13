@@ -1,4 +1,4 @@
-package top.niunaijun.blackbox
+package xin.micro.blackbox
 
 import org.junit.Test
 

@@ -11,7 +11,7 @@ apply plugin: 'org.jetbrains.kotlin.android'
 
 android {
     compileSdk 35
-    namespace 'top.niunaijun.blackbox'
+    namespace 'xin.micro.blackbox'
 
     defaultConfig {
         minSdkVersion rootProject.ext.minSdkVersion

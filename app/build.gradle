@@ -7,10 +7,10 @@ android {
     compileSdkVersion rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
 
-    namespace 'top.niunaijun.blackboxa'
+    namespace 'xin.micro.blackboxa'
 
     defaultConfig {
-        applicationId "top.niunaijun.blackboxa64"
+        applicationId "xin.micro.blackboxa64"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode rootProject.ext.versionCode

@@ -1,0 +1,609 @@
+package xin.micro.blackbox.client;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Instrumentation;
+import android.app.Service;
+import android.app.job.JobService;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.ContentProviderClient;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.ConditionVariable;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.Looper;
+import android.os.RemoteException;
+import android.os.StrictMode;
+import android.text.TextUtils;
+import android.util.Log;
+
+import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.security.Security;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+import mirror.android.app.ActivityManagerNative;
+import mirror.android.app.ActivityThread;
+import mirror.android.app.ActivityThreadNMR1;
+import mirror.android.app.ActivityThreadQ;
+import mirror.android.app.ContextImpl;
+import mirror.android.app.LoadedApk;
+import mirror.android.security.net.config.NetworkSecurityConfigProvider;
+import mirror.com.android.internal.content.ReferrerIntent;
+import mirror.dalvik.system.VMRuntime;
+import xin.micro.blackbox.client.hook.HookManager;
+import xin.micro.blackbox.client.hook.IOManager;
+import xin.micro.blackbox.client.hook.env.VirtualRuntime;
+import xin.micro.blackbox.client.hook.fixer.ContextFixer;
+import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
+import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
+import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
+import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
+import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
+import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.server.ClientServiceManager;
+import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.utils.compat.ActivityManagerCompat;
+import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.utils.compat.StrictModeCompat;
+
+/**
+ * Created by Milk on 3/31/21.
+ * * ∧＿∧
+ * (`･ω･∥
+ * 丶 つ０
+ * しーＪ
+ * 此处无Bug
+ */
+/**
+ * 
+ * 绑定虚拟应用程序（bindApplication）
+ * 
+ * 创建虚拟服务（createService/createJobService）
+ * 
+ * 管理ContentProvider代理
+ * 
+ * 处理Activity生命周期
+ */
+public class BClient extends IBClient.Stub {
+    public static final String TAG = "BClient";
+
+    private static BClient sBClient;
+    private AppBindData mBoundApplication;
+    private Application mInitialApplication;
+    private ClientConfig mClientConfig;
+    private IInterface mActivityThread;
+    private List<ProviderInfo> mProviders = new ArrayList<>();
+
+    public static final int HANDLE_FINISH = 0;
+    public static final int HANDLE_NEW_INTENT = 0;
+
+    private final Handler mH = new Handler(Looper.getMainLooper());
+
+    public void initProcess(ClientConfig clientConfig) {
+        if (this.mClientConfig != null) {
+            // 该进程已被attach
+            throw new RuntimeException("reject init process: " + clientConfig.processName + ", this process is : "
+                    + this.mClientConfig.processName);
+        }
+        this.mClientConfig = clientConfig;
+    }
+
+    public boolean isInit() {
+        return mBoundApplication != null;
+    }
+
+    public Service createService(ServiceInfo serviceInfo) {
+        if (!BClient.getClient().isInit()) {
+            BClient.getClient().bindApplication(serviceInfo.packageName, serviceInfo.processName);
+        }
+        ClassLoader classLoader = LoadedApk.getClassLoader.call(mBoundApplication.info);
+        Service service;
+        try {
+            service = (Service) classLoader.loadClass(serviceInfo.name).newInstance();
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "Unable to instantiate service " + serviceInfo.name
+                            + ": " + e.toString(),
+                    e);
+        }
+
+        try {
+            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
+                    serviceInfo.packageName,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            ContextImpl.setOuterContext.call(context, service);
+            mirror.android.app.Service.attach.call(
+                    service,
+                    context,
+                    BlackBoxCore.mainThread(),
+                    serviceInfo.name,
+                    BClient.getClient().getActivityThread(),
+                    mInitialApplication,
+                    ActivityManagerNative.getDefault.call());
+            ContextFixer.fix(context);
+            service.onCreate();
+            return service;
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "Unable to create service " + serviceInfo.name
+                            + ": " + e.toString(),
+                    e);
+        }
+    }
+
+    public JobService createJobService(ServiceInfo serviceInfo) {
+        if (!BClient.getClient().isInit()) {
+            BClient.getClient().bindApplication(serviceInfo.packageName, serviceInfo.processName);
+        }
+        ClassLoader classLoader = LoadedApk.getClassLoader.call(mBoundApplication.info);
+        JobService service;
+        try {
+            service = (JobService) classLoader.loadClass(serviceInfo.name).newInstance();
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "Unable to instantiate service " + serviceInfo.name
+                            + ": " + e.toString(),
+                    e);
+        }
+
+        try {
+            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
+                    serviceInfo.packageName,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            ContextImpl.setOuterContext.call(context, service);
+            mirror.android.app.Service.attach.call(
+                    service,
+                    context,
+                    BlackBoxCore.mainThread(),
+                    serviceInfo.name,
+                    BClient.getClient().getActivityThread(),
+                    mInitialApplication,
+                    ActivityManagerNative.getDefault.call());
+            ContextFixer.fix(context);
+            service.onCreate();
+            service.onBind(null);
+            return service;
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "Unable to create JobService " + serviceInfo.name
+                            + ": " + e.toString(),
+                    e);
+        }
+    }
+
+    // =============================
+    // Application Loader
+    // =============================
+    @Override
+    public void bindApplication() {
+        if (!isInit()) {
+            bindApplication(getVPackageName(), getVProcessName());
+        }
+    }
+
+    public void bindApplication(final String packageName, final String processName) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final ConditionVariable conditionVariable = new ConditionVariable();
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override
+                public void run() {
+                    handleBindApplication(packageName, processName);
+                    conditionVariable.open();
+                }
+            });
+            conditionVariable.block();
+        } else {
+            handleBindApplication(packageName, processName);
+        }
+    }
+
+    public static class CrashHandler implements Thread.UncaughtExceptionHandler {
+        private Thread.UncaughtExceptionHandler mDefaultHandler;
+
+        public static void create() {
+            new CrashHandler();
+        }
+
+        public CrashHandler() {
+            mDefaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler(this);
+        }
+
+        @Override
+        public void uncaughtException(Thread t, Throwable e) {
+            if (BlackBoxCore.get().getExceptionHandler() != null) {
+                BlackBoxCore.get().getExceptionHandler().uncaughtException(t, e);
+            }
+            mDefaultHandler.uncaughtException(t, e);
+        }
+    }
+
+    public synchronized void handleBindApplication(String packageName, String processName) {
+        try {
+            CrashHandler.create();
+        } catch (Throwable ignored) {
+        }
+
+        PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName,
+                PackageManager.GET_PROVIDERS, BClient.getUserId());
+
+        if (packageInfo == null) {
+
+            throw new RuntimeException("packageInfo is null");
+        }
+
+        ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+
+        if (packageInfo.providers == null) {
+            packageInfo.providers = new ProviderInfo[] {};
+        }
+        mProviders.addAll(Arrays.asList(packageInfo.providers));
+
+        Object boundApplication = ActivityThread.mBoundApplication.get(BlackBoxCore.mainThread());
+        Context packageContext = createPackageContext(applicationInfo);
+        Object loadedApk = ContextImpl.mPackageInfo.get(packageContext);
+        LoadedApk.mSecurityViolation.set(loadedApk, false);
+        // fix applicationInfo
+        LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
+        int targetSdkVersion = applicationInfo.targetSdkVersion;
+        if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
+            StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())
+                    .permitNetwork().build();
+            StrictMode.setThreadPolicy(newPolicy);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (targetSdkVersion < Build.VERSION_CODES.N) {
+                StrictModeCompat.disableDeathOnFileUriExposure();
+            }
+        }
+
+        try {
+            VMRuntime.setTargetSdkVersion.call(VMRuntime.getRuntime.call(), applicationInfo.targetSdkVersion);
+        } catch (Exception e) {
+        }
+
+        VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
+        assert packageContext != null;
+        IOManager.get().enableRedirect(packageContext);
+
+        AppBindData bindData = new AppBindData();
+        bindData.appInfo = applicationInfo;
+        bindData.processName = processName;
+        bindData.info = loadedApk;
+        bindData.providers = mProviders;
+
+        try {
+            ActivityThread.AppBindData.instrumentationName.set(boundApplication,
+                    new ComponentName(bindData.appInfo.packageName, Instrumentation.class.getName()));
+            ActivityThread.AppBindData.appInfo.set(boundApplication, bindData.appInfo);
+            ActivityThread.AppBindData.info.set(boundApplication, bindData.info);
+            ActivityThread.AppBindData.processName.set(boundApplication, bindData.processName);
+            ActivityThread.AppBindData.providers.set(boundApplication, bindData.providers);
+
+        } catch (Exception e) {
+
+        }
+        mBoundApplication = bindData;
+
+        // ssl适配
+        if (NetworkSecurityConfigProvider.install != null) {
+            Security.removeProvider("AndroidNSSP");
+            NetworkSecurityConfigProvider.install.call(packageContext);
+        }
+
+        Application application = null;
+        try {
+            BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(packageName, processName,
+                    packageContext);
+            try {
+                application = LoadedApk.makeApplication.call(loadedApk, false, null);
+
+            } catch (Exception e) {
+
+                // 尝试调试 makeApplication 内部
+                try {
+                    // 尝试调用 makeApplication 的非反射版本
+                    Method makeAppMethod = loadedApk.getClass().getDeclaredMethod("makeApplication", boolean.class,
+                            Instrumentation.class);
+                    makeAppMethod.setAccessible(true);
+                    application = (Application) makeAppMethod.invoke(loadedApk, false, null);
+
+                } catch (Exception e2) {
+
+                }
+            }
+
+            if (application == null) {
+
+                // 检查 loadedApk 的 mApplication 字段
+                try {
+                    Field mApplicationField = loadedApk.getClass().getDeclaredField("mApplication");
+                    mApplicationField.setAccessible(true);
+                    Object loadedApkApp = mApplicationField.get(loadedApk);
+
+                    // 尝试手动创建 Application
+                    if (applicationInfo.className != null) {
+                        try {
+                            Class<?> appClass = packageContext.getClassLoader().loadClass(applicationInfo.className);
+                            application = (Application) appClass.newInstance();
+
+                        } catch (Exception e) {
+
+                        }
+                    }
+                } catch (Exception e) {
+
+                }
+            }
+
+            mInitialApplication = application;
+            ActivityThread.mInitialApplication.set(BlackBoxCore.mainThread(), mInitialApplication);
+            ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BlackBoxCore.mainThread()));
+            ContextFixer.fix(mInitialApplication);
+            installProviders(mInitialApplication, bindData.processName, bindData.providers);
+            BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(packageName, processName,
+                    application);
+
+            if (application == null) {
+
+                throw new NullPointerException("application is null");
+            }
+            AppInstrumentation.get().callApplicationOnCreate(application);
+            BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(packageName, processName,
+                    application);
+
+            registerReceivers(mInitialApplication);
+            application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());
+            HookManager.get().checkEnv(HCallbackStub.class);
+        } catch (Exception e) {
+
+            e.printStackTrace();
+            throw new RuntimeException("Unable to makeApplication", e);
+        }
+        VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
+    }
+
+    // util method
+    private Context createPackageContext(ApplicationInfo info) {
+        try {
+            return BlackBoxCore.getInstance().getContext().createPackageContext(info.packageName,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    // util method is used by handleBindApplication
+    private void installProviders(Context context, String processName, List<ProviderInfo> provider) {
+        long origId = Binder.clearCallingIdentity();
+        try {
+            for (ProviderInfo providerInfo : provider) {
+                try {
+                    if (processName.equals(providerInfo.processName)) {
+                        ActivityThread.installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(origId);
+            ContentProviderDelegate.init();
+        }
+    }
+
+    // util method is used by handleBindApplication
+    public void registerReceivers(Application application) {
+        try {
+            Intent intent = new Intent();
+            intent.setPackage(application.getPackageName());
+            List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager().queryBroadcastReceivers(intent,
+                    PackageManager.GET_RESOLVED_FILTER, null, BClient.getUserId());
+            for (ResolveInfo resolve : resolves) {
+                try {
+                    if (resolve.activityInfo.processName != null
+                            && !resolve.activityInfo.processName.equals(BClient.getVProcessName())) {
+                        continue;
+                    }
+                    BroadcastReceiver broadcastReceiver = (BroadcastReceiver) mInitialApplication.getClassLoader()
+                            .loadClass(resolve.activityInfo.name).newInstance();
+                    mInitialApplication.registerReceiver(broadcastReceiver, resolve.filter);
+                } catch (Throwable e) {
+                    // e.printStackTrace();
+                    Slog.d(TAG, "Unable to registerReceiver " + resolve.activityInfo.name
+                            + ": " + e.toString());
+                }
+            }
+        } catch (Throwable throwable) {
+            throwable.printStackTrace();
+        }
+    }
+
+    // =============================
+
+    @Override
+    public IBinder getActivityThread() {
+        return ActivityThread.getApplicationThread.call(BlackBoxCore.mainThread());
+    }
+
+    @Override
+    public void stopService(ComponentName componentName) {
+        ClientServiceManager.get().stopService(componentName);
+    }
+
+    // todo unfinish
+    @Override
+    public void restartJobService(String selfId) throws RemoteException {
+
+    }
+
+    @Override
+    public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
+        if (!isInit()) {
+            bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
+        }
+        ContentProviderClient contentProviderClient = BlackBoxCore.getInstance().getContext()
+                .getContentResolver().acquireContentProviderClient(providerInfo.authority);
+
+        IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider
+                .get(contentProviderClient);
+        if (iInterface == null)
+            return null;
+        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+        return proxyIInterface.asBinder();
+    }
+
+    @Override
+    public IBinder peekService(Intent intent) {
+        return ClientServiceManager.get().peekService(intent);
+    }
+
+    @Override
+    public void finishActivity(final IBinder token) {
+        mH.post(new Runnable() {
+            @Override
+            public void run() {
+                Map<IBinder, Object> activities = ActivityThread.mActivities.get(BlackBoxCore.mainThread());
+                if (activities.isEmpty())
+                    return;
+                Object clientRecord = activities.get(token);
+                if (clientRecord == null)
+                    return;
+                Activity activity = ActivityThread.ActivityClientRecord.activity.get(clientRecord);
+
+                while (activity.getParent() != null) {
+                    activity = activity.getParent();
+                }
+
+                int resultCode = mirror.android.app.Activity.mResultCode.get(activity);
+                Intent resultData = mirror.android.app.Activity.mResultData.get(activity);
+                ActivityManagerCompat.finishActivity(token, resultCode, resultData);
+                mirror.android.app.Activity.mFinished.set(activity, true);
+            }
+        });
+    }
+
+    @Override
+    public void handleNewIntent(final IBinder token, final Intent intent) {
+        mH.post(new Runnable() {
+            @Override
+            public void run() {
+                Intent newIntent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    newIntent = ReferrerIntent.ctor.newInstance(intent, BlackBoxCore.getHostPkg());
+                } else {
+                    newIntent = intent;
+                }
+                if (ActivityThread.performNewIntents != null) {
+                    ActivityThread.performNewIntents.call(
+                            BlackBoxCore.mainThread(),
+                            token,
+                            Collections.singletonList(newIntent));
+                } else if (ActivityThreadNMR1.performNewIntents != null) {
+                    ActivityThreadNMR1.performNewIntents.call(
+                            BlackBoxCore.mainThread(),
+                            token,
+                            Collections.singletonList(newIntent),
+                            true);
+                } else if (ActivityThreadQ.handleNewIntent != null) {
+                    ActivityThreadQ.handleNewIntent.call(BlackBoxCore.mainThread(), token,
+                            Collections.singletonList(newIntent));
+                }
+            }
+        });
+    }
+
+    // =============================
+    // Getter
+    // =============================
+    public static class AppBindData {
+        int vpid;
+        String processName;
+        ApplicationInfo appInfo;
+        List<ProviderInfo> providers;
+        Object info;
+    }
+
+    public static BClient getClient() {
+        if (sBClient == null) {
+            synchronized (BClient.class) {
+                if (sBClient == null) {
+                    sBClient = new BClient();
+                }
+            }
+        }
+        return sBClient;
+    }
+
+    public static synchronized ClientConfig getClientConfig() {
+        return getClient().mClientConfig;
+    }
+
+    public static List<ProviderInfo> getProviders() {
+        return getClient().mProviders;
+    }
+
+    public static String getVProcessName() {
+        if (getClientConfig() != null) {
+            return getClientConfig().processName;
+        } else if (getClient().mBoundApplication != null) {
+            return getClient().mBoundApplication.processName;
+        } else {
+            return null;
+        }
+    }
+
+    public static String getVPackageName() {
+        if (getClientConfig() != null) {
+            return getClientConfig().packageName;
+        } else if (getClient().mInitialApplication != null) {
+            return getClient().mInitialApplication.getPackageName();
+        } else {
+            return null;
+        }
+    }
+
+    public static Application getApplication() {
+        return getClient().mInitialApplication;
+    }
+
+    public static int getVPid() {
+        return getClientConfig() == null ? -1 : getClientConfig().vpid;
+    }
+
+    public static int getVUid() {
+        return getClientConfig() == null ? 10000 : getClientConfig().vuid;
+    }
+
+    public static int getBaseVUid() {
+        return getClientConfig() == null ? 10000 : getClientConfig().baseVUid;
+    }
+
+    public static int getUid() {
+        return getClientConfig() == null ? -1 : getClientConfig().uid;
+    }
+
+    public static int getUserId() {
+        return getClientConfig() == null ? 0 : getClientConfig().userId;
+    }
+}

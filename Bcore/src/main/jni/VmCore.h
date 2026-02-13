@@ -7,7 +7,7 @@
 
 #include <jni.h>
 
-#define VMCORE_CLASS "top/niunaijun/blackbox/client/VMCore"
+#define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 
 class VmCore {
 public:
