@@ -29,3 +29,14 @@ sContext - static变量
 核心技术实现大概类似fork自身
 
 
+
+
+client.framework.***Manager.java[getService()->MainServices] ->IPC(By .aidl)->
+BlackBoxService:process -> server./.***Service.java[by aidl-stub]
+
+sevice:proc like
+```
+public class BPackageInstallerService extends IBPackageInstallerService.Stub{}
+```
+
+

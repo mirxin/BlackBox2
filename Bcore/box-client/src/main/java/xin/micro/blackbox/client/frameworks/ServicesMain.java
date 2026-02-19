@@ -1,0 +1,40 @@
+package xin.micro.blackbox.client.frameworks;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.IBinder;
+import android.os.Bundle;
+import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.utils.provider.ProviderCall;
+
+// Micro
+// frameworks下使用此
+// client以ipc调用BlackBoxService??
+public class ServicesMain {
+    private ServicesMain instance = new ServicesMain();
+
+    private ServicesMain() {
+
+    }
+
+    public ServicesMain getInstance() {
+        return instance;
+    }
+
+    private Map<String, IBinder> mServices = new HashMap<>();
+
+    // getService 通过ipc跨进程binder
+    public IBinder getService(String name) {
+        IBinder binder = mServices.get(name);
+        if (binder != null && binder.isBinderAlive()) {
+            return binder;
+        }
+        Bundle bundle = new Bundle();
+        bundle.putString("_VM_|_server_name_", name);
+        Bundle vm = ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle);
+        assert vm != null;
+        binder = BundleCompat.getBinder(vm, "_VM_|_server_");
+        mServices.put(name, binder);
+        return binder;
+    }
+}

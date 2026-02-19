@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<classpath>
+	<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-21/"/>
+	<classpathentry kind="src" path="app/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/src/main/aidl"/>
+	<classpathentry kind="src" path="Bcore/android-mirror/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/android-mirror/src/main/aidl"/>
+	<classpathentry kind="src" path="Bcore/pine-core/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/box-share/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/box-share/src/main/aidl"/>
+	<classpathentry kind="src" path="Bcore/box-client/src/main/java"/>
+	<classpathentry kind="src" path="Bcore/box-client/src/main/aidl"/>
+	<classpathentry kind="con" path="org.eclipse.buildship.core.gradleclasspathcontainer"/>
+	<classpathentry kind="output" path="bin/default"/>
+</classpath>

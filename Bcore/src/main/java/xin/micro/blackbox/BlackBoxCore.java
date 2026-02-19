@@ -14,7 +14,6 @@ import android.os.Environment;
 import android.os.IBinder;
 import android.os.Process;
 
-import xin.micro.blackbox.client.ClientConfiguration;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.frameworks.BUserManager;
 import xin.micro.blackbox.client.hook.AppLifecycleCallback;
@@ -28,12 +27,13 @@ import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.ShellUtils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.BundleCompat;
-import xin.micro.blackbox.utils.provider.ProviderCall;
 import xin.micro.blackbox.utils.ProcessUtils;
 import xin.micro.blackbox.client.frameworks.BActivityManager;
 import xin.micro.blackbox.client.frameworks.BJobManager;
 import xin.micro.blackbox.client.frameworks.BPackageManager;
 import xin.micro.blackbox.client.ClientMain;
+import xin.micro.blackbox.share.model.ProcessType;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 import java.io.File;
 import java.io.IOException;
@@ -63,24 +63,7 @@ import static xin.micro.blackbox.BEnvironment.JUNIT_JAR;
  * 每个线程都会有一个BlackBoxCore
  */
 @SuppressLint("StaticFieldLeak")
-public class BlackBoxCore extends ClientConfiguration {
-    /**
-     * Process type
-     */
-    private enum ProcessType {
-        /**
-         * Server process / 服务线程(例如通知)
-         */
-        Server,
-        /**
-         * Virtual app process / 虚拟应用线程(子线程)
-         */
-        BAppClient,
-        /**
-         * Main process / 主线程
-         */
-        Main,
-    }
+public class BlackBoxCore{
 
     public static final String TAG = "BlackBoxCore";
     private static BlackBoxCore instance = new BlackBoxCore();
@@ -144,11 +127,7 @@ public class BlackBoxCore extends ClientConfiguration {
 
     private ProcessType mProcessType;
 
-    private Map<String, IBinder> mServices = new HashMap<>();
-
     private Thread.UncaughtExceptionHandler mExceptionHandler;
-
-    private ClientConfiguration mClientConfiguration;
 
     private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
 
@@ -176,13 +155,9 @@ public class BlackBoxCore extends ClientConfiguration {
      * 重要: 实际中这个方法会在 Main Service VirtualApp 创建时多次调用
      * 
      * @param context
-     * @param clientConfiguration
+     * param clientConfiguration <-已移除
      */
-    public void doAttachBaseContext(Context context, ClientConfiguration clientConfiguration) {
-        if (clientConfiguration == null) {
-            throw new IllegalArgumentException("ClientConfiguration is null!");
-        }
-        this.mClientConfiguration = clientConfiguration;
+    public void doAttachBaseContext(Context context) {
         // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             HiddenApiBypass.addHiddenApiExemptions("");
@@ -198,6 +173,7 @@ public class BlackBoxCore extends ClientConfiguration {
         } else {
             mProcessType = ProcessType.BAppClient;//虚拟APP
         }
+        ProcessCore.instance.init(mProcessType,context);
 
         if (this.mProcessType == ProcessType.BAppClient) {
             // if (processName.endsWith("p0")) {
@@ -307,21 +283,6 @@ public class BlackBoxCore extends ClientConfiguration {
         mAppLifecycleCallback = appLifecycleCallback;
     }
 
-    // getService 通过ipc跨进程binder
-    public IBinder getService(String name) {
-        IBinder binder = mServices.get(name);
-        if (binder != null && binder.isBinderAlive()) {
-            return binder;
-        }
-        Bundle bundle = new Bundle();
-        bundle.putString("_VM_|_server_name_", name);
-        Bundle vm = ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle);
-        assert vm != null;
-        binder = BundleCompat.getBinder(vm, "_VM_|_server_");
-        mServices.put(name, binder);
-        return binder;
-    }
-
     public boolean isVirtualProcess() {
         return mProcessType == ProcessType.BAppClient;
     }
@@ -337,7 +298,7 @@ public class BlackBoxCore extends ClientConfiguration {
     // ================
     @Override
     public String getHostPackageName() {
-        return mClientConfiguration.getHostPackageName();
+        return context.packageName;
     }
 
     private void initService() {

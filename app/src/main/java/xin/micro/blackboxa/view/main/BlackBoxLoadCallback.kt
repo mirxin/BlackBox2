@@ -5,7 +5,6 @@ import android.content.Context
 import android.util.Log
 import xin.micro.blackboxa.util.VirtualAppLogger
 import xin.micro.blackbox.BlackBoxCore
-import xin.micro.blackbox.client.ClientConfiguration
 import xin.micro.blackbox.client.hook.AppLifecycleCallback
 import xin.micro.blackboxa.App
 
@@ -23,15 +22,7 @@ class BlackBoxLoadCallback {
 
         val isHideRoot = sharedPreferences.getBoolean("root_hide",false)
 
-        BlackBoxCore.get().doAttachBaseContext(context, object : ClientConfiguration() {
-            override fun getHostPackageName(): String {
-                return context.packageName
-            }
-
-            override fun isHideRoot(): Boolean {
-                return isHideRoot
-            }
-        })
+        BlackBoxCore.get().doAttachBaseContext(context)
     }
 
 
