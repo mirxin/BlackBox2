@@ -11,6 +11,7 @@ import java.util.List;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.notification.IBNotificationManagerService;
+import xin.micro.blackbox.share.ServicesNames;
 
 /**
  * Created by BlackBox on 2022/3/18.
@@ -24,7 +25,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
 
     @Override
     protected String getServiceName() {
-        return ServiceManager.NOTIFICATION_MANAGER;
+        return ServicesNames.NOTIFICATION_MANAGER;
     }
 
     public NotificationChannel getNotificationChannel(String channelId) {

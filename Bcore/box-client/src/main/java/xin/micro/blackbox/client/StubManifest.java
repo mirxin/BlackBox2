@@ -2,7 +2,7 @@ package xin.micro.blackbox.client;
 
 import java.util.Locale;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/1/21.
@@ -24,11 +24,11 @@ public class StubManifest {
     }
 
     public static String getBindProvider() {
-        return BlackBoxCore.getHostPkg() + ".blackbox.BindProvider";
+        return ProcessCore.getInstance().getHostPackageName() + ".blackbox.BindProvider";
     }
 
     public static String getStubAuthorities(int index) {
-        return String.format(Locale.CHINA, "%s.stub_content_provider_%d", BlackBoxCore.getHostPkg(), index);
+        return String.format(Locale.CHINA, "%s.stub_content_provider_%d", ProcessCore.getInstance().getHostPackageName(), index);
     }
 
     public static String getStubActivity(int index) {
@@ -44,14 +44,14 @@ public class StubManifest {
     }
 
     public static String getStubFileProvider() {
-        return BlackBoxCore.getHostPkg() + ".blackbox.FileProvider";
+        return ProcessCore.getInstance().getHostPackageName() + ".blackbox.FileProvider";
     }
 
     public static String getStubReceiver() {
-        return BlackBoxCore.getHostPkg() + ".stub_receiver";
+        return ProcessCore.getInstance().getHostPackageName() + ".stub_receiver";
     }
 
     public static String getProcessName(int vpid) {
-        return BlackBoxCore.getHostPkg() + ":p" + vpid;
+        return ProcessCore.getInstance().getHostPackageName() + ":p" + vpid;
     }
 }

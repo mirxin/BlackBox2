@@ -31,8 +31,8 @@ public class NotificationChannelManager {
 
     @RequiresApi(api = Build.VERSION_CODES.O)
     private void registerAppChannel() {
-        NotificationManager nm = (NotificationManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-        String CHANNEL_ONE_ID = BlackBoxCore.getInstance().getContext().getPackageName();
+        NotificationManager nm = (NotificationManager) ProcessCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+        String CHANNEL_ONE_ID = ProcessCore.getInstance().getContext().getPackageName();
         String CHANNEL_ONE_NAME = "black-box-app";
         APP_CHANNEL = new NotificationChannel(CHANNEL_ONE_ID,
                 CHANNEL_ONE_NAME, NotificationManager.IMPORTANCE_HIGH);

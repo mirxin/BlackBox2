@@ -4,8 +4,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.IBinder;
 import android.os.Bundle;
+import java.util.HashMap;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.utils.provider.ProviderCall;
+import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.utils.compat.BundleCompat;
 
 // Micro
 // frameworks下使用此

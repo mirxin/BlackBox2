@@ -6,9 +6,10 @@ import java.lang.reflect.Method;
 
 import mirror.android.os.IUserManager;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/8/21.
@@ -53,7 +54,7 @@ public class UserManagerStub extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            args[0] = BlackBoxCore.getHostPkg();
+            args[0] = ProcessCore.getInstance().getHostPackageName();
             return method.invoke(who, args);
         }
     }

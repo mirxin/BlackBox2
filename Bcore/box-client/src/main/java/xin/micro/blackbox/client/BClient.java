@@ -49,12 +49,13 @@ import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
 import xin.micro.blackbox.client.hook.HookManager;
+import xin.micro.blackbox.client.frameworks.BPackageManager;
 import xin.micro.blackbox.client.hook.IOManager;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
@@ -65,6 +66,7 @@ import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.ActivityManagerCompat;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.StrictModeCompat;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 3/31/21.
@@ -128,14 +130,14 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
+            Context context = ProcessCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
             mirror.android.app.Service.attach.call(
                     service,
                     context,
-                    BlackBoxCore.mainThread(),
+                    BClient.mainThread(),
                     serviceInfo.name,
                     BClient.getClient().getActivityThread(),
                     mInitialApplication,
@@ -167,14 +169,14 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = BlackBoxCore.getInstance().getContext().createPackageContext(
+            Context context = ProcessCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
             mirror.android.app.Service.attach.call(
                     service,
                     context,
-                    BlackBoxCore.mainThread(),
+                    BClient.mainThread(),
                     serviceInfo.name,
                     BClient.getClient().getActivityThread(),
                     mInitialApplication,
@@ -244,7 +246,7 @@ public class BClient extends IBClient.Stub {
         } catch (Throwable ignored) {
         }
 
-        PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName,
+        PackageInfo packageInfo = BPackageManager.get().getPackageInfo(packageName,
                 PackageManager.GET_PROVIDERS, BClient.getUserId());
 
         if (packageInfo == null) {
@@ -259,7 +261,7 @@ public class BClient extends IBClient.Stub {
         }
         mProviders.addAll(Arrays.asList(packageInfo.providers));
 
-        Object boundApplication = ActivityThread.mBoundApplication.get(BlackBoxCore.mainThread());
+        Object boundApplication = ActivityThread.mBoundApplication.get(BClient.mainThread());
         Context packageContext = createPackageContext(applicationInfo);
         Object loadedApk = ContextImpl.mPackageInfo.get(packageContext);
         LoadedApk.mSecurityViolation.set(loadedApk, false);
@@ -357,8 +359,8 @@ public class BClient extends IBClient.Stub {
             }
 
             mInitialApplication = application;
-            ActivityThread.mInitialApplication.set(BlackBoxCore.mainThread(), mInitialApplication);
-            ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BlackBoxCore.mainThread()));
+            ActivityThread.mInitialApplication.set(BClient.mainThread(), mInitialApplication);
+            ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BClient.mainThread()));
             ContextFixer.fix(mInitialApplication);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
             BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(packageName, processName,
@@ -386,7 +388,7 @@ public class BClient extends IBClient.Stub {
     // util method
     private Context createPackageContext(ApplicationInfo info) {
         try {
-            return BlackBoxCore.getInstance().getContext().createPackageContext(info.packageName,
+            return ProcessCore.getInstance().getContext().createPackageContext(info.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         } catch (Exception e) {
             e.printStackTrace();
@@ -401,7 +403,7 @@ public class BClient extends IBClient.Stub {
             for (ProviderInfo providerInfo : provider) {
                 try {
                     if (processName.equals(providerInfo.processName)) {
-                        ActivityThread.installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                        ActivityThread.installProvider(BClient.mainThread(), context, providerInfo, null);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -417,7 +419,7 @@ public class BClient extends IBClient.Stub {
         try {
             Intent intent = new Intent();
             intent.setPackage(application.getPackageName());
-            List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager().queryBroadcastReceivers(intent,
+            List<ResolveInfo> resolves = BPackageManager.get().queryBroadcastReceivers(intent,
                     PackageManager.GET_RESOLVED_FILTER, null, BClient.getUserId());
             for (ResolveInfo resolve : resolves) {
                 try {
@@ -443,7 +445,7 @@ public class BClient extends IBClient.Stub {
 
     @Override
     public IBinder getActivityThread() {
-        return ActivityThread.getApplicationThread.call(BlackBoxCore.mainThread());
+        return ActivityThread.getApplicationThread.call(BClient.mainThread());
     }
 
     @Override
@@ -462,14 +464,14 @@ public class BClient extends IBClient.Stub {
         if (!isInit()) {
             bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
         }
-        ContentProviderClient contentProviderClient = BlackBoxCore.getInstance().getContext()
+        ContentProviderClient contentProviderClient = ProcessCore.getInstance().getContext()
                 .getContentResolver().acquireContentProviderClient(providerInfo.authority);
 
         IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider
                 .get(contentProviderClient);
         if (iInterface == null)
             return null;
-        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
         return proxyIInterface.asBinder();
     }
 
@@ -483,7 +485,7 @@ public class BClient extends IBClient.Stub {
         mH.post(new Runnable() {
             @Override
             public void run() {
-                Map<IBinder, Object> activities = ActivityThread.mActivities.get(BlackBoxCore.mainThread());
+                Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
                 if (activities.isEmpty())
                     return;
                 Object clientRecord = activities.get(token);
@@ -510,23 +512,23 @@ public class BClient extends IBClient.Stub {
             public void run() {
                 Intent newIntent;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    newIntent = ReferrerIntent.ctor.newInstance(intent, BlackBoxCore.getHostPkg());
+                    newIntent = ReferrerIntent.ctor.newInstance(intent, ProcessCore.getInstance().getHostPackageName());
                 } else {
                     newIntent = intent;
                 }
                 if (ActivityThread.performNewIntents != null) {
                     ActivityThread.performNewIntents.call(
-                            BlackBoxCore.mainThread(),
+                            BClient.mainThread(),
                             token,
                             Collections.singletonList(newIntent));
                 } else if (ActivityThreadNMR1.performNewIntents != null) {
                     ActivityThreadNMR1.performNewIntents.call(
-                            BlackBoxCore.mainThread(),
+                            BClient.mainThread(),
                             token,
                             Collections.singletonList(newIntent),
                             true);
                 } else if (ActivityThreadQ.handleNewIntent != null) {
-                    ActivityThreadQ.handleNewIntent.call(BlackBoxCore.mainThread(), token,
+                    ActivityThreadQ.handleNewIntent.call(BClient.mainThread(), token,
                             Collections.singletonList(newIntent));
                 }
             }
@@ -605,5 +607,9 @@ public class BClient extends IBClient.Stub {
 
     public static int getUserId() {
         return getClientConfig() == null ? 0 : getClientConfig().userId;
+    }
+
+    public static Object mainThread() {
+        return ActivityThread.currentActivityThread.call();
     }
 }

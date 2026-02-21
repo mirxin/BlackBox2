@@ -72,7 +72,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         jobRecord.mServiceInfo = serviceInfo;
 
         mJobRecords.put(formatKey(processRecord.processName, info.getId()), jobRecord);
-        mirror.android.app.job.JobInfo.service.set(info, new ComponentName(BlackBoxCore.getHostPkg(), StubManifest.getStubJobService(processRecord.vpid)));
+        mirror.android.app.job.JobInfo.service.set(info, new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubJobService(processRecord.vpid)));
         return info;
     }
 

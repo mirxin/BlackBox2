@@ -165,7 +165,7 @@ public class BlackBoxCore{
         this.context = context;
         String processName = getProcessName(this.context);
 
-        if (processName.equals(BlackBoxCore.getHostPkg())) {
+        if (processName.equals(ProcessCore.getInstance().getHostPackageName())) {
             mProcessType = ProcessType.Main;
             initJarEnv();
         } else if (processName.endsWith(this.context.getString(R.string.black_box_service_name))) {

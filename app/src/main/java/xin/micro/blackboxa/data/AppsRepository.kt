@@ -99,7 +99,7 @@ class AppsRepository {
 
     fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
         // 使用轻量级的 InstalledPackage 列表来避免 Binder IPC 传输大小限制
-        val installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
+        val installedPackages = BPackageManager.get().getInstalledPackagesAsUser(userId)
 
         val appInfoList = mutableListOf<AppInfo>()
         installedPackages.forEach { installedPackage ->
@@ -164,7 +164,7 @@ class AppsRepository {
         val id = userList.last().id
 
         // 使用轻量级的 getInstalledPackagesAsUser 来避免 Binder IPC 传输大小限制
-        if (BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(id).isEmpty()) {
+        if (BPackageManager.get().getInstalledPackagesAsUser(id).isEmpty()) {
             blackBoxCore.deleteUser(id)
             scanUser()
         }

@@ -6,7 +6,7 @@ import java.lang.reflect.Method;
 
 import mirror.android.os.ServiceManager;
 import mirror.android.view.IAutoFillManager;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
@@ -62,7 +62,7 @@ public class AutofillManagerStub extends BinderInvocationStub {
                     if (args[i] == null)
                         continue;
                     if (args[i] instanceof ComponentName) {
-                        args[i] = new ComponentName(BlackBoxCore.getHostPkg(), StubManifest.getStubActivity(BClient.getVPid()));
+                        args[i] = new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubActivity(BClient.getVPid()));
                     }
                 }
             }

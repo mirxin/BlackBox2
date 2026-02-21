@@ -4,9 +4,10 @@ import android.net.Uri;
 import android.os.RemoteException;
 import android.os.storage.StorageVolume;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.os.IBStorageManagerService;
+import xin.micro.blackbox.share.ServicesNames;
 
 /**
  * Created by Milk on 4/14/21.
@@ -46,7 +47,7 @@ public class BStorageManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBStorageManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServiceManager.STORAGE_MANAGER));
+        mService = IBStorageManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER));
         return getService();
     }
 }

@@ -7,9 +7,10 @@ import android.os.Process;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.utils.Slog;
+
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/8/21.
@@ -111,7 +112,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
                     field.setInt(state, Process.myUid());
                     Slog.d(TAG, "Replaced UID field: " + fieldName + " = " + field.getInt(state));
                 } else if ("packageName".equals(fieldName)) {
-                    field.set(state, BlackBoxCore.getHostPkg());
+                    field.set(state, ProcessCore.getInstance().getHostPackageName());
                     Slog.d(TAG, "Replaced packageName: " + field.get(state));
                 } else if ("next".equals(fieldName)) {
                     Object nextState = field.get(state);
@@ -157,7 +158,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
                 replaceAttributionSource(args);
             } else {
                 if (args[0] instanceof String) {
-                    args[0] = BlackBoxCore.getHostPkg();
+                    args[0] = ProcessCore.getInstance().getHostPackageName();
                 }
             }
         }

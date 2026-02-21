@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.Locale;
 
 import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/22/21.
@@ -14,8 +15,8 @@ import xin.micro.blackbox.utils.FileUtils;
  * 此处无Bug
  */
 public class BEnvironment {
-    private static File sVirtualRoot = new File(BlackBoxCore.getInstance().getContext().getCacheDir().getParent(), "virtual");
-    private static File sExternalVirtualRoot = BlackBoxCore.getInstance().getContext().getExternalFilesDir("virtual");
+    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual");
+    private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
 
     public static File JUNIT_JAR = new File(getCacheDir(), "junit.jar");
 

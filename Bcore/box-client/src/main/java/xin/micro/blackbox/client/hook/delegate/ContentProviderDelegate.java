@@ -14,7 +14,8 @@ import mirror.android.app.ActivityThread;
 import mirror.android.app.IActivityManager;
 import mirror.android.content.ContentProviderHolderOreo;
 import mirror.android.providers.Settings;
-import xin.micro.blackbox.BlackBoxCore;
+
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.SettingsProviderStub;
@@ -68,10 +69,10 @@ public class ContentProviderDelegate {
         IInterface vContentProvider;
         switch (auth) {
             case "settings":
-                vContentProvider = new SettingsProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+                vContentProvider = new SettingsProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
                 break;
             default:
-                vContentProvider = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+                vContentProvider = new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
                 break;
         }
         if (BuildCompat.isOreo()) {
@@ -84,8 +85,8 @@ public class ContentProviderDelegate {
     public static void init() {
         clearSettingProvider();
 
-        BlackBoxCore.getInstance().getContext().getContentResolver().call(Uri.parse("content://settings"), "", null, null);
-        Object activityThread = BlackBoxCore.mainThread();
+        ProcessCore.getInstance().getContext().getContentResolver().call(Uri.parse("content://settings"), "", null, null);
+        Object activityThread = BClient.mainThread();
         ArrayMap<Object, Object> map = (ArrayMap<Object, Object>) ActivityThread.mProviderMap.get(activityThread);
 
         for (Object value : map.values()) {
@@ -99,7 +100,7 @@ public class ContentProviderDelegate {
                 final IInterface iInterface = ActivityThread.ProviderClientRecordP.mProvider.get(value);
 //                if (iInterface instanceof Proxy)
 //                    continue;
-                ActivityThread.ProviderClientRecordP.mProvider.set(value, new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg()));
+                ActivityThread.ProviderClientRecordP.mProvider.set(value, new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName()));
                 ActivityThread.ProviderClientRecordP.mNames.set(value, new String[]{providerName});
             }
         }

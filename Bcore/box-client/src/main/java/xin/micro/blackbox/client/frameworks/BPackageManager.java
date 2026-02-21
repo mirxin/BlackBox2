@@ -13,13 +13,15 @@ import android.os.RemoteException;
 import java.util.Collections;
 import java.util.List;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
 import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.pm.BPackageSettings;
 import xin.micro.blackbox.server.pm.IBPackageManagerService;
+import xin.micro.blackbox.share.ServicesNames;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/14/21.
@@ -46,7 +48,7 @@ public class BPackageManager {
         // 2. 查询匹配的Activity列表
         List<ResolveInfo> ris = queryIntentActivities(intentToResolve,
                 0,
-                intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getInstance().getContext().getContentResolver()),
+                intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
                 userId);
 
         // 3. 如果没有找到CATEGORY_INFO的Activity，则查找LAUNCHER (桌面图标)
@@ -58,7 +60,7 @@ public class BPackageManager {
 
             ris = queryIntentActivities(intentToResolve,
                     0,
-                    intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getInstance().getContext().getContentResolver()),
+                    intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
                     userId);
         }
 
@@ -401,7 +403,7 @@ public class BPackageManager {
             return mService;
         }
         mService = IBPackageManagerService.Stub
-                .asInterface(ServicesMain.getInstance().getService(ServiceManager.PACKAGE_MANAGER));
+                .asInterface(ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER));
         return getService();
     }
 }

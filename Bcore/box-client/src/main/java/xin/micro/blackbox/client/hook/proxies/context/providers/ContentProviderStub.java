@@ -8,7 +8,7 @@ import android.os.Process;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.utils.Slog;
 
@@ -58,7 +58,7 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
             } else {
                 // 低版本 Android 直接替换包名字符串
                 if (args[0] instanceof String) {
-                    args[0] = BlackBoxCore.getHostPkg();
+                    args[0] = ProcessCore.getInstance().getHostPackageName();
                 }
             }
         }
@@ -107,7 +107,7 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
                         // 修改 packageName 为宿主应用的包名
                         Field pkgField = state.getClass().getDeclaredField("packageName");
                         pkgField.setAccessible(true);
-                        pkgField.set(state, BlackBoxCore.getHostPkg());
+                        pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
                         
                         // 递归处理 next AttributionSource（如果存在链式调用）
                         try {
@@ -141,7 +141,7 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
             
             Field pkgField = state.getClass().getDeclaredField("packageName");
             pkgField.setAccessible(true);
-            pkgField.set(state, BlackBoxCore.getHostPkg());
+            pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
             
             try {
                 Field nextField = state.getClass().getDeclaredField("next");

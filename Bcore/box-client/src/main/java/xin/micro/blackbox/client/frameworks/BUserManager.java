@@ -5,10 +5,11 @@ import android.os.RemoteException;
 import java.util.Collections;
 import java.util.List;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.server.user.IBUserManagerService;
+import xin.micro.blackbox.share.ServicesNames;
 
 /**
  * Created by Milk on 4/28/21.
@@ -56,7 +57,7 @@ public class BUserManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBUserManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServiceManager.USER_MANAGER));
+        mService = IBUserManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.USER_MANAGER));
         return getService();
     }
 }

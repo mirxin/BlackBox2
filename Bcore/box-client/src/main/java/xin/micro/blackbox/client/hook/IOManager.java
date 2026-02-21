@@ -16,12 +16,13 @@ import java.util.Objects;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.VMCore;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/9/21.
@@ -100,14 +101,14 @@ public class IOManager {
         String packageName = context.getPackageName();
 
         try {
-            ApplicationInfo packageInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BClient.getUserId());
+            ApplicationInfo packageInfo = BPackageManager.get().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BClient.getUserId());
             rule.put("/data/data/" + packageName + "/lib", packageInfo.nativeLibraryDir);
             rule.put("/data/user/0/" + packageName + "/lib", packageInfo.nativeLibraryDir);
 
             rule.put("/data/data/" + packageName, packageInfo.dataDir);
             rule.put("/data/user/0/" + packageName, packageInfo.dataDir);
 
-            if (ProcessCore.context.getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
+            if (ProcessCore.getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
                 File external = context.getExternalCacheDir().getParentFile();
 
                 // sdcard

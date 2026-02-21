@@ -61,7 +61,7 @@ public class PackageManagerCompat {
 
         PackageInfo pi = null;
         try {
-            pi = BlackBoxCore.getPackageManager().getPackageInfo(BlackBoxCore.getHostPkg(), PackageManager.PackageInfoFlags.of(flags));
+            pi = BlackBoxCore.getPackageManager().getPackageInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.PackageInfoFlags.of(flags));
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
         }
@@ -275,7 +275,7 @@ public class PackageManagerCompat {
         }
         ApplicationInfo baseApplication;
         try {
-            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(BlackBoxCore.getHostPkg(), PackageManager.ApplicationInfoFlags.of(flags));
+            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.ApplicationInfoFlags.of(flags));
         } catch (Exception e) {
             return null;
         }

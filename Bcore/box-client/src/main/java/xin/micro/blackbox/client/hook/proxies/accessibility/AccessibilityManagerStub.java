@@ -7,7 +7,7 @@ import java.lang.reflect.Method;
 
 import mirror.android.os.ServiceManager;
 import mirror.android.view.accessibility.IAccessibilityManager;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.server.user.BUserHandle;
@@ -71,7 +71,7 @@ public class AccessibilityManagerStub extends BinderInvocationStub {
                 int index = args.length - 1;
                 Object arg = args[index];
                 if (arg instanceof Integer) {
-                    ApplicationInfo applicationInfo = BlackBoxCore.getInstance().getContext().getApplicationInfo();
+                    ApplicationInfo applicationInfo = ProcessCore.getInstance().getContext().getApplicationInfo();
                     args[index] = BUserHandle.getUserId(applicationInfo.uid);
                 }
             }

@@ -5,7 +5,7 @@ import android.view.WindowManager;
 
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 
@@ -69,7 +69,7 @@ public class WindowSessionStub extends BinderInvocationStub {
                     continue;
                 }
                 if (arg instanceof WindowManager.LayoutParams) {
-                    ((WindowManager.LayoutParams) arg).packageName = BlackBoxCore.getHostPkg();
+                    ((WindowManager.LayoutParams) arg).packageName = ProcessCore.getInstance().getHostPackageName();
                 }
             }
             return method.invoke(who, args);

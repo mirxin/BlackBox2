@@ -13,10 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityThread;
+import xin.micro.blackbox.client.frameworks.BActivityManager;
 import mirror.android.app.IActivityManager;
 import mirror.android.app.servertransaction.ClientTransaction;
 import mirror.android.app.servertransaction.LaunchActivityItem;
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
@@ -41,7 +41,7 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
     }
 
     private Handler getH() {
-        Object currentActivityThread = BlackBoxCore.mainThread();
+        Object currentActivityThread = BClient.mainThread();
         return ActivityThread.mH.get(currentActivityThread);
     }
 
@@ -130,7 +130,7 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
         ActivityInfo activityInfo = stubRecord.mActivityInfo;
         if (activityInfo != null) {
             if (BClient.getClientConfig() == null) {
-                BlackBoxCore.getBActivityManager().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
+                BActivityManager.get().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
                 return true;
             }
             // bind
@@ -141,7 +141,7 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             }
 
             int taskId = IActivityManager.getTaskForActivity.call(ActivityManagerNative.getDefault.call(), token, false);
-            BlackBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
+            BActivityManager.get().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
             if (BuildCompat.isPie()) {
                 LaunchActivityItem.mIntent.set(r, stubRecord.mTarget);

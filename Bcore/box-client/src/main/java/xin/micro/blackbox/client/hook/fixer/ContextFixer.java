@@ -6,7 +6,7 @@ import android.content.ContextWrapper;
 import mirror.android.app.ContextImpl;
 import mirror.android.app.ContextImplKitkat;
 import mirror.android.content.ContentResolverJBMR2;
-import xin.micro.blackbox.BlackBoxCore;
+
 
 /**
  * Created by Milk on 3/31/21.
@@ -36,10 +36,10 @@ public class ContextFixer {
                 e.printStackTrace();
             }
 
-            ContextImpl.mBasePackageName.set(context, BlackBoxCore.getHostPkg());
-            ContextImplKitkat.mOpPackageName.set(context, BlackBoxCore.getHostPkg());
+            ContextImpl.mBasePackageName.set(context, ProcessCore.getInstance().getHostPackageName());
+            ContextImplKitkat.mOpPackageName.set(context, ProcessCore.getInstance().getHostPackageName());
 
-            ContentResolverJBMR2.mPackageName.set(context.getContentResolver(), BlackBoxCore.getHostPkg());
+            ContentResolverJBMR2.mPackageName.set(context.getContentResolver(), ProcessCore.getInstance().getHostPackageName());
         } catch (Exception e) {
             e.printStackTrace();
         }

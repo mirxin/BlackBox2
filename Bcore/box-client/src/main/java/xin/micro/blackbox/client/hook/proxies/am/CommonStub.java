@@ -13,7 +13,7 @@ import android.content.pm.ProviderInfo;
 
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.client.frameworks.BActivityManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
@@ -55,10 +55,10 @@ public class CommonStub {
                 }
                 String dataString = intent.getDataString();
                 if (dataString != null && dataString.equals("package:" + BClient.getVPackageName())) {
-                    intent.setData(Uri.parse("package:" + BlackBoxCore.getHostPkg()));
+                    intent.setData(Uri.parse("package:" + ProcessCore.getInstance().getHostPackageName()));
                 }
 
-                ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveActivity(
+                ResolveInfo resolveInfo = BPackageManager.get().resolveActivity(
                         intent,
                         GET_META_DATA,
                         StartActivityCompat.getResolvedType(args),
@@ -68,7 +68,7 @@ public class CommonStub {
                 }
 
                 intent.setExtrasClassLoader(who.getClass().getClassLoader());
-                BlackBoxCore.getBActivityManager().startActivityAms(BClient.getUserId(),
+                BActivityManager.get().startActivityAms(BClient.getUserId(),
                         StartActivityCompat.getIntent(args),
                         StartActivityCompat.getResolvedType(args),
                         StartActivityCompat.getResultTo(args),
@@ -111,7 +111,7 @@ public class CommonStub {
             for (Intent intent : intents) {
                 intent.setExtrasClassLoader(who.getClass().getClassLoader());
             }
-            return BlackBoxCore.getBActivityManager().startActivities(BClient.getUserId(),
+            return BActivityManager.get().startActivities(BClient.getUserId(),
                     intents, resolvedTypes, resultTo, options);
         }
     }
@@ -140,7 +140,7 @@ public class CommonStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BlackBoxCore.getBActivityManager().onActivityResumed((IBinder) args[0]);
+            BActivityManager.get().onActivityResumed((IBinder) args[0]);
             return method.invoke(who, args);
         }
     }
@@ -154,7 +154,7 @@ public class CommonStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BlackBoxCore.getBActivityManager().onActivityDestroyed((IBinder) args[0]);
+            BActivityManager.get().onActivityDestroyed((IBinder) args[0]);
             return method.invoke(who, args);
         }
     }
@@ -168,7 +168,7 @@ public class CommonStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BlackBoxCore.getBActivityManager().onFinishActivity((IBinder) args[0]);
+            BActivityManager.get().onFinishActivity((IBinder) args[0]);
             return method.invoke(who, args);
         }
     }

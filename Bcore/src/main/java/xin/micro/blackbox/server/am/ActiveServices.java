@@ -52,7 +52,7 @@ public class ActiveServices {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                BlackBoxCore.getInstance().getContext().startService(stubServiceIntent);
+                ProcessCore.getInstance().getContext().startService(stubServiceIntent);
             }
         }).start();
     }
@@ -167,7 +167,7 @@ public class ActiveServices {
 
     private Intent createStubServiceIntent(Intent targetIntent, ServiceInfo serviceInfo, ProcessRecord processRecord, int startId) {
         Intent stub = new Intent();
-        ComponentName stubComp = new ComponentName(BlackBoxCore.getHostPkg(), StubManifest.getStubService(processRecord.vpid));
+        ComponentName stubComp = new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubService(processRecord.vpid));
         stub.setComponent(stubComp);
         stub.setAction(UUID.randomUUID().toString());
         StubServiceRecord.saveStub(stub, targetIntent, serviceInfo, processRecord.userId, startId);

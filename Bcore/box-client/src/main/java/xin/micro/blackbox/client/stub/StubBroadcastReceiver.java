@@ -5,8 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.stub.record.StubBroadcastRecord;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 4/7/21.
@@ -24,6 +25,6 @@ public class StubBroadcastReceiver extends BroadcastReceiver {
         StubBroadcastRecord record = StubBroadcastRecord.create(intent);
         Log.d(TAG, "onReceive: " + intent);
 
-        BlackBoxCore.getInstance().getContext().sendBroadcast(record.mIntent);
+        ProcessCore.getInstance().getContext().sendBroadcast(record.mIntent);
     }
 }

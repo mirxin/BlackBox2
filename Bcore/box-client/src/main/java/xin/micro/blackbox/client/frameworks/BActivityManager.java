@@ -7,10 +7,10 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.UnbindRecord;
-import xin.micro.blackbox.server.ServiceManager;
+import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.server.am.IBActivityManagerService;
 
 /**
@@ -195,7 +195,7 @@ public class BActivityManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBActivityManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServiceManager.ACTIVITY_MANAGER));
+        mService = IBActivityManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER));
         return getService();
     }
 }

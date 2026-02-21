@@ -102,14 +102,14 @@ public class BProcessManager {
                 mPidsSelfLocked.remove(app);
                 app = null;
             } else {
-                app.pid = getPid(BlackBoxCore.getInstance().getContext(), StubManifest.getProcessName(app.vpid));
+                app.pid = getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(app.vpid));
             }
         }
         return app;
     }
 
     private int getUsingVPidL() {
-        ActivityManager manager = (ActivityManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
         for (int i = 0; i < StubManifest.FREE_COUNT; i++) {
             boolean using = false;
@@ -135,7 +135,7 @@ public class BProcessManager {
                 app = findProcessByPid(callingPid);
             }
             if (app == null) {
-                String stubProcessName = getProcessName(BlackBoxCore.getInstance().getContext(), callingPid);
+                String stubProcessName = getProcessName(ProcessCore.getInstance().getContext(), callingPid);
                 int vpid = parseVPid(stubProcessName);
                 startProcessIfNeedLocked(packageName, processName, userId, vpid, callingUid, callingPid);
             }
@@ -147,7 +147,7 @@ public class BProcessManager {
         if (stubProcessName == null) {
             return -1;
         } else {
-            prefix = BlackBoxCore.getHostPkg() + ":p";
+            prefix = ProcessCore.getInstance().getHostPackageName() + ":p";
         }
         if (stubProcessName.startsWith(prefix)) {
             try {

@@ -22,7 +22,10 @@ import mirror.android.content.ContentProviderNative;
 import mirror.android.util.Singleton;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.share.process.ProcessCore;
+
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.BClient;
@@ -122,7 +125,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 }
 
                 if (BuildCompat.isQ()) {
-                    args[1] = BlackBoxCore.getHostPkg();
+                    args[1] = ProcessCore.getInstance().getHostPackageName();
                 }
 
                 if (auth.equals("settings") || auth.equals("media") || auth.equals("telephony")) {
@@ -133,7 +136,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
                     Log.d(TAG, "hook getContentProvider: " + auth);
 
 
-                    ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().resolveContentProvider((String) auth, GET_META_DATA, BClient.getUserId());
+                    ProviderInfo providerInfo = BPackageManager.get().resolveContentProvider((String) auth, GET_META_DATA, BClient.getUserId());
                     if (providerInfo == null || !providerInfo.packageName.equals(BClient.getVPackageName())) {
                         Object invoke = method.invoke(who, args);
                         if (invoke != null) {
@@ -143,7 +146,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
                             if (provider != null && !(provider instanceof Proxy)) {
                                 Reflector.with(invoke)
                                         .field("provider")
-                                        .set(new ContentProviderStub().wrapper((IInterface) provider, BlackBoxCore.getHostPkg()));
+                                        .set(new ContentProviderStub().wrapper((IInterface) provider, ProcessCore.getInstance().getHostPackageName()));
                             }
                         }
                         return invoke;
@@ -151,9 +154,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
                     IBinder providerBinder = null;
                     if (BClient.getVPid() != -1) {
-                        ClientConfig clientConfig = BlackBoxCore.getBActivityManager().initProcess(providerInfo.packageName, providerInfo.processName, BClient.getUserId());
+                        ClientConfig clientConfig = BActivityManager.get().initProcess(providerInfo.packageName, providerInfo.processName, BClient.getUserId());
                         if (clientConfig.vpid != BClient.getVPid()) {
-                            providerBinder = BlackBoxCore.getBActivityManager().acquireContentProviderClient(providerInfo);
+                            providerBinder = BActivityManager.get().acquireContentProviderClient(providerInfo);
                         }
                         args[authIndex] = StubManifest.getStubAuthorities(clientConfig.vpid);
                         args[getUserIndex()] = 0;
@@ -201,11 +204,11 @@ public class ActivityManagerStub extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BClient.getUserId());
+            ResolveInfo resolveInfo = BPackageManager.get().resolveService(intent, 0, resolvedType, BClient.getUserId());
             if (resolveInfo == null) {
                 return method.invoke(who, args);
             }
-            return BlackBoxCore.getBActivityManager().startService(intent, resolvedType, BClient.getUserId());
+            return BActivityManager.get().startService(intent, resolvedType, BClient.getUserId());
         }
     }
 
@@ -219,7 +222,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            return BlackBoxCore.getBActivityManager().stopService(intent, resolvedType, BClient.getUserId());
+            return BActivityManager.get().stopService(intent, resolvedType, BClient.getUserId());
         }
     }
 
@@ -238,9 +241,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (ComponentUtils.isGmsService(intent)) {
                 return 0;
             }
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BClient.getUserId());
+            ResolveInfo resolveInfo = BPackageManager.get().resolveService(intent, 0, resolvedType, BClient.getUserId());
             if (resolveInfo != null || ClientSystemEnv.isOpenPackage(intent.getComponent())) {
-                Intent proxyIntent = BlackBoxCore.getBActivityManager().bindService(intent,
+                Intent proxyIntent = BActivityManager.get().bindService(intent,
                         connection == null ? null : connection.asBinder(),
                         resolvedType,
                         BClient.getUserId());
@@ -281,7 +284,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         @Override
         protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
             // callingPackage - use host package to pass UID ownership check
-            args[7] = BlackBoxCore.getHostPkg();
+            args[7] = ProcessCore.getInstance().getHostPackageName();
             // instanceName
             args[6] = null;
             return super.beforeHook(who, method, args);
@@ -300,7 +303,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (iServiceConnection == null) {
                 return method.invoke(who, args);
             }
-            BlackBoxCore.getBActivityManager().unbindService(iServiceConnection.asBinder(), BClient.getUserId());
+            BActivityManager.get().unbindService(iServiceConnection.asBinder(), BClient.getUserId());
             ServiceConnectionDelegate delegate = ServiceConnectionDelegate.getDelegate(iServiceConnection.asBinder());
             if (delegate != null) {
                 args[0] = delegate;
@@ -362,7 +365,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
             // todo
             for (Intent intent : intents) {
-                intent.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), StubActivity.P0.class.getName()));
+                intent.setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubActivity.P0.class.getName()));
             }
             return method.invoke(who, args);
         }
@@ -402,7 +405,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
             int intentIndex = getIntentIndex(args);
             Intent intent = (Intent) args[intentIndex];
             String resolvedType = (String) args[intentIndex + 1];
-            Intent proxyIntent = BlackBoxCore.getBActivityManager().sendBroadcast(intent, resolvedType, BClient.getUserId());
+            Intent proxyIntent = BActivityManager.get().sendBroadcast(intent, resolvedType, BClient.getUserId());
             if (proxyIntent != null) {
                 args[intentIndex] = proxyIntent;
             }
@@ -451,7 +454,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
             MethodParameterUtils.replaceLastAppPkg(args);
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
-            IBinder peek = BlackBoxCore.getBActivityManager().peekService(intent, resolvedType, BClient.getUserId());
+            IBinder peek = BActivityManager.get().peekService(intent, resolvedType, BClient.getUserId());
             return peek;
         }
     }

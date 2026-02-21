@@ -8,10 +8,11 @@ import java.lang.reflect.Method;
 
 import mirror.android.app.job.IJobScheduler;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.frameworks.BJobManager;
 
 /**
  * Created by Milk on 4/2/21.
@@ -51,7 +52,7 @@ public class JobServiceStub extends BinderInvocationStub {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
                 JobInfo jobInfo = (JobInfo) args[0];
-                JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
+                JobInfo proxyJobInfo = BJobManager.get()
                         .schedule(jobInfo);
                 args[0] = proxyJobInfo;
                 return method.invoke(who, args);
@@ -65,7 +66,7 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                args[0] = BlackBoxCore.getBJobManager()
+                args[0] = BJobManager.get()
                         .cancel(BClient.getClientConfig().processName, (Integer) args[0]);
                 return method.invoke(who, args);
             }
@@ -78,7 +79,7 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                BlackBoxCore.getBJobManager().cancelAll(BClient.getClientConfig().processName);
+                BJobManager.get().cancelAll(BClient.getClientConfig().processName);
                 return method.invoke(who, args);
             }
         });

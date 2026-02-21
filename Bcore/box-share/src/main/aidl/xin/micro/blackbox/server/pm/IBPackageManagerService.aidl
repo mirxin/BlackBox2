@@ -10,7 +10,9 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.content.Intent;
 import android.content.ComponentName;
+
 import java.util.List;
+
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstalledPackage;

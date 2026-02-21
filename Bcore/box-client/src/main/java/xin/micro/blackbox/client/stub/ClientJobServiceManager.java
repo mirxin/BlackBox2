@@ -7,8 +7,9 @@ import android.content.res.Configuration;
 import java.util.HashMap;
 import java.util.Map;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.frameworks.BJobManager;
 import xin.micro.blackbox.entity.JobRecord;
 
 /**
@@ -87,7 +88,7 @@ public class ClientJobServiceManager {
                 return jobRecord.mJobService;
             }
             try {
-                JobRecord record = BlackBoxCore.getBJobManager().queryJobRecord(BClient.getClientConfig().processName, jobId);
+                JobRecord record = BJobManager.get().queryJobRecord(BClient.getClientConfig().processName, jobId);
                 record.mJobService = BClient.getClient().createJobService(record.mServiceInfo);
                 mJobRecords.put(jobId, record);
                 return record.mJobService;

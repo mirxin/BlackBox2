@@ -16,7 +16,7 @@ import android.util.Log;
 
 import java.lang.reflect.Field;
 import mirror.android.app.ActivityThread;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.IInjectHook;
@@ -57,14 +57,14 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 return;
             base = (Instrumentation) mInstrumentation;
             root = (Instrumentation) mInstrumentation;
-            ActivityThread.mInstrumentation.set(BlackBoxCore.mainThread(), this);
+            ActivityThread.mInstrumentation.set(BClient.mainThread(), this);
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
     private Instrumentation getCurrInstrumentation() {
-        Object currentActivityThread = BlackBoxCore.mainThread();
+        Object currentActivityThread = BClient.mainThread();
         return ActivityThread.mInstrumentation.get(currentActivityThread);
     }
 

@@ -78,7 +78,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         }
 
         if (intent.getPackage() != null) {
-            intent.setPackage(BlackBoxCore.getHostPkg());
+            intent.setPackage(ProcessCore.getInstance().getHostPackageName());
         }
         if (intent.getComponent() != null) {
             intent.setComponent(null);

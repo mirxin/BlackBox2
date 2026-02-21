@@ -11,6 +11,7 @@ import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
+import xin.micro.blackbox.share.ServicesNames;
 
 /**
  * Created by Milk on 3/31/21.
@@ -22,13 +23,6 @@ import xin.micro.blackbox.server.notification.BNotificationManagerService;
  */
 public class ServiceManager {
     private static ServiceManager sServiceManager = null;
-    public static final String ACTIVITY_MANAGER = "activity_manager";
-    public static final String JOB_MANAGER = "job_manager";
-    public static final String PACKAGE_MANAGER = "package_manager";
-    public static final String STORAGE_MANAGER = "storage_manager";
-    public static final String USER_MANAGER = "user_manager";
-    public static final String V_SERVICE = "v_service";
-    public static final String NOTIFICATION_MANAGER = "notification_manager";
 
     private Map<String, IBinder> mCaches = new HashMap<>();
 
@@ -48,14 +42,14 @@ public class ServiceManager {
     }
 
     private ServiceManager() {
-        mCaches.put(ACTIVITY_MANAGER, BActivityManagerService.get());
-        mCaches.put(JOB_MANAGER, BJobManagerService.get());
-        mCaches.put(PACKAGE_MANAGER, BPackageManagerService.get());
-        mCaches.put(STORAGE_MANAGER, BStorageManagerService.get());
-        mCaches.put(USER_MANAGER, BUserManagerService.get());
+        mCaches.put(ServicesNames.ACTIVITY_MANAGER, BActivityManagerService.get());
+        mCaches.put(ServicesNames.JOB_MANAGER, BJobManagerService.get());
+        mCaches.put(ServicesNames.PACKAGE_MANAGER, BPackageManagerService.get());
+        mCaches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
+        mCaches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
         // mCaches.put(ACCOUNT_MANAGER, BAccountManagerService.get());
         // mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
-        mCaches.put(NOTIFICATION_MANAGER, BNotificationManagerService.get());
+        mCaches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
 
         int pid = android.os.Process.myPid();
     }

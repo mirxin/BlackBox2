@@ -7,7 +7,7 @@ import android.net.Uri;
 import java.io.File;
 import java.util.List;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 

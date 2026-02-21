@@ -8,10 +8,11 @@ import java.lang.reflect.Method;
 import mirror.android.os.ServiceManager;
 import mirror.android.os.mount.IMountService;
 import mirror.android.os.storage.IStorageManager;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.frameworks.BStorageManager;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
@@ -65,12 +66,12 @@ public class StorageManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (args == null) {
-                return BlackBoxCore.getBStorageManager().getVolumeList(Process.myUid(), null, 0, BClient.getUserId());
+                return BStorageManager.get().getVolumeList(Process.myUid(), null, 0, BClient.getUserId());
             }
             int uid = (int) args[0];
             String packageName = (String) args[1];
             int flags = (int) args[2];
-            return BlackBoxCore.getBStorageManager().getVolumeList(uid, packageName, flags, BClient.getUserId());
+            return BStorageManager.get().getVolumeList(uid, packageName, flags, BClient.getUserId());
         }
     }
 }

@@ -6,7 +6,7 @@ import java.lang.reflect.Method;
 
 import mirror.android.media.session.ISessionManager;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 
@@ -55,7 +55,7 @@ public class MediaSessionManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (args != null && args.length > 0 && args[0] instanceof String) {
-                args[0] = BlackBoxCore.getHostPkg();
+                args[0] = ProcessCore.getInstance().getHostPackageName();
             }
             return method.invoke(who, args);
         }

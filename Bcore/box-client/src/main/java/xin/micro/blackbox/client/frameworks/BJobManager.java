@@ -3,11 +3,12 @@ package xin.micro.blackbox.client.frameworks;
 import android.app.job.JobInfo;
 import android.os.RemoteException;
 
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.entity.JobRecord;
 import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.am.IBJobManagerService;
+import xin.micro.blackbox.share.ServicesNames;
 
 /**
  * Created by Milk on 4/14/21.
@@ -65,7 +66,7 @@ public class BJobManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBJobManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServiceManager.JOB_MANAGER));
+        mService = IBJobManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER));
         return getService();
     }
 }

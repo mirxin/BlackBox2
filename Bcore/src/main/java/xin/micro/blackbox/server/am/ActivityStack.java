@@ -47,7 +47,7 @@ public class ActivityStack {
     private final Set<ActivityRecord> mLaunchingActivities = new HashSet<>();
 
     public ActivityStack() {
-        mAms = (ActivityManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        mAms = (ActivityManager) ProcessCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
     }
 
     public boolean containsFlag(Intent intent, int flag) {
@@ -263,7 +263,7 @@ public class ActivityStack {
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 
-        BlackBoxCore.getInstance().getContext().startActivity(shadow);
+        ProcessCore.getInstance().getContext().startActivity(shadow);
         return 0;
     }
 
@@ -286,7 +286,7 @@ public class ActivityStack {
 
         int index = 0;
         args[index++] = appThread;
-        args[index++] = BlackBoxCore.getHostPkg();
+        args[index++] = ProcessCore.getInstance().getHostPackageName();
         args[index++] = intent;
         args[index++] = resolvedType;
         args[index++] = resultTo;
@@ -318,7 +318,7 @@ public class ActivityStack {
                                                    int userId, StubActivityRecord target,
                                                    ActivityInfo activityInfo) {
         Intent shadow = new Intent();
-        shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), StubManifest.getStubActivity(vpid)));
+        shadow.setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubActivity(vpid)));
         StubActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord, target.mUserId);
         return shadow;
     }

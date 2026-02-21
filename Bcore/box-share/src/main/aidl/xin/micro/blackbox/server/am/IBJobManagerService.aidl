@@ -4,8 +4,10 @@ package xin.micro.blackbox.server.am;
 import android.content.Intent;
 import android.content.ComponentName;
 import android.os.IBinder;
-import java.lang.String;
 import android.app.job.JobInfo;
+
+import java.lang.String;
+
 import xin.micro.blackbox.entity.JobRecord;
 
 // Declare any non-default types here with import statements

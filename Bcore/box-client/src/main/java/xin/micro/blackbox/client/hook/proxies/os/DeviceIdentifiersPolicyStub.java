@@ -6,7 +6,7 @@ import java.util.UUID;
 
 import mirror.android.os.IDeviceIdentifiersPolicyService;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.utils.Md5Utils;
@@ -46,9 +46,9 @@ public class DeviceIdentifiersPolicyStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-//                args[0] = BlackBoxCore.getHostPkg();
+//                args[0] = ProcessCore.getInstance().getHostPackageName();
 //                return method.invoke(who, args);
-                return Md5Utils.md5(BlackBoxCore.getHostPkg());
+                return Md5Utils.md5(ProcessCore.getInstance().getHostPackageName());
             }
         });
     }

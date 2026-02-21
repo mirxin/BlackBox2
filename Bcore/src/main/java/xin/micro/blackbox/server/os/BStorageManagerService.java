@@ -34,7 +34,7 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
     }
 
     public BStorageManagerService() {
-        mStorageManager = (StorageManager) BlackBoxCore.getInstance().getContext().getSystemService(Context.STORAGE_SERVICE);
+        mStorageManager = (StorageManager) ProcessCore.getInstance().getContext().getSystemService(Context.STORAGE_SERVICE);
     }
 
     @Override
@@ -57,7 +57,7 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
 
     @Override
     public Uri getUriForFile(String file) throws RemoteException {
-        return FileProvider.getUriForFile(BlackBoxCore.getInstance().getContext(), StubManifest.getStubFileProvider(), new File(file));
+        return FileProvider.getUriForFile(ProcessCore.getInstance().getContext(), StubManifest.getStubFileProvider(), new File(file));
     }
 
     @Override

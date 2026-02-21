@@ -20,13 +20,14 @@ import android.os.Build;
 import mirror.android.app.ActivityThread;
 import mirror.android.app.ContextImpl;
 import mirror.android.content.pm.ParceledListSlice;
-import xin.micro.blackbox.BlackBoxCore;
+
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.frameworks.BPackageManager;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
@@ -68,7 +69,7 @@ public class PackageManagerStub extends BinderInvocationStub {
     protected void inject(Object baseInvocation, Object proxyInvocation) {
         ActivityThread.sPackageManager.set((IInterface) proxyInvocation);
         replaceSystemService("package");
-        Object systemContext = ActivityThread.getSystemContext.call(BlackBoxCore.mainThread());
+        Object systemContext = ActivityThread.getSystemContext.call(BClient.mainThread());
         PackageManager packageManager = ContextImpl.mPackageManager.get(systemContext);
         if (packageManager != null) {
             try {
@@ -117,7 +118,7 @@ public class PackageManagerStub extends BinderInvocationStub {
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
             long flags = getFlags(args[2]);
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveIntent(intent, resolvedType, flags, BClient.getUserId());
+            ResolveInfo resolveInfo = BPackageManager.get().resolveIntent(intent, resolvedType, flags, BClient.getUserId());
             if (resolveInfo != null) {
                 return resolveInfo;
             }
@@ -151,9 +152,9 @@ public class PackageManagerStub extends BinderInvocationStub {
             String packageName = (String) args[0];
             long flag = getFlags(args[1]);
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
-//                packageName = BlackBoxCore.getHostPkg();
+//                packageName = ProcessCore.getInstance().getHostPackageName();
 //            }
-            PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flag, BClient.getUserId());
+            PackageInfo packageInfo = BPackageManager.get().getPackageInfo(packageName, flag, BClient.getUserId());
             if (packageInfo != null) {
                 return packageInfo;
             }
@@ -189,7 +190,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             ComponentName componentName = (ComponentName) args[0];
             long flags = getFlags(args[1]);
-            ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().getProviderInfo(componentName, flags, BClient.getUserId());
+            ProviderInfo providerInfo = BPackageManager.get().getProviderInfo(componentName, flags, BClient.getUserId());
             if (providerInfo != null)
                 return providerInfo;
             if (ClientSystemEnv.isOpenPackage(componentName)) {
@@ -210,7 +211,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             ComponentName componentName = (ComponentName) args[0];
             long flags = getFlags(args[1]);
-            ActivityInfo receiverInfo = BlackBoxCore.getBPackageManager().getReceiverInfo(componentName, flags, BClient.getUserId());
+            ActivityInfo receiverInfo = BPackageManager.get().getReceiverInfo(componentName, flags, BClient.getUserId());
             if (receiverInfo != null)
                 return receiverInfo;
             if (ClientSystemEnv.isOpenPackage(componentName)) {
@@ -231,7 +232,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             ComponentName componentName = (ComponentName) args[0];
             long flags = getFlags(args[1]);
-            ActivityInfo activityInfo = BlackBoxCore.getBPackageManager().getActivityInfo(componentName, flags, BClient.getUserId());
+            ActivityInfo activityInfo = BPackageManager.get().getActivityInfo(componentName, flags, BClient.getUserId());
             if (activityInfo != null)
                 return activityInfo;
             if (ClientSystemEnv.isOpenPackage(componentName)) {
@@ -253,7 +254,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             ComponentName componentName = (ComponentName) args[0];
             long flags = getFlags(args[1]);
-            ServiceInfo serviceInfo = BlackBoxCore.getBPackageManager().getServiceInfo(componentName, flags, BClient.getUserId());
+            ServiceInfo serviceInfo = BPackageManager.get().getServiceInfo(componentName, flags, BClient.getUserId());
             if (serviceInfo != null)
                 return serviceInfo;
             if (ClientSystemEnv.isOpenPackage(componentName)) {
@@ -273,7 +274,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             long flags = getFlags(args[0]);
-            List<ApplicationInfo> installedApplications = BlackBoxCore.getBPackageManager().getInstalledApplications(flags, BClient.getUserId());
+            List<ApplicationInfo> installedApplications = BPackageManager.get().getInstalledApplications(flags, BClient.getUserId());
             return ParceledListSliceCompat.create(installedApplications);
         }
     }
@@ -288,7 +289,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             long flags = getFlags(args[0]);
-            List<PackageInfo> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackages(flags, BClient.getUserId());
+            List<PackageInfo> installedPackages = BPackageManager.get().getInstalledPackages(flags, BClient.getUserId());
             return ParceledListSliceCompat.create(installedPackages);
         }
     }
@@ -305,9 +306,9 @@ public class PackageManagerStub extends BinderInvocationStub {
             String packageName = (String) args[0];
             long flags = getFlags(args[1]);
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
-//                packageName = BlackBoxCore.getHostPkg();
+//                packageName = ProcessCore.getInstance().getHostPackageName();
 //            }
-            ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BClient.getUserId());
+            ApplicationInfo applicationInfo = BPackageManager.get().getApplicationInfo(packageName, flags, BClient.getUserId());
             if (applicationInfo != null) {
                 return applicationInfo;
             }
@@ -328,7 +329,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             long flags = getFlags(args[2]);
-            List<ProviderInfo> providers = BlackBoxCore.getBPackageManager().
+            List<ProviderInfo> providers = BPackageManager.get().
                     queryContentProviders(BClient.getVProcessName(), Process.myUid(), flags, BClient.getUserId());
             return ParceledListSliceCompat.create(providers);
         }
@@ -345,7 +346,7 @@ public class PackageManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String authority = (String) args[0];
             long flags = getFlags(args[1]);
-            ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().resolveContentProvider(authority, flags, BClient.getUserId());
+            ProviderInfo providerInfo = BPackageManager.get().resolveContentProvider(authority, flags, BClient.getUserId());
             if (providerInfo == null) {
                 return method.invoke(who, args);
             }
