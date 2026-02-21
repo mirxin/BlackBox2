@@ -5,7 +5,6 @@ import android.os.RemoteException;
 import android.os.storage.StorageVolume;
 
 
-import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.os.IBStorageManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 

@@ -10,6 +10,7 @@ import mirror.android.view.accessibility.IAccessibilityManager;
 
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.server.user.BUserHandle;
 
 /**

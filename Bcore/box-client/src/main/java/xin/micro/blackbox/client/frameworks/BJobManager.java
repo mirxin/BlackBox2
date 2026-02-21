@@ -6,7 +6,6 @@ import android.os.RemoteException;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.entity.JobRecord;
-import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.am.IBJobManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 

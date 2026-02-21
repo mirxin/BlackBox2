@@ -17,7 +17,6 @@ import java.util.List;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
-import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.pm.BPackageSettings;
 import xin.micro.blackbox.server.pm.IBPackageManagerService;
 import xin.micro.blackbox.share.ServicesNames;

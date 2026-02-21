@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.IBinder;
 import android.os.Bundle;
 import java.util.HashMap;
+import java.util.Map;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.utils.provider.ProviderCall;
 import xin.micro.blackbox.utils.compat.BuildCompat;
@@ -14,13 +15,13 @@ import xin.micro.blackbox.utils.compat.BundleCompat;
 // frameworks下使用此
 // client以ipc调用BlackBoxService??
 public class ServicesMain {
-    private ServicesMain instance = new ServicesMain();
+    private static ServicesMain instance = new ServicesMain();
 
     private ServicesMain() {
 
     }
 
-    public ServicesMain getInstance() {
+    public static ServicesMain getInstance() {
         return instance;
     }
 

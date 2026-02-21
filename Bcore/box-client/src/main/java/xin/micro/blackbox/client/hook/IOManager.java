@@ -23,6 +23,7 @@ import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.frameworks.BPackageManager;
 
 /**
  * Created by Milk on 4/9/21.
@@ -108,7 +109,7 @@ public class IOManager {
             rule.put("/data/data/" + packageName, packageInfo.dataDir);
             rule.put("/data/user/0/" + packageName, packageInfo.dataDir);
 
-            if (ProcessCore.getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
+            if (ProcessCore.getInstance().getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
                 File external = context.getExternalCacheDir().getParentFile();
 
                 // sdcard
@@ -126,9 +127,10 @@ public class IOManager {
                 rule.put("/storage/emulated/0/Android/data/" + packageName + "/cache",
                         new File(external.getAbsolutePath(), "cache").getAbsolutePath());
             }
-            if (BlackBoxCore.get().isHideRoot()) {
-                hideRoot(rule);
-            }
+            //暂时以实现功能为主
+            // if (true) {//BlackBoxCore.get().isHideRoot()
+                // hideRoot(rule);
+            // }
         } catch (Exception e) {
             e.printStackTrace();
         }

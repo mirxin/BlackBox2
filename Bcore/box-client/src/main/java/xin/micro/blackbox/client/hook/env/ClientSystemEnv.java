@@ -52,9 +52,10 @@ public class ClientSystemEnv {
     }
 
     public static boolean isBlackPackage(String packageName) {
-        if (BlackBoxCore.get().isHideRoot() && sSuPackages.contains(packageName)) {
-            return true;
-        }
+        //暂时绕过
+        // if (BlackBoxCore.get().isHideRoot() && sSuPackages.contains(packageName)) {
+        //     return true;
+        // }
         return false;
     }
 

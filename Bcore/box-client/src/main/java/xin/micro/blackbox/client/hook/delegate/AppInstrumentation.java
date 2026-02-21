@@ -23,7 +23,7 @@ import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.hook.fixer.ActivityFixer;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
-import xin.micro.blackbox.utils.HackAppUtils;
+// import xin.micro.blackbox.utils.HackAppUtils;
 
 /**
  * @author Lody

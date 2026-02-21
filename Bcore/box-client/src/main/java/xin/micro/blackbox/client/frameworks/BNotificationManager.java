@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.server.ServiceManager;
 import xin.micro.blackbox.server.notification.IBNotificationManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 

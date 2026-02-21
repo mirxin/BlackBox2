@@ -10,6 +10,7 @@ import java.util.List;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.client.frameworks.BStorageManager;
 
 /**
  * Created by Milk on 4/18/21.
@@ -28,7 +29,7 @@ public class FileProviderHandler {
                 try {
                     File fileForUri = FileProvider.getFileForUri(context, provider.authority, uri);
                     if (fileForUri != null && fileForUri.exists()) {
-                        return BlackBoxCore.getBStorageManager().getUriForFile(fileForUri.getAbsolutePath());
+                        return BStorageManager.get().getUriForFile(fileForUri.getAbsolutePath());
                     }
                 } catch (Exception ignored) {
                 }
