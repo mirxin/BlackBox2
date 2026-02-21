@@ -86,6 +86,7 @@ dependencies {
 
     implementation project(':Bcore')
     implementation project(':Bcore:box-share')
+    implementation project(':Bcore:box-client')
     // implementation project(':Bcore:pine-core')//TODO: need remove
 
 

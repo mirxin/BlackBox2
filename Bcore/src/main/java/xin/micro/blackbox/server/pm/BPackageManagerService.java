@@ -29,6 +29,7 @@ import java.util.UUID;
 
 import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;

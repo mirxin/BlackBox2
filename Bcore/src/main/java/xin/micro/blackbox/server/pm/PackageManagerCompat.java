@@ -21,6 +21,7 @@ import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
 import mirror.android.content.pm.SigningInfo;
 import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.utils.ArrayUtils;

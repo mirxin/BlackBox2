@@ -10,6 +10,7 @@ import android.os.Build;
 import androidx.annotation.RequiresApi;
 
 import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by BlackBox on 2022/3/18.

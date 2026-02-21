@@ -233,8 +233,9 @@ public class BClient extends IBClient.Stub {
 
         @Override
         public void uncaughtException(Thread t, Throwable e) {
-            if (BlackBoxCore.get().getExceptionHandler() != null) {
-                BlackBoxCore.get().getExceptionHandler().uncaughtException(t, e);
+            Thread.UncaughtExceptionHandler handler = ProcessCore.getInstance().getExceptionHandler();
+            if (handler != null) {
+                handler.uncaughtException(t, e);
             }
             mDefaultHandler.uncaughtException(t, e);
         }
@@ -315,8 +316,10 @@ public class BClient extends IBClient.Stub {
 
         Application application = null;
         try {
-            BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(packageName, processName,
-                    packageContext);
+            // [已停用] AppLifecycleCallback (2026-02-21)
+            // 原设计存在跨进程通信问题，待 EventManager 实现后重新设计
+            // BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(...)
+            
             try {
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
 
@@ -363,16 +366,18 @@ public class BClient extends IBClient.Stub {
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BClient.mainThread()));
             ContextFixer.fix(mInitialApplication);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
-            BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(packageName, processName,
-                    application);
+            
+            // [已停用] AppLifecycleCallback - beforeApplicationOnCreate
+            // BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(...)
 
             if (application == null) {
 
                 throw new NullPointerException("application is null");
             }
             AppInstrumentation.get().callApplicationOnCreate(application);
-            BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(packageName, processName,
-                    application);
+            
+            // [已停用] AppLifecycleCallback - afterApplicationOnCreate
+            // BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(...)
 
             registerReceivers(mInitialApplication);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());

@@ -6,7 +6,7 @@ import android.os.IBinder;
 import android.os.Bundle;
 
 import xin.micro.blackbox.utils.compat.BuildCompat;
-import xin.micro.blackbox.share.ProcessType;
+import xin.micro.blackbox.share.model.ProcessType;
 
 //Micro
 //底层文件 不应依赖其他文件
@@ -14,6 +14,7 @@ public class ProcessCore {
     public static ProcessCore instance = new ProcessCore();
     private ProcessType type;
     private Context selfContext;
+    private Thread.UncaughtExceptionHandler mExceptionHandler;
 
     private ProcessCore() {
 
@@ -46,5 +47,13 @@ public class ProcessCore {
 
     public boolean isServerProcess() {
         return type == ProcessType.Server;
+    }
+
+    public Thread.UncaughtExceptionHandler getExceptionHandler() {
+        return mExceptionHandler;
+    }
+
+    public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
+        mExceptionHandler = exceptionHandler;
     }
 }

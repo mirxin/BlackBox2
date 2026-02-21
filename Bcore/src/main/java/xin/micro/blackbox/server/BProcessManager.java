@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.server.pm.BPackageManagerService;

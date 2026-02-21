@@ -18,6 +18,7 @@ import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.entity.UnbindRecord;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.BProcessManager;
 

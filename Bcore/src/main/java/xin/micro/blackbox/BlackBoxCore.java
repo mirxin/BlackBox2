@@ -19,6 +19,7 @@ import xin.micro.blackbox.client.frameworks.BUserManager;
 import xin.micro.blackbox.client.hook.AppLifecycleCallback;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.entity.pm.InstallOption;
+import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
 import xin.micro.blackbox.server.user.BUserHandle;
@@ -47,6 +48,7 @@ import mirror.android.app.ActivityThread;
 import xin.micro.blackbox.client.frameworks.BStorageManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.server.ServiceManager;
+import xin.micro.blackbox.client.frameworks.ServicesMain;
 
 import static xin.micro.blackbox.BEnvironment.JUNIT_JAR;
 
@@ -129,19 +131,29 @@ public class BlackBoxCore{
 
     private Thread.UncaughtExceptionHandler mExceptionHandler;
 
-    private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
+    // [已停用] AppLifecycleCallback (2026-02-21)
+    // 保留字段作为标记，实际功能已迁移到 ProcessCore
+    // private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
 
     private BlackBoxCore() {
 
     }
 
+    /**
+     * @deprecated 请使用 ProcessCore.getInstance().getExceptionHandler()
+     */
+    @Deprecated
     public Thread.UncaughtExceptionHandler getExceptionHandler() {
         return mExceptionHandler;
     }
 
+    /**
+     * @deprecated 请使用 ProcessCore.getInstance().setExceptionHandler()
+     */
     @Deprecated
     public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
         mExceptionHandler = exceptionHandler;
+        ProcessCore.getInstance().setExceptionHandler(exceptionHandler);
     }
 
     /**
@@ -272,15 +284,27 @@ public class BlackBoxCore{
         BUserManager.get().deleteUser(userId);
     }
 
+    /**
+     * @deprecated AppLifecycleCallback 已停用，保留作为历史标记
+     * 请参考 AppLifecycleCallback 类中的说明
+     */
+    @Deprecated
     public AppLifecycleCallback getAppLifecycleCallback() {
-        return mAppLifecycleCallback;
+        // return mAppLifecycleCallback;
+        return AppLifecycleCallback.EMPTY;
     }
 
+    /**
+     * @deprecated AppLifecycleCallback 已停用，保留作为历史标记
+     * 请参考 AppLifecycleCallback 类中的说明
+     */
+    @Deprecated
     public void setAppLifecycleCallback(AppLifecycleCallback appLifecycleCallback) {
         if (appLifecycleCallback == null) {
             throw new IllegalArgumentException("AppLifecycleCallback is null!");
         }
-        mAppLifecycleCallback = appLifecycleCallback;
+        // mAppLifecycleCallback = appLifecycleCallback;
+        // 保留空实现，仅用于兼容旧代码
     }
 
     public boolean isVirtualProcess() {
@@ -296,16 +320,16 @@ public class BlackBoxCore{
     }
 
     // ================
-    @Override
+    
     public String getHostPackageName() {
-        return context.packageName;
+        return context.getPackageName();
     }
 
     private void initService() {
-        this.instance.getService(ServiceManager.ACTIVITY_MANAGER);
-        this.instance.getService(ServiceManager.PACKAGE_MANAGER);
-        this.instance.getService(ServiceManager.STORAGE_MANAGER);
-        this.instance.getService(ServiceManager.JOB_MANAGER);
+        ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
+        ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
+        ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
+        ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER);
     }
 
     private void initJarEnv() {

@@ -30,6 +30,7 @@ import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.BProcessManager;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 import static android.content.pm.PackageManager.GET_ACTIVITIES;
 

@@ -11,6 +11,7 @@ import java.io.File;
 
 import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.user.BUserHandle;

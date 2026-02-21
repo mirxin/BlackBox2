@@ -1,4 +1,4 @@
-package xin.micro.blackbox.share;
+package xin.micro.blackbox.share.model;
 
 /**
  * Process type
