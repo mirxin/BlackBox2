@@ -10,6 +10,7 @@ import android.app.ActivityManager;
 import xin.micro.blackbox.R;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.model.ProcessType;
+import xin.micro.blackbox.utils.Slog;
 
 //Micro
 //底层文件 不应依赖其他文件
@@ -34,6 +35,7 @@ public class ProcessCore {
         } else {
             type = ProcessType.BAppClient;//虚拟APP
         }
+        Slog.i("FixMico", "Process "+Process.myPid()+" T:"+this.type);
     }
 
     public static ProcessCore getInstance() {

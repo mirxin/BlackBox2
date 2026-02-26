@@ -13,6 +13,7 @@ import xin.micro.blackbox.utils.compat.BundleCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.frameworks.ServicesMain;
 import xin.micro.blackbox.share.ServicesNames;
+import xin.micro.blackbox.server.ServiceManager;
 
 /**
  * Created by Milk on 3/31/21.
@@ -40,9 +41,9 @@ public class BindProvider extends ContentProvider {
             Bundle bundle = new Bundle();
             if (extras != null) {
                 String name = extras.getString("_VM_|_server_name_");
-                BundleCompat.putBinder(bundle, "_VM_|_server_", ServicesMain.getInstance().getService(name));
+                BundleCompat.putBinder(bundle, "_VM_|_server_", ServiceManager.getService(name));
             } else {
-                BundleCompat.putBinder(bundle, "_VM_|_server_", ServicesMain.getInstance().getService(ServicesNames.V_SERVICE));
+                BundleCompat.putBinder(bundle, "_VM_|_server_", ServiceManager.getService(ServicesNames.V_SERVICE));
             }
             return bundle;
         }
