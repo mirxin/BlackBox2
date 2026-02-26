@@ -23,7 +23,7 @@ public class ProviderCall {
         try {
             return call(authority, ProcessCore.getInstance().getContext(), methodName, arg, bundle, 5);
         } catch (IllegalAccessException e) {
-            e.printStackTrace();
+            android.util.Log.e("MiLog", "[ProviderCall] callSafely failed: " + authority + "/" + methodName, e);
         }
         return null;
     }

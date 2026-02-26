@@ -176,16 +176,12 @@ public class BlackBoxCore{
         }
         this.context = context;
         String processName = getProcessName(this.context);
+        ProcessCore.instance.init(context);
+        mProcessType = ProcessCore.instance.getProcessType();
 
-        if (processName.equals(ProcessCore.getInstance().getHostPackageName())) {
-            mProcessType = ProcessType.Main;
+        if (this.mProcessType == ProcessType.Main) {
             initJarEnv();
-        } else if (processName.endsWith(this.context.getString(R.string.black_box_service_name))) {
-            mProcessType = ProcessType.Server;//服务进程
-        } else {
-            mProcessType = ProcessType.BAppClient;//虚拟APP
         }
-        ProcessCore.instance.init(mProcessType,context);
 
         if (this.mProcessType == ProcessType.BAppClient) {
             // if (processName.endsWith("p0")) {
@@ -196,12 +192,20 @@ public class BlackBoxCore{
             ClientMain.getInstance().init();
         }
         if (this.mProcessType == ProcessType.Server) {
+            android.util.Log.d("MiLog", "[BlackBoxCore] Server process detected, preparing to start DaemonService...");
             Intent intent = new Intent();
             intent.setClass(this.context, DaemonService.class);
-            if (BuildCompat.isOreo()) {
-                this.context.startForegroundService(intent);
-            } else {
-                this.context.startService(intent);
+            try {
+                if (BuildCompat.isOreo()) {
+                    android.util.Log.d("MiLog", "[BlackBoxCore] Starting foreground service for DaemonService (Android O+)");
+                    this.context.startForegroundService(intent);
+                } else {
+                    android.util.Log.d("MiLog", "[BlackBoxCore] Starting normal service for DaemonService (pre-O)");
+                    this.context.startService(intent);
+                }
+                android.util.Log.d("MiLog", "[BlackBoxCore] DaemonService start command sent successfully");
+            } catch (Exception e) {
+                android.util.Log.e("MiLog", "[BlackBoxCore] Failed to start DaemonService", e);
             }
         }
     }
@@ -326,10 +330,42 @@ public class BlackBoxCore{
     }
 
     private void initService() {
-        ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
-        ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
-        ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
-        ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER);
+        android.util.Log.d("MiLog", "[BlackBoxCore] initService: starting to fetch all core services");
+        
+        // 只有在非服务端进程时才需要预获取服务
+        xin.micro.blackbox.share.model.ProcessType processType = xin.micro.blackbox.share.process.ProcessCore.instance.getProcessType();
+        if (processType != xin.micro.blackbox.share.model.ProcessType.Server) {
+            android.util.Log.d("MiLog", "[BlackBoxCore] initService: Non-server process, pre-fetching services");
+            
+            try {
+                ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
+                android.util.Log.d("MiLog", "[BlackBoxCore] initService: ACTIVITY_MANAGER fetched");
+            } catch (Exception e) {
+                android.util.Log.e("MiLog", "[BlackBoxCore] initService: failed to fetch ACTIVITY_MANAGER", e);
+            }
+            try {
+                ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
+                android.util.Log.d("MiLog", "[BlackBoxCore] initService: PACKAGE_MANAGER fetched");
+            } catch (Exception e) {
+                android.util.Log.e("MiLog", "[BlackBoxCore] initService: failed to fetch PACKAGE_MANAGER", e);
+            }
+            try {
+                ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
+                android.util.Log.d("MiLog", "[BlackBoxCore] initService: STORAGE_MANAGER fetched");
+            } catch (Exception e) {
+                android.util.Log.e("MiLog", "[BlackBoxCore] initService: failed to fetch STORAGE_MANAGER", e);
+            }
+            try {
+                ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER);
+                android.util.Log.d("MiLog", "[BlackBoxCore] initService: JOB_MANAGER fetched");
+            } catch (Exception e) {
+                android.util.Log.e("MiLog", "[BlackBoxCore] initService: failed to fetch JOB_MANAGER", e);
+            }
+        } else {
+            android.util.Log.d("MiLog", "[BlackBoxCore] initService: Server process, skipping service pre-fetch to avoid circular calls");
+        }
+        
+        android.util.Log.d("MiLog", "[BlackBoxCore] initService: completed");
     }
 
     private void initJarEnv() {

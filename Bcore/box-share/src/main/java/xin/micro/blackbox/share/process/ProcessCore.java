@@ -4,7 +4,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.IBinder;
 import android.os.Bundle;
+import android.os.Process;
+import android.app.ActivityManager;
 
+import xin.micro.blackbox.R;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.model.ProcessType;
 
@@ -20,9 +23,17 @@ public class ProcessCore {
 
     }
 
-    public void init(ProcessType type, Context context) {
-        this.type = type;
+    public void init(Context context) {
         this.selfContext = context;
+        String processName = getProcessName(this.selfContext);
+
+        if (processName.equals(this.getHostPackageName())) {
+            type = ProcessType.Main;
+        } else if (processName.endsWith(this.selfContext.getString(R.string.black_box_service_name))) {
+            type = ProcessType.Server;//服务进程
+        } else {
+            type = ProcessType.BAppClient;//虚拟APP
+        }
     }
 
     public static ProcessCore getInstance() {
@@ -31,6 +42,22 @@ public class ProcessCore {
 
     public Context getContext() {
         return selfContext;
+    }
+
+    private static String getProcessName(Context context) {
+        int pid = Process.myPid();
+        String processName = null;
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+            if (info.pid == pid) {
+                processName = info.processName;
+                break;
+            }
+        }
+        if (processName == null) {
+            throw new RuntimeException("processName = null");
+        }
+        return processName;
     }
 
     public String getHostPackageName() {
@@ -47,6 +74,10 @@ public class ProcessCore {
 
     public boolean isServerProcess() {
         return type == ProcessType.Server;
+    }
+
+    public ProcessType getProcessType() {
+        return type;
     }
 
     public Thread.UncaughtExceptionHandler getExceptionHandler() {

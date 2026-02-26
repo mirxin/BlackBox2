@@ -21,10 +21,12 @@ public class ContentProviderCompat {
         ContentProviderClient client = acquireContentProviderClientRetry(context, uri, retryCount);
         try {
             if (client == null) {
-                throw new IllegalAccessException();
+                android.util.Log.e("MiLog", "[ContentProviderCompat] Failed to acquire client for " + uri);
+                throw new IllegalAccessException("ContentProviderClient is null for " + uri);
             }
             return client.call(method, arg, extras);
         } catch (RemoteException e) {
+            android.util.Log.e("MiLog", "[ContentProviderCompat] RemoteException for " + uri, e);
             throw new IllegalAccessException(e.getMessage());
         } finally {
             releaseQuietly(client);

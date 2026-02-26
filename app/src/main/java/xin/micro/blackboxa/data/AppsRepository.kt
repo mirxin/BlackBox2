@@ -104,16 +104,21 @@ class AppsRepository {
         val appInfoList = mutableListOf<AppInfo>()
         installedPackages.forEach { installedPackage ->
             try {
-                val applicationInfo = installedPackage.application
-                if (applicationInfo != null) {
-                    val info = AppInfo(
-                            applicationInfo.loadLabel(getPackageManager()).toString(),
-                            applicationInfo.loadIcon(getPackageManager()),
-                            applicationInfo.packageName,
-                            applicationInfo.sourceDir
-                    )
-                    appInfoList.add(info)
-                }
+                // 由于 InstalledPackage 只包含 packageName 和 userId
+                // 我们需要通过 PackageManager 获取应用的详细信息
+                val packageManager = getPackageManager()
+                val packageName = installedPackage.packageName
+                
+                // 获取应用信息
+                val applicationInfo = packageManager.getApplicationInfo(packageName, 0)
+                
+                val info = AppInfo(
+                        applicationInfo.loadLabel(packageManager).toString(),
+                        applicationInfo.loadIcon(packageManager),
+                        packageName,
+                        applicationInfo.sourceDir
+                )
+                appInfoList.add(info)
             } catch (e: Exception) {
                 e.printStackTrace()
             }

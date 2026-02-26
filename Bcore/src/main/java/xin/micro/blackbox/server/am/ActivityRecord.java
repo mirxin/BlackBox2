@@ -37,6 +37,4 @@ public class ActivityRecord extends Binder {
         record.userId = userId;
         return record;
     }
-
-
 }
