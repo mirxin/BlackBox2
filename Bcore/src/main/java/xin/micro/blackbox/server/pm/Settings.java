@@ -26,11 +26,11 @@ import xin.micro.blackbox.utils.Slog;
  * Created by Milk on 4/13/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
-/*public*/ class Settings {
+/* public */ class Settings {
     public static final String TAG = "Settings";
 
     final ArrayMap<String, BPackageSettings> mPackages = new ArrayMap<>();
@@ -48,7 +48,8 @@ import xin.micro.blackbox.utils.Slog;
         BPackageSettings origSettings = new BPackageSettings();
         origSettings.pkg = new BPackage(aPackage);
         origSettings.pkg.mExtras = origSettings;
-        origSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(origSettings.pkg, 0, BPackageUserState.create(), 0);
+        origSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(origSettings.pkg, 0,
+                BPackageUserState.create(), 0);
         synchronized (mPackages) {
             pkgSettings = mPackages.get(name);
             if (pkgSettings != null) {
@@ -73,10 +74,10 @@ import xin.micro.blackbox.utils.Slog;
         }
         if (p.appId < 0) {
             createdNew = false;
-//            PackageManagerService.reportSettingsProblem(Log.WARN,
-//                    "Package " + p.name + " could not be assigned a valid UID");
-//            throw new PackageManagerException(INSTALL_FAILED_INSUFFICIENT_STORAGE,
-//                    "Package " + p.name + " could not be assigned a valid UID");
+            // PackageManagerService.reportSettingsProblem(Log.WARN,
+            // "Package " + p.name + " could not be assigned a valid UID");
+            // throw new PackageManagerException(INSTALL_FAILED_INSUFFICIENT_STORAGE,
+            // "Package " + p.name + " could not be assigned a valid UID");
         }
         saveUidLP();
         return createdNew;
@@ -129,7 +130,7 @@ import xin.micro.blackbox.utils.Slog;
                 mAppIds.putAll(hashMap);
             }
         } catch (Exception e) {
-//            e.printStackTrace();
+            // e.printStackTrace();
         } finally {
             parcel.recycle();
         }
@@ -161,7 +162,8 @@ import xin.micro.blackbox.utils.Slog;
 
             BPackageSettings bPackageSettings = new BPackageSettings(packageSettingsIn);
             if (bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName, PackageManager.GET_META_DATA);
+                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+                        PackageManager.GET_META_DATA);
                 String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
                 if (!currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath)) {
                     // update baseCodePath And Re install
@@ -171,7 +173,8 @@ import xin.micro.blackbox.utils.Slog;
                 }
             }
             bPackageSettings.pkg.mExtras = bPackageSettings;
-            bPackageSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(bPackageSettings.pkg, 0, BPackageUserState.create(), 0);
+            bPackageSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(bPackageSettings.pkg, 0,
+                    BPackageUserState.create(), 0);
             bPackageSettings.save();
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
             Slog.d(TAG, "loaded Package: " + packageName);
@@ -181,7 +184,7 @@ import xin.micro.blackbox.utils.Slog;
             FileUtils.deleteDir(app);
             mPackages.remove(packageName);
             BProcessManager.get().killAllByPackageName(packageName);
-            BPackageManagerService.get().onPackageUninstalled(packageName, BUserHandle.USER_ALL);
+            BPackageManagerService.get().onPackageUninstalled(packageName, true, BUserHandle.USER_ALL);
             Slog.d(TAG, "bad Package: " + packageName);
         } finally {
             packageSettingsIn.recycle();

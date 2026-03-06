@@ -567,7 +567,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     ps.removeUser(userId);
                     ps.save();
                 }
-                onPackageUninstalled(packageName, userId);
+                onPackageUninstalled(packageName,removeApp, userId);
             }
         }
     }
@@ -585,7 +585,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     if (i < 0) {
                         continue;
                     }
-                    onPackageUninstalled(packageName, userId);
+                    onPackageUninstalled(packageName,true, userId);
                 }
                 mPackages.remove(packageName);
                 mComponentResolver.removeAllComponents(ps.pkg);
@@ -770,9 +770,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         mPackageMonitors.add(monitor);
     }
 
-    void onPackageUninstalled(String packageName, int userId) {
+    void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
         for (PackageMonitor packageMonitor : mPackageMonitors) {
-            packageMonitor.onPackageUninstalled(packageName, userId);
+            packageMonitor.onPackageUninstalled(packageName, removeApp, userId);
         }
         Slog.d(TAG, "onPackageUninstalled: " + packageName + ", userId: " + userId);
     }
@@ -871,5 +871,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId)
             throws RemoteException {
         return queryContentProviders(processName, uid, (long) flags, userId);
+    }
+
+    public BPackageSettings getBPackageSetting(String packageName) {
+        return mPackages.get(packageName);
+    }
+
+    public List<BPackageSettings> getBPackageSettings() {
+        return new ArrayList<>(mPackages.values());
     }
 }

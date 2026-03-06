@@ -9,7 +9,7 @@ package xin.micro.blackbox.server.pm;
  * 此处无Bug
  */
 public interface PackageMonitor {
-    void onPackageUninstalled(String packageName, int userId);
+    void onPackageUninstalled(String packageName, boolean removeApp, int userId);
 
     void onPackageInstalled(String packageName, int userId);
 }

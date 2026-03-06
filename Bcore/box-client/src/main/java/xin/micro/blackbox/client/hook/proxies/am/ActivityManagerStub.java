@@ -208,7 +208,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (resolveInfo == null) {
                 return method.invoke(who, args);
             }
-            return BActivityManager.get().startService(intent, resolvedType, BClient.getUserId());
+            return BActivityManager.get().startService(intent, resolvedType,false, BClient.getUserId());
         }
     }
 

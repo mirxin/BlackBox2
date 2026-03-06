@@ -7,17 +7,17 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
 
-
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.UnbindRecord;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.server.am.IBActivityManagerService;
+import xin.micro.blackbox.entity.am.PendingResultData;
 
 /**
  * Created by Milk on 4/14/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -54,9 +54,11 @@ public class BActivityManager {
         }
     }
 
-    public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {
+    public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
+            int requestCode, int flags, Bundle options) {
         try {
-            return getService().startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags, options);
+            return getService().startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
+                    options);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -72,9 +74,22 @@ public class BActivityManager {
         return -1;
     }
 
-    public ComponentName startService(Intent intent, String resolvedType, int userId) {
+    public void scheduleBroadcastReceiver(
+            Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {
+        getService().scheduleBroadcastReceiver(intent, pendingResultData, userId);
+    }
+
+    public void finishBroadcast(PendingResultData data) {
         try {
-            return getService().startService(intent, resolvedType, userId);
+            getService().finishBroadcast(data);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
+    public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
+        try {
+            return getService().startService(intent, resolvedType, requireForeground, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -195,7 +210,8 @@ public class BActivityManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBActivityManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER));
+        mService = IBActivityManagerService.Stub
+                .asInterface(ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER));
         return getService();
     }
 }

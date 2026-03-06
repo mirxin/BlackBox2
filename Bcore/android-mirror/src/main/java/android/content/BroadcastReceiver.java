@@ -7,6 +7,7 @@ import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
 import mirror.RefObject;
+import mirror.RefMethod;
 
 public class BroadcastReceiver {
     public static Class<?> TYPE = RefClass.load(BroadcastReceiver.class, "android.content.BroadcastReceiver");
@@ -45,4 +46,10 @@ public class BroadcastReceiver {
         public static RefObject<Boolean> mAbortBroadcast;
         public static RefObject<Boolean> mFinished;
     }
+
+    public static RefMethod<android.content.BroadcastReceiver.PendingResult> getPendingResult;
+
+
+    @MethodParams({android.content.BroadcastReceiver.PendingResult.class})
+    public static RefMethod<Void> setPendingResult;
 }

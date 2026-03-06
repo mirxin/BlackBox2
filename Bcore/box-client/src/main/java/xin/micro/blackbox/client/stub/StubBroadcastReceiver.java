@@ -3,28 +3,29 @@ package xin.micro.blackbox.client.stub;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.util.Log;
-
-
+import android.os.RemoteException;
+import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.entity.am.PendingResultData;
 import xin.micro.blackbox.client.stub.record.StubBroadcastRecord;
-import xin.micro.blackbox.share.process.ProcessCore;
 
-/**
- * Created by Milk on 4/7/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
+/** Created by BlackBox on 2022/2/25. */
 public class StubBroadcastReceiver extends BroadcastReceiver {
-    public static final String TAG = "StubBroadcastReceiver";
+  public static final String TAG = "StubBroadcastReceiver";
 
-    @Override
-    public void onReceive(Context context, Intent intent) {
-        StubBroadcastRecord record = StubBroadcastRecord.create(intent);
-        Log.d(TAG, "onReceive: " + intent);
-
-        ProcessCore.getInstance().getContext().sendBroadcast(record.mIntent);
+  @Override
+  public void onReceive(Context context, Intent intent) {
+    intent.setExtrasClassLoader(context.getClassLoader());
+    StubBroadcastRecord record = StubBroadcastRecord.create(intent);
+    if (record.mIntent == null) {
+      return;
     }
+    PendingResult pendingResult = goAsync();
+    try {
+      BActivityManager.get()
+          .scheduleBroadcastReceiver(
+              record.mIntent, new PendingResultData(pendingResult), record.mUserId);
+    } catch (RemoteException e) {
+      pendingResult.finish();
+    }
+  }
 }

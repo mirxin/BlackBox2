@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.Service;
+import android.content.pm.ActivityInfo;
 import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -45,11 +46,14 @@ import mirror.android.app.ActivityThreadNMR1;
 import mirror.android.app.ActivityThreadQ;
 import mirror.android.app.ContextImpl;
 import mirror.android.app.LoadedApk;
+import mirror.android.content.BroadcastReceiver.PendingResult;
+import mirror.android.content.BroadcastReceiver.PendingResultM;
 import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.frameworks.BActivityManager;
 import xin.micro.blackbox.client.hook.IOManager;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
@@ -60,6 +64,7 @@ import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.entity.am.ReceiverData;
 import xin.micro.blackbox.client.ClientServiceManager;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Slog;
@@ -319,7 +324,7 @@ public class BClient extends IBClient.Stub {
             // [已停用] AppLifecycleCallback (2026-02-21)
             // 原设计存在跨进程通信问题，待 EventManager 实现后重新设计
             // BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(...)
-            
+
             try {
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
 
@@ -366,7 +371,7 @@ public class BClient extends IBClient.Stub {
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BClient.mainThread()));
             ContextFixer.fix(mInitialApplication);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
-            
+
             // [已停用] AppLifecycleCallback - beforeApplicationOnCreate
             // BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(...)
 
@@ -375,7 +380,7 @@ public class BClient extends IBClient.Stub {
                 throw new NullPointerException("application is null");
             }
             AppInstrumentation.get().callApplicationOnCreate(application);
-            
+
             // [已停用] AppLifecycleCallback - afterApplicationOnCreate
             // BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(...)
 
@@ -476,7 +481,8 @@ public class BClient extends IBClient.Stub {
                 .get(contentProviderClient);
         if (iInterface == null)
             return null;
-        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
+        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface,
+                ProcessCore.getInstance().getHostPackageName());
         return proxyIInterface.asBinder();
     }
 
@@ -616,5 +622,62 @@ public class BClient extends IBClient.Stub {
 
     public static Object mainThread() {
         return ActivityThread.currentActivityThread.call();
+    }
+
+    // ===============TEMP==================
+    @Override
+    public void scheduleReceiver(ReceiverData data) throws RemoteException {
+        if (!isInit()) {
+            bindApplication();
+        }
+        mH.post(() -> {
+            BroadcastReceiver mReceiver = null;
+            Intent intent = data.intent;
+            ActivityInfo activityInfo = data.activityInfo;
+            BroadcastReceiver.PendingResult pendingResult = data.data.build();
+
+            try {
+                Context baseContext = mInitialApplication.getBaseContext();
+                ClassLoader classLoader = baseContext.getClassLoader();
+                intent.setExtrasClassLoader(classLoader);
+
+                mReceiver = (BroadcastReceiver) classLoader.loadClass(activityInfo.name).newInstance();
+
+                // 使用 Mirror 框架设置 PendingResult
+                // 注意：Mirror 框架中 BroadcastReceiver 类的结构
+                // 需要根据实际的 mirror 类结构调整
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Android 12+ 使用 PendingResultM
+                    mirror.android.content.BroadcastReceiver.PendingResultM.mToken.set(pendingResult,
+                            mirror.android.content.BroadcastReceiver.PendingResultM.mToken.get(pendingResult));
+                } else {
+                    // 低版本使用 PendingResult
+                    mirror.android.content.BroadcastReceiver.setPendingResult.call(mReceiver, pendingResult);
+                }
+
+                mReceiver.onReceive(baseContext, intent);
+
+                // 获取并完成 PendingResult
+                BroadcastReceiver.PendingResult finish;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    finish = (BroadcastReceiver.PendingResult) mirror.android.content.BroadcastReceiver.getPendingResult
+                            .call(mReceiver);
+                } else {
+                    finish = (BroadcastReceiver.PendingResult) mirror.android.content.BroadcastReceiver.getPendingResult
+                            .call(mReceiver);
+                }
+
+                if (finish != null) {
+                    finish.finish();
+                }
+
+                // 通知服务端广播完成
+                BActivityManager.get().finishBroadcast(data.data);
+
+            } catch (Throwable throwable) {
+                throwable.printStackTrace();
+                Slog.e(TAG, "Error receiving broadcast " + intent + " in " + mReceiver);
+            }
+        });
     }
 }

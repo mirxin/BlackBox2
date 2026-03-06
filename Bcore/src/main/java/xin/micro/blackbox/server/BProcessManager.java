@@ -309,4 +309,13 @@ public class BProcessManager {
         }
         return -1;
     }
+
+  public List<ProcessRecord> getPackageProcessAsUser(String packageName, int userId) {
+    synchronized (mProcessMap) {
+      int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
+      Map<String, ProcessRecord> process = mProcessMap.get(buid);
+      if (process == null) return new ArrayList<>();
+      return new ArrayList<>(process.values());
+    }
+  }
 }

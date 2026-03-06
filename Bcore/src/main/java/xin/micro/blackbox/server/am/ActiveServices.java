@@ -43,7 +43,7 @@ public class ActiveServices {
     private final Map<IBinder, ConnectedServiceRecord> mConnectedServices = new HashMap<>();
     private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
 
-    public void startService(Intent intent, String resolvedType, int userId) {
+    public void startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return;
