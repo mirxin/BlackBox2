@@ -51,6 +51,8 @@ public class ServiceManager {
         // mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
         mCaches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
 
+
+
         int pid = android.os.Process.myPid();
     }
 

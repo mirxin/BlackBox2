@@ -1,15 +1,23 @@
 package xin.micro.blackbox.server.am;
 
+import static android.content.pm.PackageManager.GET_ACTIVITIES;
+
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
+import android.content.res.TypedArray;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Looper;
+import android.os.Message;
 import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
@@ -20,9 +28,11 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.IActivityManager;
+import mirror.com.android.internal.R_Hide;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
@@ -31,8 +41,7 @@ import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.share.process.ProcessCore;
-
-import static android.content.pm.PackageManager.GET_ACTIVITIES;
+import xin.micro.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/5/21.
@@ -43,9 +52,30 @@ import static android.content.pm.PackageManager.GET_ACTIVITIES;
  * 此处无Bug
  */
 public class ActivityStack {
+    public static final String TAG = "ActivityStack";
+
     private ActivityManager mAms;
     private final Map<Integer, TaskRecord> mTasks = new LinkedHashMap<>();
     private final Set<ActivityRecord> mLaunchingActivities = new HashSet<>();
+
+    public static final int LAUNCH_TIME_OUT = 0;
+    private final Handler mHandler = new Handler(Looper.getMainLooper()) {
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case LAUNCH_TIME_OUT:
+                    ActivityRecord record = (ActivityRecord) msg.obj;
+                    if (record != null) {
+                        synchronized (mLaunchingActivities) {
+                            mLaunchingActivities.remove(record);
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    };
 
     public ActivityStack() {
         mAms = (ActivityManager) ProcessCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
@@ -80,7 +110,7 @@ public class ActivityStack {
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
             return 0;
         }
-        Log.d("TestActivity", "startActivityLocked : " + intent.getComponent().toString());
+        Log.d(TAG, "startActivityLocked : " + intent.getComponent().toString());
         ActivityInfo activityInfo = resolveInfo.activityInfo;
 
         ActivityRecord sourceRecord = findActivityRecordByToken(userId, resultTo);
@@ -147,7 +177,7 @@ public class ActivityStack {
                         ActivityRecord next = targetActivityRecord.task.activities.get(i);
                         if (next != targetActivityRecord) {
                             next.finished = true;
-                            Log.d("TestActivity", "makerFinish: " + next.component.toString());
+                            Log.d(TAG, "makerFinish: " + next.component.toString());
                         } else {
                             if (singleTop) {
                                 newIntentRecord = targetActivityRecord;
@@ -244,8 +274,7 @@ public class ActivityStack {
         }
     }
 
-    private Intent startActivityProcess(int userId, Intent intent, ActivityInfo
-            info, ActivityRecord record, int callingUid) {
+    private Intent startActivityProcess(int userId, Intent intent, ActivityInfo info, ActivityRecord record, int callingUid) {
         StubActivityRecord stubRecord = new StubActivityRecord(userId, info, intent, record);
         ProcessRecord targetApp = BProcessManager.get().startProcessIfNeedLocked(info.packageName, info.processName, userId, -1, Binder.getCallingUid(), Binder.getCallingPid());
         if (targetApp == null) {
@@ -254,8 +283,7 @@ public class ActivityStack {
         return getStartStubActivityIntentInner(intent, targetApp.vpid, userId, stubRecord, info);
     }
 
-    private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo
-            activityInfo, IBinder resultTo, int launchMode) {
+    private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo activityInfo, IBinder resultTo, int launchMode) {
         ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, userId);
         Intent shadow = startActivityProcess(userId, intent, activityInfo, record, Process.myUid());
 
@@ -274,30 +302,37 @@ public class ActivityStack {
                                           int userId, ActivityRecord sourceRecord, ActivityInfo activityInfo, int launchMode) {
         ActivityRecord selfRecord = newActivityRecord(intent, activityInfo, resultTo, userId);
         Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord, Process.myUid());
+        shadow.setAction(UUID.randomUUID().toString());
         shadow.addFlags(launchMode);
+        if (resultTo == null) {
+            shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
         return realStartActivityLocked(sourceRecord.processRecord.appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options);
     }
 
-    private int realStartActivityLocked(IInterface appThread, Intent intent, String
-            resolvedType,
+    private int realStartActivityLocked(IInterface appThread, Intent intent, String resolvedType,
                                         IBinder resultTo, String resultWho, int requestCode, int flags,
                                         Bundle options) {
-        Class<?>[] classes = IActivityManager.startActivity.paramList();
-        Object[] args = new Object[classes.length];
-
-        int index = 0;
-        args[index++] = appThread;
-        args[index++] = ProcessCore.getInstance().getHostPackageName();
-        args[index++] = intent;
-        args[index++] = resolvedType;
-        args[index++] = resultTo;
-        args[index++] = resultWho;
-        args[index++] = requestCode;
-        args[index++] = flags;
-        args[index++] = null;
-        args[index++] = options;
-
         try {
+            flags &= ~0x00000002; // START_FLAG_DEBUG
+            flags &= ~0x00000004; // START_FLAG_NATIVE_DEBUGGING
+            flags &= ~0x00000008; // START_FLAG_TRACK_ALLOCATION
+
+            Class<?>[] classes = IActivityManager.startActivity.paramList();
+            Object[] args = new Object[classes.length];
+
+            int index = 0;
+            args[index++] = appThread;
+            args[index++] = ProcessCore.getInstance().getHostPackageName();
+            args[index++] = intent;
+            args[index++] = resolvedType;
+            args[index++] = resultTo;
+            args[index++] = resultWho;
+            args[index++] = requestCode;
+            args[index++] = flags;
+            args[index++] = null;
+            args[index++] = options;
+
             IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(), args);
         } catch (Throwable e) {
             e.printStackTrace();
@@ -319,7 +354,87 @@ public class ActivityStack {
                                                    int userId, StubActivityRecord target,
                                                    ActivityInfo activityInfo) {
         Intent shadow = new Intent();
-        shadow.setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubActivity(vpid)));
+        TypedArray typedArray = null;
+        boolean isTranslucent = false;
+        
+        try {
+            // 获取ApplicationInfo的Resources
+            ApplicationInfo appInfo = activityInfo.applicationInfo;
+            Resources resources = null;
+            
+            // 尝试通过PackageManager获取Resources
+            if (appInfo != null) {
+                try {
+                    resources = ProcessCore.getInstance().getContext().getPackageManager().getResourcesForApplication(appInfo);
+                } catch (Exception e) {
+                    Slog.e(TAG, "Failed to get resources for " + appInfo.packageName, e);
+                }
+            }
+            
+            if (resources == null) {
+                resources = ProcessCore.getInstance().getContext().getResources();
+            }
+            
+            int themeId;
+            if (activityInfo.theme != 0) {
+                themeId = activityInfo.theme;
+            } else if (appInfo != null && appInfo.theme != 0) {
+                themeId = appInfo.theme;
+            } else {
+                themeId = android.R.style.Theme;
+            }
+            
+            int[] styleableWindow = R_Hide.styleable.Window.get();
+            typedArray = resources.newTheme().obtainStyledAttributes(themeId, styleableWindow);
+            
+            isTranslucent = typedArray.getBoolean(
+                R_Hide.styleable.Window_windowIsTranslucent.get(), false);
+            
+            Slog.d(TAG, activityInfo.name + ", windowIsTranslucent: " + isTranslucent);
+            
+        } catch (Throwable e) {
+            Slog.e(TAG, "Failed to parse theme for " + activityInfo.name, e);
+        } finally {
+            if (typedArray != null) {
+                typedArray.recycle();
+            }
+        }
+        
+        // 根据透明度选择不同的代理Activity
+        // 注意：这里假设透明Activity的类名有特定后缀，比如"Transparent"
+        // 如果StubManifest不支持透明参数，我们需要通过其他方式区分
+        String stubActivityName;
+        if (isTranslucent) {
+            // 尝试获取透明版本的代理Activity
+            // 这里假设StubManifest中有getTransparentStubActivity方法
+            // 如果没有，我们可以通过类名拼接的方式
+            try {
+                // 方法1：如果有专门的方法
+                // stubActivityName = StubManifest.getTransparentStubActivity(vpid);
+                
+                // 方法2：通过类名拼接（假设原始类名如：StubActivity$P0，透明版为StubActivity$P0T）
+                String baseStub = StubManifest.getStubActivity(vpid);
+                // 在最后一个$前插入Transparent标识
+                int lastDot = baseStub.lastIndexOf('$');
+                if (lastDot > 0) {
+                    stubActivityName = baseStub.substring(0, lastDot + 1) + "T" + baseStub.substring(lastDot + 1);
+                } else {
+                    stubActivityName = baseStub + "T";
+                }
+            } catch (Exception e) {
+                // 如果上述方法失败，回退到普通代理
+                Slog.e(TAG, "Failed to get transparent stub activity, use normal", e);
+                stubActivityName = StubManifest.getStubActivity(vpid);
+            }
+        } else {
+            stubActivityName = StubManifest.getStubActivity(vpid);
+        }
+        
+        shadow.setComponent(new ComponentName(
+            ProcessCore.getInstance().getHostPackageName(), 
+            stubActivityName
+        ));
+        
         StubActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord, target.mUserId);
         return shadow;
     }
@@ -345,12 +460,13 @@ public class ActivityStack {
         ActivityRecord targetRecord = ActivityRecord.create(intent, info, resultTo, userId);
         synchronized (mLaunchingActivities) {
             mLaunchingActivities.add(targetRecord);
+            Message obtain = Message.obtain(mHandler, LAUNCH_TIME_OUT, targetRecord);
+            mHandler.sendMessageDelayed(obtain, 2000);
         }
         return targetRecord;
     }
 
-    private ActivityRecord findActivityRecordByComponentName(int userId, ComponentName
-            componentName) {
+    private ActivityRecord findActivityRecordByComponentName(int userId, ComponentName componentName) {
         ActivityRecord record = null;
         for (TaskRecord next : mTasks.values()) {
             if (userId == next.userId) {
@@ -407,10 +523,10 @@ public class ActivityStack {
         }
     }
 
-    public void onActivityCreated(ProcessRecord processRecord, int taskId, IBinder
-            token, ActivityRecord record) {
+    public void onActivityCreated(ProcessRecord processRecord, int taskId, IBinder token, ActivityRecord record) {
         synchronized (mLaunchingActivities) {
             mLaunchingActivities.remove(record);
+            mHandler.removeMessages(LAUNCH_TIME_OUT, record);
         }
         synchronized (mTasks) {
             synchronizeTasks();
@@ -424,7 +540,7 @@ public class ActivityStack {
             record.processRecord = processRecord;
             record.task = taskRecord;
             taskRecord.addTopActivity(record);
-            Log.d("TestActivity", "onActivityCreated : " + record.component.toString());
+            Log.d(TAG, "onActivityCreated : " + record.component.toString());
         }
     }
 
@@ -435,7 +551,7 @@ public class ActivityStack {
             if (activityRecord == null) {
                 return;
             }
-            Log.d("TestActivity", "onActivityResumed : " + activityRecord.component.toString());
+            Log.d(TAG, "onActivityResumed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
             activityRecord.task.addTopActivity(activityRecord);
         }
@@ -449,7 +565,7 @@ public class ActivityStack {
                 return;
             }
             activityRecord.finished = true;
-            Log.d("TestActivity", "onActivityDestroyed : " + activityRecord.component.toString());
+            Log.d(TAG, "onActivityDestroyed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
         }
     }
@@ -462,7 +578,35 @@ public class ActivityStack {
                 return;
             }
             activityRecord.finished = true;
-            Log.d("TestActivity", "onFinishActivity : " + activityRecord.component.toString());
+            Log.d(TAG, "onFinishActivity : " + activityRecord.component.toString());
+        }
+    }
+
+    public String getCallingPackage(IBinder token, int userId) {
+        synchronized (mTasks) {
+            synchronizeTasks();
+            ActivityRecord activityRecordByToken = findActivityRecordByToken(userId, token);
+            if (activityRecordByToken != null) {
+                ActivityRecord resultTo = findActivityRecordByToken(userId, activityRecordByToken.resultTo);
+                if (resultTo != null) {
+                    return resultTo.info.packageName;
+                }
+            }
+            return ProcessCore.getInstance().getHostPackageName();
+        }
+    }
+
+    public ComponentName getCallingActivity(IBinder token, int userId) {
+        synchronized (mTasks) {
+            synchronizeTasks();
+            ActivityRecord activityRecordByToken = findActivityRecordByToken(userId, token);
+            if (activityRecordByToken != null) {
+                ActivityRecord resultTo = findActivityRecordByToken(userId, activityRecordByToken.resultTo);
+                if (resultTo != null) {
+                    return resultTo.component;
+                }
+            }
+            return new ComponentName(ProcessCore.getInstance().getHostPackageName(), "android.app.Activity");
         }
     }
 
