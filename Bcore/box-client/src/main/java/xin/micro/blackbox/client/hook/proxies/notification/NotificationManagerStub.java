@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client.hook.proxies.app;
+package xin.micro.blackbox.client.hook.proxies.notification;
 
 import android.content.Context;
 import android.os.IInterface;

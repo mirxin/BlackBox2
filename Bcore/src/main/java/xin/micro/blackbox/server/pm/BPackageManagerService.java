@@ -134,6 +134,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return null;
     }
 
+    @Override
+    public List<ResolveInfo> queryIntentServices(Intent intent, long flags, int userId) {
+        final String resolvedType = intent.resolveTypeIfNeeded(BlackBoxCore.getInstance().getContext().getContentResolver());
+        return this.queryIntentServicesInternal(intent, resolvedType, flags, userId);
+    }
+
     private List<ResolveInfo> queryIntentServicesInternal(Intent intent, String resolvedType, long flags, int userId) {
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -567,7 +573,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     ps.removeUser(userId);
                     ps.save();
                 }
-                onPackageUninstalled(packageName,removeApp, userId);
+                onPackageUninstalled(packageName, removeApp, userId);
             }
         }
     }
@@ -585,7 +591,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     if (i < 0) {
                         continue;
                     }
-                    onPackageUninstalled(packageName,true, userId);
+                    onPackageUninstalled(packageName, true, userId);
                 }
                 mPackages.remove(packageName);
                 mComponentResolver.removeAllComponents(ps.pkg);

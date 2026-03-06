@@ -11,9 +11,8 @@ import xin.micro.blackbox.client.hook.proxies.am.ActivityTaskManagerStub;
 import xin.micro.blackbox.client.hook.proxies.app.AlarmManagerStub;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.app.JobServiceStub;
-import xin.micro.blackbox.client.hook.proxies.app.NotificationManagerStub;
+import xin.micro.blackbox.client.hook.proxies.notification.NotificationManagerStub;
 import xin.micro.blackbox.client.hook.proxies.appos.AppOpsManagerStub;
-import xin.micro.blackbox.client.hook.proxies.notification.NewNotificationManagerStub;
 import xin.micro.blackbox.client.hook.proxies.context.ContentServiceStub;
 import xin.micro.blackbox.client.hook.proxies.context.RestrictionsManagerStub;
 import xin.micro.blackbox.client.hook.proxies.display.DisplayManagerStub;
@@ -64,7 +63,6 @@ public class HookManager {
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
             addInjector(new NotificationManagerStub());
-            addInjector(new NewNotificationManagerStub());
             addInjector(new AlarmManagerStub());
             addInjector(new AppWidgetManagerStub());
             addInjector(new ContentServiceStub());

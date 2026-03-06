@@ -36,6 +36,7 @@ interface IBPackageManagerService {
 
     List<ResolveInfo> queryIntentActivities(in Intent intent, long flags, String resolvedType, int userId);
     List<ResolveInfo> queryBroadcastReceivers(in Intent intent, long flags, String resolvedType, int userId);
+    List<ResolveInfo> queryIntentServices(in Intent intent, long flags, int userId);
     List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId);
 
     // int flags methods (for Android 12 and below)
@@ -55,8 +56,10 @@ interface IBPackageManagerService {
 
     List<ResolveInfo> queryIntentActivitiesInt(in Intent intent, int flags, String resolvedType, int userId);
     List<ResolveInfo> queryBroadcastReceiversInt(in Intent intent, int flags, String resolvedType, int userId);
+    // List<ResolveInfo> queryIntentServicesInt(in Intent intent, int flags, int userId);
     List<ProviderInfo> queryContentProvidersInt(String processName, int uid, int flags, int userId);
 
+    // Other
     InstallResult installPackageAsUser(String file, in InstallOption option, int userId);
     void uninstallPackageAsUser(String packageName, int userId);
     void uninstallPackage(String packageName);
