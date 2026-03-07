@@ -17,6 +17,7 @@ import xin.micro.blackbox.share.process.ProcessCore;
 public class BEnvironment {
     private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual");
     private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
+    // private static File sVirtualRoot = sExternalVirtualRoot;//将私有文件暴露出来 :)
 
     public static File JUNIT_JAR = new File(getCacheDir(), "junit.jar");
 
