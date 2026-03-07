@@ -35,4 +35,5 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
+    implementation project(':Bcore:pine-core')
 }
