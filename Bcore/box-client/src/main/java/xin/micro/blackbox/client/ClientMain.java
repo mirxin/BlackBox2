@@ -27,8 +27,8 @@ public class ClientMain {
             Log.e(TAG, "Failed to initialize PineCoreLoader", e);
         }
         MemHider.initialize();
-        MemHider.addHiddenPattern("libart.so");
-        MemHider.addHiddenPattern("pine");
+        // MemHider.addHiddenPattern("libart.so");
+        // MemHider.addHiddenPattern("pine");
         MemHider.startHiding();
 
         Log.i(TAG, "ClientMain init completed");

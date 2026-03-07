@@ -23,6 +23,16 @@ allprojects {
         mavenCentral()
         maven { url 'https://jitpack.io' }
     }
+    
+    afterEvaluate { project ->
+        if (project.hasProperty('android')) {
+            android {
+                packagingOptions {
+                    pickFirsts = ['**/libc++_shared.so']
+                }
+            }
+        }
+    }
 }
 
 tasks.withType(JavaCompile).configureEach {

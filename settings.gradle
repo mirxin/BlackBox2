@@ -4,6 +4,7 @@ include ':Bcore:android-mirror'
 include ':Bcore:pine-core'
 include ':Bcore:box-share'
 include ':Bcore:box-client'
+include ':Bcore:dobby'
 include ':app'
 
 rootProject.name = "BlackBox"

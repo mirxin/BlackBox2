@@ -1,0 +1,62 @@
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'xin.micro.blackbox.dobby'
+    compileSdk 34
+
+    defaultConfig {
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+
+        externalNativeBuild {
+            cmake {
+                // 配置单个 CMake 项目，该项目会同时构建 Dobby 和 hookmanager
+                abiFilters 'arm64-v8a'//仅arm 其他用不上
+                arguments "-DANDROID_STL=c++_shared",
+                        "-DDOBBY_DEBUG=OFF",
+                        "-DDOBBY_GENERATE_SHARED=ON",  // 生成动态库
+                        "-DNearBranch=ON",
+                        "-DFullFloatingPointRegisterPack=OFF",
+                        "-DPlugin.SymbolResolver=ON",
+                        "-DPlugin.ImportTableReplace=OFF",
+                        "-DPlugin.Android.BionicLinkerUtil=OFF",
+                        "-DDOBBY_BUILD_EXAMPLE=OFF",
+                        "-DDOBBY_BUILD_TEST=OFF"
+                cppFlags "-fexceptions -frtti"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            // 指向我们新的聚合 CMakeLists.txt，该文件会引入 Dobby 子项目并定义 hookmanager
+            path "src/main/jni/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'src/main/AndroidManifest.xml'
+            java.srcDirs = ['src/main/java']
+            // Dobby 自身的源代码由 CMake 处理，不需要在这里指定
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+}

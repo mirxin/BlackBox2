@@ -42,4 +42,5 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:pine-core')
+    implementation project(':Bcore:dobby')
 }
