@@ -33,11 +33,12 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
-    externalNativeBuild {
-        ndkBuild {
-            path file('src/main/jni/Android.mk')
-        }
-    }
+    // Native 代码已迁移到 box-client 模块
+    // externalNativeBuild {
+    //     ndkBuild {
+    //         path file('src/main/jni/Android.mk')
+    //     }
+    // }
 
     buildFeatures {
         aidl true
