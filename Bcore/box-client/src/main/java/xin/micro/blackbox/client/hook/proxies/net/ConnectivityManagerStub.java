@@ -59,6 +59,7 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            long token = Binder.clearCallingIdentity();
             MethodParameterUtils.replaceLastAppPkg(args);
             try {
                 // 使用宿主的身份调用系统服务
@@ -80,6 +81,7 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            long token = Binder.clearCallingIdentity();
             try {
                 return method.invoke(who, args);
             } finally {
@@ -99,6 +101,7 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            long token = Binder.clearCallingIdentity();
             try {
                 return method.invoke(who, args);
             } finally {
