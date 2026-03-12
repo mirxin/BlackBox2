@@ -21,6 +21,7 @@ import xin.micro.blackbox.client.hook.proxies.os.UserManagerStub;
 import xin.micro.blackbox.client.hook.proxies.os.storage.StorageManagerStub;
 import xin.micro.blackbox.client.hook.proxies.pm.LauncherAppsStub;
 import xin.micro.blackbox.client.hook.proxies.pm.PackageManagerStub;
+import xin.micro.blackbox.client.hook.proxies.pm.LitePackageManagerStub;
 import xin.micro.blackbox.client.hook.proxies.pm.ShortcutManagerStub;
 import xin.micro.blackbox.client.hook.proxies.net.ConnectivityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.view.AutofillManagerStub;
@@ -59,7 +60,8 @@ public class HookManager {
             addInjector(new DisplayManagerStub());
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
-            addInjector(new PackageManagerStub());
+            // addInjector(new PackageManagerStub());
+            addInjector(new LitePackageManagerStub());
             addInjector(new TelephonyManagerStub());
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());

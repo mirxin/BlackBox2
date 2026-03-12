@@ -28,7 +28,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
 
     protected abstract Object getWho();
 
-    protected abstract void inject(Object baseInvocation, Object proxyInvocation);
+    protected abstract void inject(Object baseInvocation, Object proxyInvocation);//即getWho, 与其代理好的ClassInvocationStub
 
     protected void onBindMethod() {
 
@@ -75,9 +75,9 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             final String name = proxyMethod.value();
             if (!TextUtils.isEmpty(name)) {
                 try {
-                    addMethodHook(name, (MethodHook) clazz.newInstance());
-                } catch (Throwable t) {
-                    t.printStackTrace();
+                    addMethodHook(name, (MethodHook) clazz.getDeclaredConstructor().newInstance());
+                } catch (Exception e) {
+                    e.printStackTrace();
                 }
             }
         }
@@ -86,9 +86,9 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             String[] value = proxyMethods.value();
             for (String name : value) {
                 try {
-                    addMethodHook(name, (MethodHook) clazz.newInstance());
-                } catch (Throwable t) {
-                    t.printStackTrace();
+                    addMethodHook(name, (MethodHook) clazz.getDeclaredConstructor().newInstance());
+                } catch (Exception e) {
+                    e.printStackTrace();
                 }
             }
         }

@@ -32,12 +32,6 @@ public class ServicesMain {
 
     // getService 通过ipc跨进程binder
     public IBinder getService(String name) {
-        try {
-            throw new RuntimeException("Unexpected");
-        } catch (Exception e) {
-            Slog.i("FixMico", "X Process "+Process.myPid()+" T:"+ProcessCore.getInstance().getProcessType()+e.toString());
-            e.printStackTrace();
-        }
         IBinder binder = mServices.get(name);
         if (binder != null && binder.isBinderAlive()) {
             return binder;

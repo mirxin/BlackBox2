@@ -63,7 +63,7 @@ public class ProcessCore {
     }
 
     public String getHostPackageName() {
-        return selfContext.getPackageName();
+        return selfContext.getPackageName();//xin.micro.blackbox ?
     }
 
     public boolean isVirtualProcess() {

@@ -4,6 +4,7 @@ import android.util.Log;
 
 import xin.micro.blackbox.client.newhook.PineCoreLoader;
 import xin.micro.blackbox.client.newhook.MemHider;
+import xin.micro.blackbox.client.newhook.hooks.lang.loadLibraryHook;
 
 public class ClientMain {
     private static final String TAG = "ClientMain";
@@ -26,10 +27,10 @@ public class ClientMain {
         } catch (Throwable e) {
             Log.e(TAG, "Failed to initialize PineCoreLoader", e);
         }
-        MemHider.initialize();
+        // MemHider.initialize();
         // MemHider.addHiddenPattern("libart.so");
         // MemHider.addHiddenPattern("pine");
-        MemHider.startHiding();
+        // MemHider.startHiding();
 
         Log.i(TAG, "ClientMain init completed");
     }
