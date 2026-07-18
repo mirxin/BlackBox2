@@ -15,7 +15,7 @@ import android.os.IBinder;
 import android.os.Process;
 
 import xin.micro.blackbox.client.StubManifest;
-import xin.micro.blackbox.client.frameworks.BUserManager;
+import xin.micro.blackbox.client.managers.BUserManager;
 import xin.micro.blackbox.client.hook.AppLifecycleCallback;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.entity.pm.InstallOption;
@@ -29,9 +29,9 @@ import xin.micro.blackbox.utils.ShellUtils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.BundleCompat;
 import xin.micro.blackbox.utils.ProcessUtils;
-import xin.micro.blackbox.client.frameworks.BActivityManager;
-import xin.micro.blackbox.client.frameworks.BJobManager;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BJobManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.ClientMain;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -45,10 +45,10 @@ import java.util.Map;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import mirror.android.app.ActivityThread;
-import xin.micro.blackbox.client.frameworks.BStorageManager;
+import xin.micro.blackbox.client.managers.BStorageManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.server.ServiceManager;
-import xin.micro.blackbox.client.frameworks.ServicesMain;
+import xin.micro.blackbox.client.managers.ServicesMain;
 
 import static xin.micro.blackbox.BEnvironment.JUNIT_JAR;
 

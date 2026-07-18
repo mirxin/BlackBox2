@@ -9,7 +9,7 @@ import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 
 /**
  * 使用 PineCore 框架 hook IPackageManager 相关方法

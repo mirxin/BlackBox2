@@ -15,7 +15,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.record.service.ServiceRecord;
 import xin.micro.blackbox.entity.UnbindRecord;
 import xin.micro.blackbox.client.stub.record.StubServiceRecord;
-import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.client.managers.BActivityManager;
 
 import static android.app.Service.START_NOT_STICKY;
 

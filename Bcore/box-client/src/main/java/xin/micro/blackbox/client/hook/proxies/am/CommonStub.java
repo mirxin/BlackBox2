@@ -13,9 +13,9 @@ import android.content.pm.ProviderInfo;
 
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.provider.FileProviderHandler;

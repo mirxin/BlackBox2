@@ -27,7 +27,7 @@ import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;

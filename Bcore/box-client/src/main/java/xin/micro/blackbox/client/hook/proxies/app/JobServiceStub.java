@@ -12,7 +12,7 @@ import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.frameworks.BJobManager;
+import xin.micro.blackbox.client.managers.BJobManager;
 
 /**
  * Created by Milk on 4/2/21.

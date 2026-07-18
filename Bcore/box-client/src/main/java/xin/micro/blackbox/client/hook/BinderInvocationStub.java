@@ -63,7 +63,7 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     @Nullable
     @Override
     public IInterface queryLocalInterface(@NonNull String descriptor) {
-        return (IInterface) getProxyInvocation();
+        return (IInterface) getProxyInvocation();//mProxyInvocation 
     }
 
     @Override

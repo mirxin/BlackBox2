@@ -9,7 +9,7 @@ import java.util.Map;
 
 
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.frameworks.BJobManager;
+import xin.micro.blackbox.client.managers.BJobManager;
 import xin.micro.blackbox.entity.JobRecord;
 
 /**

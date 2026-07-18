@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityThread;
-import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.client.managers.BActivityManager;
 import mirror.android.app.IActivityManager;
 import mirror.android.app.servertransaction.ClientTransaction;
 import mirror.android.app.servertransaction.LaunchActivityItem;

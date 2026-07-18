@@ -7,7 +7,7 @@ import java.util.HashSet;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.utils.ArrayUtils;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 /**

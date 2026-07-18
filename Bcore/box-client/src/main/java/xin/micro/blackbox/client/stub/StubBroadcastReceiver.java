@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.RemoteException;
-import xin.micro.blackbox.client.frameworks.BActivityManager;
+import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.entity.am.PendingResultData;
 import xin.micro.blackbox.client.stub.record.StubBroadcastRecord;
 

@@ -12,7 +12,7 @@ import mirror.android.os.storage.IStorageManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.frameworks.BStorageManager;
+import xin.micro.blackbox.client.managers.BStorageManager;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**

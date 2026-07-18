@@ -11,7 +11,7 @@ import androidx.annotation.Nullable;
 
 import xin.micro.blackbox.utils.compat.BundleCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.client.frameworks.ServicesMain;
+import xin.micro.blackbox.client.managers.ServicesMain;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.server.ServiceManager;
 

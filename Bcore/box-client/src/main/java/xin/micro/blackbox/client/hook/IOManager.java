@@ -23,7 +23,7 @@ import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.client.frameworks.BPackageManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 
 /**
  * Created by Milk on 4/9/21.

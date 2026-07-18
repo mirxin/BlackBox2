@@ -8,7 +8,7 @@ import android.os.Parcelable;
 
 import java.util.Objects;
 
-// import xin.micro.blackbox.client.frameworks.BPackageManager;
+// import xin.micro.blackbox.client.managers.BPackageManager;
 
 /**
  * Created by Milk on 4/20/21.

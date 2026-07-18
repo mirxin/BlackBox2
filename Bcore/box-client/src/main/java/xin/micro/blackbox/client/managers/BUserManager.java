@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client.frameworks;
+package xin.micro.blackbox.client.managers;
 
 import android.os.RemoteException;
 
