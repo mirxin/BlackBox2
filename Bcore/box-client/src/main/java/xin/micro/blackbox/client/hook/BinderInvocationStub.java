@@ -23,10 +23,10 @@ import mirror.android.os.ServiceManager;
  * 此处无Bug
  */
 public abstract class BinderInvocationStub extends ClassInvocationStub implements IBinder {
-    private IBinder mBaseBinder;
+    private IBinder baseBinder;
 
     public BinderInvocationStub(IBinder baseBinder) {
-        mBaseBinder = baseBinder;
+        this.baseBinder = baseBinder;
     }
 
     @Override
@@ -39,7 +39,7 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                return mBaseBinder;
+                return baseBinder;
             }
         });
     }
@@ -47,17 +47,17 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     @Nullable
     @Override
     public String getInterfaceDescriptor() throws RemoteException {
-        return mBaseBinder.getInterfaceDescriptor();
+        return baseBinder.getInterfaceDescriptor();
     }
 
     @Override
     public boolean pingBinder() {
-        return mBaseBinder.pingBinder();
+        return baseBinder.pingBinder();
     }
 
     @Override
     public boolean isBinderAlive() {
-        return mBaseBinder.isBinderAlive();
+        return baseBinder.isBinderAlive();
     }
 
     @Nullable
@@ -68,27 +68,27 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
 
     @Override
     public void dump(@NonNull FileDescriptor fd, @Nullable String[] args) throws RemoteException {
-        mBaseBinder.dump(fd, args);
+        baseBinder.dump(fd, args);
     }
 
     @Override
     public void dumpAsync(@NonNull FileDescriptor fd, @Nullable String[] args) throws RemoteException {
-        mBaseBinder.dumpAsync(fd, args);
+        baseBinder.dumpAsync(fd, args);
     }
 
     @Override
     public boolean transact(int code, @NonNull Parcel data, @Nullable Parcel reply, int flags) throws RemoteException {
-        return mBaseBinder.transact(code, data, reply, flags);
+        return baseBinder.transact(code, data, reply, flags);
     }
 
     @Override
     public void linkToDeath(@NonNull DeathRecipient recipient, int flags) throws RemoteException {
-        mBaseBinder.linkToDeath(recipient, flags);
+        baseBinder.linkToDeath(recipient, flags);
     }
 
     @Override
     public boolean unlinkToDeath(@NonNull DeathRecipient recipient, int flags) {
-        return mBaseBinder.unlinkToDeath(recipient, flags);
+        return baseBinder.unlinkToDeath(recipient, flags);
     }
 
 

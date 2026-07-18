@@ -42,6 +42,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         return mBase;
     }
 
+    //没用
     protected void onlyProxy(boolean o) {
         onlyProxy = o;
     }
