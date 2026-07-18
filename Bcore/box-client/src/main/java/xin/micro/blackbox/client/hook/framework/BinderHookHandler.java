@@ -79,7 +79,7 @@ public class BinderHookHandler implements InvocationHandler {
                 Log.d(TAG, "transact intercepted, code: " + code + " (" + methodCalled + ")");
 
                 // 可以在这里添加特定方法的拦截逻辑 需要自行处理data 更加建议使用代理的
-
+                // ((IBinder) mProxyPm).onTramsact
                 // 调用原始transact
                 return ((IBinder) mProxyPm).transact(code, data, reply, flags);//TODO: 尝试代理这个mBaseBinder->proxyBinder 以简化hook
             }

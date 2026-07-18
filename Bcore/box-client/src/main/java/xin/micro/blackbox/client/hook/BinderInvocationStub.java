@@ -96,4 +96,8 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
         Map<String, IBinder> services = ServiceManager.sCache.get();
         services.put(name, this);
     }
+    protected void replaceSystemService(String name,IBinder binder) {
+        Map<String, IBinder> services = ServiceManager.sCache.get();
+        services.put(name, binder);
+    }
 }

@@ -24,21 +24,8 @@ public class LiteHandler implements InvocationHandler {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String methodName = method.getName();
-        
-        // 提高日志级别以便区分
-        if ("asBinder".equals(methodName)) {
-            IBinder binder = ((IInterface)mBasePm).asBinder();
-            Log.i(TAG, "=== LiteHandler.asBinder called ===");
-            Object binderProxy = Proxy.newProxyInstance(
-                    binder.getClass().getClassLoader(),
-                    MethodParameterUtils.getAllInterface(binder.getClass()),
-                    new LiteHandler(binder));
-                    
-            return binderProxy;
-        } else {
-            Log.i(TAG, "LiteHandler method: " + methodName);
-        }
-        
+        Log.i(TAG, "in method: " + methodName);
+
         try {
             // 调用原始方法
             Object result = method.invoke(mBasePm, args);
