@@ -339,7 +339,6 @@ public class BClient extends IBClient.Stub {
                     application = (Application) makeAppMethod.invoke(loadedApk, false, null);
 
                 } catch (Exception e2) {
-
                 }
             }
 
@@ -356,9 +355,8 @@ public class BClient extends IBClient.Stub {
                         try {
                             Class<?> appClass = packageContext.getClassLoader().loadClass(applicationInfo.className);
                             application = (Application) appClass.newInstance();
-
                         } catch (Exception e) {
-
+                            
                         }
                     }
                 } catch (Exception e) {

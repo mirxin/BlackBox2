@@ -25,6 +25,7 @@ import java.util.zip.ZipFile;
  */
 public class NativeUtils {
     public static final String TAG = "VirtualM";
+    private static final String[] FALLBACK_ABIS = {"armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"};
 
     public static void copyNativeLib(File apk, File nativeLibDir) throws Exception {
         long startTime = System.currentTimeMillis();
@@ -32,16 +33,41 @@ public class NativeUtils {
             nativeLibDir.mkdirs();
         }
         try (ZipFile zipfile = new ZipFile(apk.getAbsolutePath())) {
-            if (findAndCopyNativeLib(zipfile, Build.CPU_ABI, nativeLibDir)) {
-                return;
+            String[] abiCandidates = getAbiCandidates(Build.SUPPORTED_ABIS, Build.CPU_ABI, Build.CPU_ABI2);
+            boolean copied = false;
+            for (String abi : abiCandidates) {
+                if (findAndCopyNativeLib(zipfile, abi, nativeLibDir)) {
+                    copied = true;
+                    break;
+                }
             }
-
-            findAndCopyNativeLib(zipfile, "armeabi", nativeLibDir);
+            if (!copied) {
+                Log.w(TAG, "No matching native libraries found for ABI candidates: " + String.join(",", abiCandidates));
+            }
         } finally {
             Log.d(TAG, "Done! +" + (System.currentTimeMillis() - startTime) + "ms");
         }
     }
 
+    static String[] getAbiCandidates(String[] supportedAbis, String... preferredAbis) {
+        java.util.LinkedHashSet<String> abis = new java.util.LinkedHashSet<>();
+        for (String abi : preferredAbis) {
+            if (abi != null && !abi.trim().isEmpty()) {
+                abis.add(abi);
+            }
+        }
+        if (supportedAbis != null) {
+            for (String abi : supportedAbis) {
+                if (abi != null && !abi.trim().isEmpty()) {
+                    abis.add(abi);
+                }
+            }
+        }
+        for (String abi : FALLBACK_ABIS) {
+            abis.add(abi);
+        }
+        return abis.toArray(new String[0]);
+    }
 
     private static boolean findAndCopyNativeLib(ZipFile zipfile, String cpuArch, File nativeLibDir) throws Exception {
         Log.d(TAG, "Try to copy plugin's cup arch: " + cpuArch);
