@@ -128,28 +128,8 @@ public class BlackBoxCore{
 
     private ProcessType mProcessType;
 
-    private Thread.UncaughtExceptionHandler mExceptionHandler;
-
-
     private BlackBoxCore() {
 
-    }
-
-    /**
-     * @deprecated 请使用 ProcessCore.getInstance().getExceptionHandler()
-     */
-    @Deprecated
-    public Thread.UncaughtExceptionHandler getExceptionHandler() {
-        return mExceptionHandler;
-    }
-
-    /**
-     * @deprecated 请使用 ProcessCore.getInstance().setExceptionHandler()
-     */
-    @Deprecated
-    public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
-        mExceptionHandler = exceptionHandler;
-        ProcessCore.getInstance().setExceptionHandler(exceptionHandler);
     }
 
     /**

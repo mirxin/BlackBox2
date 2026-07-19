@@ -11,3 +11,7 @@ proxy了obj为proxyXXX 代码严重混用
 一般倒是发现不了 前期方便 但是我处理底层proxyIBinder级别真的要命
 
 ```
+
+2026.7.18
+通过IBinder的机制 我成功巧妙的绕过了Native调用的问题
+没想到居然是简单的getMethodParameterType解决了解析Parcel的问题

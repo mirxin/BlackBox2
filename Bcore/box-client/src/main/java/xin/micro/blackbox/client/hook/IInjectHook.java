@@ -11,5 +11,6 @@ package xin.micro.blackbox.client.hook;
 public interface IInjectHook {
     void injectHook();
 
+    // 如果这个方法返回了true 那么injectHook将不会被执行
     boolean isBadEnv();
 }
