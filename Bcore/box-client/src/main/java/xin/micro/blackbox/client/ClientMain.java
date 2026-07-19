@@ -22,7 +22,7 @@ public class ClientMain {
         try {
             // 初始化 PineCore 框架
             PineCoreLoader.init();
-            DobbyManager.initHooks();//测试
+            // DobbyManager.initHooks();//测试
             Log.i(TAG, "PineCoreLoader initialized");
         } catch (Throwable e) {
             Log.e(TAG, "Failed to initialize PineCoreLoader", e);
