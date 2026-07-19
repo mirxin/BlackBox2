@@ -29,7 +29,7 @@ public class ProcessCore {
         String processName = getProcessName(this.selfContext);
 
         if (processName.equals(this.getHostPackageName())) {
-            type = ProcessType.Main;
+            type = ProcessType.Main;//主线程
         } else if (processName.endsWith(this.selfContext.getString(R.string.black_box_service_name))) {
             type = ProcessType.Server;//服务进程
         } else {

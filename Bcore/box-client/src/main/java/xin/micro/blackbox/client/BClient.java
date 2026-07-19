@@ -390,24 +390,23 @@ public class BClient extends IBClient.Stub {
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
     }
 
-private void tryStartVirtualAppLogging(Context hostContext, String packageName, String processName) {
-    if (TextUtils.isEmpty(packageName) || TextUtils.isEmpty(processName)) {
-        return;
+    private void tryStartVirtualAppLogging(Context hostContext, String packageName, String processName) {
+        if (TextUtils.isEmpty(packageName) || TextUtils.isEmpty(processName)) {
+            return;
+        }
+        try {
+            Class<?> loggerClass = Class.forName("xin.micro.blackboxa.util.VirtualAppLogger");
+            Method startLoggingMethod = loggerClass.getMethod("startLogging", Context.class, String.class,
+                    String.class);
+            startLoggingMethod.invoke(null, hostContext, packageName, processName);
+        } catch (ClassNotFoundException ignored) {
+            Log.d(TAG, "VirtualAppLogger class not found, skip logging startup");
+        } catch (NoSuchMethodException e) {
+            Log.w(TAG, "VirtualAppLogger.startLogging method not found", e);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to start virtual app logging", e);
+        }
     }
-    try {
-        Class<?> loggerClass = Class.forName("xin.micro.blackboxa.util.VirtualAppLogger");
-        // 获取 INSTANCE 字段
-        Field instanceField = loggerClass.getDeclaredField("INSTANCE");
-        instanceField.setAccessible(true);
-        Object instance = instanceField.get(null);
-        
-        // 通过实例获取方法
-        Method startLoggingMethod = instance.getClass().getMethod("startLogging", Context.class, String.class, String.class);
-        startLoggingMethod.invoke(instance, hostContext, packageName, processName);
-    } catch (Exception e) {
-        Log.w(TAG, "Failed to start virtual app logging", e);
-    }
-}
 
     // util method
     private Context createPackageContext(ApplicationInfo info) {

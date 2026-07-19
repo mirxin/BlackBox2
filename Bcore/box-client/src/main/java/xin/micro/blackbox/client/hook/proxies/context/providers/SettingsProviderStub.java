@@ -142,12 +142,13 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        Slog.d(TAG, "Invoking method: " + method.getName());
-        if (args != null) {
-            for (int i = 0; i < args.length; i++) {
-                Slog.d(TAG, "Arg[" + i + "]: " + args[i]);
-            }
-        }
+        // asBinder & call
+        // Slog.d(TAG, "Invoking method: " + method.getName());
+        // if (args != null) {
+        //     for (int i = 0; i < args.length; i++) {
+        //         Slog.d(TAG, "Arg[" + i + "]: " + args[i]);
+        //     }
+        // }
 
         if ("asBinder".equals(method.getName())) {
             return method.invoke(mBase, args);
