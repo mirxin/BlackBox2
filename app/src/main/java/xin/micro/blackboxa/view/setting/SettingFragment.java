@@ -10,7 +10,6 @@ import androidx.preference.SwitchPreferenceCompat;
 
 import xin.micro.blackboxa.R;
 import xin.micro.blackboxa.util.ToastEx;
-import xin.micro.blackboxa.util.VirtualAppLogger;
 
 public class SettingFragment extends PreferenceFragmentCompat {
     private SwitchPreferenceCompat saveLogPref;
@@ -39,7 +38,6 @@ public class SettingFragment extends PreferenceFragmentCompat {
             if (enable) {
                 ToastEx.toast(requireContext(), "开启后日志将保存到 /sdcard/blackbox/(name-pid).log，可能需要存储权限");
             } else {
-                VirtualAppLogger.stopAllLogging();
                 ToastEx.toast(requireContext(), "已关闭日志保存");
             }
             return true;

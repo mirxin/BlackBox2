@@ -319,14 +319,9 @@ public class BClient extends IBClient.Stub {
             // BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(...)
 
             try {
-                Context hostContext = ProcessCore.getInstance().getContext();
-                if (hostContext != null) {
-                    tryStartVirtualAppLogging(hostContext, bindData.appInfo.packageName, bindData.processName);
-                }
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
-
             } catch (Exception e) {
-
+                Log.e(TAG, "Error makeApplocation Err: " + e.getMessage());
                 // 尝试调试 makeApplication 内部
                 try {
                     // 尝试调用 makeApplication 的非反射版本
@@ -336,6 +331,7 @@ public class BClient extends IBClient.Stub {
                     application = (Application) makeAppMethod.invoke(loadedApk, false, null);
 
                 } catch (Exception e2) {
+                    Log.e(TAG, "Error makeApplocation2 Err: " + e2.getMessage());
                 }
             }
 
@@ -388,24 +384,6 @@ public class BClient extends IBClient.Stub {
             throw new RuntimeException("Unable to makeApplication", e);
         }
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
-    }
-
-    private void tryStartVirtualAppLogging(Context hostContext, String packageName, String processName) {
-        if (TextUtils.isEmpty(packageName) || TextUtils.isEmpty(processName)) {
-            return;
-        }
-        try {
-            Class<?> loggerClass = Class.forName("xin.micro.blackboxa.util.VirtualAppLogger");
-            Method startLoggingMethod = loggerClass.getMethod("startLogging", Context.class, String.class,
-                    String.class);
-            startLoggingMethod.invoke(null, hostContext, packageName, processName);
-        } catch (ClassNotFoundException ignored) {
-            Log.d(TAG, "VirtualAppLogger class not found, skip logging startup");
-        } catch (NoSuchMethodException e) {
-            Log.w(TAG, "VirtualAppLogger.startLogging method not found", e);
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to start virtual app logging", e);
-        }
     }
 
     // util method

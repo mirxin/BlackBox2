@@ -52,6 +52,11 @@ android {
             // Dobby 自身的源代码由 CMake 处理，不需要在这里指定
         }
     }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
 }
 
 dependencies {

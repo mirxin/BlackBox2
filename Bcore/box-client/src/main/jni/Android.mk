@@ -27,34 +27,8 @@ LOCAL_SRC_FILES := JniHook/JniHook.cpp \
                    Hook/RuntimeHook.cpp \
                    Hook/VMClassLoaderHook.cpp \
                    Hook/UnixFileSystemHook.cpp \
-                   Hook/BinderHook.cpp \
                    VmCore.cpp
 
 LOCAL_LDLIBS := -llog -latomic
-
-include $(BUILD_SHARED_LIBRARY)
-
-#=====================================================================
-# Build MemHider.so (memory hiding library)
-#=====================================================================
-include $(CLEAR_VARS)
-
-LOCAL_MODULE := MemHider
-
-LOCAL_CFLAGS := -Wno-error=format-security -fpermissive -O2
-LOCAL_CFLAGS += -DLOG_TAG=\"MemHider\"
-LOCAL_CFLAGS += -fno-rtti -fno-exceptions
-LOCAL_CPPFLAGS += -std=c++11
-
-LOCAL_C_INCLUDES += $(MAIN_LOCAL_PATH) \
-                    $(MAIN_LOCAL_PATH)/JniHook
-
-LOCAL_SRC_FILES := MemHider.cpp \
-                   JniHook/JniHook.cpp
-
-LOCAL_LDLIBS := -llog -latomic -ldl
-
-# 需要链接到 libc 以便 HOOK_PLT 正常工作
-LOCAL_LDFLAGS := -Wl,--no-as-needed
 
 include $(BUILD_SHARED_LIBRARY)

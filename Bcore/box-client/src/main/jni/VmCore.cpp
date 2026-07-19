@@ -59,7 +59,6 @@ void nativeHook(JNIEnv *env) {
     UnixFileSystemHook::init(env);
     VMClassLoaderHook::init(env);
 //    RuntimeHook::init(env);
-    BinderHook::init(env);
 }
 
 void init(JNIEnv *env, jclass clazz, jint api_level) {
