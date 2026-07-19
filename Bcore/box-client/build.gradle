@@ -24,11 +24,6 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
 
-    externalNativeBuild {
-        ndkBuild {
-            path file('src/main/jni/Android.mk')
-        }
-    }
     buildFeatures {
         aidl true
         prefab true

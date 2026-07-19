@@ -6,7 +6,6 @@ import java.lang.reflect.Method;
 
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
-import xin.micro.blackbox.client.hook.IOManager;
 
 /**
  * 使用 PineCore 框架 hook 库加载方法

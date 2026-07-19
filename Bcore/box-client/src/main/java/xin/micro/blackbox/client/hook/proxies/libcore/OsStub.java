@@ -9,7 +9,6 @@ import java.lang.reflect.Method;
 import mirror.libcore.io.Libcore;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
-import xin.micro.blackbox.client.hook.IOManager;
 import xin.micro.blackbox.client.hook.MethodHook;
 
 /**
@@ -57,7 +56,7 @@ public class OsStub extends ClassInvocationStub {
                     continue;
                 if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
                     String orig = (String) args[i];
-                    args[i] = IOManager.get().redirectPath(orig);
+                    // args[i] = IOManager.get().redirectPath(orig);// TODO WARNING
 //                    if (!ObjectsCompat.equals(orig, args[i])) { //import xin.micro.blackbox.utils.compat.ObjectsCompat;
 //                        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
 //                    }

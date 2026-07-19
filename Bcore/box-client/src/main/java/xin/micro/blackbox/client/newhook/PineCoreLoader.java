@@ -5,7 +5,6 @@ import top.canyie.pine.Pine;
 import top.canyie.pine.PineConfig;
 import top.canyie.pine.callback.MethodHook;
 import xin.micro.blackbox.client.newhook.hooks.app.PendingIntentHook;
-import xin.micro.blackbox.client.newhook.hooks.io.UnixFileSystemProviderHook;
 import xin.micro.blackbox.client.newhook.hooks.lang.loadLibraryHook;
 import xin.micro.blackbox.client.newhook.hooks.pm.PackageManagerHook;
 
@@ -50,9 +49,6 @@ public class PineCoreLoader {
         try {
             // 注册 PendingIntent hook
             PendingIntentHook.register();
-            
-            // 注册 UnixFileSystemProvider hook (修复 Termux 路径问题)
-            UnixFileSystemProviderHook.register();
 
             // 注册 loadLibrary hook (监控和记录Native库加载)
             loadLibraryHook.register();

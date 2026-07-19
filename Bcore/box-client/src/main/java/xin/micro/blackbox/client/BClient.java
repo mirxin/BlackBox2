@@ -50,7 +50,6 @@ import mirror.dalvik.system.VMRuntime;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.client.hook.IOManager;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
@@ -283,9 +282,9 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
-        VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
-        assert packageContext != null;
-        IOManager.get().enableRedirect(packageContext);
+        // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
+        // assert packageContext != null;
+        // IOManager.get().enableRedirect(packageContext);
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
