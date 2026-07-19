@@ -3,8 +3,6 @@ package xin.micro.blackbox.client;
 import android.util.Log;
 
 import xin.micro.blackbox.client.newhook.PineCoreLoader;
-import xin.micro.blackbox.client.newhook.MemHider;
-import xin.micro.blackbox.client.newhook.hooks.lang.loadLibraryHook;
 import xin.micro.blackbox.dobby.DobbyManager;
 
 public class ClientMain {
