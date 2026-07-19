@@ -10,10 +10,30 @@ import kotlin.concurrent.thread
 
 object VirtualAppLogger {
     private const val TAG = "VirtualAppLogger"
+    private const val PREF_NAME_SUFFIX = "_preferences"
+    private const val PREF_SAVE_LOG = "save_log"
 
     private val jobs = ConcurrentHashMap<String, LogJob>()
 
+    fun isEnabled(context: Context): Boolean {
+        val appCtx = try {
+            context.applicationContext ?: context
+        } catch (e: Exception) {
+            context
+        }
+        val sharedPreferences = appCtx.getSharedPreferences(
+            appCtx.packageName + PREF_NAME_SUFFIX,
+            Context.MODE_PRIVATE
+        )
+        return sharedPreferences.getBoolean(PREF_SAVE_LOG, false)
+    }
+
     fun startLogging(context: Context, packageName: String?, processName: String?) {
+        if (!isEnabled(context)) {
+            Log.d(TAG, "logging disabled, skip for ${packageName ?: "unknown"}/${processName ?: "unknown"}")
+            return
+        }
+
         val key = (packageName ?: "unknown") + "@" + (processName ?: "unknown")
         if (jobs.containsKey(key)) return
         val appCtx = try {
@@ -32,6 +52,12 @@ object VirtualAppLogger {
         val job = jobs.remove(key)
         job?.stop()
         Log.d(TAG, "stopLogging for $key")
+    }
+
+    fun stopAllLogging() {
+        jobs.values.forEach { it.stop() }
+        jobs.clear()
+        Log.d(TAG, "stopAllLogging")
     }
 
     private class LogJob(private val context: Context, private val packageName: String?, private val processName: String?) {

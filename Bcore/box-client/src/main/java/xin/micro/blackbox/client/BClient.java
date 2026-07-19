@@ -326,6 +326,10 @@ public class BClient extends IBClient.Stub {
             // BlackBoxCore.get().getAppLifecycleCallback().beforeCreateApplication(...)
 
             try {
+                Context hostContext = ProcessCore.getInstance().getContext();
+                if (hostContext != null) {
+                    tryStartVirtualAppLogging(hostContext, bindData.appInfo.packageName, bindData.processName);
+                }
                 application = LoadedApk.makeApplication.call(loadedApk, false, null);
 
             } catch (Exception e) {
@@ -356,7 +360,7 @@ public class BClient extends IBClient.Stub {
                             Class<?> appClass = packageContext.getClassLoader().loadClass(applicationInfo.className);
                             application = (Application) appClass.newInstance();
                         } catch (Exception e) {
-                            
+
                         }
                     }
                 } catch (Exception e) {
@@ -392,6 +396,25 @@ public class BClient extends IBClient.Stub {
         }
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
     }
+
+private void tryStartVirtualAppLogging(Context hostContext, String packageName, String processName) {
+    if (TextUtils.isEmpty(packageName) || TextUtils.isEmpty(processName)) {
+        return;
+    }
+    try {
+        Class<?> loggerClass = Class.forName("xin.micro.blackboxa.util.VirtualAppLogger");
+        // 获取 INSTANCE 字段
+        Field instanceField = loggerClass.getDeclaredField("INSTANCE");
+        instanceField.setAccessible(true);
+        Object instance = instanceField.get(null);
+        
+        // 通过实例获取方法
+        Method startLoggingMethod = instance.getClass().getMethod("startLogging", Context.class, String.class, String.class);
+        startLoggingMethod.invoke(instance, hostContext, packageName, processName);
+    } catch (Exception e) {
+        Log.w(TAG, "Failed to start virtual app logging", e);
+    }
+}
 
     // util method
     private Context createPackageContext(ApplicationInfo info) {

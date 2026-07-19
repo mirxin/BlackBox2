@@ -32,21 +32,21 @@ android {
         buildConfig false
         prefab true
     }
-    
-    aaptOptions {
-        cruncherEnabled = false
-        useNewCruncher = false
-    }
+     
+    // aaptOptions {
+    //     cruncherEnabled = false
+    //     useNewCruncher = false
+    // }
 
-    lintOptions {
-        checkReleaseBuilds false
-        abortOnError false
-        warningsAsErrors false
-        disable "UnusedResources", 'RestrictedApi'
-        textOutput "stdout"
-        textReport false
-        // check 'NewApi', 'InlinedApi'
-    }
+    // lintOptions {
+    //     checkReleaseBuilds false
+    //     abortOnError false
+    //     warningsAsErrors false
+    //     disable "UnusedResources", 'RestrictedApi'
+    //     textOutput "stdout"
+    //     textReport false
+    //     // check 'NewApi', 'InlinedApi'
+    // }
 }
 
 dependencies {

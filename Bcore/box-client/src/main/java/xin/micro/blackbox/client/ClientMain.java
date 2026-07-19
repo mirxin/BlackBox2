@@ -5,6 +5,7 @@ import android.util.Log;
 import xin.micro.blackbox.client.newhook.PineCoreLoader;
 import xin.micro.blackbox.client.newhook.MemHider;
 import xin.micro.blackbox.client.newhook.hooks.lang.loadLibraryHook;
+import xin.micro.blackbox.dobby.DobbyManager;
 
 public class ClientMain {
     private static final String TAG = "ClientMain";
@@ -23,6 +24,7 @@ public class ClientMain {
         try {
             // 初始化 PineCore 框架
             PineCoreLoader.init();
+            DobbyManager.initHooks();//测试
             Log.i(TAG, "PineCoreLoader initialized");
         } catch (Throwable e) {
             Log.e(TAG, "Failed to initialize PineCoreLoader", e);

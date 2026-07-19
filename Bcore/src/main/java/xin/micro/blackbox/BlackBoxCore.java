@@ -16,7 +16,6 @@ import android.os.Process;
 
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.managers.BUserManager;
-import xin.micro.blackbox.client.hook.AppLifecycleCallback;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.share.ServicesNames;
@@ -131,9 +130,6 @@ public class BlackBoxCore{
 
     private Thread.UncaughtExceptionHandler mExceptionHandler;
 
-    // [已停用] AppLifecycleCallback (2026-02-21)
-    // 保留字段作为标记，实际功能已迁移到 ProcessCore
-    // private AppLifecycleCallback mAppLifecycleCallback = AppLifecycleCallback.EMPTY;
 
     private BlackBoxCore() {
 
@@ -286,29 +282,6 @@ public class BlackBoxCore{
 
     public void deleteUser(int userId) {
         BUserManager.get().deleteUser(userId);
-    }
-
-    /**
-     * @deprecated AppLifecycleCallback 已停用，保留作为历史标记
-     * 请参考 AppLifecycleCallback 类中的说明
-     */
-    @Deprecated
-    public AppLifecycleCallback getAppLifecycleCallback() {
-        // return mAppLifecycleCallback;
-        return AppLifecycleCallback.EMPTY;
-    }
-
-    /**
-     * @deprecated AppLifecycleCallback 已停用，保留作为历史标记
-     * 请参考 AppLifecycleCallback 类中的说明
-     */
-    @Deprecated
-    public void setAppLifecycleCallback(AppLifecycleCallback appLifecycleCallback) {
-        if (appLifecycleCallback == null) {
-            throw new IllegalArgumentException("AppLifecycleCallback is null!");
-        }
-        // mAppLifecycleCallback = appLifecycleCallback;
-        // 保留空实现，仅用于兼容旧代码
     }
 
     public boolean isVirtualProcess() {
