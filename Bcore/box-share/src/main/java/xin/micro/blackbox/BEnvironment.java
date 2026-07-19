@@ -10,12 +10,15 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * Created by Milk on 4/22/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
 public class BEnvironment {
-    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual");
+
+    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(),
+            "virtual");
+
     private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
     // private static File sVirtualRoot = sExternalVirtualRoot;//将私有文件暴露出来 :)
 
@@ -36,6 +39,7 @@ public class BEnvironment {
         return sExternalVirtualRoot;
     }
 
+    // BlackBox Private Data
     public static File getSystemDir() {
         return new File(sVirtualRoot, "system");
     }
@@ -56,6 +60,7 @@ public class BEnvironment {
         return new File(getAppDir(packageName), "package.conf");
     }
 
+    // Universal Share Dir
     public static File getExternalUserDir(int userId) {
         return new File(sExternalVirtualRoot, String.format(Locale.CHINA, "storage/emulated/%d/", userId));
     }
@@ -64,7 +69,9 @@ public class BEnvironment {
         return new File(sVirtualRoot, String.format(Locale.CHINA, "data/user/%d", userId));
     }
 
+    // Virtual App Data
     public static File getDeDataDir(String packageName, int userId) {
+        // - /data/data/user_de/com.example/0/
         return new File(sVirtualRoot, String.format(Locale.CHINA, "data/user_de/%d/%s", userId, packageName));
     }
 
@@ -72,12 +79,13 @@ public class BEnvironment {
         return new File(getExternalUserDir(userId), String.format(Locale.CHINA, "Android/data/%s", packageName));
     }
 
-
+    // Additional
     public static File getDataDir(String packageName, int userId) {
         return new File(sVirtualRoot, String.format(Locale.CHINA, "data/user/%d/%s", userId, packageName));
     }
 
     public static File getExternalDataFilesDir(String packageName, int userId) {
+        //use 0
         return new File(getExternalDataDir(packageName, userId), "files");
     }
 
@@ -86,6 +94,7 @@ public class BEnvironment {
     }
 
     public static File getExternalDataCacheDir(String packageName, int userId) {
+        //use 0
         return new File(getExternalDataDir(packageName, userId), "cache");
     }
 

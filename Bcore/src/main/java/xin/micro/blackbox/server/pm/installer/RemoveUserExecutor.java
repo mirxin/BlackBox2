@@ -1,6 +1,7 @@
 package xin.micro.blackbox.server.pm.installer;
 
-import xin.micro.blackbox.BEnvironment;
+// import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;
 import xin.micro.blackbox.server.pm.BPackageUserState;
@@ -21,8 +22,8 @@ public class RemoveUserExecutor implements Executor {
     public int exec(BPackageSettings ps, InstallOption option, int userId) {
         String packageName = ps.pkg.packageName;
         // delete user dir
-        FileUtils.deleteDir(BEnvironment.getDataDir(packageName, userId));
-        FileUtils.deleteDir(BEnvironment.getDeDataDir(packageName, userId));
+        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.getPackageDir(packageName, userId));
+        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(packageName, userId));
         return 0;
     }
 }

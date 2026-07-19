@@ -15,6 +15,7 @@ import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * 用来格式化名字的...
+ * 用于进程名
  */
 public class StubManifest {
     public static final int FREE_COUNT = 100;

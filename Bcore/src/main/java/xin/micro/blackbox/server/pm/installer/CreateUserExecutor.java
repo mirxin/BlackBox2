@@ -1,6 +1,7 @@
 package xin.micro.blackbox.server.pm.installer;
 
-import xin.micro.blackbox.BEnvironment;
+// import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;
 import xin.micro.blackbox.utils.FileUtils;
@@ -19,14 +20,14 @@ public class CreateUserExecutor implements Executor {
     @Override
     public int exec(BPackageSettings ps, InstallOption option, int userId) {
         String packageName = ps.pkg.packageName;
-        FileUtils.deleteDir(BEnvironment.getDataLibDir(packageName, userId));
+        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.Lib.getDir(packageName, userId));
 
         // create user dir
-        FileUtils.mkdirs(BEnvironment.getDataDir(packageName, userId));
-        FileUtils.mkdirs(BEnvironment.getDataCacheDir(packageName, userId));
-        FileUtils.mkdirs(BEnvironment.getDataFilesDir(packageName, userId));
-        FileUtils.mkdirs(BEnvironment.getDataDatabasesDir(packageName, userId));
-        FileUtils.mkdirs(BEnvironment.getDeDataDir(packageName, userId));
+        FileUtils.mkdirs(BEnvironmentX.PrivateRoot.Data.User.getPackageDir(packageName, userId));
+        FileUtils.mkdirs(BEnvironmentX.PrivateRoot.Data.User.Cache.getDir(packageName, userId));
+        FileUtils.mkdirs(BEnvironmentX.PrivateRoot.Data.User.Files.getDir(packageName, userId));
+        FileUtils.mkdirs(BEnvironmentX.PrivateRoot.Data.User.Databases.getDir(packageName, userId));
+        FileUtils.mkdirs(BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(packageName, userId));
 
 //        try {
 //            // /data/data/xx/lib -> /data/app/xx/lib

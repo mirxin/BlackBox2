@@ -14,7 +14,8 @@ import java.io.FileOutputStream;
 import java.util.HashMap;
 import java.util.Map;
 
-import xin.micro.blackbox.BEnvironment;
+// import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.BProcessManager;
@@ -100,7 +101,7 @@ import xin.micro.blackbox.utils.Slog;
     private void saveUidLP() {
         Parcel parcel = Parcel.obtain();
         FileOutputStream fileOutputStream = null;
-        AtomicFile atomicFile = new AtomicFile(BEnvironment.getUidConf());
+        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUid());
         try {
             parcel.writeInt(mCurrUid);
             parcel.writeMap(mAppIds);
@@ -119,7 +120,7 @@ import xin.micro.blackbox.utils.Slog;
     private void loadUidLP() {
         Parcel parcel = Parcel.obtain();
         try {
-            byte[] uidBytes = FileUtils.toByteArray(BEnvironment.getUidConf());
+            byte[] uidBytes = FileUtils.toByteArray(BEnvironmentX.PrivateRoot.System.Config.getUid());
             parcel.unmarshall(uidBytes, 0, uidBytes.length);
             parcel.setDataPosition(0);
 
@@ -138,7 +139,7 @@ import xin.micro.blackbox.utils.Slog;
 
     public void scanPackage() {
         synchronized (mPackages) {
-            File appRootDir = BEnvironment.getAppRootDir();
+            File appRootDir = BEnvironmentX.PrivateRoot.Data.App.getRoot();
             FileUtils.mkdirs(appRootDir);
             File[] apps = appRootDir.listFiles();
             for (File app : apps) {
@@ -153,7 +154,7 @@ import xin.micro.blackbox.utils.Slog;
     private void updatePackageLP(File app) {
         String packageName = app.getName();
         Parcel packageSettingsIn = Parcel.obtain();
-        File packageConf = BEnvironment.getPackageConf(packageName);
+        File packageConf = BEnvironmentX.PrivateRoot.System.Config.getPackage(packageName);
         try {
             byte[] bPackageSettingsBytes = FileUtils.toByteArray(packageConf);
 

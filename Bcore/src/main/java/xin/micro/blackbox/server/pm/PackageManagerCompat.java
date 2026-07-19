@@ -20,7 +20,7 @@ import java.util.Set;
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
 import mirror.android.content.pm.SigningInfo;
-import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
@@ -289,8 +289,8 @@ public class PackageManagerCompat {
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
-        ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
+        ai.dataDir = BEnvironmentX.PrivateRoot.Data.User.getPackageDir(ai.packageName,userId).getAbsolutePath();
+        ai.nativeLibraryDir = BEnvironmentX.PrivateRoot.Data.App.Lib.getDir(ai.packageName).getAbsolutePath();
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
@@ -303,7 +303,7 @@ public class PackageManagerCompat {
             ApplicationInfoL.scanSourceDir.set(ai, ApplicationInfoL.scanSourceDir.get(baseApplication));
         }
         if (BuildCompat.isN()) {
-            ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
+            ai.deviceProtectedDataDir = BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(p.packageName,userId).getAbsolutePath();
 
             if (ApplicationInfoN.deviceEncryptedDataDir != null) {
                 ApplicationInfoN.deviceEncryptedDataDir.set(ai, ai.deviceProtectedDataDir);
@@ -346,7 +346,7 @@ public class PackageManagerCompat {
         } else {
             sharedLibraryFileList.add(APACHE_LEGACY_JAR);
         }
-        sharedLibraryFileList.add(BEnvironment.JUNIT_JAR.getAbsolutePath());
+        sharedLibraryFileList.add(BEnvironmentX.JUNIT_JAR.getAbsolutePath());
         info.sharedLibraryFiles = sharedLibraryFileList.toArray(new String[]{});
     }
 }

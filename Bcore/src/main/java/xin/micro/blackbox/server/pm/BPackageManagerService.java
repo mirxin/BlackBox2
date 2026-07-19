@@ -27,7 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
@@ -647,7 +647,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 sUserManager.createUser(userId);
             }
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
-                apkFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID().toString() + ".apk");
+                apkFile = new File(BEnvironmentX.PrivateRoot.Cache.getDir(), UUID.randomUUID().toString() + ".apk");
                 InputStream inputStream = ProcessCore.getInstance().getContext().getContentResolver()
                         .openInputStream(Uri.parse(file));
                 FileUtils.copyFile(inputStream, apkFile);

@@ -9,8 +9,7 @@ import android.os.storage.StorageVolume;
 
 import java.io.File;
 
-import xin.micro.blackbox.BEnvironment;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.server.ISystemService;
@@ -43,10 +42,10 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
         try {
             StorageVolume[] storageVolumes = mirror.android.os.storage.StorageManager.getVolumeList.call(BUserHandle.getUserId(Process.myUid()), 0);
             for (StorageVolume storageVolume : storageVolumes) {
-                mirror.android.os.storage.StorageVolume.mPath.set(storageVolume, BEnvironment.getExternalUserDir(userId));
+                mirror.android.os.storage.StorageVolume.mPath.set(storageVolume, BEnvironmentX.ExternalRoot.Storage.getEmulatedRoot(userId));
 
                 if (BuildCompat.isPie()) {
-                    mirror.android.os.storage.StorageVolume.mInternalPath.set(storageVolume, BEnvironment.getExternalUserDir(userId));
+                    mirror.android.os.storage.StorageVolume.mInternalPath.set(storageVolume, BEnvironmentX.ExternalRoot.Storage.getEmulatedRoot(userId));
                 }
             }
             return storageVolumes;

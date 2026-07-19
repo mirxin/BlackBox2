@@ -10,7 +10,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.CloseUtils;
@@ -95,7 +95,7 @@ public class BPackageSettings implements Parcelable {
     public boolean save() {
         synchronized (this) {
             Parcel parcel = Parcel.obtain();
-            AtomicFile atomicFile = new AtomicFile(BEnvironment.getPackageConf(pkg.packageName));
+            AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getPackage(pkg.packageName));
             FileOutputStream fileOutputStream = null;
             try {
                 writeToParcel(parcel, 0);

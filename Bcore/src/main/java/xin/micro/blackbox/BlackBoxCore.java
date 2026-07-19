@@ -39,7 +39,7 @@ import xin.micro.blackbox.client.managers.BStorageManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.managers.ServicesMain;
 
-import static xin.micro.blackbox.BEnvironment.JUNIT_JAR;
+import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
 
 /**
  * Created by Milk on 3/30/21.
