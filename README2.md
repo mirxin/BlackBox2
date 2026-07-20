@@ -41,3 +41,9 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub{}
 
 
 2026.7.19 完成Dobby的测试 意外的 没有出现错误
+
+计划
+1.调整Dobby 整理为box-native模块
+2.使用dobby hook open重定向
+3.Vapp增加调用attachBaseContext
+4.推动BinderInvocationStubX的使用

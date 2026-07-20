@@ -60,8 +60,8 @@ public class HookManager {
             addInjector(new DisplayManagerStub());
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
-            // addInjector(new PackageManagerStub());
-            addInjector(new LitePackageManagerStub());
+            addInjector(new PackageManagerStub());
+            // addInjector(new LitePackageManagerStub());
             addInjector(new TelephonyManagerStub());
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
