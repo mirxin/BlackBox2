@@ -47,6 +47,8 @@ import mirror.android.app.LoadedApk;
 import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
+
+import xin.micro.blackbox.client.VMCore;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.managers.BActivityManager;
@@ -282,6 +284,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
+        VMCore.init();
         // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         // assert packageContext != null;
         // IOManager.get().enableRedirect(packageContext);

@@ -4,7 +4,6 @@ package xin.micro.blackbox.server.pm.installer;
 import java.io.File;
 import java.io.IOException;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;
@@ -33,7 +32,7 @@ public class CopyExecutor implements Executor {
         if (option.isFlag(InstallOption.FLAG_STORAGE)) {
             // 外部安装
             File origFile = new File(ps.pkg.baseCodePath);
-            File newFile = BEnvironmentX.PrivateRoot.Data.App.Apk.getBase(ps.pkg.packageName);
+            File newFile = BEnvironmentX.PrivateRoot.Data.App.Apk.getBaseApk(ps.pkg.packageName);
             try {
                 if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
                     boolean b = FileUtils.renameTo(origFile, newFile);

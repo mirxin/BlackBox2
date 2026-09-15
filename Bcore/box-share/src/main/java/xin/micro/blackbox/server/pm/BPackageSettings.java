@@ -95,7 +95,7 @@ public class BPackageSettings implements Parcelable {
     public boolean save() {
         synchronized (this) {
             Parcel parcel = Parcel.obtain();
-            AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getPackage(pkg.packageName));
+            AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getPackageConf(pkg.packageName));
             FileOutputStream fileOutputStream = null;
             try {
                 writeToParcel(parcel, 0);

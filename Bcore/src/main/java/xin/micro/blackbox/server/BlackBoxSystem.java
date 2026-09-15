@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
@@ -50,7 +49,6 @@ public class BlackBoxSystem {
         if (isStartup.getAndSet(true)) {
             return;
         }
-        // BEnvironment.load();
         BEnvironmentX.load();
         
         mServices.add(BPackageManagerService.get());

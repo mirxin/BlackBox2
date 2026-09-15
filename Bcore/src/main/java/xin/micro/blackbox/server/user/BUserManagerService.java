@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
@@ -94,7 +93,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
                 mUsers.remove(userId);
                 saveUserInfoLocked();
-                FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.getRoot(userId));
+                FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.getDir(userId));
             }
         }
     }
@@ -112,7 +111,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     private void saveUserInfoLocked() {
         Parcel parcel = Parcel.obtain();
-        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUserInfo());
+        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf());
         FileOutputStream fileOutputStream = null;
         try {
             ArrayList<BUserInfo> bUsers = new ArrayList<>(mUsers.values());
@@ -137,11 +136,11 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
             Parcel parcel = Parcel.obtain();
             InputStream is = null;
             try {
-                File userInfoConf = BEnvironmentX.PrivateRoot.System.Config.getUserInfo();
+                File userInfoConf = BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf();
                 if (!userInfoConf.exists()) {
                     return;
                 }
-                is = new FileInputStream(BEnvironmentX.PrivateRoot.System.Config.getUserInfo());
+                is = new FileInputStream(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf());
                 byte[] bytes = FileUtils.toByteArray(is);
                 parcel.unmarshall(bytes, 0, bytes.length);
                 parcel.setDataPosition(0);

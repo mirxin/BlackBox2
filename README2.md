@@ -47,3 +47,6 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub{}
 2.使用dobby hook open重定向
 3.Vapp增加调用attachBaseContext
 4.推动BinderInvocationStubX的使用
+
+2: Java Critical区不能使用NewStringUTF
+ 既定解决办法: 把BEnvironment在Native再实现一份 反正内容也不多

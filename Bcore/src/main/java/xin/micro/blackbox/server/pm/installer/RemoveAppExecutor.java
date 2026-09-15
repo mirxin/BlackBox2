@@ -1,6 +1,5 @@
 package xin.micro.blackbox.server.pm.installer;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;
@@ -17,7 +16,7 @@ import xin.micro.blackbox.utils.FileUtils;
 public class RemoveAppExecutor implements Executor {
     @Override
     public int exec(BPackageSettings ps, InstallOption option, int userId) {
-        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.App.getDir(ps.pkg.packageName));
+        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.App.getPackageDir(ps.pkg.packageName));
         return 0;
     }
 }

@@ -3,7 +3,6 @@ package xin.micro.blackbox.server.pm;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
-import android.os.Debug;
 import android.os.Parcel;
 import android.os.Process;
 import android.util.ArrayMap;
@@ -14,7 +13,6 @@ import java.io.FileOutputStream;
 import java.util.HashMap;
 import java.util.Map;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
@@ -101,7 +99,7 @@ import xin.micro.blackbox.utils.Slog;
     private void saveUidLP() {
         Parcel parcel = Parcel.obtain();
         FileOutputStream fileOutputStream = null;
-        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUid());
+        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUidConf());
         try {
             parcel.writeInt(mCurrUid);
             parcel.writeMap(mAppIds);
@@ -120,7 +118,7 @@ import xin.micro.blackbox.utils.Slog;
     private void loadUidLP() {
         Parcel parcel = Parcel.obtain();
         try {
-            byte[] uidBytes = FileUtils.toByteArray(BEnvironmentX.PrivateRoot.System.Config.getUid());
+            byte[] uidBytes = FileUtils.toByteArray(BEnvironmentX.PrivateRoot.System.Config.getUidConf());
             parcel.unmarshall(uidBytes, 0, uidBytes.length);
             parcel.setDataPosition(0);
 
@@ -139,7 +137,7 @@ import xin.micro.blackbox.utils.Slog;
 
     public void scanPackage() {
         synchronized (mPackages) {
-            File appRootDir = BEnvironmentX.PrivateRoot.Data.App.getRoot();
+            File appRootDir = BEnvironmentX.PrivateRoot.Data.App.getDir();
             FileUtils.mkdirs(appRootDir);
             File[] apps = appRootDir.listFiles();
             for (File app : apps) {
@@ -154,7 +152,7 @@ import xin.micro.blackbox.utils.Slog;
     private void updatePackageLP(File app) {
         String packageName = app.getName();
         Parcel packageSettingsIn = Parcel.obtain();
-        File packageConf = BEnvironmentX.PrivateRoot.System.Config.getPackage(packageName);
+        File packageConf = BEnvironmentX.PrivateRoot.System.Config.getPackageConf(packageName);
         try {
             byte[] bPackageSettingsBytes = FileUtils.toByteArray(packageConf);
 

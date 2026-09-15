@@ -77,16 +77,16 @@ public class BEnvironmentX {
                 return new File(sVirtualRoot, "system");// - /virtual/system/
             }
             public static class Config {
-                public static File getUserInfo() {
+                public static File getUserInfoConf() {
                     return new File(getDir(), "user.conf");// - /virtual/system/user.conf
                 }
 
-                public static File getUid() {
+                public static File getUidConf() {
                     return new File(getDir(), "uid.conf");
                 }
 
-                public static File getPackage(String packageName) {
-                    return new File(Data.App.getDir(packageName), "package.conf");
+                public static File getPackageConf(String packageName) {
+                    return new File(Data.App.getPackageDir(packageName), "package.conf");
                 }
             }
         }
@@ -97,30 +97,31 @@ public class BEnvironmentX {
         }
         public static class Data {
             public static class App {
-                public static File getRoot() {
+                public static File getDir() {
                     return new File(sVirtualRoot, "data/app");
                 }
-                public static File getDir(String packageName) {
-                    return new File(getRoot(), packageName);
+                public static File getPackageDir(String packageName) {
+                    return new File(getDir(), packageName);
                 }
                 public static class Apk {
-                    public static File getBase(String packageName) {
-                        return new File(App.getDir(packageName), "base.apk");  // ✅ 修复
+                    public static File getBaseApk(String packageName) {
+                        return new File(App.getPackageDir(packageName), "base.apk");  // ✅ 修复
                     }
                 }
                public static class Lib {
                     public static File getDir(String packageName) {
-                        return new File(App.getDir(packageName), "lib");  // ✅ 修复
+                        return new File(App.getPackageDir(packageName), "lib");  // ✅ 修复
                     }
                 }
             }
             public static class User {
-                public static File getRoot(int userId) {
+                public static File getDir(int userId) {
                     return new File(sVirtualRoot, String.format(Locale.CHINA, "data/user/%d", userId));
                 }
                 public static File getPackageDir(String packageName, int userId) {
-                    return new File(getRoot(userId), packageName);
+                    return new File(getDir(userId), packageName);
                 }
+                //下面的为(packageName)/
                 public static class Files {
                     public static File getDir(String packageName, int userId) {
                         return new File(getPackageDir(packageName, userId), "files");
@@ -159,19 +160,19 @@ public class BEnvironmentX {
                 return new File(sExternalVirtualRoot,
                         String.format(Locale.CHINA, "storage/emulated/%d/", userId));
             }
-            public static class Android {
-                public static File getAppDataRoot(String packageName, int userId) {
+            public static class AndroidData {
+                public static File getAppDir(String packageName, int userId) {
                     return new File(getEmulatedRoot(userId),
                             String.format(Locale.CHINA, "Android/data/%s", packageName));
                 }
                 public static class Files {
                     public static File getDir(String packageName, int userId) {
-                        return new File(getAppDataRoot(packageName, userId), "files");
+                        return new File(getAppDir(packageName, userId), "files");
                     }
                 }
                 public static class Cache {
                     public static File getDir(String packageName, int userId) {
-                        return new File(getAppDataRoot(packageName, userId), "cache");
+                        return new File(getAppDir(packageName, userId), "cache");
                     }
                 }
             }

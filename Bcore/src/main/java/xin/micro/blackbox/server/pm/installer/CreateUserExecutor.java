@@ -1,6 +1,5 @@
 package xin.micro.blackbox.server.pm.installer;
 
-// import xin.micro.blackbox.BEnvironment;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;

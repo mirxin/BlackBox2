@@ -8,7 +8,7 @@ add_subdirectory(../../../Dobby-latest dobby_build)
 # 声明我们自己的库
 add_library(vmcore SHARED
         vmcore.cpp
-
+        open_redirect.cpp
 )
 
 
