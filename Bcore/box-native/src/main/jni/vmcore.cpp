@@ -49,7 +49,7 @@ JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
-    VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "redirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
+    VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
     init_file_redirect_hooks();
 }
 #ifdef __cplusplus

@@ -21,8 +21,9 @@ public class VMCore {
 
     //for jni
     @Keep
-    public static String redirectPath(String path) {
-        Log.i(TAG,"redpath from JNI "+path);
+    public static String getRedirectPath(String path) {
+        //将传入"/sdcard" "/data" 需要返回加上EnvPath的path
+        // BEnvironmentX.
         //复杂动态重定向规则
         return path;
     }
