@@ -283,9 +283,9 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
-        VMCore.load();
-        VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot());
-        VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot());
+        VMCore.load(mClientConfig.userId);
+        VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
+        VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
         VMCore.init();
         // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         // assert packageContext != null;

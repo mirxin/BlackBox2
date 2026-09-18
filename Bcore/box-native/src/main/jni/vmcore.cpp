@@ -1,5 +1,5 @@
 #include <jni.h>
-#include <string.h>
+#include <string>
 
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 
@@ -69,43 +69,44 @@ Java_xin_micro_blackbox_client_VMCore_setUserId(JNIEnv *env, jclass clazz, jint 
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_setInternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
 {
-    if (jstr == nullptr) {
+    if (prefix == nullptr) {
         return;
     }
 
-    const char *prefix = env->GetStringUTFChars(jstr, nullptr);
-    if (prefix == nullptr) {
+    const char *prefixChars = env->GetStringUTFChars(prefix, nullptr);
+    if (prefixChars == nullptr) {
         return; // 内存不足
     }
 
-    VMCore.internalDirectoryPrefix = prefix;//保存
+    VMCore.internalDirectoryPrefix = prefixChars;
 
     // 用完必须释放！
-    env->ReleaseStringUTFChars(jstr, prefix);
+    env->ReleaseStringUTFChars(prefix, prefixChars);
 }
 // /data/data/xin.micro.blackbox/virtual/
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_setExternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
 {
-    if (jstr == nullptr) {
+    if (prefix == nullptr) {
         return;
     }
 
-    const char *prefix = env->GetStringUTFChars(jstr, nullptr);
-    if (prefix == nullptr) {
+    const char *prefixChars = env->GetStringUTFChars(prefix, nullptr);
+    if (prefixChars == nullptr) {
         return; // 内存不足
     }
 
-    VMCore.externalDirectoryPrefix = prefix;
+    VMCore.externalDirectoryPrefix = prefixChars;
 
     // 用完必须释放！
-    env->ReleaseStringUTFChars(jstr, prefix);
+    env->ReleaseStringUTFChars(prefix, prefixChars);
 }
 
 #ifdef __cplusplus
 }
 #endif
 //============ CallJavaSpace ============
+//已弃用
 jstring redirectPathJava(JNIEnv *env, jstring path)
 {
     env = ensureEnvCreated();
@@ -114,10 +115,112 @@ jstring redirectPathJava(JNIEnv *env, jstring path)
 
 //============ Utils ==============
 #include <limits.h> //PATH_MAX定义 4096
-// redirectPathJava 的包装 
+#include <string>
+#include <cstdlib>
+#include <cctype>
 
+static char *duplicateString(const std::string &value)
+{
+    char *result = static_cast<char *>(malloc(value.size() + 1));
+    if (result == nullptr) {
+        return nullptr;
+    }
+    memcpy(result, value.c_str(), value.size() + 1);
+    return result;
+}
+
+static bool isDigits(const std::string &value)
+{
+    if (value.empty()) {
+        return false;
+    }
+    for (char ch : value) {
+        if (!std::isdigit(static_cast<unsigned char>(ch))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// redirectPathJava 的包装 
 const char *redirectPathString(const char *ori_path)
 {
+    if (ori_path == nullptr) {
+        return nullptr;
+    }
+
+    const std::string path(ori_path);
+    const std::string internalBase = VMCore.internalDirectoryPrefix.empty() ? "" : VMCore.internalDirectoryPrefix;
+    const std::string externalBase = VMCore.externalDirectoryPrefix.empty() ? "" : VMCore.externalDirectoryPrefix;
+
+    auto normalizeRoot = [](const std::string &root) {
+        std::string normalized = root;
+        while (!normalized.empty() && normalized.back() == '/') {
+            normalized.pop_back();
+        }
+        return normalized;
+    };
+
+    const std::string in_v = normalizeRoot(internalBase);
+    const std::string ex_v = normalizeRoot(externalBase);
+    const int userId = VMCore.userId >= 0 ? VMCore.userId : 0;
+
+    auto redirectWithPrefix = [&](const std::string &prefix, const std::string &suffix,
+                                 const std::string &mappedRoot) {
+        std::string finalPath = mappedRoot;
+        if (!finalPath.empty() && finalPath.back() != '/') {
+            finalPath += "/";
+        }
+        finalPath += prefix;
+        finalPath += suffix;
+        return duplicateString(finalPath);
+    };
+
+    if (path.rfind("/data/user/", 0) == 0) {
+        const std::string tail = path.substr(strlen("/data/user/"));
+        if (!tail.empty()) {
+            size_t slashPos = tail.find('/');
+            const std::string user = slashPos == std::string::npos ? tail : tail.substr(0, slashPos);
+            if (isDigits(user)) {
+                const std::string suffix = slashPos == std::string::npos ? "" : tail.substr(slashPos);
+                std::string finalPath = in_v + "/data/user/" + user + suffix;
+                return duplicateString(finalPath);
+            }
+        }
+    }
+
+    if (path == "/data/data" || path.rfind("/data/data", 0) == 0) {
+        const std::string suffix = path == "/data/data" ? "" : path.substr(strlen("/data/data"));
+        std::string finalPath = in_v + "/data/user/" + std::to_string(userId) + suffix;
+        return duplicateString(finalPath);
+    }
+
+    if (path == "/data/app" || path.rfind("/data/app", 0) == 0) {
+        const std::string suffix = path == "/data/app" ? "" : path.substr(strlen("/data/app"));
+        std::string finalPath = in_v + "/data/app" + suffix;
+        return duplicateString(finalPath);
+    }
+
+    if (path == "/sdcard" || path.rfind("/sdcard", 0) == 0) {
+        const std::string suffix = path == "/sdcard" ? "" : path.substr(strlen("/sdcard"));
+        std::string finalPath = ex_v + "/storage/emulated/" + std::to_string(userId) + suffix;
+        return duplicateString(finalPath);
+    }
+
+    if (path.rfind("/storage/emulated/", 0) == 0) {
+        const std::string tail = path.substr(strlen("/storage/emulated/"));
+        if (!tail.empty()) {
+            size_t slashPos = tail.find('/');
+            const std::string user = slashPos == std::string::npos ? tail : tail.substr(0, slashPos);
+            if (isDigits(user)) {
+                const std::string suffix = slashPos == std::string::npos ? "" : tail.substr(slashPos);
+                std::string finalPath = ex_v + "/storage/emulated/" + user + suffix;
+                return duplicateString(finalPath);
+            }
+        }
+    }
+
+    return const_cast<char *>(ori_path);
 }
 
 
