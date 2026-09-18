@@ -233,6 +233,7 @@ namespace pine::art {
                 default:
                     LOGW("Unsupported Android API level %d, using Android VanillaIceCream", Android::version);
                     [[fallthrough]];
+                case Android::kBaklava :
                 case Android::kV :
                 case Android::kU :
                 case Android::kT :
@@ -260,6 +261,7 @@ namespace pine::art {
                 default:
                     LOGW("Unsupported Android API level %d, using Android VanillaIceCream", Android::version);
                     [[fallthrough]];
+                case Android::kBaklava :
                 case Android::kV :
                 case Android::kU :
                 case Android::kT :
@@ -290,6 +292,7 @@ namespace pine::art {
                 default:
                     LOGW("Unsupported Android API level %d, using Android VanillaIceCream", Android::version);
                     [[fallthrough]];
+                case Android::kBaklava :
                 case Android::kV :
                 case Android::kU :
                 case Android::kT :

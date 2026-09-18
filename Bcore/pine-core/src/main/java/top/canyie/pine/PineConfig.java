@@ -51,7 +51,12 @@ import java.util.Locale;
         if (sdkLevel == Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             if (isAtLeastPreReleaseCodename("VanillaIceCream")) {
                 // Android 15 (VanillaIceCream) Preview
-                sdkLevel = Build.VERSION_CODES.UPSIDE_DOWN_CAKE + 1;
+                sdkLevel = Build.VERSION_CODES.VANILLA_ICE_CREAM;
+            }
+        } else if (sdkLevel == Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            if (isAtLeastPreReleaseCodename("Baklava")) {
+                // Android 16 (Baklava) Preview
+                sdkLevel = Build.VERSION_CODES.BAKLAVA;
             }
         }
     }
