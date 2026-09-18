@@ -88,27 +88,44 @@ static std::string normalize_redirect_path(const std::string& raw) {
     return normalized;
 }
 
-// 统一的重定向处理函数
 static const char* handle_redirect(const char* original_path) {
-    if (!original_path) return nullptr;
-
-    const char* redirected = redirectPathString(original_path);
-    if (!redirected) {
-        return original_path;
+    if (!original_path) {
+        return nullptr;
     }
 
-    if (strcmp(redirected, original_path) == 0) {
+    const char* redirected = redirectPathString(original_path);
+    if (!redirected || strcmp(redirected, original_path) == 0) {
         return original_path;
     }
 
     std::string sanitized = normalize_redirect_path(redirected);
     char* result = safe_strdup(sanitized.empty() ? original_path : sanitized.c_str());
-    if (redirected != original_path) {
-        free((void*)redirected);
-    }
+    free((void*)redirected);
 
     LOGI("Redirect: %s -> %s", original_path, result ? result : "<null>");
     return result;
+}
+
+static const char* resolve_redirected_path(const char* path) {
+    if (!path) {
+        return nullptr;
+    }
+
+    if (path[0] != '/') {
+        char cwd[PATH_MAX];
+        if (getcwd(cwd, sizeof(cwd))) {
+            char full_path[PATH_MAX];
+            snprintf(full_path, sizeof(full_path), "%s/%s", cwd, path);
+            const char* redirected = handle_redirect(full_path);
+            if (redirected == full_path) {
+                return path;
+            }
+            return redirected;
+        }
+    }
+
+    const char* redirected = handle_redirect(path);
+    return redirected == path ? path : redirected;
 }
 
 // ==================== Hook函数实现 ====================
@@ -116,14 +133,11 @@ static const char* handle_redirect(const char* original_path) {
 // 1. open()
 static int hooked_open(const char* pathname, int flags, ...) {
     if (!initialized || !original_open) {
-        // 如果未初始化或原始函数指针为空，直接调用系统open
         return open(pathname, flags);
     }
-    
-    // 处理重定向
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname) {
-        // 路径被重定向，需要处理可变参数中的mode
+
+    const char* final_path = resolve_redirected_path(pathname);
+    if (final_path != pathname && final_path != nullptr) {
         mode_t mode = 0;
         if (flags & O_CREAT) {
             va_list args;
@@ -131,53 +145,28 @@ static int hooked_open(const char* pathname, int flags, ...) {
             mode = va_arg(args, mode_t);
             va_end(args);
         }
-        
-        // 调用原始open函数，但使用重定向后的路径
+
         int result = original_open(final_path, flags, mode);
-        
-        // 如果重定向路径是动态分配的，需要释放
-        if (final_path != pathname) {
-            free((void*)final_path);
-        }
-        
+        free((void*)final_path);
         return result;
     }
-    
-    // 不重定向，直接调用原始函数
-    // 需要传递可变参数
+
     if (flags & O_CREAT) {
         va_list args;
         va_start(args, flags);
         mode_t mode = va_arg(args, mode_t);
         va_end(args);
         return original_open(pathname, flags, mode);
-    } else {
-        return original_open(pathname, flags);
     }
+    return original_open(pathname, flags);
 }
 
-// 2. openat()
 static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
     if (!initialized || !original_openat) {
         return openat(dirfd, pathname, flags);
     }
 
-    const char* final_path = pathname;
-    bool need_free = false;
-
-    if (pathname && pathname[0] != '/') {
-        char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd))) {
-            char full_path[PATH_MAX];
-            snprintf(full_path, sizeof(full_path), "%s/%s", cwd, pathname);
-            final_path = handle_redirect(full_path);
-            need_free = final_path != full_path && final_path != nullptr;
-        }
-    } else {
-        final_path = handle_redirect(pathname);
-        need_free = final_path != pathname && final_path != nullptr;
-    }
-
+    const char* final_path = resolve_redirected_path(pathname);
     if (final_path != pathname && final_path != nullptr) {
         mode_t mode = 0;
         if (flags & O_CREAT) {
@@ -188,9 +177,7 @@ static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
         }
 
         int result = original_openat(dirfd, final_path, flags, mode);
-        if (need_free) {
-            free((void*)final_path);
-        }
+        free((void*)final_path);
         return result;
     }
 
@@ -200,19 +187,17 @@ static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
         mode_t mode = va_arg(args, mode_t);
         va_end(args);
         return original_openat(dirfd, pathname, flags, mode);
-    } else {
-        return original_openat(dirfd, pathname, flags);
     }
+    return original_openat(dirfd, pathname, flags);
 }
 
-// 3. open64()
 static int hooked_open64(const char* pathname, int flags, ...) {
     if (!initialized || !original_open64) {
         return open64(pathname, flags);
     }
-    
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname) {
+
+    const char* final_path = resolve_redirected_path(pathname);
+    if (final_path != pathname && final_path != nullptr) {
         mode_t mode = 0;
         if (flags & O_CREAT) {
             va_list args;
@@ -220,34 +205,28 @@ static int hooked_open64(const char* pathname, int flags, ...) {
             mode = va_arg(args, mode_t);
             va_end(args);
         }
-        
+
         int result = original_open64(final_path, flags, mode);
-        
-        if (final_path != pathname) {
-            free((void*)final_path);
-        }
-        
+        free((void*)final_path);
         return result;
     }
-    
+
     if (flags & O_CREAT) {
         va_list args;
         va_start(args, flags);
         mode_t mode = va_arg(args, mode_t);
         va_end(args);
         return original_open64(pathname, flags, mode);
-    } else {
-        return original_open64(pathname, flags);
     }
+    return original_open64(pathname, flags);
 }
 
-// 4. fopen()
 static FILE* hooked_fopen(const char* pathname, const char* mode) {
     if (!initialized || !original_fopen) {
         return fopen(pathname, mode);
     }
 
-    const char* final_path = handle_redirect(pathname);
+    const char* final_path = resolve_redirected_path(pathname);
     if (final_path != pathname && final_path != nullptr) {
         FILE* result = original_fopen(final_path, mode);
         free((void*)final_path);
@@ -255,20 +234,6 @@ static FILE* hooked_fopen(const char* pathname, const char* mode) {
     }
 
     return original_fopen(pathname, mode);
-}
-
-static FILE* hooked_fopen64(const char* pathname, const char* mode) {
-    if (!initialized || !original_fopen) {
-        return fopen64(pathname, mode);
-    }
-
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        FILE* result = fopen64(final_path, mode);
-        free((void*)final_path);
-        return result;
-    }
-    return fopen64(pathname, mode);
 }
 
 static int hooked_access(const char* pathname, int mode) {
@@ -442,7 +407,6 @@ void init_file_redirect_hooks() {
     void* openat_addr = dlsym(RTLD_DEFAULT, "openat");
     void* open64_addr = dlsym(RTLD_DEFAULT, "open64");
     void* fopen_addr = dlsym(RTLD_DEFAULT, "fopen");
-    void* fopen64_addr = dlsym(RTLD_DEFAULT, "fopen64");
     void* access_addr = dlsym(RTLD_DEFAULT, "access");
     void* stat_addr = dlsym(RTLD_DEFAULT, "stat");
     void* stat64_addr = dlsym(RTLD_DEFAULT, "stat64");
@@ -474,11 +438,6 @@ void init_file_redirect_hooks() {
         int ret = DobbyHook(fopen_addr, (dobby_dummy_func_t)hooked_fopen, (dobby_dummy_func_t*)&original_fopen);
         if (ret == 0) LOGI("Successfully hooked fopen()"); else LOGE("Failed to hook fopen(): %d", ret);
     } else LOGE("Failed to find fopen() symbol");
-
-    if (fopen64_addr) {
-        int ret = DobbyHook(fopen64_addr, (dobby_dummy_func_t)hooked_fopen64, nullptr);
-        if (ret == 0) LOGI("Successfully hooked fopen64()"); else LOGE("Failed to hook fopen64(): %d", ret);
-    } else LOGE("Failed to find fopen64() symbol");
 
     if (access_addr) {
         int ret = DobbyHook(access_addr, (dobby_dummy_func_t)hooked_access, nullptr);
