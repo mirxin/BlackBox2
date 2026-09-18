@@ -1,83 +1,8 @@
-我修改多日 最终问题仍然停留在Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/framework/LiteHandler.java:32-35
-```
+/data/user/*/ -> in_v/data/user/*/
+/data/data -> in_v/data/user/*(curr)/
+/data/app  -> in_v/data/app/
 
-                    binder.getClass().getClassLoader(),
-                    MethodParameterUtils.getAllInterface(binder.getClass()),
-                    new LiteHandler(binder));
-```
-这个代理只收到了transact的调用 理论这个transact会调用自身的getApplicationInfo方法 并且被我们的proxy捕获 但是并没有捕获 最后的线索停留在类这个transact 
-我曾通过pine尝试找到这个transact调用了什么03-14 17:30:15.862 15090 15090 D BinderProxyHook: >>> Binder transact after call stack (IPackageManager):
-03-14 17:30:15.862 15090 15090 D BinderProxyHook: Full stack trace:
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at xin.micro.blackbox.client.newhook.hooks.binder.BinderProxyHook$TransactHook.afterCall(BinderProxyHook.java:301)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.Pine.handleCall(Pine.java:766)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.entry.Arm64Entry.handleBridge(Arm64Entry.java:158)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.entry.Arm64Entry.booleanBridge(Arm64Entry.java:48)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Method.invoke(Method.java:-2)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at xin.micro.blackbox.client.hook.framework.LiteHandler.invoke(LiteHandler.java:44)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Proxy.invoke(Proxy.java:1006)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at $Proxy26.transact(null:-1)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at xin.micro.blackbox.client.hook.framework.BinderHookHandler.handleBinderMethod(BinderHookHandler.java:84)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at xin.micro.blackbox.client.hook.framework.BinderHookHandler.invoke(BinderHookHandler.java:38)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Proxy.invoke(Proxy.java:1006)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at $Proxy25.transact(null:-1)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.content.pm.IPackageManager$Stub$Proxy.getApplicationInfo(IPackageManager.java:4533)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Method.invoke(Method.java:-2)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.Pine.callBackupMethod(Pine.java:501)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.Pine$CallFrame.invokeOriginalMethod(Pine.java:1092)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.Pine.handleCall(Pine.java:753)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.entry.Arm64Entry.handleBridge(Arm64Entry.java:158)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at top.canyie.pine.entry.Arm64Entry.objectBridge(Arm64Entry.java:68)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Method.invoke(Method.java:-2)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.example.jnitypedemo.PackageManagerHelper.getApplicationInfo(PackageManagerHelper.kt:76)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.example.jnitypedemo.MainActivity.runJavaCall(MainActivity.kt:59)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.example.jnitypedemo.MainActivity.setupButtons$lambda$0(MainActivity.kt:35)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.example.jnitypedemo.MainActivity.$r8$lambda$Ic4dTr3Vl7bqPmUK6LBeH6kgkq4(null:0)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.example.jnitypedemo.MainActivity$$ExternalSyntheticLambda0.onClick(D8$$SyntheticClass:0)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.view.View.performClick(View.java:7740)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.view.View.performClickInternal(View.java:7710)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.view.View.-$$Nest$mperformClickInternal(null:0)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.view.View$PerformClick.run(View.java:30629)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.os.Handler.handleCallback(Handler.java:958)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.os.Handler.dispatchMessage(Handler.java:99)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.os.Looper.loopOnce(Looper.java:257)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.os.Looper.loop(Looper.java:368)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at android.app.ActivityThread.main(ActivityThread.java:8839)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at java.lang.reflect.Method.invoke(Method.java:-2)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:572)
-03-14 17:30:15.862 15090 15090 D BinderProxyHook:   at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1049)
+/sdcard -> ex_v/storage/emulated/*(curr)/
+/storage/emulated/*/ -> ex_v/storage/emulated/*/
 
-对于Binder的hook达到顶层 甚至包含了
-micro@micro-lenovo:~/mnt/filebase/Project/DeepSeek$ adb logcat |grep "PackageManagerHook"
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> [ApplicationInfo] IPackageManager.getApplicationInfo called
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Caller: top.canyie.pine.Pine.handleCall:736
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Caller Method: top.canyie.pine.Pine.handleCall
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Target: Proxy
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Package Name: com.example.jnitypedemo
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Flags: 0x0
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> UserId: 0
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> IInterface binder: $Proxy25(proxy)[android.content.pm.IPackageManager]
-03-14 17:30:15.846 15090 15090 I PackageManagerHook: >>> Stack trace:
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at top.canyie.pine.Pine.handleCall:736
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at top.canyie.pine.entry.Arm64Entry.handleBridge:158
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at top.canyie.pine.entry.Arm64Entry.objectBridge:68
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at java.lang.reflect.Method.invoke:-2
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.example.jnitypedemo.PackageManagerHelper.getApplicationInfo:76
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.example.jnitypedemo.MainActivity.runJavaCall:59
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.example.jnitypedemo.MainActivity.setupButtons$lambda$0:35
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.example.jnitypedemo.MainActivity.$r8$lambda$Ic4dTr3Vl7bqPmUK6LBeH6kgkq4:0
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.example.jnitypedemo.MainActivity$$ExternalSyntheticLambda0.onClick:0
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.view.View.performClick:7740
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.view.View.performClickInternal:7710
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.view.View.-$$Nest$mperformClickInternal:0
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.view.View$PerformClick.run:30629
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.os.Handler.handleCallback:958
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.os.Handler.dispatchMessage:99
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.os.Looper.loopOnce:257
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.os.Looper.loop:368
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at android.app.ActivityThread.main:8839
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at java.lang.reflect.Method.invoke:-2
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run:572
-03-14 17:30:15.846 15090 15090 I PackageManagerHook:     at com.android.internal.os.ZygoteInit.main:1049
-03-14 17:30:15.863 15090 15090 I PackageManagerHook: IPackageManager.getApplicationInfo result for package com.example.jnitypedemo: ApplicationInfo@4bb7a2
-最后获得了这些日志 没有显示transact调用了哪个对象的getApplicationInfo 如果显示了 我们就可以堂而皇之的直接对这个对象proxy从而接管整个PackageManager的调用 置于为什么我用了两层代理 因为jni调用本地PackageManager时有非常严格的签名校验 我才不得已将ServiceManager的pm代理 并hook queryLocalInterface 返回一个null 这样才能让程序通过transact远程调用绕过签名校验 此为第1代理 程序通过transact调用时我将其转发到一个pm的代理(ppm) 这是第二次代理 我调用这个ppm的transact 这时回到了开始的问题 这个ppm的理想情况下transact应该会解析参数 并调用自身(ppm)的接口方法 但我们代理的ppm却只收到了上文所诉的日志 没有任何关于自身接口方法的调用 但是transact又货真价实的返回了数据 穿过代理反回到调用起点 transact就像调用了一个幽灵方法一样 找不到他调用了谁
-尝试找到我指的这个"幽灵方法(getApplicationInfo)" 并且打印日志 不要企图解析Parcelable 这个序列化的流不可能被解析 并且我们不知道序列化的结构
+other -> keep (eg. /system)

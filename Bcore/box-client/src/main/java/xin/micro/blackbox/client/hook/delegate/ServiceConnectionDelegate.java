@@ -9,17 +9,10 @@ import android.os.RemoteException;
 import java.util.HashMap;
 import java.util.Map;
 
+import mirror.android.app.IServiceConnectionBaklava;
 import mirror.android.app.IServiceConnectionO;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
-/**
- * Created by Milk on 4/2/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
 public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     private static final Map<IBinder, ServiceConnectionDelegate> m = new HashMap<>();
     private IServiceConnection mConn;
@@ -55,11 +48,27 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
         return delegate;
     }
 
+    // Android 8.0 ~ 15 的旧签名
     @Override
     public void connected(ComponentName name, IBinder service) throws RemoteException {
         connected(name, service, false);
     }
 
+    // Android 16 (Baklava) 的新签名
+    // 编译 SDK < 36 时不能加 @Override，否则报“方法不会覆盖或实现超类型的方法”
+    public void connected(ComponentName name, IBinder service, Object session, boolean dead) throws RemoteException {
+        if (BuildCompat.isOreo()) {
+            if (IServiceConnectionBaklava.connected != null) {
+                IServiceConnectionBaklava.connected.call(mConn, mComponentName, service, session, dead);
+            } else {
+                IServiceConnectionO.connected.call(mConn, mComponentName, service, dead);
+            }
+        } else {
+            mConn.connected(name, service);
+        }
+    }
+
+    // 旧版本转发逻辑
     public void connected(ComponentName name, IBinder service, boolean dead) throws RemoteException {
         if (BuildCompat.isOreo()) {
             IServiceConnectionO.connected.call(mConn, mComponentName, service, dead);

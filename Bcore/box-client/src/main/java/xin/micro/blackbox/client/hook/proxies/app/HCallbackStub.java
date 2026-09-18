@@ -91,10 +91,21 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
     }
 
     private Object getLaunchActivityItem(Object clientTransaction) {
+        if (clientTransaction == null) {
+            return null;
+        }
+
         List<Object> mActivityCallbacks = ClientTransaction.mActivityCallbacks.get(clientTransaction);
+        if (mActivityCallbacks == null || mActivityCallbacks.isEmpty()) {
+            return null;
+        }
 
         for (Object obj : mActivityCallbacks) {
-            if (LaunchActivityItem.TYPE.getName().equals(obj.getClass().getCanonicalName())) {
+            if (obj == null) {
+                continue;
+            }
+            if (LaunchActivityItem.TYPE != null
+                    && LaunchActivityItem.TYPE.getName().equals(obj.getClass().getCanonicalName())) {
                 return obj;
             }
         }

@@ -8,6 +8,10 @@ struct
     JavaVM *vm;
     jclass VMCoreClass;
     jmethodID redirectPath; // 在java部分定义
+
+    int32_t userId;
+    std::string internalDirectoryPrefix;
+    std::string externalDirectoryPrefix;
 } VMCore;
 
 JNIEnv *getEnv()
@@ -52,6 +56,52 @@ Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
     VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
     init_file_redirect_hooks();
 }
+
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_setUserId(JNIEnv *env, jclass clazz, jint userId)
+{
+    VMCore.userId = userId;
+}
+
+
+
+// /storage/emulated/*/Android/data/xin.micro.blackbox/virtual/
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_setInternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
+{
+    if (jstr == nullptr) {
+        return;
+    }
+
+    const char *prefix = env->GetStringUTFChars(jstr, nullptr);
+    if (prefix == nullptr) {
+        return; // 内存不足
+    }
+
+    VMCore.internalDirectoryPrefix = prefix;//保存
+
+    // 用完必须释放！
+    env->ReleaseStringUTFChars(jstr, prefix);
+}
+// /data/data/xin.micro.blackbox/virtual/
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_setExternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
+{
+    if (jstr == nullptr) {
+        return;
+    }
+
+    const char *prefix = env->GetStringUTFChars(jstr, nullptr);
+    if (prefix == nullptr) {
+        return; // 内存不足
+    }
+
+    VMCore.externalDirectoryPrefix = prefix;
+
+    // 用完必须释放！
+    env->ReleaseStringUTFChars(jstr, prefix);
+}
+
 #ifdef __cplusplus
 }
 #endif
@@ -68,45 +118,6 @@ jstring redirectPathJava(JNIEnv *env, jstring path)
 
 const char *redirectPathString(const char *ori_path)
 {
-    static char result_buffer[PATH_MAX];
-
-    JNIEnv *env = ensureEnvCreated();
-    if (!env || !ori_path)
-    {
-        return ori_path;
-    }
-
-    jstring jpath = env->NewStringUTF(ori_path); // const char* -> jstring
-    if (!jpath)
-    {
-        return ori_path;
-    }
-
-    jstring jresult = redirectPathJava(env, jpath); // 调用 redirectPathJava
-
-    env->DeleteLocalRef(jpath); // 释放临时 jstring
-
-    if (!jresult)
-    {
-        return ori_path;
-    }
-
-    const char *result_cstr = env->GetStringUTFChars(jresult, nullptr); // jstring -> const char*
-    if (!result_cstr)
-    {
-        env->DeleteLocalRef(jresult);
-        return ori_path;
-    }
-
-    // 复制到静态缓冲区
-    strncpy(result_buffer, result_cstr, sizeof(result_buffer) - 1);
-    result_buffer[sizeof(result_buffer) - 1] = '\0';
-
-    // 释放资源
-    env->ReleaseStringUTFChars(jresult, result_cstr);
-    env->DeleteLocalRef(jresult);
-
-    return result_buffer;
 }
 
 
