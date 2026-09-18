@@ -1,16 +1,9 @@
 apply plugin: 'com.android.library'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-// sourceSets {
-//     main {
-//         java {
-//             srcDirs = ['src/main/java']
-//         }
-//     }
-// }
-
 android {
-    compileSdk 35
+    compileSdkVersion rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
     namespace 'xin.micro.blackbox'
 
     defaultConfig {
@@ -31,31 +24,12 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
-    // Native 代码已迁移到 box-client 模块
-    // externalNativeBuild {
-    //     ndkBuild {
-    //         path file('src/main/jni/Android.mk')
-    //     }
-    // }
 
     buildFeatures {
         aidl true
         buildConfig true
         prefab true
     }
-    // lintOptions {
-    //     checkReleaseBuilds false
-    //     abortOnError false
-    //     warningsAsErrors false
-    //     disable "UnusedResources", 'RestrictedApi'
-    //     textOutput "stdout"
-    //     textReport false
-    //     // check 'NewApi', 'InlinedApi'
-    // }
-    // aaptOptions {
-    //     cruncherEnabled = false
-    //     useNewCruncher = false
-    // }
     
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21

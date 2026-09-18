@@ -2,11 +2,11 @@ apply plugin: 'com.android.library'
 
 android {
     namespace 'xin.micro.blackbox.dobby'
-    compileSdk 34
+    compileSdkVersion rootProject.ext.compileSdkVersion
 
     defaultConfig {
-        minSdk 21
-        targetSdk 34
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
 
         externalNativeBuild {
             cmake {

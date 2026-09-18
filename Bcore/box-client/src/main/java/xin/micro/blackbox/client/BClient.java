@@ -92,7 +92,6 @@ public class BClient extends IBClient.Stub {
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private ClientConfig mClientConfig;
-    private IInterface mActivityThread;
     private List<ProviderInfo> mProviders = new ArrayList<>();
 
     public static final int HANDLE_FINISH = 0;
@@ -284,6 +283,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
+        VMCore.load();
         VMCore.init();
         // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         // assert packageContext != null;

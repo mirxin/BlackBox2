@@ -51,15 +51,13 @@ ext {
     versionCode = 1
 
     // Build
-    compileSdkVersion = 35
+    compileSdkVersion = 36
     targetSdkVersion = 34
     minSdk = 21
     minSdkVersion = minSdk  // 添加别名以保持兼容性
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
     cmakeVersion = "3.22.1"
-
-    xVersion = '1.1.0'
 
     //implementation
     blackReflection = '1.1.2'
