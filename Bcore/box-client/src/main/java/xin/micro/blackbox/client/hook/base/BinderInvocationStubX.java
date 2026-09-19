@@ -35,14 +35,16 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 public abstract class BinderInvocationStubX implements IInjectHook {
     private final IBinder baseBinder;// Original
     private final IInterface baseInterface;// Original
-    private final String interfaceStubPackageName; 
-    
+    private final String interfaceStubPackageName;
+
     protected IBinder proxyBinder;
     protected IInterface proxyIInterface;
-    
+
+    private final Map<String, BinderMethodHook> methodHookMap = new HashMap<>();
+
     // 必须提供一个asBinder有效的IInterface
     // @CallSuper
-    public BinderInvocationStubX(IInterface baseInterface,String interfaceStubPackageName) {
+    public BinderInvocationStubX(IInterface baseInterface, String interfaceStubPackageName) {
         this.baseBinder = baseInterface.asBinder();
         this.baseInterface = baseInterface;
         this.interfaceStubPackageName = interfaceStubPackageName;
@@ -51,9 +53,9 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         // 最主要是将replace system service 为 proxyIBinder IInterface似乎不是那么重要
         this.proxyBinder = (IBinder) Proxy.newProxyInstance(baseBinder.getClass().getClassLoader(),
                 MethodParameterUtils.getAllInterface(baseBinder.getClass()),
-                new SmartBinderHandler(baseBinder, baseInterface,interfaceStubPackageName));
+                new SmartBinderHandler(baseBinder, baseInterface, interfaceStubPackageName));
 
-         this.proxyIInterface = (IInterface) Proxy.newProxyInstance(baseInterface.getClass().getClassLoader(),
+        this.proxyIInterface = (IInterface) Proxy.newProxyInstance(baseInterface.getClass().getClassLoader(),
                 MethodParameterUtils.getAllInterface(baseInterface.getClass()),
                 new IInterfaceHandler(baseInterface, proxyBinder));// TODO: handler ori:this(classIVstub)
     }
@@ -61,7 +63,6 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     // @CallSuper
     @Override
     public void injectHook() {
-
     }
 
     // ★★★ 智能 Binder 处理器 ★★★
@@ -71,9 +72,9 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         private final Object proxyInvocation; // IInterface 的代理?或原IInterface
         private boolean cacheInitialized = false;
         private HashMap<Integer, String> methodNameCache = new HashMap<>();
-        private final String interfaceStubPackageName;//eg. "android.content.pm.IPackageManager$Stub"
+        private final String interfaceStubPackageName;// eg. "android.content.pm.IPackageManager$Stub"
 
-        SmartBinderHandler(IBinder target, Object proxyInvocation,String interfaceStubPackageName) {
+        SmartBinderHandler(IBinder target, Object proxyInvocation, String interfaceStubPackageName) {
             this.baseBinder = target;
             this.proxyInvocation = proxyInvocation;
             this.interfaceStubPackageName = interfaceStubPackageName;
@@ -82,6 +83,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String methodName = method.getName();
+            Log.d(TAG, "CALLED METHOD NAME : "+methodName);
 
             // ★★★ 拦截 transact ★★★
             if ("transact".equals(methodName)) {
@@ -95,7 +97,8 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                 Log.d(TAG, "transact: code=" + code + " (" + methodCalled + ")");
 
                 // ★★★ 判断是否需要 Hook ★★★
-                if (shouldHookMethod(methodCalled)) {
+                BinderMethodHook methodHook = getHookMethod(methodCalled);
+                if (methodHook != null) {
                     Log.i(TAG, "★★★★★ Smart hook: " + methodCalled);
 
                     // ★★★ 核心技巧：通过反射调用 IPackageManager 的方法 ★★★
@@ -103,7 +106,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                     // 2. 通过 proxyInvocation 调用对应方法
                     // 3. 将结果写入 reply
 
-                    Object result = invokeMethodOnProxy(methodCalled, data);
+                    Object result = invokeMethodOnProxy(methodCalled, data, methodHook);
                     if (result != null) {
                         // 写入成功结果
                         reply.writeNoException();// 代替应答 即return
@@ -125,7 +128,8 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         }
 
         // 通过反射调用 Proxy 的方法
-        private Object invokeMethodOnProxy(String methodName, Parcel data) throws Exception {
+        private Object invokeMethodOnProxy(String methodName, Parcel data, BinderMethodHook methodHook)
+                throws Exception {
             try {
                 // 1. 获取方法
                 Method[] methods = proxyInvocation.getClass().getMethods();
@@ -148,12 +152,18 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                 if (args == null) {
                     return null;
                 }
-                Log.i("Microx", "xxx " + Arrays.toString(args));
+                // Log.i("Microx", "xxx " + Arrays.toString(args));
 
                 // MethodName和Arg到手
-
+                // hook逻辑
+                Object result = methodHook.beforeHook(args);
+                if (result != null) {
+                    return result;
+                }
+                result = targetMethod.invoke(proxyInvocation, args);// call ori
+                result = methodHook.afterHook(result);
                 // 4. 调用远程方法
-                return targetMethod.invoke(proxyInvocation, args);
+                return result;
 
             } catch (Exception e) {
                 Log.e(TAG, "Error invoking method: " + methodName, e);
@@ -312,12 +322,15 @@ public abstract class BinderInvocationStubX implements IInjectHook {
             }
         }
 
-        private boolean shouldHookMethod(String methodName) {
+        // 有就返回BinderMethodHook 没有就返回null
+        private BinderMethodHook getHookMethod(String methodName) {
             if (methodName == null)
-                return false;
-            return methodName.equals("getApplicationInfo") ||
-                    methodName.equals("getPackageInfo") ||
-                    methodName.equals("resolveActivity");
+                return null;
+            BinderMethodHook methodHook = methodHookMap.get(methodName);
+            if (methodHook == null || !methodHook.isEnable()) {
+                return null;
+            }
+            return methodHook;
         }
     }
 
@@ -332,6 +345,8 @@ public abstract class BinderInvocationStubX implements IInjectHook {
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String methodName = method.getName();
+            Log.d("ABCD", "CALLED METHOD NAME : "+methodName);
             if (method.getName().equals("asBinder")) {
                 return proxyBinder;
             }
@@ -356,5 +371,10 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    // 添加method Hook
+    protected void addMethodHook(String methodName, BinderMethodHook hook) {
+        methodHookMap.put(methodName, hook);
     }
 }

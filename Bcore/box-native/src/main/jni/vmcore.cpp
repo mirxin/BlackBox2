@@ -54,7 +54,7 @@ Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
-    init_file_redirect_hooks();
+    // init_file_redirect_hooks();
 }
 
 JNIEXPORT void JNICALL
@@ -129,6 +129,14 @@ static char *duplicateString(const std::string &value)
     return result;
 }
 
+static char *duplicateCString(const char *value)
+{
+    if (value == nullptr) {
+        return nullptr;
+    }
+    return duplicateString(std::string(value));
+}
+
 static bool isDigits(const std::string &value)
 {
     if (value.empty()) {
@@ -148,6 +156,7 @@ const char *redirectPathString(const char *ori_path)
     if (ori_path == nullptr) {
         return nullptr;
     }
+    return duplicateCString(ori_path);
 
     const std::string path(ori_path);
     const std::string internalBase = VMCore.internalDirectoryPrefix.empty() ? "" : VMCore.internalDirectoryPrefix;
@@ -195,6 +204,15 @@ const char *redirectPathString(const char *ori_path)
         return duplicateString(finalPath);
     }
 
+    // 放行 /data/app/~~**/base.apk，不做重定向
+    if (path.rfind("/data/app/~~", 0) == 0) {
+        const size_t baseApkPos = path.rfind("/base.apk");
+        if (baseApkPos != std::string::npos &&
+            baseApkPos + strlen("/base.apk") == path.size()) {
+            return duplicateCString(ori_path);
+        }
+    }
+
     if (path == "/data/app" || path.rfind("/data/app", 0) == 0) {
         const std::string suffix = path == "/data/app" ? "" : path.substr(strlen("/data/app"));
         std::string finalPath = in_v + "/data/app" + suffix;
@@ -220,7 +238,7 @@ const char *redirectPathString(const char *ori_path)
         }
     }
 
-    return const_cast<char *>(ori_path);
+    return duplicateCString(ori_path);
 }
 
 

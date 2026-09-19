@@ -27,6 +27,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.client.hook.base.BinderInvocationStubX;
+import xin.micro.blackbox.client.hook.base.BinderMethodHook;
 
 // ... 其他 import
 
@@ -58,11 +59,18 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
                     .field("mPM")
                     .set(packageManager, this.proxyIInterface);
             }
-            
+            addMethodHook("getApplicationInfo",new Stub_getApplicationInfo());
             Log.i(TAG, "★★★★★ Smart Binder Handler installed! ★★★★★");
         } catch (Exception e) {
             Log.e(TAG, "Failed to inject PackageManager hook", e);
             e.printStackTrace();
+        }
+    }
+    static class Stub_getApplicationInfo extends BinderMethodHook{
+        @Override
+        protected Object beforeHook(Object[] args){
+            Log.i("ABCDD", "AOAAA "+Arrays.toString(args));
+            return null;
         }
     }
 

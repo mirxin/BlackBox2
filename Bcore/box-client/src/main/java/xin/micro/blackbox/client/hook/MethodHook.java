@@ -17,13 +17,14 @@ public abstract class MethodHook {
     }
 
     protected Object afterHook(Object result) throws Throwable {
-        return result;
+        return result; //修改结果
     }
 
     protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
-        return null;
+        return null; //非null将作为返回值直接返回 并跳过call ori
     }
 
+    //怎么call ori 需要手动实现
     protected abstract Object hook(Object who, Method method, Object[] args) throws Throwable;
 
     protected boolean isEnable() {

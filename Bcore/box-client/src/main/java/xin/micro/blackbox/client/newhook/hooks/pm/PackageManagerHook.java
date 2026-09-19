@@ -71,42 +71,31 @@ public class PackageManagerHook {
      * 1. getApplicationInfo(String packageName, long flags, int userId)
      * 2. getApplicationInfo(String packageName, int flags, int userId)
      */
-    private static void hookGetApplicationInfo() {
-        try {
-            // 直接通过 ServiceManager 获取 IPackageManager 的 Stub.asInterface 方式
-            // 但为了确保 Hook 的是原始方法，我们使用 Class.forName 找到接口并 Hook 所有实现
-            Class<?> iPmClass;
-            try {
-                iPmClass = Class.forName(TARGET_INTERFACE);
-            } catch (ClassNotFoundException e) {
-                Log.e(TAG, "Cannot find IPackageManager class", e);
-                return;
-            }
-            
-            // 查找所有 getApplicationInfo 方法（在接口中定义）
-            Method[] methods = iPmClass.getDeclaredMethods();
-            for (Method method : methods) {
-                if (method.getName().equals("getApplicationInfo")) {
-                    Class<?>[] paramTypes = method.getParameterTypes();
+private static void hookGetApplicationInfo() {
+    try {
+        // 目标改为 Stub.Proxy，而不是接口本身
+        Class<?> proxyClass = Class.forName("android.content.pm.IPackageManager$Stub$Proxy");
+        
+        // 获取 Proxy 类中所有 getApplicationInfo 方法
+        Method[] methods = proxyClass.getDeclaredMethods();
+        for (Method method : methods) {
+            if (method.getName().equals("getApplicationInfo")) {
+                Class<?>[] paramTypes = method.getParameterTypes();
+                // 匹配 (String, long/int, int) 签名
+                if (paramTypes.length >= 2 
+                        && paramTypes[0] == String.class 
+                        && paramTypes[paramTypes.length - 1] == int.class) {
                     
-                    // 检查参数类型：第一个参数是 String，最后一个参数是 int (userId)
-                    // 兼容所有参数组合
-                    if (paramTypes.length >= 2 &&
-                        paramTypes[0] == String.class &&
-                        paramTypes[paramTypes.length - 1] == int.class) {
-                        
-                        Log.i(TAG, "Found getApplicationInfo method with params: " + getParamTypesString(paramTypes));
-                        // 使用 Pine.hook 但确保我们不修改方法签名
-                        Pine.hook(method, new GetApplicationInfoHook());
-                    }
+                    Log.i(TAG, "Found proxy method: " + getParamTypesString(paramTypes));
+                    Pine.hook(method, new GetApplicationInfoHook());
                 }
             }
-            
-            Log.i(TAG, "Hook installed for IPackageManager.getApplicationInfo");
-        } catch (Throwable e) {
-            Log.e(TAG, "Failed to hook getApplicationInfo", e);
         }
+        Log.i(TAG, "Hook installed for IPackageManager.Stub.Proxy.getApplicationInfo");
+    } catch (Throwable e) {
+        Log.e(TAG, "Failed to hook proxy getApplicationInfo", e);
     }
+}
 
     /**
      * 获取参数类型字符串（用于日志）

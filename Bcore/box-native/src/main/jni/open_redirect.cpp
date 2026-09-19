@@ -20,12 +20,34 @@ typedef int (*open_func_t)(const char* pathname, int flags, ...);
 typedef int (*openat_func_t)(int dirfd, const char* pathname, int flags, ...);
 typedef int (*open64_func_t)(const char* pathname, int flags, ...);
 typedef FILE* (*fopen_func_t)(const char* pathname, const char* mode);
+typedef int (*access_func_t)(const char* pathname, int mode);
+typedef int (*stat_func_t)(const char* pathname, struct stat* buf);
+typedef int (*stat64_func_t)(const char* pathname, struct stat64* buf);
+typedef int (*lstat_func_t)(const char* pathname, struct stat* buf);
+typedef int (*unlink_func_t)(const char* pathname);
+typedef int (*unlinkat_func_t)(int dirfd, const char* pathname, int flags);
+typedef int (*rename_func_t)(const char* oldpath, const char* newpath);
+typedef int (*renameat_func_t)(int olddirfd, const char* oldpath, int newdirfd, const char* newpath);
+typedef int (*mkdir_func_t)(const char* pathname, mode_t mode);
+typedef int (*mkdirat_func_t)(int dirfd, const char* pathname, mode_t mode);
+typedef int (*rmdir_func_t)(const char* pathname);
 
 // 原始函数指针
 static open_func_t original_open = nullptr;
 static openat_func_t original_openat = nullptr;
 static open64_func_t original_open64 = nullptr;
 static fopen_func_t original_fopen = nullptr;
+static access_func_t original_access = nullptr;
+static stat_func_t original_stat = nullptr;
+static stat64_func_t original_stat64 = nullptr;
+static lstat_func_t original_lstat = nullptr;
+static unlink_func_t original_unlink = nullptr;
+static unlinkat_func_t original_unlinkat = nullptr;
+static rename_func_t original_rename = nullptr;
+static renameat_func_t original_renameat = nullptr;
+static mkdir_func_t original_mkdir = nullptr;
+static mkdirat_func_t original_mkdirat = nullptr;
+static rmdir_func_t original_rmdir = nullptr;
 
 // 是否已初始化
 static bool initialized = false;
@@ -94,13 +116,19 @@ static const char* handle_redirect(const char* original_path) {
     }
 
     const char* redirected = redirectPathString(original_path);
-    if (!redirected || strcmp(redirected, original_path) == 0) {
+    if (!redirected) {
         return original_path;
     }
 
+    const bool unchanged = strcmp(redirected, original_path) == 0;
     std::string sanitized = normalize_redirect_path(redirected);
     char* result = safe_strdup(sanitized.empty() ? original_path : sanitized.c_str());
     free((void*)redirected);
+
+    if (unchanged) {
+        free(result);
+        return original_path;
+    }
 
     LOGI("Redirect: %s -> %s", original_path, result ? result : "<null>");
     return result;
@@ -132,98 +160,81 @@ static const char* resolve_redirected_path(const char* path) {
 
 // 1. open()
 static int hooked_open(const char* pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+
+    // 如果未初始化，直接调用原始 open
     if (!initialized || !original_open) {
-        return open(pathname, flags);
+        return original_open(pathname, flags, mode);
     }
 
     const char* final_path = resolve_redirected_path(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        mode_t mode = 0;
-        if (flags & O_CREAT) {
-            va_list args;
-            va_start(args, flags);
-            mode = va_arg(args, mode_t);
-            va_end(args);
-        }
-
         int result = original_open(final_path, flags, mode);
         free((void*)final_path);
         return result;
     }
 
+    return original_open(pathname, flags, mode);
+}
+
+// 2. openat()
+static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
+    mode_t mode = 0;
     if (flags & O_CREAT) {
         va_list args;
         va_start(args, flags);
-        mode_t mode = va_arg(args, mode_t);
+        mode = va_arg(args, mode_t);
         va_end(args);
-        return original_open(pathname, flags, mode);
     }
-    return original_open(pathname, flags);
-}
 
-static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
     if (!initialized || !original_openat) {
-        return openat(dirfd, pathname, flags);
+        return original_openat(dirfd, pathname, flags, mode);
     }
 
     const char* final_path = resolve_redirected_path(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        mode_t mode = 0;
-        if (flags & O_CREAT) {
-            va_list args;
-            va_start(args, flags);
-            mode = va_arg(args, mode_t);
-            va_end(args);
-        }
-
         int result = original_openat(dirfd, final_path, flags, mode);
         free((void*)final_path);
         return result;
     }
 
+    return original_openat(dirfd, pathname, flags, mode);
+}
+
+// 3. open64()
+static int hooked_open64(const char* pathname, int flags, ...) {
+    mode_t mode = 0;
     if (flags & O_CREAT) {
         va_list args;
         va_start(args, flags);
-        mode_t mode = va_arg(args, mode_t);
+        mode = va_arg(args, mode_t);
         va_end(args);
-        return original_openat(dirfd, pathname, flags, mode);
     }
-    return original_openat(dirfd, pathname, flags);
-}
 
-static int hooked_open64(const char* pathname, int flags, ...) {
     if (!initialized || !original_open64) {
-        return open64(pathname, flags);
+        return original_open64(pathname, flags, mode);
     }
 
     const char* final_path = resolve_redirected_path(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        mode_t mode = 0;
-        if (flags & O_CREAT) {
-            va_list args;
-            va_start(args, flags);
-            mode = va_arg(args, mode_t);
-            va_end(args);
-        }
-
         int result = original_open64(final_path, flags, mode);
         free((void*)final_path);
         return result;
     }
 
-    if (flags & O_CREAT) {
-        va_list args;
-        va_start(args, flags);
-        mode_t mode = va_arg(args, mode_t);
-        va_end(args);
-        return original_open64(pathname, flags, mode);
-    }
-    return original_open64(pathname, flags);
+    return original_open64(pathname, flags, mode);
 }
 
+// 4. fopen()
 static FILE* hooked_fopen(const char* pathname, const char* mode) {
     if (!initialized || !original_fopen) {
-        return fopen(pathname, mode);
+        return original_fopen(pathname, mode);
     }
 
     const char* final_path = resolve_redirected_path(pathname);
@@ -236,160 +247,172 @@ static FILE* hooked_fopen(const char* pathname, const char* mode) {
     return original_fopen(pathname, mode);
 }
 
+// 5. access()
 static int hooked_access(const char* pathname, int mode) {
-    if (!initialized || !pathname) {
-        return access(pathname, mode);
+    if (!initialized || !original_access || !pathname) {
+        return original_access ? original_access(pathname, mode) : access(pathname, mode);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = access(final_path, mode);
+        int result = original_access(final_path, mode);
         free((void*)final_path);
         return result;
     }
-    return access(pathname, mode);
+    return original_access(pathname, mode);
 }
 
+// 6. stat()
 static int hooked_stat(const char* pathname, struct stat* buf) {
-    if (!initialized || !pathname) {
-        return stat(pathname, buf);
+    if (!initialized || !original_stat || !pathname) {
+        return original_stat ? original_stat(pathname, buf) : stat(pathname, buf);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = stat(final_path, buf);
+        int result = original_stat(final_path, buf);
         free((void*)final_path);
         return result;
     }
-    return stat(pathname, buf);
+    return original_stat(pathname, buf);
 }
 
+// 7. stat64()
 static int hooked_stat64(const char* pathname, struct stat64* buf) {
-    if (!initialized || !pathname) {
-        return stat64(pathname, buf);
+    if (!initialized || !original_stat64 || !pathname) {
+        return original_stat64 ? original_stat64(pathname, buf) : stat64(pathname, buf);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = stat64(final_path, buf);
+        int result = original_stat64(final_path, buf);
         free((void*)final_path);
         return result;
     }
-    return stat64(pathname, buf);
+    return original_stat64(pathname, buf);
 }
 
+// 8. lstat()
 static int hooked_lstat(const char* pathname, struct stat* buf) {
-    if (!initialized || !pathname) {
-        return lstat(pathname, buf);
+    if (!initialized || !original_lstat || !pathname) {
+        return original_lstat ? original_lstat(pathname, buf) : lstat(pathname, buf);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = lstat(final_path, buf);
+        int result = original_lstat(final_path, buf);
         free((void*)final_path);
         return result;
     }
-    return lstat(pathname, buf);
+    return original_lstat(pathname, buf);
 }
 
+// 9. unlink()
 static int hooked_unlink(const char* pathname) {
-    if (!initialized || !pathname) {
-        return unlink(pathname);
+    if (!initialized || !original_unlink || !pathname) {
+        return original_unlink ? original_unlink(pathname) : unlink(pathname);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = unlink(final_path);
+        int result = original_unlink(final_path);
         free((void*)final_path);
         return result;
     }
-    return unlink(pathname);
+    return original_unlink(pathname);
 }
 
+// 10. unlinkat()
 static int hooked_unlinkat(int dirfd, const char* pathname, int flags) {
-    if (!initialized || !pathname) {
-        return unlinkat(dirfd, pathname, flags);
+    if (!initialized || !original_unlinkat || !pathname) {
+        return original_unlinkat ? original_unlinkat(dirfd, pathname, flags) : unlinkat(dirfd, pathname, flags);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = unlinkat(dirfd, final_path, flags);
+        int result = original_unlinkat(dirfd, final_path, flags);
         free((void*)final_path);
         return result;
     }
-    return unlinkat(dirfd, pathname, flags);
+    return original_unlinkat(dirfd, pathname, flags);
 }
 
+// 11. rename()
 static int hooked_rename(const char* oldpath, const char* newpath) {
-    if (!initialized || !oldpath || !newpath) {
-        return rename(oldpath, newpath);
+    if (!initialized || !original_rename || !oldpath || !newpath) {
+        return original_rename ? original_rename(oldpath, newpath) : rename(oldpath, newpath);
     }
 
     const char* old_final = handle_redirect(oldpath);
     const char* new_final = handle_redirect(newpath);
-    int result = rename(old_final != oldpath && old_final != nullptr ? old_final : oldpath,
-                        new_final != newpath && new_final != nullptr ? new_final : newpath);
+    int result = original_rename(old_final != oldpath && old_final != nullptr ? old_final : oldpath,
+                                 new_final != newpath && new_final != nullptr ? new_final : newpath);
     if (old_final != oldpath && old_final != nullptr) free((void*)old_final);
     if (new_final != newpath && new_final != nullptr) free((void*)new_final);
     return result;
 }
 
+// 12. renameat()
 static int hooked_renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) {
-    if (!initialized || !oldpath || !newpath) {
-        return renameat(olddirfd, oldpath, newdirfd, newpath);
+    if (!initialized || !original_renameat || !oldpath || !newpath) {
+        return original_renameat ? original_renameat(olddirfd, oldpath, newdirfd, newpath)
+                                 : renameat(olddirfd, oldpath, newdirfd, newpath);
     }
 
     const char* old_final = handle_redirect(oldpath);
     const char* new_final = handle_redirect(newpath);
-    int result = renameat(olddirfd,
-                          old_final != oldpath && old_final != nullptr ? old_final : oldpath,
-                          newdirfd,
-                          new_final != newpath && new_final != nullptr ? new_final : newpath);
+    int result = original_renameat(olddirfd,
+                                   old_final != oldpath && old_final != nullptr ? old_final : oldpath,
+                                   newdirfd,
+                                   new_final != newpath && new_final != nullptr ? new_final : newpath);
     if (old_final != oldpath && old_final != nullptr) free((void*)old_final);
     if (new_final != newpath && new_final != nullptr) free((void*)new_final);
     return result;
 }
 
+// 13. mkdir()
 static int hooked_mkdir(const char* pathname, mode_t mode) {
-    if (!initialized || !pathname) {
-        return mkdir(pathname, mode);
+    if (!initialized || !original_mkdir || !pathname) {
+        return original_mkdir ? original_mkdir(pathname, mode) : mkdir(pathname, mode);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = mkdir(final_path, mode);
+        int result = original_mkdir(final_path, mode);
         free((void*)final_path);
         return result;
     }
-    return mkdir(pathname, mode);
+    return original_mkdir(pathname, mode);
 }
 
+// 14. mkdirat()
 static int hooked_mkdirat(int dirfd, const char* pathname, mode_t mode) {
-    if (!initialized || !pathname) {
-        return mkdirat(dirfd, pathname, mode);
+    if (!initialized || !original_mkdirat || !pathname) {
+        return original_mkdirat ? original_mkdirat(dirfd, pathname, mode) : mkdirat(dirfd, pathname, mode);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = mkdirat(dirfd, final_path, mode);
+        int result = original_mkdirat(dirfd, final_path, mode);
         free((void*)final_path);
         return result;
     }
-    return mkdirat(dirfd, pathname, mode);
+    return original_mkdirat(dirfd, pathname, mode);
 }
 
+// 15. rmdir()
 static int hooked_rmdir(const char* pathname) {
-    if (!initialized || !pathname) {
-        return rmdir(pathname);
+    if (!initialized || !original_rmdir || !pathname) {
+        return original_rmdir ? original_rmdir(pathname) : rmdir(pathname);
     }
 
     const char* final_path = handle_redirect(pathname);
     if (final_path != pathname && final_path != nullptr) {
-        int result = rmdir(final_path);
+        int result = original_rmdir(final_path);
         free((void*)final_path);
         return result;
     }
-    return rmdir(pathname);
+    return original_rmdir(pathname);
 }
 
 // ==================== 初始化函数 ====================
@@ -419,6 +442,24 @@ void init_file_redirect_hooks() {
     void* mkdirat_addr = dlsym(RTLD_DEFAULT, "mkdirat");
     void* rmdir_addr = dlsym(RTLD_DEFAULT, "rmdir");
 
+    // 先保存原始函数指针，再 Hook。
+    // 这样即使 Hook 后立刻有其他线程调用，original_xxx 也已经有效。
+    original_open = (open_func_t)open_addr;
+    original_openat = (openat_func_t)openat_addr;
+    original_open64 = (open64_func_t)open64_addr;
+    original_fopen = (fopen_func_t)fopen_addr;
+    original_access = (access_func_t)access_addr;
+    original_stat = (stat_func_t)stat_addr;
+    original_stat64 = (stat64_func_t)stat64_addr;
+    original_lstat = (lstat_func_t)lstat_addr;
+    original_unlink = (unlink_func_t)unlink_addr;
+    original_unlinkat = (unlinkat_func_t)unlinkat_addr;
+    original_rename = (rename_func_t)rename_addr;
+    original_renameat = (renameat_func_t)renameat_addr;
+    original_mkdir = (mkdir_func_t)mkdir_addr;
+    original_mkdirat = (mkdirat_func_t)mkdirat_addr;
+    original_rmdir = (rmdir_func_t)rmdir_addr;
+
     if (open_addr) {
         int ret = DobbyHook(open_addr, (dobby_dummy_func_t)hooked_open, (dobby_dummy_func_t*)&original_open);
         if (ret == 0) LOGI("Successfully hooked open()"); else LOGE("Failed to hook open(): %d", ret);
@@ -440,57 +481,57 @@ void init_file_redirect_hooks() {
     } else LOGE("Failed to find fopen() symbol");
 
     if (access_addr) {
-        int ret = DobbyHook(access_addr, (dobby_dummy_func_t)hooked_access, nullptr);
+        int ret = DobbyHook(access_addr, (dobby_dummy_func_t)hooked_access, (dobby_dummy_func_t*)&original_access);
         if (ret == 0) LOGI("Successfully hooked access()"); else LOGE("Failed to hook access(): %d", ret);
     } else LOGE("Failed to find access() symbol");
 
     if (stat_addr) {
-        int ret = DobbyHook(stat_addr, (dobby_dummy_func_t)hooked_stat, nullptr);
+        int ret = DobbyHook(stat_addr, (dobby_dummy_func_t)hooked_stat, (dobby_dummy_func_t*)&original_stat);
         if (ret == 0) LOGI("Successfully hooked stat()"); else LOGE("Failed to hook stat(): %d", ret);
     } else LOGE("Failed to find stat() symbol");
 
     if (stat64_addr) {
-        int ret = DobbyHook(stat64_addr, (dobby_dummy_func_t)hooked_stat64, nullptr);
+        int ret = DobbyHook(stat64_addr, (dobby_dummy_func_t)hooked_stat64, (dobby_dummy_func_t*)&original_stat64);
         if (ret == 0) LOGI("Successfully hooked stat64()"); else LOGE("Failed to hook stat64(): %d", ret);
     } else LOGE("Failed to find stat64() symbol");
 
     if (lstat_addr) {
-        int ret = DobbyHook(lstat_addr, (dobby_dummy_func_t)hooked_lstat, nullptr);
+        int ret = DobbyHook(lstat_addr, (dobby_dummy_func_t)hooked_lstat, (dobby_dummy_func_t*)&original_lstat);
         if (ret == 0) LOGI("Successfully hooked lstat()"); else LOGE("Failed to hook lstat(): %d", ret);
     } else LOGE("Failed to find lstat() symbol");
 
     if (unlink_addr) {
-        int ret = DobbyHook(unlink_addr, (dobby_dummy_func_t)hooked_unlink, nullptr);
+        int ret = DobbyHook(unlink_addr, (dobby_dummy_func_t)hooked_unlink, (dobby_dummy_func_t*)&original_unlink);
         if (ret == 0) LOGI("Successfully hooked unlink()"); else LOGE("Failed to hook unlink(): %d", ret);
     } else LOGE("Failed to find unlink() symbol");
 
     if (unlinkat_addr) {
-        int ret = DobbyHook(unlinkat_addr, (dobby_dummy_func_t)hooked_unlinkat, nullptr);
+        int ret = DobbyHook(unlinkat_addr, (dobby_dummy_func_t)hooked_unlinkat, (dobby_dummy_func_t*)&original_unlinkat);
         if (ret == 0) LOGI("Successfully hooked unlinkat()"); else LOGE("Failed to hook unlinkat(): %d", ret);
     } else LOGE("Failed to find unlinkat() symbol");
 
     if (rename_addr) {
-        int ret = DobbyHook(rename_addr, (dobby_dummy_func_t)hooked_rename, nullptr);
+        int ret = DobbyHook(rename_addr, (dobby_dummy_func_t)hooked_rename, (dobby_dummy_func_t*)&original_rename);
         if (ret == 0) LOGI("Successfully hooked rename()"); else LOGE("Failed to hook rename(): %d", ret);
     } else LOGE("Failed to find rename() symbol");
 
     if (renameat_addr) {
-        int ret = DobbyHook(renameat_addr, (dobby_dummy_func_t)hooked_renameat, nullptr);
+        int ret = DobbyHook(renameat_addr, (dobby_dummy_func_t)hooked_renameat, (dobby_dummy_func_t*)&original_renameat);
         if (ret == 0) LOGI("Successfully hooked renameat()"); else LOGE("Failed to hook renameat(): %d", ret);
     } else LOGE("Failed to find renameat() symbol");
 
     if (mkdir_addr) {
-        int ret = DobbyHook(mkdir_addr, (dobby_dummy_func_t)hooked_mkdir, nullptr);
+        int ret = DobbyHook(mkdir_addr, (dobby_dummy_func_t)hooked_mkdir, (dobby_dummy_func_t*)&original_mkdir);
         if (ret == 0) LOGI("Successfully hooked mkdir()"); else LOGE("Failed to hook mkdir(): %d", ret);
     } else LOGE("Failed to find mkdir() symbol");
 
     if (mkdirat_addr) {
-        int ret = DobbyHook(mkdirat_addr, (dobby_dummy_func_t)hooked_mkdirat, nullptr);
+        int ret = DobbyHook(mkdirat_addr, (dobby_dummy_func_t)hooked_mkdirat, (dobby_dummy_func_t*)&original_mkdirat);
         if (ret == 0) LOGI("Successfully hooked mkdirat()"); else LOGE("Failed to hook mkdirat(): %d", ret);
     } else LOGE("Failed to find mkdirat() symbol");
 
     if (rmdir_addr) {
-        int ret = DobbyHook(rmdir_addr, (dobby_dummy_func_t)hooked_rmdir, nullptr);
+        int ret = DobbyHook(rmdir_addr, (dobby_dummy_func_t)hooked_rmdir, (dobby_dummy_func_t*)&original_rmdir);
         if (ret == 0) LOGI("Successfully hooked rmdir()"); else LOGE("Failed to hook rmdir(): %d", ret);
     } else LOGE("Failed to find rmdir() symbol");
 

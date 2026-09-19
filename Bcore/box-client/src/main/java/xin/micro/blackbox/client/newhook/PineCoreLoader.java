@@ -54,7 +54,7 @@ public class PineCoreLoader {
             loadLibraryHook.register();
 
             // 注册 PackageManager hook (监控和拦截应用信息查询)
-            //PackageManagerHook.register();
+            PackageManagerHook.register();
             
             Log.i(TAG, "All hooks registered successfully");
         } catch (Throwable e) {
