@@ -1,14 +1,20 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("vm-core")
 
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 # 添加 Dobby 子项目
 # 注意：Dobby 的主 CMakeLists.txt 在 ../../../Dobby 目录下
 add_subdirectory(../../../Dobby-latest dobby_build)
+
 
 # 声明我们自己的库
 add_library(vmcore SHARED
         vmcore.cpp
         open_redirect.cpp
+        lsplant-loader.cpp
 )
 
 
@@ -20,10 +26,13 @@ target_include_directories(vmcore PRIVATE
 
 # 查找并链接必要的库
 find_library(log-lib log)
+find_package(lsplant REQUIRED CONFIG)
 
 # 链接 Dobby 库和 Android log 库
 # 现在 "dobby" 这个库目标通过 add_subdirectory 已经可用
 target_link_libraries(vmcore
+        PRIVATE
         dobby
+        lsplant::lsplant
         ${log-lib}
 )

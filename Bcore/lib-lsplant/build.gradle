@@ -1,0 +1,8 @@
+android {
+    buildFeatures {
+        prefab true
+    }
+}
+
+configurations.maybeCreate("default")
+artifacts.add("default", file("lsplant-6.4-331.aar"))

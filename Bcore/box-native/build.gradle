@@ -52,6 +52,10 @@ android {
             // Dobby 自身的源代码由 CMake 处理，不需要在这里指定
         }
     }
+    
+    buildFeatures {
+        prefab true
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -60,6 +64,6 @@ android {
 }
 
 dependencies {
-    implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation 'androidx.annotation:annotation:1.7.0'
+    implementation project(':Bcore:lib-lsplant')
 }

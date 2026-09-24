@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <string>
 
+extern "C" bool InitLsPlant(JNIEnv *env);
+
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 
 struct
@@ -36,6 +38,10 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
     JNIEnv *env;
     VMCore.vm = vm;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK)
+    {
+        return JNI_EVERSION;
+    }
+    if (!InitLsPlant(env))
     {
         return JNI_EVERSION;
     }

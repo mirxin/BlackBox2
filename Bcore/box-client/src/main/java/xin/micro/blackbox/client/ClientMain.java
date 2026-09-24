@@ -2,7 +2,7 @@ package xin.micro.blackbox.client;
 
 import android.util.Log;
 
-import xin.micro.blackbox.client.newhook.PineCoreLoader;
+// import xin.micro.blackbox.client.newhook.PineCoreLoader;
 import xin.micro.blackbox.dobby.DobbyManager;
 
 public class ClientMain {
@@ -21,7 +21,7 @@ public class ClientMain {
 
         try {
             // 初始化 PineCore 框架
-            PineCoreLoader.init();
+            // PineCoreLoader.init();
             // DobbyManager.initHooks();//测试
             Log.i(TAG, "PineCoreLoader initialized");
         } catch (Throwable e) {
