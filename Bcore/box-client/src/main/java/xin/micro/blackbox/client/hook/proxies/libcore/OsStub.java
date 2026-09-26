@@ -109,28 +109,31 @@ public class OsStub extends ClassInvocationStub {
         }
     }
 
-    static class Connect extends MethodHook {
-        @Override
-        protected String getMethodName() {
-            return "connect";
-        }
+static class Connect extends MethodHook {
+    @Override
+    protected String getMethodName() {
+        return "connect";
+    }
 
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                if (e instanceof InvocationTargetException) {
-                    Throwable cause = e.getCause();
-                    if (cause instanceof ErrnoException && ((ErrnoException) cause).errno == 115) {
-                        throw new java.net.SocketException("Connection in progress");
-                    } else {
+    @Override
+    protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(who, args);
+        } catch (Throwable e) {
+            if (e instanceof InvocationTargetException) {
+                Throwable cause = e.getCause();
+                if (cause instanceof ErrnoException) {
+                    int errno = ((ErrnoException) cause).errno;
+                    // EINPROGRESS (115)：非阻塞 connect 正常返回，必须原样抛出，
+                    // 交由上层 IoBridge.connect 的 poll 逻辑处理
+                    if (errno == 115 /* OsConstants.EINPROGRESS */) {
                         throw cause;
                     }
-                } else {
-                    throw e;
                 }
+                throw cause;
             }
+            throw e;
         }
     }
+}
 }

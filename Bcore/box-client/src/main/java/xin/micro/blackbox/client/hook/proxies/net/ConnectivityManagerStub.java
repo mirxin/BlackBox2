@@ -45,6 +45,7 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
         addMethodHook(new ListenForNetwork());
         addMethodHook(new RegisterNetworkCallback());
         addMethodHook(new SendRequestForNetwork());
+        addMethodHook(new GetNetworkCapabilities());
     }
 
     /**
@@ -102,6 +103,34 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             long token = Binder.clearCallingIdentity();
+            try {
+                return method.invoke(who, args);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+    }
+
+    /**
+     * 拦截 getNetworkCapabilities 方法
+     *
+     * Android 高版本 ConnectivityService.getNetworkCapabilities 内部会调用
+     * AppOpsManager.checkPackage(packageName, uid)，校验调用方 UID 与传入包名是否匹配。
+     * BlackBox 环境下调用方是虚拟 UID（如 10205），包名是宿主的包名，
+     * 二者不匹配会抛 SecurityException: Package xxx does not belong to yyy。
+     *
+     * 处理方式：清掉调用身份，并把参数里的包名替换为宿主真实包名。
+     */
+    private static class GetNetworkCapabilities extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getNetworkCapabilities";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            long token = Binder.clearCallingIdentity();
+            MethodParameterUtils.replaceLastAppPkg(args);
             try {
                 return method.invoke(who, args);
             } finally {

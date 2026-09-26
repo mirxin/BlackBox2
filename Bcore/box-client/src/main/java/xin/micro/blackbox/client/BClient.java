@@ -106,6 +106,13 @@ public class BClient extends IBClient.Stub {
                     + this.mClientConfig.processName);
         }
         this.mClientConfig = clientConfig;
+        
+        Log.e(TAG, "EVENT: Client Init Process");
+        
+        VMCore.load(mClientConfig.userId);
+        VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
+        VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
+        VMCore.init();
     }
 
     public boolean isInit() {
@@ -283,10 +290,6 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
         }
 
-        VMCore.load(mClientConfig.userId);
-        VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
-        VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
-        VMCore.init();
         // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         // assert packageContext != null;
         // IOManager.get().enableRedirect(packageContext);
