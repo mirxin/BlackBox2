@@ -1,30 +1,29 @@
-#include "lsplant.hpp"
+#include <jni.h>
 
-#include <dlfcn.h>
-#include <string>
+#include "lsplant-helper.h"
+#include <dobby.h>
 
-extern "C" bool InitLsPlant(JNIEnv *env) {
-    lsplant::InitInfo info = {};
-    info.inline_hooker = [](void *target, void *hooker) -> void * {
-        (void)target;
-        (void)hooker;
+static void *DobbyInlineHook(
+        void *target,
+        void *replacement) {
+    void *backup = nullptr;
+
+    if (DobbyHook(target, (dobby_dummy_func_t)replacement, (dobby_dummy_func_t *)&backup) != RT_SUCCESS) {
         return nullptr;
-    };
-    info.inline_unhooker = [](void *func) -> bool {
-        (void)func;
-        return true;
-    };
-    info.art_symbol_resolver = [](std::string_view symbol_name) -> void * {
-        static void *libart = dlopen("libart.so", RTLD_NOW | RTLD_LAZY);
-        if (libart == nullptr) {
-            return nullptr;
-        }
-        return dlsym(libart, std::string(symbol_name).c_str());
-    };
-    info.art_symbol_prefix_resolver = [](std::string_view symbol_prefix) -> void * {
-        (void)symbol_prefix;
-        return nullptr;
-    };
+    }
 
-    return lsplant::Init(env, info);
+    return backup;
+}
+
+static bool DobbyInlineUnhook(void *target) {
+    return DobbyDestroy(target) == RT_SUCCESS;
+}
+
+extern "C" bool InitLsplant(JNIEnv *env) {
+    return lsplant_helper::Init(
+            env,
+            DobbyInlineHook,
+            DobbyInlineUnhook,
+            "MyGeneratedClass",
+            "Dobby");
 }

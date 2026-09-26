@@ -1,9 +1,11 @@
 #include <jni.h>
+#include <android/log.h>
 #include <string>
 
-extern "C" bool InitLsPlant(JNIEnv *env);
+extern "C" bool InitLsplant(JNIEnv *env);
 
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
+#define LOG_TAG "VMCoreJNI"
 
 struct
 {
@@ -41,10 +43,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
     {
         return JNI_EVERSION;
     }
-    if (!InitLsPlant(env))
+
+    if (!InitLsplant(env))
     {
-        return JNI_EVERSION;
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+                            "LSPlant initialization failed; continuing without it");
     }
+
     // registerMethod(env);
     return JNI_VERSION_1_6;
 }

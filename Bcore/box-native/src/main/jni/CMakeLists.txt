@@ -14,7 +14,9 @@ add_subdirectory(../../../Dobby-latest dobby_build)
 add_library(vmcore SHARED
         vmcore.cpp
         open_redirect.cpp
+        
         lsplant-loader.cpp
+        lsplant-helper.cpp
 )
 
 
@@ -27,12 +29,18 @@ target_include_directories(vmcore PRIVATE
 # 查找并链接必要的库
 find_library(log-lib log)
 find_package(lsplant REQUIRED CONFIG)
+find_package(xz REQUIRED CONFIG)
 
+message(STATUS "xz_FOUND = ${xz_FOUND}")
+message(STATUS "xz_DIR = ${xz_DIR}")
+message(STATUS "xz_TARGETS = ${xz_TARGETS}")
+target_compile_definitions(vmcore PRIVATE LSPLANT_HELPER_HAS_XZ)
 # 链接 Dobby 库和 Android log 库
 # 现在 "dobby" 这个库目标通过 add_subdirectory 已经可用
 target_link_libraries(vmcore
         PRIVATE
         dobby
         lsplant::lsplant
+        xz::liblzma.so
         ${log-lib}
 )

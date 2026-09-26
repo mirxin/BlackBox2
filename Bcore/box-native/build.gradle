@@ -65,5 +65,6 @@ android {
 
 dependencies {
     implementation 'androidx.annotation:annotation:1.7.0'
+    implementation 'com.fpliu.ndk.pkg.prefab.android.21:xz:5.2.5'//xz
     implementation project(':Bcore:lib-lsplant')
 }
