@@ -32,7 +32,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
-import xin.micro.blackbox.client.hook.delegate.ServiceConnectionDelegate;
+import xin.micro.blackbox.client.hook.delegate.ServiceConnectionStubX;
 import xin.micro.blackbox.client.stub.StubActivity;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
@@ -248,7 +248,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
                         resolvedType,
                         BClient.getUserId());
                 if (connection != null) {
-                    args[4] = ServiceConnectionDelegate.createProxy(connection, intent);
+                    args[4] = ServiceConnectionStubX.createProxy(connection, intent);
                 }
                 if (proxyIntent != null) {
                     args[2] = proxyIntent;
@@ -304,7 +304,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 return method.invoke(who, args);
             }
             BActivityManager.get().unbindService(iServiceConnection.asBinder(), BClient.getUserId());
-            ServiceConnectionDelegate delegate = ServiceConnectionDelegate.getDelegate(iServiceConnection.asBinder());
+            IServiceConnection delegate = ServiceConnectionStubX.getDelegate(iServiceConnection.asBinder());
             if (delegate != null) {
                 args[0] = delegate;
             }

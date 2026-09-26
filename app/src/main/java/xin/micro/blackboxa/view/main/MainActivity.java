@@ -120,16 +120,16 @@ public class MainActivity extends BaseActivity {
         } else if (itemId == R.id.main_setting) {
             Intent intent = new Intent(this, SettingActivity.class);
             startActivity(intent);
-        } else if (itemId == R.id.main_qq) {
-            Intent intent = new Intent();
-            intent.setData(Uri.parse("mqqopensdkapi://bizAgent/qm/qr?url=http%3A%2F%2Fqm.qq.com%2Fcgi-bin%2Fqm%2Fqr%3Ffrom%3Dapp%26p%3Dandroid%26jump_from%3Dwebapi%26k%3DGZQZdUkdM3yv2-VqK-XW8eB6U0Wd5fBX"));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try {
-                startActivity(intent);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
+        } else if (itemId == R.id.main_exit) {
+    // 1. 关闭当前 Activity 栈中所有 Activity
+    finishAffinity();
+    
+    // 2. 杀死当前进程
+    android.os.Process.killProcess(android.os.Process.myPid());
+    
+    // 3. 退出 JVM（可选，但更彻底）
+    System.exit(0);
+}
         return true;
     }
 }

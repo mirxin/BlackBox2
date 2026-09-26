@@ -14,7 +14,7 @@
             app:showAsAction="never" />
 
     <item
-            android:id="@+id/main_qq"
-            android:title="@string/qq_group"
+            android:id="@+id/main_exit"
+            android:title="@string/exit"
             app:showAsAction="never" />
 </menu>
