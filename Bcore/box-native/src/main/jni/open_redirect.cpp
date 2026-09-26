@@ -5,34 +5,37 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <cstring>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <limits.h>
+#include <atomic>
+#include <string>
 #include <vector>
 
 #include "log.h"
 #include "vmcore.hpp"
 #include "dobby.h"
 
-// 函数指针类型定义
-typedef int (*open_func_t)(const char* pathname, int flags, ...);
-typedef int (*openat_func_t)(int dirfd, const char* pathname, int flags, ...);
-typedef int (*open64_func_t)(const char* pathname, int flags, ...);
-typedef FILE* (*fopen_func_t)(const char* pathname, const char* mode);
-typedef int (*access_func_t)(const char* pathname, int mode);
-typedef int (*stat_func_t)(const char* pathname, struct stat* buf);
-typedef int (*stat64_func_t)(const char* pathname, struct stat64* buf);
-typedef int (*lstat_func_t)(const char* pathname, struct stat* buf);
-typedef int (*unlink_func_t)(const char* pathname);
-typedef int (*unlinkat_func_t)(int dirfd, const char* pathname, int flags);
-typedef int (*rename_func_t)(const char* oldpath, const char* newpath);
-typedef int (*renameat_func_t)(int olddirfd, const char* oldpath, int newdirfd, const char* newpath);
-typedef int (*mkdir_func_t)(const char* pathname, mode_t mode);
-typedef int (*mkdirat_func_t)(int dirfd, const char* pathname, mode_t mode);
-typedef int (*rmdir_func_t)(const char* pathname);
+// ==================== 函数指针类型 ====================
+typedef int (*open_func_t)(const char *, int, ...);
+typedef int (*openat_func_t)(int, const char *, int, ...);
+typedef int (*open64_func_t)(const char *, int, ...);
+typedef FILE *(*fopen_func_t)(const char *, const char *);
+typedef int (*access_func_t)(const char *, int);
+typedef int (*stat_func_t)(const char *, struct stat *);
+typedef int (*stat64_func_t)(const char *, struct stat64 *);
+typedef int (*lstat_func_t)(const char *, struct stat *);
+typedef int (*unlink_func_t)(const char *);
+typedef int (*unlinkat_func_t)(int, const char *, int);
+typedef int (*rename_func_t)(const char *, const char *);
+typedef int (*renameat_func_t)(int, const char *, int, const char *);
+typedef int (*mkdir_func_t)(const char *, mode_t);
+typedef int (*mkdirat_func_t)(int, const char *, mode_t);
+typedef int (*rmdir_func_t)(const char *);
 
-// 原始函数指针
+// ==================== 原始函数指针 ====================
 static open_func_t original_open = nullptr;
 static openat_func_t original_openat = nullptr;
 static open64_func_t original_open64 = nullptr;
@@ -49,492 +52,585 @@ static mkdir_func_t original_mkdir = nullptr;
 static mkdirat_func_t original_mkdirat = nullptr;
 static rmdir_func_t original_rmdir = nullptr;
 
-// 是否已初始化
-static bool initialized = false;
+// 每个 hook 是否可用
+static bool ok_open = false;
+static bool ok_openat = false;
+static bool ok_open64 = false;
+static bool ok_fopen = false;
+static bool ok_access = false;
+static bool ok_stat = false;
+static bool ok_stat64 = false;
+static bool ok_lstat = false;
+static bool ok_unlink = false;
+static bool ok_unlinkat = false;
+static bool ok_rename = false;
+static bool ok_renameat = false;
+static bool ok_mkdir = false;
+static bool ok_mkdirat = false;
+static bool ok_rmdir = false;
 
-// 辅助函数：安全地拷贝重定向后的路径
-static char* safe_strdup(const char* str) {
-    if (!str) return nullptr;
-    size_t len = strlen(str) + 1;
-    char* result = (char*)malloc(len);
-    if (result) {
-        memcpy(result, str, len);
-    }
-    return result;
-}
+static std::atomic<bool> initialized{false};
 
-static std::string normalize_redirect_path(const std::string& raw) {
-    if (raw.empty()) {
-        return std::string();
-    }
+// ==================== 路径处理 ====================
+
+static std::string normalize_path(const std::string &raw)
+{
+    if (raw.empty())
+        return raw;
 
     std::vector<std::string> parts;
-    for (size_t i = 0; i < raw.size();) {
-        while (i < raw.size() && raw[i] == '/') {
+    for (size_t i = 0; i < raw.size();)
+    {
+        while (i < raw.size() && raw[i] == '/')
             ++i;
-        }
-        if (i >= raw.size()) {
+        if (i >= raw.size())
             break;
-        }
         size_t start = i;
-        while (i < raw.size() && raw[i] != '/') {
+        while (i < raw.size() && raw[i] != '/')
             ++i;
-        }
         std::string part = raw.substr(start, i - start);
-        if (part == ".") {
+        if (part == ".")
             continue;
-        }
-        if (part == "..") {
-            if (!parts.empty()) {
+        if (part == "..")
+        {
+            if (!parts.empty())
                 parts.pop_back();
-            }
             continue;
         }
         parts.push_back(part);
     }
 
-    if (parts.empty()) {
-        return raw[0] == '/' ? std::string("/") : std::string();
+    if (parts.empty())
+    {
+        return (raw[0] == '/') ? std::string("/") : std::string();
     }
 
     std::string normalized;
-    if (raw[0] == '/') {
+    if (raw[0] == '/')
         normalized.push_back('/');
-    }
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (i > 0 || raw[0] == '/') {
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (i > 0 || raw[0] == '/')
             normalized += "/";
-        }
         normalized += parts[i];
     }
     return normalized;
 }
 
-static const char* handle_redirect(const char* original_path) {
-    if (!original_path) {
-        return nullptr;
-    }
+// 把 dirfd + 相对路径拼成绝对路径；失败返回空
+static std::string resolve_at_path(int dirfd, const char *pathname)
+{
+    if (!pathname)
+        return std::string();
+    if (pathname[0] == '/')
+        return std::string(pathname);
 
-    const char* redirected = redirectPathString(original_path);
-    if (!redirected) {
-        return original_path;
-    }
+    char proc[64];
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", dirfd);
+    char link[PATH_MAX];
+    ssize_t n = readlink(proc, link, sizeof(link) - 1);
+    if (n <= 0)
+        return std::string();
+    link[n] = '\0';
 
-    const bool unchanged = strcmp(redirected, original_path) == 0;
-    std::string sanitized = normalize_redirect_path(redirected);
-    char* result = safe_strdup(sanitized.empty() ? original_path : sanitized.c_str());
-    free((void*)redirected);
-
-    if (unchanged) {
-        free(result);
-        return original_path;
-    }
-
-    LOGI("Redirect: %s -> %s", original_path, result ? result : "<null>");
-    return result;
+    std::string full(link);
+    if (!full.empty() && full.back() != '/')
+        full += "/";
+    full += pathname;
+    return full;
 }
 
-static const char* resolve_redirected_path(const char* path) {
-    if (!path) {
-        return nullptr;
+// 返回重定向后的路径。若无需重定向，返回空字符串。
+static std::string try_redirect(const char *path)
+{
+    if (!path)
+        return std::string();
+
+    const char *redirected = redirectPathString(path);
+    if (!redirected)
+        return std::string();
+
+    std::string sanitized = normalize_path(redirected);
+    free((void *)redirected);
+
+    if (sanitized.empty())
+        return std::string();
+    if (sanitized == path)
+        return std::string();
+    return sanitized;
+}
+
+// ==================== syscall 回退 ====================
+
+static int sys_openat_fallback(const char *path, int flags, mode_t mode)
+{
+    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+}
+static int sys_openat_dir_fallback(int dirfd, const char *path, int flags, mode_t mode)
+{
+    return (int)syscall(SYS_openat, dirfd, path, flags, mode);
+}
+static int sys_access_fallback(const char *path, int mode)
+{
+    return (int)syscall(SYS_faccessat, AT_FDCWD, path, mode, 0);
+}
+static int sys_unlink_fallback(const char *path)
+{
+    return (int)syscall(SYS_unlinkat, AT_FDCWD, path, 0);
+}
+static int sys_unlinkat_fallback(int dirfd, const char *path, int flags)
+{
+    return (int)syscall(SYS_unlinkat, dirfd, path, flags);
+}
+static int sys_rename_fallback(const char *a, const char *b)
+{
+    return (int)syscall(SYS_renameat, AT_FDCWD, a, AT_FDCWD, b);
+}
+static int sys_renameat_fallback(int da, const char *a, int db, const char *b)
+{
+    return (int)syscall(SYS_renameat, da, a, db, b);
+}
+static int sys_mkdir_fallback(const char *path, mode_t mode)
+{
+    return (int)syscall(SYS_mkdirat, AT_FDCWD, path, mode);
+}
+static int sys_mkdirat_fallback(int dirfd, const char *path, mode_t mode)
+{
+    return (int)syscall(SYS_mkdirat, dirfd, path, mode);
+}
+
+// ==================== Hook 实现 ====================
+
+static int hooked_open(const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE))
+    {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
     }
 
-    if (path[0] != '/') {
-        char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd))) {
-            char full_path[PATH_MAX];
-            snprintf(full_path, sizeof(full_path), "%s/%s", cwd, path);
-            const char* redirected = handle_redirect(full_path);
-            if (redirected == full_path) {
-                return path;
-            }
-            return redirected;
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        // 初始化未完成，直接 syscall，绝不碰 original
+        return sys_openat_fallback(pathname, flags, mode);
+    }
+
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_open && original_open)
+    {
+        return original_open(final_path, flags, mode);
+    }
+    return sys_openat_fallback(final_path, flags, mode);
+}
+
+static int hooked_openat(int dirfd, const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE))
+    {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_openat_dir_fallback(dirfd, pathname, flags, mode);
+    }
+
+    // 先拼绝对路径再重定向
+    std::string full = resolve_at_path(dirfd, pathname);
+    std::string redir;
+    if (!full.empty())
+        redir = try_redirect(full.c_str());
+
+    if (!redir.empty())
+    {
+        if (ok_openat && original_openat)
+        {
+            return original_openat(AT_FDCWD, redir.c_str(), flags, mode);
         }
+        return sys_openat_dir_fallback(AT_FDCWD, redir.c_str(), flags, mode);
     }
 
-    const char* redirected = handle_redirect(path);
-    return redirected == path ? path : redirected;
-}
-
-// ==================== Hook函数实现 ====================
-
-// 1. open()
-static int hooked_open(const char* pathname, int flags, ...) {
-    mode_t mode = 0;
-    if (flags & O_CREAT) {
-        va_list args;
-        va_start(args, flags);
-        mode = va_arg(args, mode_t);
-        va_end(args);
-    }
-
-    // 如果未初始化，直接调用原始 open
-    if (!initialized || !original_open) {
-        return original_open(pathname, flags, mode);
-    }
-
-    const char* final_path = resolve_redirected_path(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_open(final_path, flags, mode);
-        free((void*)final_path);
-        return result;
-    }
-
-    return original_open(pathname, flags, mode);
-}
-
-// 2. openat()
-static int hooked_openat(int dirfd, const char* pathname, int flags, ...) {
-    mode_t mode = 0;
-    if (flags & O_CREAT) {
-        va_list args;
-        va_start(args, flags);
-        mode = va_arg(args, mode_t);
-        va_end(args);
-    }
-
-    if (!initialized || !original_openat) {
+    if (ok_openat && original_openat)
+    {
         return original_openat(dirfd, pathname, flags, mode);
     }
-
-    const char* final_path = resolve_redirected_path(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_openat(dirfd, final_path, flags, mode);
-        free((void*)final_path);
-        return result;
-    }
-
-    return original_openat(dirfd, pathname, flags, mode);
+    return sys_openat_dir_fallback(dirfd, pathname, flags, mode);
 }
 
-// 3. open64()
-static int hooked_open64(const char* pathname, int flags, ...) {
+static int hooked_open64(const char *pathname, int flags, ...)
+{
     mode_t mode = 0;
-    if (flags & O_CREAT) {
+    if (flags & (O_CREAT | O_TMPFILE))
+    {
         va_list args;
         va_start(args, flags);
         mode = va_arg(args, mode_t);
         va_end(args);
     }
 
-    if (!initialized || !original_open64) {
-        return original_open64(pathname, flags, mode);
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_openat_fallback(pathname, flags, mode);
     }
 
-    const char* final_path = resolve_redirected_path(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_open64(final_path, flags, mode);
-        free((void*)final_path);
-        return result;
-    }
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
 
-    return original_open64(pathname, flags, mode);
+    if (ok_open64 && original_open64)
+    {
+        return original_open64(final_path, flags, mode);
+    }
+    // open64 失败时退回 openat，再退回 syscall
+    if (ok_open && original_open)
+    {
+        return original_open(final_path, flags, mode);
+    }
+    return sys_openat_fallback(final_path, flags, mode);
 }
 
-// 4. fopen()
-static FILE* hooked_fopen(const char* pathname, const char* mode) {
-    if (!initialized || !original_fopen) {
-        return original_fopen(pathname, mode);
+static FILE *hooked_fopen(const char *pathname, const char *mode)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        if (ok_fopen && original_fopen)
+            return original_fopen(pathname, mode);
+        // 没有 original，走 open + fdopen
+        int fd = sys_openat_fallback(pathname, O_RDONLY, 0);
+        if (fd < 0)
+            return nullptr;
+        FILE *f = fdopen(fd, mode);
+        if (!f)
+            close(fd);
+        return f;
     }
 
-    const char* final_path = resolve_redirected_path(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        FILE* result = original_fopen(final_path, mode);
-        free((void*)final_path);
-        return result;
-    }
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
 
-    return original_fopen(pathname, mode);
+    if (ok_fopen && original_fopen)
+        return original_fopen(final_path, mode);
+
+    int fd = sys_openat_fallback(final_path, O_RDONLY, 0);
+    if (fd < 0)
+        return nullptr;
+    FILE *f = fdopen(fd, mode);
+    if (!f)
+        close(fd);
+    return f;
 }
 
-// 5. access()
-static int hooked_access(const char* pathname, int mode) {
-    if (!initialized || !original_access || !pathname) {
-        return original_access ? original_access(pathname, mode) : access(pathname, mode);
+static int hooked_access(const char *pathname, int mode)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_access_fallback(pathname, mode);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_access(final_path, mode);
-        free((void*)final_path);
-        return result;
-    }
-    return original_access(pathname, mode);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_access && original_access)
+        return original_access(final_path, mode);
+    return sys_access_fallback(final_path, mode);
 }
 
-// 6. stat()
-static int hooked_stat(const char* pathname, struct stat* buf) {
-    if (!initialized || !original_stat || !pathname) {
-        return original_stat ? original_stat(pathname, buf) : stat(pathname, buf);
+static int hooked_stat(const char *pathname, struct stat *buf)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        // 退回 syscall fstatat
+        return (int)syscall(SYS_newfstatat, AT_FDCWD, pathname, buf, 0);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_stat(final_path, buf);
-        free((void*)final_path);
-        return result;
-    }
-    return original_stat(pathname, buf);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_stat && original_stat)
+        return original_stat(final_path, buf);
+    return (int)syscall(SYS_newfstatat, AT_FDCWD, final_path, buf, 0);
 }
 
-// 7. stat64()
-static int hooked_stat64(const char* pathname, struct stat64* buf) {
-    if (!initialized || !original_stat64 || !pathname) {
-        return original_stat64 ? original_stat64(pathname, buf) : stat64(pathname, buf);
+static int hooked_stat64(const char *pathname, struct stat64 *buf)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return (int)syscall(SYS_newfstatat, AT_FDCWD, pathname, buf, 0);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_stat64(final_path, buf);
-        free((void*)final_path);
-        return result;
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_stat64 && original_stat64)
+        return original_stat64(final_path, buf);
+    if (ok_stat && original_stat)
+    {
+        return original_stat(final_path, (struct stat *)buf);
     }
-    return original_stat64(pathname, buf);
+    return (int)syscall(SYS_newfstatat, AT_FDCWD, final_path, buf, 0);
 }
 
-// 8. lstat()
-static int hooked_lstat(const char* pathname, struct stat* buf) {
-    if (!initialized || !original_lstat || !pathname) {
-        return original_lstat ? original_lstat(pathname, buf) : lstat(pathname, buf);
+static int hooked_lstat(const char *pathname, struct stat *buf)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return (int)syscall(SYS_newfstatat, AT_FDCWD, pathname, buf, AT_SYMLINK_NOFOLLOW);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_lstat(final_path, buf);
-        free((void*)final_path);
-        return result;
-    }
-    return original_lstat(pathname, buf);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_lstat && original_lstat)
+        return original_lstat(final_path, buf);
+    return (int)syscall(SYS_newfstatat, AT_FDCWD, final_path, buf, AT_SYMLINK_NOFOLLOW);
 }
 
-// 9. unlink()
-static int hooked_unlink(const char* pathname) {
-    if (!initialized || !original_unlink || !pathname) {
-        return original_unlink ? original_unlink(pathname) : unlink(pathname);
+static int hooked_unlink(const char *pathname)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_unlink_fallback(pathname);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_unlink(final_path);
-        free((void*)final_path);
-        return result;
-    }
-    return original_unlink(pathname);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_unlink && original_unlink)
+        return original_unlink(final_path);
+    return sys_unlink_fallback(final_path);
 }
 
-// 10. unlinkat()
-static int hooked_unlinkat(int dirfd, const char* pathname, int flags) {
-    if (!initialized || !original_unlinkat || !pathname) {
-        return original_unlinkat ? original_unlinkat(dirfd, pathname, flags) : unlinkat(dirfd, pathname, flags);
+static int hooked_unlinkat(int dirfd, const char *pathname, int flags)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_unlinkat_fallback(dirfd, pathname, flags);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_unlinkat(dirfd, final_path, flags);
-        free((void*)final_path);
-        return result;
+    std::string full = resolve_at_path(dirfd, pathname);
+    std::string redir;
+    if (!full.empty())
+        redir = try_redirect(full.c_str());
+
+    if (!redir.empty())
+    {
+        if (ok_unlinkat && original_unlinkat)
+        {
+            return original_unlinkat(AT_FDCWD, redir.c_str(), flags);
+        }
+        return sys_unlinkat_fallback(AT_FDCWD, redir.c_str(), flags);
     }
-    return original_unlinkat(dirfd, pathname, flags);
+
+    if (ok_unlinkat && original_unlinkat)
+    {
+        return original_unlinkat(dirfd, pathname, flags);
+    }
+    return sys_unlinkat_fallback(dirfd, pathname, flags);
 }
 
-// 11. rename()
-static int hooked_rename(const char* oldpath, const char* newpath) {
-    if (!initialized || !original_rename || !oldpath || !newpath) {
-        return original_rename ? original_rename(oldpath, newpath) : rename(oldpath, newpath);
+static int hooked_rename(const char *oldpath, const char *newpath)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_rename_fallback(oldpath, newpath);
     }
 
-    const char* old_final = handle_redirect(oldpath);
-    const char* new_final = handle_redirect(newpath);
-    int result = original_rename(old_final != oldpath && old_final != nullptr ? old_final : oldpath,
-                                 new_final != newpath && new_final != nullptr ? new_final : newpath);
-    if (old_final != oldpath && old_final != nullptr) free((void*)old_final);
-    if (new_final != newpath && new_final != nullptr) free((void*)new_final);
-    return result;
+    std::string old_redir = try_redirect(oldpath);
+    std::string new_redir = try_redirect(newpath);
+    const char *old_final = old_redir.empty() ? oldpath : old_redir.c_str();
+    const char *new_final = new_redir.empty() ? newpath : new_redir.c_str();
+
+    if (ok_rename && original_rename)
+        return original_rename(old_final, new_final);
+    return sys_rename_fallback(old_final, new_final);
 }
 
-// 12. renameat()
-static int hooked_renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) {
-    if (!initialized || !original_renameat || !oldpath || !newpath) {
-        return original_renameat ? original_renameat(olddirfd, oldpath, newdirfd, newpath)
-                                 : renameat(olddirfd, oldpath, newdirfd, newpath);
+static int hooked_renameat(int olddirfd, const char *oldpath,
+                           int newdirfd, const char *newpath)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_renameat_fallback(olddirfd, oldpath, newdirfd, newpath);
     }
 
-    const char* old_final = handle_redirect(oldpath);
-    const char* new_final = handle_redirect(newpath);
-    int result = original_renameat(olddirfd,
-                                   old_final != oldpath && old_final != nullptr ? old_final : oldpath,
-                                   newdirfd,
-                                   new_final != newpath && new_final != nullptr ? new_final : newpath);
-    if (old_final != oldpath && old_final != nullptr) free((void*)old_final);
-    if (new_final != newpath && new_final != nullptr) free((void*)new_final);
-    return result;
+    // 1. 把两边都解析成绝对路径（如果本来就是绝对路径，原样返回）
+    std::string old_full = resolve_at_path(olddirfd, oldpath);
+    std::string new_full = resolve_at_path(newdirfd, newpath);
+
+    // 2. 解析失败时，退回原始调用，交给 syscall
+    if (old_full.empty() || new_full.empty())
+    {
+        return sys_renameat_fallback(olddirfd, oldpath, newdirfd, newpath);
+    }
+
+    // 3. 尝试重定向；不需要重定向时，try_redirect 返回空
+    std::string old_redir = try_redirect(old_full.c_str());
+    std::string new_redir = try_redirect(new_full.c_str());
+
+    // 4. 只要解析出了绝对路径，就统一用 AT_FDCWD + 绝对路径
+    //    重定向后的路径优先，否则用原绝对路径
+    const char *o = old_redir.empty() ? old_full.c_str() : old_redir.c_str();
+    const char *n = new_redir.empty() ? new_full.c_str() : new_redir.c_str();
+
+    // 5. 优先走 original（如果 hook 安装成功），否则走 syscall
+    if (ok_renameat && original_renameat)
+    {
+        return original_renameat(AT_FDCWD, o, AT_FDCWD, n);
+    }
+    return sys_renameat_fallback(AT_FDCWD, o, AT_FDCWD, n);
 }
 
-// 13. mkdir()
-static int hooked_mkdir(const char* pathname, mode_t mode) {
-    if (!initialized || !original_mkdir || !pathname) {
-        return original_mkdir ? original_mkdir(pathname, mode) : mkdir(pathname, mode);
+static int hooked_mkdir(const char *pathname, mode_t mode)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_mkdir_fallback(pathname, mode);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_mkdir(final_path, mode);
-        free((void*)final_path);
-        return result;
-    }
-    return original_mkdir(pathname, mode);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_mkdir && original_mkdir)
+        return original_mkdir(final_path, mode);
+    return sys_mkdir_fallback(final_path, mode);
 }
 
-// 14. mkdirat()
-static int hooked_mkdirat(int dirfd, const char* pathname, mode_t mode) {
-    if (!initialized || !original_mkdirat || !pathname) {
-        return original_mkdirat ? original_mkdirat(dirfd, pathname, mode) : mkdirat(dirfd, pathname, mode);
+static int hooked_mkdirat(int dirfd, const char *pathname, mode_t mode)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_mkdirat_fallback(dirfd, pathname, mode);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_mkdirat(dirfd, final_path, mode);
-        free((void*)final_path);
-        return result;
+    std::string full = resolve_at_path(dirfd, pathname);
+    std::string redir;
+    if (!full.empty())
+        redir = try_redirect(full.c_str());
+
+    if (!redir.empty())
+    {
+        if (ok_mkdirat && original_mkdirat)
+        {
+            return original_mkdirat(AT_FDCWD, redir.c_str(), mode);
+        }
+        return sys_mkdirat_fallback(AT_FDCWD, redir.c_str(), mode);
     }
-    return original_mkdirat(dirfd, pathname, mode);
+
+    if (ok_mkdirat && original_mkdirat)
+    {
+        return original_mkdirat(dirfd, pathname, mode);
+    }
+    return sys_mkdirat_fallback(dirfd, pathname, mode);
 }
 
-// 15. rmdir()
-static int hooked_rmdir(const char* pathname) {
-    if (!initialized || !original_rmdir || !pathname) {
-        return original_rmdir ? original_rmdir(pathname) : rmdir(pathname);
+static int hooked_rmdir(const char *pathname)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return (int)syscall(SYS_unlinkat, AT_FDCWD, pathname, AT_REMOVEDIR);
     }
 
-    const char* final_path = handle_redirect(pathname);
-    if (final_path != pathname && final_path != nullptr) {
-        int result = original_rmdir(final_path);
-        free((void*)final_path);
-        return result;
-    }
-    return original_rmdir(pathname);
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_rmdir && original_rmdir)
+        return original_rmdir(final_path);
+    return (int)syscall(SYS_unlinkat, AT_FDCWD, final_path, AT_REMOVEDIR);
 }
 
-// ==================== 初始化函数 ====================
+// ==================== Hook 安装辅助 ====================
 
-void init_file_redirect_hooks() {
-    if (initialized) {
+static void *libc_sym(void *handle, const char *name)
+{
+    void *p = dlsym(handle, name);
+    if (!p)
+        LOGW("dlsym libc %s failed: %s", name, dlerror());
+    return p;
+}
+
+// 安装一个 hook，返回是否成功
+static bool install_hook(void *target, dobby_dummy_func_t replacement,
+                         dobby_dummy_func_t *backup, const char *name)
+{
+    if (!target)
+    {
+        LOGE("hook %s: target null", name);
+        return false;
+    }
+    int ret = DobbyHook(target, replacement, backup);
+    if (ret != 0)
+    {
+        LOGE("hook %s failed: %d", name, ret);
+        *backup = nullptr;
+        return false;
+    }
+    LOGI("hook %s ok", name);
+    return true;
+}
+
+// ==================== 初始化 ====================
+
+void init_file_redirect_hooks()
+{
+    bool expected = false;
+    if (!initialized.compare_exchange_strong(expected, false))
+    {
         LOGI("File redirect hooks already initialized");
         return;
     }
-    
+
     LOGI("Initializing file redirect hooks...");
-    
-    // 使用 RTLD_DEFAULT 查找符号
-    void* open_addr = dlsym(RTLD_DEFAULT, "open");
-    void* openat_addr = dlsym(RTLD_DEFAULT, "openat");
-    void* open64_addr = dlsym(RTLD_DEFAULT, "open64");
-    void* fopen_addr = dlsym(RTLD_DEFAULT, "fopen");
-    void* access_addr = dlsym(RTLD_DEFAULT, "access");
-    void* stat_addr = dlsym(RTLD_DEFAULT, "stat");
-    void* stat64_addr = dlsym(RTLD_DEFAULT, "stat64");
-    void* lstat_addr = dlsym(RTLD_DEFAULT, "lstat");
-    void* unlink_addr = dlsym(RTLD_DEFAULT, "unlink");
-    void* unlinkat_addr = dlsym(RTLD_DEFAULT, "unlinkat");
-    void* rename_addr = dlsym(RTLD_DEFAULT, "rename");
-    void* renameat_addr = dlsym(RTLD_DEFAULT, "renameat");
-    void* mkdir_addr = dlsym(RTLD_DEFAULT, "mkdir");
-    void* mkdirat_addr = dlsym(RTLD_DEFAULT, "mkdirat");
-    void* rmdir_addr = dlsym(RTLD_DEFAULT, "rmdir");
 
-    // 先保存原始函数指针，再 Hook。
-    // 这样即使 Hook 后立刻有其他线程调用，original_xxx 也已经有效。
-    original_open = (open_func_t)open_addr;
-    original_openat = (openat_func_t)openat_addr;
-    original_open64 = (open64_func_t)open64_addr;
-    original_fopen = (fopen_func_t)fopen_addr;
-    original_access = (access_func_t)access_addr;
-    original_stat = (stat_func_t)stat_addr;
-    original_stat64 = (stat64_func_t)stat64_addr;
-    original_lstat = (lstat_func_t)lstat_addr;
-    original_unlink = (unlink_func_t)unlink_addr;
-    original_unlinkat = (unlinkat_func_t)unlinkat_addr;
-    original_rename = (rename_func_t)rename_addr;
-    original_renameat = (renameat_func_t)renameat_addr;
-    original_mkdir = (mkdir_func_t)mkdir_addr;
-    original_mkdirat = (mkdirat_func_t)mkdirat_addr;
-    original_rmdir = (rmdir_func_t)rmdir_addr;
+    // 用 libc.so 句柄，避免 RTLD_DEFAULT 拿到被代理过的符号
+    void *libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
+    if (!libc)
+    {
+        LOGE("dlopen libc.so failed: %s", dlerror());
+        return;
+    }
 
-    if (open_addr) {
-        int ret = DobbyHook(open_addr, (dobby_dummy_func_t)hooked_open, (dobby_dummy_func_t*)&original_open);
-        if (ret == 0) LOGI("Successfully hooked open()"); else LOGE("Failed to hook open(): %d", ret);
-    } else LOGE("Failed to find open() symbol");
+    void *open_addr = libc_sym(libc, "open");
+    void *openat_addr = libc_sym(libc, "openat");
+    void *open64_addr = libc_sym(libc, "open64");
+    void *fopen_addr = libc_sym(libc, "fopen");
+    void *access_addr = libc_sym(libc, "access");
+    void *stat_addr = libc_sym(libc, "stat");
+    void *stat64_addr = libc_sym(libc, "stat64");
+    void *lstat_addr = libc_sym(libc, "lstat");
+    void *unlink_addr = libc_sym(libc, "unlink");
+    void *unlinkat_addr = libc_sym(libc, "unlinkat");
+    void *rename_addr = libc_sym(libc, "rename");
+    void *renameat_addr = libc_sym(libc, "renameat");
+    void *mkdir_addr = libc_sym(libc, "mkdir");
+    void *mkdirat_addr = libc_sym(libc, "mkdirat");
+    void *rmdir_addr = libc_sym(libc, "rmdir");
 
-    if (openat_addr) {
-        int ret = DobbyHook(openat_addr, (dobby_dummy_func_t)hooked_openat, (dobby_dummy_func_t*)&original_openat);
-        if (ret == 0) LOGI("Successfully hooked openat()"); else LOGE("Failed to hook openat(): %d", ret);
-    } else LOGE("Failed to find openat() symbol");
+    // ok_open64 = install_hook(open64_addr, (dobby_dummy_func_t)hooked_open64, (dobby_dummy_func_t *)&original_open64, "open64");
+    // ok_stat64 = install_hook(stat64_addr, (dobby_dummy_func_t)hooked_stat64, (dobby_dummy_func_t *)&original_stat64, "stat64");
 
-    if (open64_addr) {
-        int ret = DobbyHook(open64_addr, (dobby_dummy_func_t)hooked_open64, (dobby_dummy_func_t*)&original_open64);
-        if (ret == 0) LOGI("Successfully hooked open64()"); else LOGE("Failed to hook open64(): %d", ret);
-    } else LOGE("Failed to find open64() symbol");
+    ok_open = install_hook(open_addr, (dobby_dummy_func_t)hooked_open, (dobby_dummy_func_t *)&original_open, "open");
+    ok_openat = install_hook(openat_addr, (dobby_dummy_func_t)hooked_openat, (dobby_dummy_func_t *)&original_openat, "openat");
+    ok_fopen = install_hook(fopen_addr, (dobby_dummy_func_t)hooked_fopen, (dobby_dummy_func_t *)&original_fopen, "fopen");
+    ok_access = install_hook(access_addr, (dobby_dummy_func_t)hooked_access, (dobby_dummy_func_t *)&original_access, "access");
+    ok_stat = install_hook(stat_addr, (dobby_dummy_func_t)hooked_stat, (dobby_dummy_func_t *)&original_stat, "stat");
+    ok_lstat = install_hook(lstat_addr, (dobby_dummy_func_t)hooked_lstat, (dobby_dummy_func_t *)&original_lstat, "lstat");
+    ok_unlink = install_hook(unlink_addr, (dobby_dummy_func_t)hooked_unlink, (dobby_dummy_func_t *)&original_unlink, "unlink");
+    ok_unlinkat = install_hook(unlinkat_addr, (dobby_dummy_func_t)hooked_unlinkat, (dobby_dummy_func_t *)&original_unlinkat, "unlinkat");
+    ok_rename = install_hook(rename_addr, (dobby_dummy_func_t)hooked_rename, (dobby_dummy_func_t *)&original_rename, "rename");
+    ok_renameat = install_hook(renameat_addr, (dobby_dummy_func_t)hooked_renameat, (dobby_dummy_func_t *)&original_renameat, "renameat");
+    ok_mkdir = install_hook(mkdir_addr, (dobby_dummy_func_t)hooked_mkdir, (dobby_dummy_func_t *)&original_mkdir, "mkdir");
+    ok_mkdirat = install_hook(mkdirat_addr, (dobby_dummy_func_t)hooked_mkdirat, (dobby_dummy_func_t *)&original_mkdirat, "mkdirat");
+    ok_rmdir = install_hook(rmdir_addr, (dobby_dummy_func_t)hooked_rmdir, (dobby_dummy_func_t *)&original_rmdir, "rmdir");
 
-    if (fopen_addr) {
-        int ret = DobbyHook(fopen_addr, (dobby_dummy_func_t)hooked_fopen, (dobby_dummy_func_t*)&original_fopen);
-        if (ret == 0) LOGI("Successfully hooked fopen()"); else LOGE("Failed to hook fopen(): %d", ret);
-    } else LOGE("Failed to find fopen() symbol");
-
-    if (access_addr) {
-        int ret = DobbyHook(access_addr, (dobby_dummy_func_t)hooked_access, (dobby_dummy_func_t*)&original_access);
-        if (ret == 0) LOGI("Successfully hooked access()"); else LOGE("Failed to hook access(): %d", ret);
-    } else LOGE("Failed to find access() symbol");
-
-    if (stat_addr) {
-        int ret = DobbyHook(stat_addr, (dobby_dummy_func_t)hooked_stat, (dobby_dummy_func_t*)&original_stat);
-        if (ret == 0) LOGI("Successfully hooked stat()"); else LOGE("Failed to hook stat(): %d", ret);
-    } else LOGE("Failed to find stat() symbol");
-
-    if (stat64_addr) {
-        int ret = DobbyHook(stat64_addr, (dobby_dummy_func_t)hooked_stat64, (dobby_dummy_func_t*)&original_stat64);
-        if (ret == 0) LOGI("Successfully hooked stat64()"); else LOGE("Failed to hook stat64(): %d", ret);
-    } else LOGE("Failed to find stat64() symbol");
-
-    if (lstat_addr) {
-        int ret = DobbyHook(lstat_addr, (dobby_dummy_func_t)hooked_lstat, (dobby_dummy_func_t*)&original_lstat);
-        if (ret == 0) LOGI("Successfully hooked lstat()"); else LOGE("Failed to hook lstat(): %d", ret);
-    } else LOGE("Failed to find lstat() symbol");
-
-    if (unlink_addr) {
-        int ret = DobbyHook(unlink_addr, (dobby_dummy_func_t)hooked_unlink, (dobby_dummy_func_t*)&original_unlink);
-        if (ret == 0) LOGI("Successfully hooked unlink()"); else LOGE("Failed to hook unlink(): %d", ret);
-    } else LOGE("Failed to find unlink() symbol");
-
-    if (unlinkat_addr) {
-        int ret = DobbyHook(unlinkat_addr, (dobby_dummy_func_t)hooked_unlinkat, (dobby_dummy_func_t*)&original_unlinkat);
-        if (ret == 0) LOGI("Successfully hooked unlinkat()"); else LOGE("Failed to hook unlinkat(): %d", ret);
-    } else LOGE("Failed to find unlinkat() symbol");
-
-    if (rename_addr) {
-        int ret = DobbyHook(rename_addr, (dobby_dummy_func_t)hooked_rename, (dobby_dummy_func_t*)&original_rename);
-        if (ret == 0) LOGI("Successfully hooked rename()"); else LOGE("Failed to hook rename(): %d", ret);
-    } else LOGE("Failed to find rename() symbol");
-
-    if (renameat_addr) {
-        int ret = DobbyHook(renameat_addr, (dobby_dummy_func_t)hooked_renameat, (dobby_dummy_func_t*)&original_renameat);
-        if (ret == 0) LOGI("Successfully hooked renameat()"); else LOGE("Failed to hook renameat(): %d", ret);
-    } else LOGE("Failed to find renameat() symbol");
-
-    if (mkdir_addr) {
-        int ret = DobbyHook(mkdir_addr, (dobby_dummy_func_t)hooked_mkdir, (dobby_dummy_func_t*)&original_mkdir);
-        if (ret == 0) LOGI("Successfully hooked mkdir()"); else LOGE("Failed to hook mkdir(): %d", ret);
-    } else LOGE("Failed to find mkdir() symbol");
-
-    if (mkdirat_addr) {
-        int ret = DobbyHook(mkdirat_addr, (dobby_dummy_func_t)hooked_mkdirat, (dobby_dummy_func_t*)&original_mkdirat);
-        if (ret == 0) LOGI("Successfully hooked mkdirat()"); else LOGE("Failed to hook mkdirat(): %d", ret);
-    } else LOGE("Failed to find mkdirat() symbol");
-
-    if (rmdir_addr) {
-        int ret = DobbyHook(rmdir_addr, (dobby_dummy_func_t)hooked_rmdir, (dobby_dummy_func_t*)&original_rmdir);
-        if (ret == 0) LOGI("Successfully hooked rmdir()"); else LOGE("Failed to hook rmdir(): %d", ret);
-    } else LOGE("Failed to find rmdir() symbol");
-
-    initialized = true;
+    // 所有 hook 安装完成后再置位，回调里 acquire 读
+    initialized.store(true, std::memory_order_release);
     LOGI("File redirect hooks initialization complete");
 }

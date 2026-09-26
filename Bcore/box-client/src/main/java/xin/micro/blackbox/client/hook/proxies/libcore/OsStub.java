@@ -50,6 +50,7 @@ public class OsStub extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        // Log.e("A","aA "+method.getName());
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 if (args[i] == null)
@@ -57,9 +58,9 @@ public class OsStub extends ClassInvocationStub {
                 if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
                     String orig = (String) args[i];
                     // args[i] = IOManager.get().redirectPath(orig);// TODO WARNING
-//                    if (!ObjectsCompat.equals(orig, args[i])) { //import xin.micro.blackbox.utils.compat.ObjectsCompat;
-//                        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
-//                    }
+                //    if (!ObjectsCompat.equals(orig, args[i])) { //import xin.micro.blackbox.utils.compat.ObjectsCompat;
+                //        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
+                //    }
                 }
             }
         }

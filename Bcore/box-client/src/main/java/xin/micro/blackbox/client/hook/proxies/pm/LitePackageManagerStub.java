@@ -60,7 +60,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
                     .set(packageManager, this.proxyIInterface);
             }
             addMethodHook("getApplicationInfo",new Stub_getApplicationInfo());
-            Log.i(TAG, "★★★★★ Smart Binder Handler installed! ★★★★★");
+            // Log.i(TAG, "★★★★★ Smart Binder Handler installed! ★★★★★");
         } catch (Exception e) {
             Log.e(TAG, "Failed to inject PackageManager hook", e);
             e.printStackTrace();
@@ -69,7 +69,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     static class Stub_getApplicationInfo extends BinderMethodHook{
         @Override
         protected Object beforeHook(Object[] args){
-            Log.i("ABCDD", "AOAAA "+Arrays.toString(args));
+            // Log.i("ABCDD", "AOAAA "+Arrays.toString(args));
             return null;
         }
     }

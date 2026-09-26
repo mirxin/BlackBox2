@@ -20,7 +20,7 @@ public class App extends Application {
         super.attachBaseContext(base);
         context = base;
         int pid = android.os.Process.myPid();
-        Log.d("MicroLX", "[CoreApp] 当前进程PID: " + pid);
+        // Log.d("MicroLX", "[CoreApp] 当前进程PID: " + pid);
 
         try {
             BlackBoxLoadCallback callback = new BlackBoxLoadCallback();
@@ -29,7 +29,6 @@ public class App extends Application {
         } catch (Exception e) {
             e.printStackTrace();
         }
-        Log.d("MicroLX", "[CoreApp] 当前进程PIDX2: " + pid);
     }
 
     @Override

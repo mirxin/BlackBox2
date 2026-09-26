@@ -346,7 +346,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String methodName = method.getName();
-            Log.d("ABCD", "CALLED METHOD NAME : "+methodName);
+            // Log.d("ABCD", "CALLED METHOD NAME : "+methodName);
             if (method.getName().equals("asBinder")) {
                 return proxyBinder;
             }

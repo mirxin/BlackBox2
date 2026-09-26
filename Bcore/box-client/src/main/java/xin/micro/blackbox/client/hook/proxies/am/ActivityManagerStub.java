@@ -242,16 +242,20 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 return 0;
             }
             ResolveInfo resolveInfo = BPackageManager.get().resolveService(intent, 0, resolvedType, BClient.getUserId());
-            if (resolveInfo != null || ClientSystemEnv.isOpenPackage(intent.getComponent())) {
+                        if (resolveInfo != null || ClientSystemEnv.isOpenPackage(intent.getComponent())) {
+                Log.d("FUCKKKAAA", "resolveInfo: " + resolveInfo + ", isOpenPackage: " + ClientSystemEnv.isOpenPackage(intent.getComponent()));
                 Intent proxyIntent = BActivityManager.get().bindService(intent,
                         connection == null ? null : connection.asBinder(),
                         resolvedType,
                         BClient.getUserId());
+                Log.d("FUCKKKAAA", "proxyIntent: " + proxyIntent + ", connection: " + connection);
                 if (connection != null) {
                     args[4] = ServiceConnectionStubX.createProxy(connection, intent);
+                Log.d("FUCKKKAAA", "ARG4: " + args[4]);
                 }
                 if (proxyIntent != null) {
                     args[2] = proxyIntent;
+                    Log.d("FUCKKKAAA", "method.invoke(who, args)");
                     return method.invoke(who, args);
                 }
             }

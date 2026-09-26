@@ -133,7 +133,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
             // 验证替换结果
             for (Field field : fields) {
                 field.setAccessible(true);
-                Slog.d(TAG, "Field " + field.getName() + " = " + field.get(state));
+                // Slog.d(TAG, "Field " + field.getName() + " = " + field.get(state));
             }
         } catch (Exception e) {
             Slog.e(TAG, "Failed to replace AttributionSourceState dynamically: " + e.getMessage(), e);

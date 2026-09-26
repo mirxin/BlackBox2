@@ -1,5 +1,7 @@
 package xin.micro.blackbox.client.hook.delegate;
 
+import xin.micro.blackbox.client.utils.MethodParameterUtils;
+
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -16,6 +18,8 @@ import java.util.WeakHashMap;
 
 import android.util.Log;
 
+//WARN 这是个错误实现
+//createProxy返回了 IServiceConnection 实际需要IServiceConnection.Stub
 /**
  * 基于 java.lang.reflect.Proxy 的 IServiceConnection 代理。
  *
@@ -47,9 +51,8 @@ public final class ServiceConnectionStubX implements InvocationHandler {
 
         // 关键：为原始 binder 创建可观测代理
         this.mProxyBinder = (IBinder) Proxy.newProxyInstance(
-                IBinder.class.getClassLoader(),
-                new Class<?>[]{IBinder.class},
-                new BinderInvocationHandler(mBaseBinder));
+            mBaseBinder.getClass().getClassLoader(),
+            MethodParameterUtils.getAllInterface(mBaseBinder.getClass()), new BinderInvocationHandler(mBaseBinder));
     }
 
     // ====================== 对外入口 ======================
@@ -122,7 +125,8 @@ public final class ServiceConnectionStubX implements InvocationHandler {
 
         switch (name) {
             case "asBinder":
-                return mProxyBinder;                // ★ 返回可观测的代理 binder
+                // Log.i("TTTTZZZZZ","AAAA "+mProxyBinder);
+                return mBaseBinder;                // ★ 返回可观测的代理 binder
             case "queryLocalInterface":
                 return proxy;
             case "equals":
@@ -205,8 +209,8 @@ public final class ServiceConnectionStubX implements InvocationHandler {
                 case "hashCode":
                     return mDelegate.hashCode();   // 用原 binder 的哈希，保持 key 语义
 
-                case "toString":
-                    return "ProxyBinder(" + mDelegate + ")";
+                // case "toString":
+                //     return "ProxyBinder(" + mDelegate + ")";
             }
 
             // 其余全部转发：transact / pingBinder / isBinderAlive / linkToDeath / unlinkToDeath ...

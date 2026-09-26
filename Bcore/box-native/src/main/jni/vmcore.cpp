@@ -174,12 +174,10 @@ const char *redirectPathString(const char *ori_path)
         const std::string path(ori_path);
         static const std::string kVirtualMarker = "/xin.micro.blackboxa64/virtual";
         if (path.find(kVirtualMarker) != std::string::npos) {
-        __android_log_print(ANDROID_LOG_INFO, LOG_TAG,"Already Redirect");
             return duplicateCString(ori_path);
         }
         static const std::string kVirtualMarker2 = "/xin.micro.blackboxa64/files/virtual";
         if (path.find(kVirtualMarker2) != std::string::npos) {
-        __android_log_print(ANDROID_LOG_INFO, LOG_TAG,"Already RedirecXt");
             return duplicateCString(ori_path);
         }
     }
