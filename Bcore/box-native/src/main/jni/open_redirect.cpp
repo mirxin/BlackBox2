@@ -34,6 +34,9 @@ typedef int (*renameat_func_t)(int, const char *, int, const char *);
 typedef int (*mkdir_func_t)(const char *, mode_t);
 typedef int (*mkdirat_func_t)(int, const char *, mode_t);
 typedef int (*rmdir_func_t)(const char *);
+typedef int (*chmod_func_t)(const char *, mode_t);
+typedef int (*fchmod_func_t)(int, mode_t);
+typedef int (*fchmodat_func_t)(int, const char *, mode_t, int);
 
 // ==================== 原始函数指针 ====================
 static open_func_t original_open = nullptr;
@@ -51,6 +54,9 @@ static renameat_func_t original_renameat = nullptr;
 static mkdir_func_t original_mkdir = nullptr;
 static mkdirat_func_t original_mkdirat = nullptr;
 static rmdir_func_t original_rmdir = nullptr;
+static chmod_func_t original_chmod = nullptr;
+static fchmod_func_t original_fchmod = nullptr;
+static fchmodat_func_t original_fchmodat = nullptr;
 
 // 每个 hook 是否可用
 static bool ok_open = false;
@@ -68,6 +74,9 @@ static bool ok_renameat = false;
 static bool ok_mkdir = false;
 static bool ok_mkdirat = false;
 static bool ok_rmdir = false;
+static bool ok_chmod = false;
+static bool ok_fchmod = false;
+static bool ok_fchmodat = false;
 
 static std::atomic<bool> initialized{false};
 
@@ -199,6 +208,20 @@ static int sys_mkdirat_fallback(int dirfd, const char *path, mode_t mode)
     return (int)syscall(SYS_mkdirat, dirfd, path, mode);
 }
 
+static int sys_chmod_fallback(const char *path, mode_t mode)
+{
+    return (int)syscall(SYS_fchmodat, AT_FDCWD, path, mode, 0);
+}
+
+static int sys_fchmodat_fallback(int dirfd, const char *path, mode_t mode, int flags)
+{
+    return (int)syscall(SYS_fchmodat, dirfd, path, mode, flags);
+}
+
+static int sys_fchmod_fallback(int fd, mode_t mode)
+{
+    return (int)syscall(SYS_fchmod, fd, mode);
+}
 // ==================== Hook 实现 ====================
 
 static int hooked_open(const char *pathname, int flags, ...)
@@ -545,7 +568,64 @@ static int hooked_rmdir(const char *pathname)
         return original_rmdir(final_path);
     return (int)syscall(SYS_unlinkat, AT_FDCWD, final_path, AT_REMOVEDIR);
 }
+static int hooked_chmod(const char *pathname, mode_t mode)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_chmod_fallback(pathname, mode);
+    }
 
+    std::string redir = try_redirect(pathname);
+    const char *final_path = redir.empty() ? pathname : redir.c_str();
+
+    if (ok_chmod && original_chmod)
+    {
+        return original_chmod(final_path, mode);
+    }
+    return sys_chmod_fallback(final_path, mode);
+}
+
+static int hooked_fchmod(int fd, mode_t mode)
+{
+    // fchmod 只拿到 fd，拿不到路径，无法做路径重定向。
+    // 这里只做转发，保证不破坏原有行为。
+    if (ok_fchmod && original_fchmod)
+    {
+        return original_fchmod(fd, mode);
+    }
+    return sys_fchmod_fallback(fd, mode);
+}
+
+static int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
+{
+    if (!initialized.load(std::memory_order_acquire))
+    {
+        return sys_fchmodat_fallback(dirfd, pathname, mode, flags);
+    }
+
+    // 先拼绝对路径再重定向
+    std::string full = resolve_at_path(dirfd, pathname);
+    std::string redir;
+    if (!full.empty())
+    {
+        redir = try_redirect(full.c_str());
+    }
+
+    if (!redir.empty())
+    {
+        if (ok_fchmodat && original_fchmodat)
+        {
+            return original_fchmodat(AT_FDCWD, redir.c_str(), mode, flags);
+        }
+        return sys_fchmodat_fallback(AT_FDCWD, redir.c_str(), mode, flags);
+    }
+
+    if (ok_fchmodat && original_fchmodat)
+    {
+        return original_fchmodat(dirfd, pathname, mode, flags);
+    }
+    return sys_fchmodat_fallback(dirfd, pathname, mode, flags);
+}
 // ==================== Hook 安装辅助 ====================
 
 static void *libc_sym(void *handle, const char *name)
@@ -612,7 +692,11 @@ void init_file_redirect_hooks()
     void *mkdir_addr = libc_sym(libc, "mkdir");
     void *mkdirat_addr = libc_sym(libc, "mkdirat");
     void *rmdir_addr = libc_sym(libc, "rmdir");
+    void *chmod_addr = libc_sym(libc, "chmod");
+    void *fchmod_addr = libc_sym(libc, "fchmod");
+    void *fchmodat_addr = libc_sym(libc, "fchmodat");
 
+    // ... 在安装 openat 之后 ...
     // ok_open64 = install_hook(open64_addr, (dobby_dummy_func_t)hooked_open64, (dobby_dummy_func_t *)&original_open64, "open64");
     // ok_stat64 = install_hook(stat64_addr, (dobby_dummy_func_t)hooked_stat64, (dobby_dummy_func_t *)&original_stat64, "stat64");
 
@@ -629,6 +713,9 @@ void init_file_redirect_hooks()
     ok_mkdir = install_hook(mkdir_addr, (dobby_dummy_func_t)hooked_mkdir, (dobby_dummy_func_t *)&original_mkdir, "mkdir");
     ok_mkdirat = install_hook(mkdirat_addr, (dobby_dummy_func_t)hooked_mkdirat, (dobby_dummy_func_t *)&original_mkdirat, "mkdirat");
     ok_rmdir = install_hook(rmdir_addr, (dobby_dummy_func_t)hooked_rmdir, (dobby_dummy_func_t *)&original_rmdir, "rmdir");
+    ok_chmod = install_hook(chmod_addr, (dobby_dummy_func_t)hooked_chmod, (dobby_dummy_func_t *)&original_chmod, "chmod");
+    ok_fchmod = install_hook(fchmod_addr, (dobby_dummy_func_t)hooked_fchmod, (dobby_dummy_func_t *)&original_fchmod, "fchmod");
+    ok_fchmodat = install_hook(fchmodat_addr, (dobby_dummy_func_t)hooked_fchmodat, (dobby_dummy_func_t *)&original_fchmodat, "fchmodat");
 
     // 所有 hook 安装完成后再置位，回调里 acquire 读
     initialized.store(true, std::memory_order_release);

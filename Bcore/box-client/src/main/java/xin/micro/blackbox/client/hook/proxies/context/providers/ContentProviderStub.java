@@ -132,28 +132,42 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
      * 递归替换 AttributionSourceState 中的身份信息
      */
     private void replaceAttributionSourceState(Object state) {
-        if (state == null) return;
-        
-        try {
-            Field uidField = state.getClass().getDeclaredField("uid");
-            uidField.setAccessible(true);
-            uidField.setInt(state, Process.myUid());
-            
-            Field pkgField = state.getClass().getDeclaredField("packageName");
-            pkgField.setAccessible(true);
-            pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
-            
-            try {
-                Field nextField = state.getClass().getDeclaredField("next");
-                nextField.setAccessible(true);
-                Object nextState = nextField.get(state);
-                if (nextState != null) {
-                    replaceAttributionSourceState(nextState);
-                }
-            } catch (NoSuchFieldException ignored) {
+    if (state == null) return;
+
+    // 处理数组情况：AttributionSourceState.next 是数组类型
+    if (state.getClass().isArray()) {
+        Object[] array = (Object[]) state;
+        for (Object item : array) {
+            if (item != null) {
+                replaceAttributionSourceState(item);
             }
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to replace AttributionSourceState: " + e.getMessage());
         }
+        return;
     }
+
+    try {
+        // 修改 uid
+        Field uidField = state.getClass().getDeclaredField("uid");
+        uidField.setAccessible(true);
+        uidField.setInt(state, Process.myUid());
+
+        // 修改 packageName
+        Field pkgField = state.getClass().getDeclaredField("packageName");
+        pkgField.setAccessible(true);
+        pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
+
+        // 递归处理 next
+        try {
+            Field nextField = state.getClass().getDeclaredField("next");
+            nextField.setAccessible(true);
+            Object nextState = nextField.get(state);
+            if (nextState != null) {
+                replaceAttributionSourceState(nextState);
+            }
+        } catch (NoSuchFieldException ignored) {
+        }
+    } catch (Exception e) {
+        Slog.e(TAG, "Failed to replace AttributionSourceState: " + e.getMessage());
+    }
+}
 }
