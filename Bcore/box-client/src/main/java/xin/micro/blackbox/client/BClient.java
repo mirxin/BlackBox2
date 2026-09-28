@@ -91,7 +91,7 @@ public class BClient extends IBClient.Stub {
     private static BClient sBClient;
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
-    private ClientConfig mClientConfig;
+    private ClientConfig clientConfig;
     private List<ProviderInfo> mProviders = new ArrayList<>();
 
     public static final int HANDLE_FINISH = 0;
@@ -100,19 +100,19 @@ public class BClient extends IBClient.Stub {
     private final Handler mH = new Handler(Looper.getMainLooper());
 
     public void initProcess(ClientConfig clientConfig) {
-        if (this.mClientConfig != null) {
+        if (this.clientConfig != null) {
             // 该进程已被attach
             throw new RuntimeException("reject init process: " + clientConfig.processName + ", this process is : "
-                    + this.mClientConfig.processName);
+                    + this.clientConfig.processName);
         }
-        this.mClientConfig = clientConfig;
+        this.clientConfig = clientConfig;
         
         Log.e(TAG, "EVENT: Client Init Process");
         
-        VMCore.load(mClientConfig.userId);
+        VMCore.setUserId(clientConfig.userId);
         VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
         VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
-        VMCore.init();
+        VMCore.initIORedirect();
     }
 
     public boolean isInit() {
@@ -247,6 +247,7 @@ public class BClient extends IBClient.Stub {
     }
 
     public synchronized void handleBindApplication(String packageName, String processName) {
+        Log.i("CoreApp", "EVENT: handleBindApplication");
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {
@@ -567,7 +568,7 @@ public class BClient extends IBClient.Stub {
     }
 
     public static synchronized ClientConfig getClientConfig() {
-        return getClient().mClientConfig;
+        return getClient().clientConfig;
     }
 
     public static List<ProviderInfo> getProviders() {

@@ -9,16 +9,14 @@ public class VMCore {
     public static final String TAG = "VMCoreJava";
 
     private static volatile boolean loaded = false;
-    public static int userId = -1;
 
     /** 手动加载，由调用方在合适的时机调用一次 */
-    public static synchronized void load(int userId) {
+    public static synchronized void load() {
         if (loaded) return;
         try {
             System.loadLibrary("vmcore");
             loaded = true;
-            
-            setUserId(userId);
+            init();
 
             Log.i(TAG, "vmcore library loaded successfully");
         } catch (UnsatisfiedLinkError e) {
@@ -27,7 +25,10 @@ public class VMCore {
         }
     }
 
-    public static native void init();
+    //private
+    public static native void init(); // early
+
+    public static native void initIORedirect();
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);
     public static native void setExternalDirectoryPrefix(String prefix);

@@ -2,32 +2,25 @@ package xin.micro.blackbox.client;
 
 import android.util.Log;
 
-// import xin.micro.blackbox.client.newhook.PineCoreLoader;
 import xin.micro.blackbox.dobby.DobbyManager;
+import xin.micro.blackbox.client.VMCore;
+import xin.micro.blackbox.client.arthook.Loader;
 
 public class ClientMain {
     private static final String TAG = "ClientMain";
     private static ClientMain instance = new ClientMain();
+    private ClientMain() {}
 
     public static ClientMain getInstance() {
         return instance;
     }
 
-    private ClientMain() {
-    }
 
     public void init() {
-        Log.i(TAG, "ClientMain init start");
+        Log.i("CoreApp", "EVENT: ClientMain");
 
-        try {
-            // 初始化 PineCore 框架
-            // PineCoreLoader.init();
-            // DobbyManager.initHooks();//测试
-            Log.i(TAG, "PineCoreLoader initialized");
-        } catch (Throwable e) {
-            Log.e(TAG, "Failed to initialize PineCoreLoader", e);
-        }
-
+        VMCore.load();
+        Loader.hookLog();
         Log.i(TAG, "ClientMain init completed");
     }
 }

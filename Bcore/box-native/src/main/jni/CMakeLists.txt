@@ -14,9 +14,10 @@ add_subdirectory(../../../Dobby-latest dobby_build)
 add_library(vmcore SHARED
         vmcore.cpp
         open_redirect.cpp
-        
+
         lsplant-loader.cpp
         lsplant-helper.cpp
+        lsplant_bridge.cpp
 )
 
 

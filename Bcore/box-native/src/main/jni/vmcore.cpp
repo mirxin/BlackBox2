@@ -60,8 +60,15 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
+{
+    VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
+}
+
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
