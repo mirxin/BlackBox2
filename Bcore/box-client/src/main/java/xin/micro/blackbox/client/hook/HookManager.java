@@ -34,6 +34,7 @@ import xin.micro.blackbox.client.hook.proxies.libcore.OsStub;
 import xin.micro.blackbox.client.hook.proxies.location.LocationManagerStub;
 import xin.micro.blackbox.client.hook.proxies.session.MediaSessionManagerStub;
 import xin.micro.blackbox.client.hook.proxies.telephony.TelephonyManagerStub;
+import xin.micro.blackbox.client.hook.proxies.telephony.TelephonyRegistryStub;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
@@ -63,6 +64,7 @@ public class HookManager {
             // addInjector(new PackageManagerStub());
             addInjector(new LitePackageManagerStub());
             addInjector(new TelephonyManagerStub());
+            addInjector(new TelephonyRegistryStub());   // 新增：代理 telephony.registry
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
             addInjector(new NotificationManagerStub());

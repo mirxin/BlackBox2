@@ -31,7 +31,7 @@ public final class Loader {
         hookLogMethod("wtf", String.class, String.class);
         hookLogMethod("wtf", String.class, String.class, Throwable.class);
         hookLogMethod("wtf", String.class, Throwable.class);
-        // hookLogMethod("println", int.class, String.class, String.class); // 见下方说明
+        hookLogMethod("println", int.class, String.class, String.class); // 见下方说明
     }
 
     private static void hookLogMethod(String name, Class<?>... parameterTypes) {
@@ -44,12 +44,16 @@ public final class Loader {
             LSPlantHook.hookMethod(method, new HookCallback() {
                 @Override
                 public Object onHooked(HookHandle handle, Object receiver, Object[] args) throws Throwable {
-                    // 1) 给 tag 加前缀
-                    if (args != null && args.length > 0 && args[0] instanceof String) {
-                        args[0] = TAG_PREFIX + args[0];
+                    if (args != null) {
+                        // println(int priority, String tag, String msg)
+                        if (args.length == 3 && args[0] instanceof Integer) {
+                            if (args[1] instanceof String) {
+                                args[1] = TAG_PREFIX + args[1];
+                            }
+                        } else if (args.length > 0 && args[0] instanceof String) {
+                            args[0] = TAG_PREFIX + args[0];
+                        }
                     }
-
-                    // 2) 关键：手动调用原方法，并返回它的返回值
                     return handle.invokeOriginal(receiver, args);
                 }
             });
