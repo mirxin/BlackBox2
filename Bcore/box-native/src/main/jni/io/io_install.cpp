@@ -35,21 +35,25 @@ void *libc_symbol(void *handle, const char *name) {
 // 可能与基础符号指向同一地址，对同一地址重复 DobbyHook 会失败。
 struct Installer {
     void *libc = nullptr;
-    std::vector<void *> installed;
+    std::vector<void *> seen;
+    size_t installed = 0;
 
     template <typename Fn, typename HookedFn>
     void hook(const char *name, HookedFn hooked, HookSlot<Fn> &slot) {
         void *target = libc_symbol(libc, name);
         if (target != nullptr) {
-            for (const void *address : installed) {
+            for (const void *address : seen) {
                 if (address == target) {
-                    LOGI("skip %s: shares address with an installed hook", name);
+                    LOGI("skip %s: shares address with an already handled hook", name);
                     return;
                 }
             }
+            // 无论安装成功与否都记录地址，避免同一地址的别名（stat64/creat64/...）
+            // 被重复尝试。
+            seen.push_back(target);
         }
         if (install_hook_slot(target, hooked, slot, name)) {
-            installed.push_back(target);
+            ++installed;
         }
     }
 };
@@ -160,7 +164,7 @@ void install_all_hooks() {
     installer.hook("lremovexattr", hooked_lremovexattr, g_lremovexattr);
     installer.hook("inotify_add_watch", hooked_inotify_add_watch, g_inotify_add_watch);
 
-    LOGI("installed %zu path hooks", installer.installed.size());
+    LOGI("installed %zu path hooks", installer.installed);
 }
 
 }  // namespace
