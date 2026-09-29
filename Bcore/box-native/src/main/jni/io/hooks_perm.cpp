@@ -1,4 +1,6 @@
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "io_hooks.h"
 #include "io_state.h"
@@ -35,14 +37,39 @@ int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     return sys_fchmodat(at.dirfd, at.path(), mode, flags);
 }
 
+// realpath 的返回值要做反向映射，否则会把虚拟根路径泄露给上层；
+// 还原后的逻辑路径再次经过本模块时仍会映射回同一虚拟路径，往返一致。
 char *hooked_realpath(const char *path, char *resolved) {
+    auto original = g_realpath.get();
+    if (original == nullptr) {
+        return fallback_realpath(path, resolved);
+    }
+
     std::string storage;
     const char *final_path = apply_redirect(path, storage);
 
-    if (auto original = g_realpath.get()) {
-        return original(final_path, resolved);
+    char *result = original(final_path, resolved);
+    if (result == nullptr) {
+        return nullptr;
     }
-    return fallback_realpath(final_path, resolved);
+
+    std::string reverse_storage;
+    const char *reversed = reverse_redirect(result, reverse_storage);
+    if (reversed == result) {
+        return result;
+    }
+
+    if (resolved != nullptr) {
+        strcpy(resolved, reversed);
+        return resolved;
+    }
+
+    char *duplicate = strdup(reversed);
+    if (duplicate == nullptr) {
+        return result;  // 内存不足时退回虚拟路径，不丢结果
+    }
+    free(result);
+    return duplicate;
 }
 
 }  // namespace box::io

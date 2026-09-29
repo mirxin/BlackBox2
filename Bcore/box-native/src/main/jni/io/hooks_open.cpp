@@ -39,6 +39,27 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     return sys_openat(at.dirfd, at.path(), flags, mode);
 }
 
+// FORTIFY 版本：<bits/fortify/fcntl.h> 在两参数 open/openat 时改调这两个符号，
+// 不 hook 它们会导致默认开启 FORTIFY 的 .so 完全绕过重定向。
+int hooked_open2(const char *pathname, int flags) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    if (auto original = g_open2.get()) {
+        return original(final_path, flags);
+    }
+    return sys_open(final_path, flags, 0);
+}
+
+int hooked_openat2(int dirfd, const char *pathname, int flags) {
+    const AtPath at = redirect_at_path(dirfd, pathname);
+
+    if (auto original = g_openat2.get()) {
+        return original(at.dirfd, at.path(), flags);
+    }
+    return sys_openat(at.dirfd, at.path(), flags, 0);
+}
+
 FILE *hooked_fopen(const char *pathname, const char *mode) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
@@ -57,6 +78,34 @@ FILE *hooked_fopen(const char *pathname, const char *mode) {
         close(fd);
     }
     return file;
+}
+
+FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream) {
+    // pathname 为 nullptr 表示只改 stream 的模式，不涉及路径。
+    if (pathname == nullptr) {
+        if (auto original = g_freopen.get()) {
+            return original(nullptr, mode, stream);
+        }
+        return nullptr;
+    }
+
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    if (auto original = g_freopen.get()) {
+        return original(final_path, mode, stream);
+    }
+    return nullptr;
+}
+
+int hooked_creat(const char *pathname, mode_t mode) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    if (auto original = g_creat.get()) {
+        return original(final_path, mode);
+    }
+    return sys_open(final_path, O_CREAT | O_WRONLY | O_TRUNC, mode);
 }
 
 }  // namespace box::io

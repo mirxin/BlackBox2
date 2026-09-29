@@ -21,8 +21,12 @@ add_library(vmcore SHARED
         io/syscall_util.cpp
         io/hooks_open.cpp
         io/hooks_stat.cpp
+        io/hooks_dir.cpp
+        io/hooks_link.cpp
+        io/hooks_meta.cpp
         io/hooks_fs.cpp
         io/hooks_perm.cpp
+        io/hooks_xattr.cpp
         io/io_install.cpp
 
         lsplant-loader.cpp

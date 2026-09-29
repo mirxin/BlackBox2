@@ -59,6 +59,18 @@ int hooked_renameat(int olddirfd, const char *oldpath, int newdirfd,
     return sys_renameat(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path());
 }
 
+int hooked_renameat2(int olddirfd, const char *oldpath, int newdirfd,
+                     const char *newpath, unsigned int flags) {
+    const AtPath old_at = redirect_at_path(olddirfd, oldpath);
+    const AtPath new_at = redirect_at_path(newdirfd, newpath);
+
+    if (auto original = g_renameat2.get()) {
+        return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
+                        flags);
+    }
+    return unsupported();
+}
+
 int hooked_mkdir(const char *pathname, mode_t mode) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
@@ -86,6 +98,44 @@ int hooked_rmdir(const char *pathname) {
         return original(final_path);
     }
     return sys_rmdir(final_path);
+}
+
+int hooked_mknod(const char *pathname, mode_t mode, dev_t dev) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    if (auto original = g_mknod.get()) {
+        return original(final_path, mode, dev);
+    }
+    return unsupported();
+}
+
+int hooked_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
+    const AtPath at = redirect_at_path(dirfd, pathname);
+
+    if (auto original = g_mknodat.get()) {
+        return original(at.dirfd, at.path(), mode, dev);
+    }
+    return unsupported();
+}
+
+int hooked_mkfifo(const char *pathname, mode_t mode) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    if (auto original = g_mkfifo.get()) {
+        return original(final_path, mode);
+    }
+    return unsupported();
+}
+
+int hooked_mkfifoat(int dirfd, const char *pathname, mode_t mode) {
+    const AtPath at = redirect_at_path(dirfd, pathname);
+
+    if (auto original = g_mkfifoat.get()) {
+        return original(at.dirfd, at.path(), mode);
+    }
+    return unsupported();
 }
 
 }  // namespace box::io

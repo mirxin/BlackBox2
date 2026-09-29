@@ -47,6 +47,12 @@ struct AtPath {
 
 AtPath redirect_at_path(int dirfd, const char *pathname);
 
+// 反向映射：把虚拟根下的路径还原成上层可见的逻辑路径。
+// 只做“剥掉虚拟根”，因此 /data/data、/data/user/<uid>、/sdcard、
+// /storage/emulated/<uid> 都会归一到同一族可再次重定向的路径，往返一致。
+// 不在虚拟根下时返回原 path；命中时返回 storage.c_str()。
+const char *reverse_redirect(const char *path, std::string &storage);
+
 }  // namespace box::io
 
 #endif  // BOX_IO_REDIRECT_H

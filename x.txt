@@ -6,3 +6,62 @@
 /storage/emulated/*/ -> ex_v/storage/emulated/*/
 
 other -> keep (eg. /system)
+
+
+
+e
+09-29 22:11:30.886  7603  7603 D AndroidRuntime: Shutting down VM
+09-29 22:11:30.887  7603  7603 E AndroidRuntime: FATAL EXCEPTION: main
+09-29 22:11:30.887  7603  7603 E AndroidRuntime: Process: cn.kuwo.player, PID: 7603
+09-29 22:11:30.887  7603  7603 E AndroidRuntime: java.lang.NoClassDefFoundError: Failed resolution of: Lorg/apache/http/entity/StringEntity;
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at sh0.a.o(Unknown Source:32)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at sh0.a.onBIEvent(Unknown Source:12)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at we0.e.onBiEvent(Unknown Source:2)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at yc0.a.a(Unknown Source:8)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at yc0.a.onEvent(Unknown Source:25)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at re.a.onEvent(Unknown Source:7)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at cn.kuwo.show.ui.utils.kukuhome.b.onEvent(Unknown Source:4)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at cn.kuwo.ui.fragment.MainController.onStatLiveHomeTabShowEvent(Unknown Source:28)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at cn.kuwo.ui.fragment.MainController.a(Unknown Source:332)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at cn.kuwo.player.activities.MainActivity.onCreate(Unknown Source:251)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.Activity.performCreate(Activity.java:9306)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.Activity.performCreate(Activity.java:9284)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.Instrumentation.callActivityOnCreate(Instrumentation.java:1541)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.ActivityThread.performLaunchActivity(ActivityThread.java:4480)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.ActivityThread.handleLaunchActivity(ActivityThread.java:4699)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.servertransaction.LaunchActivityItem.execute(LaunchActivityItem.java:224)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.servertransaction.TransactionExecutor.executeNonLifecycleItem(TransactionExecutor.java:133)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.servertransaction.TransactionExecutor.executeTransactionItems(TransactionExecutor.java:103)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.servertransaction.TransactionExecutor.execute(TransactionExecutor.java:80)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2961)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.os.Handler.dispatchMessage(Handler.java:132)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.os.Looper.dispatchMessage(Looper.java:333)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.os.Looper.loopOnce(Looper.java:263)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.os.Looper.loop(Looper.java:367)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at android.app.ActivityThread.main(ActivityThread.java:9287)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at java.lang.reflect.Method.invoke(Native Method)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:566)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:929)
+09-29 22:11:30.887  7603  7603 E AndroidRuntime: Caused by: java.lang.ClassNotFoundException: org.apache.http.entity.StringEntity
+09-29 22:11:30.887  7603  7603 E AndroidRuntime:        ... 28 more
+09-29 22:11:30.889  7603  7671 W VA-System.err: java.lang.NullPointerException: Attempt to invoke virtual method 'java.lang.String org.json.JSONObject.optString(java.lang.String)' on a null object reference
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at cn.kuwo.base.bean.quku.UserLabelInfo.parseVipTipsInfo(Unknown Source:7)
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at cn.kuwo.base.bean.quku.UserLabelInfo.setWangzhuanUserContent(Unknown Source:39)
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at cn.kuwo.peculiar.speciallogic.VipTipsUtil.h(Unknown Source:13)
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at cn.kuwo.mod.allpay.bean.t$a.a(Unknown Source:59)
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at r2.r.O(Unknown Source:56)
+09-29 22:11:30.889  7603  7671 W VA-System.err:         at r2.r.d(Unknown Source:0)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at r2.g.run(Unknown Source:4)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:520)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at java.util.concurrent.FutureTask.run(FutureTask.java:317)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1154)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:652)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at cn.kuwo.base.utils.KwThreadPool$b$a.run(Unknown Source:7)
+09-29 22:11:30.890  7603  7671 W VA-System.err:         at java.lang.Thread.run(Thread.java:1563)
+09-29 22:11:30.926  7603  7978 D VA-RDelivery_HttpsURLConnectionNetwork: requestWithMethod responseCode = 200
+09-29 22:11:30.948  7603  7944 I VA-FireEye#FireEyeLog#Memory-MemoryPlugin: onJavaCrash enableOOMDump:true
+09-29 22:11:30.948  7603  7944 E VA-FireEye#FireEyeLog#Memory-OOMHandler: [onCrashHappen] exceptionUuid:9e2c4e3a-f633-4d8e-b95d-86f7421752bd, exceptionMsg:org.apache.http.message.BasicNameValuePair
+09-29 22:11:30.975  7603  7771 W .blackboxa64:p0: Attempt to remove non-JNI local reference
+09-29 22:11:30.984  7603  7674 W .blackboxa64:p0: Attempt to remove non-JNI local reference
+09-29 22:11:30.987  7603  7944 I Process : Sending signal. PID: 7603 SIG: 9
+^C

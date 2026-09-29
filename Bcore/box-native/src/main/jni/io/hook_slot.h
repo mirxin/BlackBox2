@@ -63,7 +63,9 @@ bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
         return false;
     }
     if (trampoline == nullptr) {
-        LOGW("hook %s installed without trampoline; falling back to syscall", name);
+        // 没有 trampoline 就无法安全回退，撤销补丁，让函数恢复原状。
+        LOGW("hook %s installed without trampoline; rolling back", name);
+        DobbyDestroy(target);
         return false;
     }
 

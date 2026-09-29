@@ -36,6 +36,12 @@ bool is_digits(const std::string &value) {
     return true;
 }
 
+// path 是否位于 root 之下的子路径（root 自身不算）。
+bool is_under_root(const std::string &path, const std::string &root) {
+    return !root.empty() && path.size() > root.size() &&
+           path.compare(0, root.size(), root) == 0 && path[root.size()] == '/';
+}
+
 }  // namespace
 
 void set_redirect_user_id(int user_id) {
@@ -83,6 +89,12 @@ bool map_redirect_path(const char *path, std::string &mapped) {
     const std::string ex_v = trim_trailing_slashes(config.external_prefix);
     const int user_id = config.user_id < 0 ? 0 : config.user_id;
     constexpr size_t kNoPos = std::string::npos;
+
+    // 已经在配置好的虚拟根之下：绝不二次映射。
+    // 不依赖硬编码 marker，防止 FORTIFY 包装函数二次进入本 hook 时路径被反复加长。
+    if (is_under_root(raw, in_v) || is_under_root(raw, ex_v)) {
+        return false;
+    }
 
     // /data/user/<uid>/... 保留调用者指定的 uid。
     if (raw.rfind("/data/user/", 0) == 0) {
@@ -200,6 +212,30 @@ AtPath redirect_at_path(int dirfd, const char *pathname) {
     result.dirfd = AT_FDCWD;
     result.storage = std::move(storage);
     return result;
+}
+
+const char *reverse_redirect(const char *path, std::string &storage) {
+    if (path == nullptr) {
+        return path;
+    }
+
+    const RedirectConfig config = snapshot_redirect_config();
+    const std::string roots[2] = {trim_trailing_slashes(config.internal_prefix),
+                                  trim_trailing_slashes(config.external_prefix)};
+
+    for (const std::string &root : roots) {
+        if (root.empty() || root == "/") {
+            continue;
+        }
+        const size_t root_len = root.size();
+        // 必须是 root 之下的子路径（root + '/'），root 自身不做还原。
+        if (strncmp(path, root.c_str(), root_len) != 0 || path[root_len] != '/') {
+            continue;
+        }
+        storage.assign(path + root_len);
+        return storage.c_str();
+    }
+    return path;
 }
 
 }  // namespace box::io

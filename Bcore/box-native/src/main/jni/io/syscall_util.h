@@ -1,6 +1,7 @@
 #ifndef BOX_IO_SYSCALL_UTIL_H
 #define BOX_IO_SYSCALL_UTIL_H
 
+#include <errno.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -11,6 +12,17 @@
 // 会再次进入 hook 本体，造成递归或读到空指针。走 syscall 可以完全绕开。
 namespace box::io {
 
+// 无 trampoline 且没有等价 syscall 时的兜底返回值（正常不会走到）。
+inline int unsupported() {
+    errno = ENOSYS;
+    return -1;
+}
+
+inline ssize_t unsupported_size() {
+    errno = ENOSYS;
+    return -1;
+}
+
 int sys_open(const char *pathname, int flags, mode_t mode);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 
@@ -18,6 +30,8 @@ int sys_access(const char *pathname, int mode);
 int sys_faccessat(int dirfd, const char *pathname, int mode, int flags);
 int sys_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
 
+ssize_t sys_readlink(const char *pathname, char *buf, size_t bufsiz);
+ssize_t sys_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
 int sys_unlink(const char *pathname);
 int sys_unlinkat(int dirfd, const char *pathname, int flags);
 int sys_remove(const char *pathname);

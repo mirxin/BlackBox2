@@ -26,6 +26,14 @@ int sys_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
     return static_cast<int>(syscall(SYS_newfstatat, dirfd, pathname, buf, flags));
 }
 
+ssize_t sys_readlink(const char *pathname, char *buf, size_t bufsiz) {
+    return syscall(SYS_readlinkat, AT_FDCWD, pathname, buf, bufsiz);
+}
+
+ssize_t sys_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
+    return syscall(SYS_readlinkat, dirfd, pathname, buf, bufsiz);
+}
+
 int sys_unlink(const char *pathname) {
     return static_cast<int>(syscall(SYS_unlinkat, AT_FDCWD, pathname, 0));
 }

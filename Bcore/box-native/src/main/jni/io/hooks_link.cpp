@@ -1,0 +1,143 @@
+#include <string.h>
+
+#include "io_hooks.h"
+#include "io_state.h"
+#include "path_util.h"
+#include "redirect.h"
+#include "syscall_util.h"
+
+// 链接与 readlink。
+//
+// symlink 的目标也做重定向：绝对目标写进虚拟树，避免内核在 open 内部解析符号
+// 链接时跳到真实路径、绕过虚拟化。readlink 则做反向映射，让上层仍看到逻辑路径。
+namespace box::io {
+namespace {
+
+// 把 readlink 写入 buf 的结果反向映射；返回新的长度。
+ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
+    if (n <= 0 || buf == nullptr) {
+        return n;
+    }
+
+    const std::string target(buf, static_cast<size_t>(n));
+    std::string storage;
+    const char *reversed = reverse_redirect(target.c_str(), storage);
+    if (reversed == target.c_str()) {
+        return n;
+    }
+
+    const size_t length = strlen(reversed);
+    const size_t copy = length < bufsiz ? length : bufsiz;
+    memcpy(buf, reversed, copy);
+    return static_cast<ssize_t>(copy);
+}
+
+const char *redirect_symlink_target(const char *target, std::string &storage) {
+    if (target == nullptr || target[0] != '/') {
+        return target;
+    }
+    return apply_redirect(target, storage);
+}
+
+}  // namespace
+
+int hooked_link(const char *oldpath, const char *newpath) {
+    std::string old_storage;
+    std::string new_storage;
+    const char *old_final = apply_redirect(oldpath, old_storage);
+    const char *new_final = apply_redirect(newpath, new_storage);
+
+    if (auto original = g_link.get()) {
+        return original(old_final, new_final);
+    }
+    return unsupported();
+}
+
+int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
+                  const char *newpath, int flags) {
+    const AtPath old_at = redirect_at_path(olddirfd, oldpath);
+    const AtPath new_at = redirect_at_path(newdirfd, newpath);
+
+    if (auto original = g_linkat.get()) {
+        return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
+                        flags);
+    }
+    return unsupported();
+}
+
+int hooked_symlink(const char *target, const char *linkpath) {
+    std::string target_storage;
+    std::string link_storage;
+    const char *final_target = redirect_symlink_target(target, target_storage);
+    const char *final_link = apply_redirect(linkpath, link_storage);
+
+    if (auto original = g_symlink.get()) {
+        return original(final_target, final_link);
+    }
+    return unsupported();
+}
+
+int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
+    std::string target_storage;
+    const char *final_target = redirect_symlink_target(target, target_storage);
+    const AtPath link_at = redirect_at_path(newdirfd, linkpath);
+
+    if (auto original = g_symlinkat.get()) {
+        return original(final_target, link_at.dirfd, link_at.path());
+    }
+    return unsupported();
+}
+
+ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    ssize_t n;
+    if (auto original = g_readlink.get()) {
+        n = original(final_path, buf, bufsiz);
+    } else {
+        n = sys_readlink(final_path, buf, bufsiz);
+    }
+    return reverse_readlink_result(n, buf, bufsiz);
+}
+
+ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
+    const AtPath at = redirect_at_path(dirfd, pathname);
+
+    ssize_t n;
+    if (auto original = g_readlinkat.get()) {
+        n = original(at.dirfd, at.path(), buf, bufsiz);
+    } else {
+        n = sys_readlinkat(at.dirfd, at.path(), buf, bufsiz);
+    }
+    return reverse_readlink_result(n, buf, bufsiz);
+}
+
+ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
+                            size_t buflen) {
+    std::string storage;
+    const char *final_path = apply_redirect(pathname, storage);
+
+    ssize_t n;
+    if (auto original = g_readlink_chk.get()) {
+        n = original(final_path, buf, bufsiz, buflen);
+    } else {
+        n = sys_readlink(final_path, buf, bufsiz);
+    }
+    return reverse_readlink_result(n, buf, bufsiz);
+}
+
+ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
+                              size_t bufsiz, size_t buflen) {
+    const AtPath at = redirect_at_path(dirfd, pathname);
+
+    ssize_t n;
+    if (auto original = g_readlinkat_chk.get()) {
+        n = original(at.dirfd, at.path(), buf, bufsiz, buflen);
+    } else {
+        n = sys_readlinkat(at.dirfd, at.path(), buf, bufsiz);
+    }
+    return reverse_readlink_result(n, buf, bufsiz);
+}
+
+}  // namespace box::io
