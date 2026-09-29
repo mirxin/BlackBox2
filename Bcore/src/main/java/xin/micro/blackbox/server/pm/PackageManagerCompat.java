@@ -337,16 +337,23 @@ public class PackageManagerCompat {
         String APACHE_LEGACY_JAR = "/system/framework/org.apache.http.legacy.boot.jar";
         String APACHE_LEGACY_JAR_Q = "/system/framework/org.apache.http.legacy.jar";
         Set<String> sharedLibraryFileList = new HashSet<>();
+        if (info.sharedLibraryFiles != null) {
+            sharedLibraryFileList.addAll(java.util.Arrays.asList(info.sharedLibraryFiles));
+        }
         if (BuildCompat.isQ()) {
-            if (!FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
-            } else {
+            if (FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
                 sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
+            } else if (FileUtils.isExist(APACHE_LEGACY_JAR)) {
+                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
             }
         } else {
-            sharedLibraryFileList.add(APACHE_LEGACY_JAR);
+            if (FileUtils.isExist(APACHE_LEGACY_JAR)) {
+                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
+            } else if (FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
+                sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
+            }
         }
         sharedLibraryFileList.add(BEnvironmentX.JUNIT_JAR.getAbsolutePath());
-        info.sharedLibraryFiles = sharedLibraryFileList.toArray(new String[]{});
+        info.sharedLibraryFiles = sharedLibraryFileList.toArray(new String[0]);
     }
 }
