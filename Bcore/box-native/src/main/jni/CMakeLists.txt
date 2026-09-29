@@ -13,7 +13,17 @@ add_subdirectory(../../../Dobby-latest dobby_build)
 # 声明我们自己的库
 add_library(vmcore SHARED
         vmcore.cpp
-        open_redirect.cpp
+
+        # IO 路径重定向模块（按职责拆分，见 io/）
+        io/io_state.cpp
+        io/path_util.cpp
+        io/redirect.cpp
+        io/syscall_util.cpp
+        io/hooks_open.cpp
+        io/hooks_stat.cpp
+        io/hooks_fs.cpp
+        io/hooks_perm.cpp
+        io/io_install.cpp
 
         lsplant-loader.cpp
         lsplant-helper.cpp
@@ -25,6 +35,8 @@ add_library(vmcore SHARED
 # Dobby 的头文件位于其项目的 include 目录
 target_include_directories(vmcore PRIVATE
         ${CMAKE_SOURCE_DIR}/../../../Dobby-latest/include
+        # io/ 下的文件需要能直接 #include "log.h" / "vmcore.hpp"
+        ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 # 查找并链接必要的库

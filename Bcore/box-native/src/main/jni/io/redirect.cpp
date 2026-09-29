@@ -1,0 +1,205 @@
+#include "redirect.h"
+
+#include <string.h>
+
+#include <mutex>
+
+#include "path_util.h"
+
+namespace box::io {
+namespace {
+
+std::mutex g_config_mutex;
+RedirectConfig g_config;
+
+// 已经是虚拟目录的路径不再二次重定向。
+constexpr char kVirtualMarker[] = "/xin.micro.blackboxa64/virtual";
+constexpr char kVirtualMarker2[] = "/xin.micro.blackboxa64/files/virtual";
+
+std::string trim_trailing_slashes(const std::string &root) {
+    std::string normalized = root;
+    while (!normalized.empty() && normalized.back() == '/') {
+        normalized.pop_back();
+    }
+    return normalized;
+}
+
+bool is_digits(const std::string &value) {
+    if (value.empty()) {
+        return false;
+    }
+    for (const char ch : value) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+void set_redirect_user_id(int user_id) {
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_config.user_id = user_id < 0 ? 0 : user_id;
+}
+
+void set_internal_directory_prefix(const char *prefix) {
+    if (prefix == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_config.internal_prefix = prefix;
+}
+
+void set_external_directory_prefix(const char *prefix) {
+    if (prefix == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_config.external_prefix = prefix;
+}
+
+RedirectConfig snapshot_redirect_config() {
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    return g_config;
+}
+
+bool map_redirect_path(const char *path, std::string &mapped) {
+    if (path == nullptr) {
+        return false;
+    }
+    const std::string raw(path);
+    if (raw.empty()) {
+        return false;
+    }
+
+    if (raw.find(kVirtualMarker) != std::string::npos ||
+        raw.find(kVirtualMarker2) != std::string::npos) {
+        return false;
+    }
+
+    const RedirectConfig config = snapshot_redirect_config();
+    const std::string in_v = trim_trailing_slashes(config.internal_prefix);
+    const std::string ex_v = trim_trailing_slashes(config.external_prefix);
+    const int user_id = config.user_id < 0 ? 0 : config.user_id;
+    constexpr size_t kNoPos = std::string::npos;
+
+    // /data/user/<uid>/... 保留调用者指定的 uid。
+    if (raw.rfind("/data/user/", 0) == 0) {
+        if (in_v.empty()) {
+            return false;
+        }
+        const std::string tail = raw.substr(strlen("/data/user/"));
+        const size_t slash = tail.find('/');
+        const std::string user = slash == kNoPos ? tail : tail.substr(0, slash);
+        if (is_digits(user)) {
+            const std::string suffix = slash == kNoPos ? "" : tail.substr(slash);
+            mapped = in_v + "/data/user/" + user + suffix;
+            return true;
+        }
+        return false;
+    }
+
+    // /data/data/... 映射到当前虚拟用户的 uid 目录。
+    if (raw == "/data/data" || raw.rfind("/data/data", 0) == 0) {
+        if (in_v.empty()) {
+            return false;
+        }
+        const std::string suffix =
+            raw == "/data/data" ? "" : raw.substr(strlen("/data/data"));
+        mapped = in_v + "/data/user/" + std::to_string(user_id) + suffix;
+        return true;
+    }
+
+    // 放行 /data/app/~~**/base.apk，不做重定向。
+    if (raw.rfind("/data/app/~~", 0) == 0) {
+        const size_t baseApkPos = raw.rfind("/base.apk");
+        if (baseApkPos != kNoPos && baseApkPos + strlen("/base.apk") == raw.size()) {
+            return false;
+        }
+    }
+
+    if (raw == "/data/app" || raw.rfind("/data/app", 0) == 0) {
+        if (in_v.empty()) {
+            return false;
+        }
+        const std::string suffix =
+            raw == "/data/app" ? "" : raw.substr(strlen("/data/app"));
+        mapped = in_v + "/data/app" + suffix;
+        return true;
+    }
+
+    if (raw == "/sdcard" || raw.rfind("/sdcard", 0) == 0) {
+        if (ex_v.empty()) {
+            return false;
+        }
+        const std::string suffix =
+            raw == "/sdcard" ? "" : raw.substr(strlen("/sdcard"));
+        mapped = ex_v + "/storage/emulated/" + std::to_string(user_id) + suffix;
+        return true;
+    }
+
+    if (raw.rfind("/storage/emulated/", 0) == 0) {
+        if (ex_v.empty()) {
+            return false;
+        }
+        const std::string tail = raw.substr(strlen("/storage/emulated/"));
+        const size_t slash = tail.find('/');
+        const std::string user = slash == kNoPos ? tail : tail.substr(0, slash);
+        if (is_digits(user)) {
+            const std::string suffix = slash == kNoPos ? "" : tail.substr(slash);
+            mapped = ex_v + "/storage/emulated/" + user + suffix;
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
+const char *apply_redirect(const char *path, std::string &storage) {
+    if (path == nullptr) {
+        return path;
+    }
+
+    storage.clear();
+    std::string mapped;
+    if (!map_redirect_path(path, mapped)) {
+        return path;
+    }
+
+    std::string normalized = normalize_path(mapped);
+    if (normalized.empty() || normalized == path) {
+        return path;
+    }
+
+    storage = std::move(normalized);
+    return storage.c_str();
+}
+
+AtPath redirect_at_path(int dirfd, const char *pathname) {
+    AtPath result;
+    result.dirfd = dirfd;
+    result.original = pathname;
+    if (pathname == nullptr) {
+        return result;
+    }
+
+    const std::string full = resolve_at_path(dirfd, pathname);
+    if (full.empty()) {
+        return result;
+    }
+
+    std::string storage;
+    const char *mapped = apply_redirect(full.c_str(), storage);
+    if (mapped == nullptr || mapped == full.c_str()) {
+        return result;
+    }
+
+    result.redirected = true;
+    result.dirfd = AT_FDCWD;
+    result.storage = std::move(storage);
+    return result;
+}
+
+}  // namespace box::io
