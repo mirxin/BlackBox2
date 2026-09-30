@@ -1,16 +1,19 @@
 package xin.micro.blackbox.client.hook;
 
+import android.os.Build;
 import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;
 
+import mirror.android.app.ILocaleManager;
 import xin.micro.blackbox.client.hook.proxies.accessibility.AccessibilityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.am.ActivityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.am.ActivityTaskManagerStub;
 import xin.micro.blackbox.client.hook.proxies.app.AlarmManagerStub;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.app.JobServiceStub;
+import xin.micro.blackbox.client.hook.proxies.app.LocaleManagerStub;
 import xin.micro.blackbox.client.hook.proxies.notification.NotificationManagerStub;
 import xin.micro.blackbox.client.hook.proxies.appos.AppOpsManagerStub;
 import xin.micro.blackbox.client.hook.proxies.context.ContentServiceStub;
@@ -81,6 +84,13 @@ public class HookManager {
             addInjector(new JobServiceStub());
             addInjector(new AccessibilityManagerStub());
             addInjector(new ConnectivityManagerStub());
+
+            // 13.0 per-app locale (LocaleManager)，否则 vapp 在 <clinit> 里
+            // 调 setApplicationLocales 会因 uid/包名不匹配抛 SecurityException。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && ILocaleManager.TYPE != null) {
+                addInjector(new LocaleManagerStub());
+            }
 
             addInjector(AppInstrumentation.get());
 
