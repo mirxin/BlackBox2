@@ -88,6 +88,11 @@ int hooked_fchmod(int fd, mode_t mode);
 int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
 char *hooked_realpath(const char *path, char *resolved);
 
+// ---- hooks_cwd.cpp ----
+int hooked_chdir(const char *pathname);
+char *hooked_getcwd(char *buf, size_t size);
+char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen);
+
 // ---- hooks_xattr.cpp ----
 ssize_t hooked_getxattr(const char *pathname, const char *name, void *value,
                         size_t size);

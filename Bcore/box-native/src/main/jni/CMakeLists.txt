@@ -26,6 +26,7 @@ add_library(vmcore SHARED
         io/hooks_meta.cpp
         io/hooks_fs.cpp
         io/hooks_perm.cpp
+        io/hooks_cwd.cpp
         io/hooks_xattr.cpp
         io/io_install.cpp
 

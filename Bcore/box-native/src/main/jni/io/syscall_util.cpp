@@ -1,6 +1,7 @@
 #include "syscall_util.h"
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -82,6 +83,36 @@ int sys_fchmod(int fd, mode_t mode) {
 
 int sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     return static_cast<int>(syscall(SYS_fchmodat, dirfd, pathname, mode, flags));
+}
+
+int sys_chdir(const char *pathname) {
+    return static_cast<int>(syscall(SYS_chdir, pathname));
+}
+
+char *sys_getcwd(char *buf, size_t size) {
+    if (buf == nullptr) {
+        // 对齐 bionic：size 为 0 时按 PATH_MAX 分配。
+        if (size == 0) {
+            size = 4096;
+        }
+        char *allocated = static_cast<char *>(malloc(size));
+        if (allocated == nullptr) {
+            errno = ENOMEM;
+            return nullptr;
+        }
+        const long ret = syscall(SYS_getcwd, allocated, size);
+        if (ret < 0) {
+            free(allocated);
+            return nullptr;
+        }
+        return allocated;
+    }
+
+    const long ret = syscall(SYS_getcwd, buf, size);
+    if (ret < 0) {
+        return nullptr;
+    }
+    return buf;
 }
 
 }  // namespace box::io

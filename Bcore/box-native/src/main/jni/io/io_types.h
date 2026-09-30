@@ -91,6 +91,11 @@ using FchmodFunc = int (*)(int, mode_t);
 using FchmodatFunc = int (*)(int, const char *, mode_t, int);
 using RealpathFunc = char *(*)(const char *, char *);
 
+// ---- 工作目录 ----
+using ChdirFunc = int (*)(const char *);
+using GetcwdFunc = char *(*)(char *, size_t);
+using GetcwdChkFunc = char *(*)(char *, size_t, size_t);
+
 // ---- 扩展属性/监听 ----
 using GetxattrFunc = ssize_t (*)(const char *, const char *, void *, size_t);
 using SetxattrFunc = ssize_t (*)(const char *, const char *, const void *, size_t, int);

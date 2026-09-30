@@ -92,6 +92,11 @@ extern HookSlot<FchmodFunc> g_fchmod;
 extern HookSlot<FchmodatFunc> g_fchmodat;
 extern HookSlot<RealpathFunc> g_realpath;
 
+// ---- 工作目录 ----
+extern HookSlot<ChdirFunc> g_chdir;
+extern HookSlot<GetcwdFunc> g_getcwd;
+extern HookSlot<GetcwdChkFunc> g_getcwd_chk;
+
 // ---- 扩展属性/监听 ----
 extern HookSlot<GetxattrFunc> g_getxattr;
 extern HookSlot<GetxattrFunc> g_lgetxattr;

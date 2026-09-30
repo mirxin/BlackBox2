@@ -29,6 +29,7 @@ RedirectConfig snapshot_redirect_config();
 bool map_redirect_path(const char *path, std::string &mapped);
 
 // 计算最终下发给内核的路径：
+//   - 相对路径先基于 cwd 解析成绝对路径再判断（cwd 也参与虚拟化）；
 //   - 发生重定向时返回 storage.c_str()（调用者保证 storage 存活）；
 //   - 无需重定向时返回原 path。
 const char *apply_redirect(const char *path, std::string &storage);

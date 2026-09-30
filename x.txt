@@ -65,3 +65,20 @@ e
 09-29 22:11:30.984  7603  7674 W .blackboxa64:p0: Attempt to remove non-JNI local reference
 09-29 22:11:30.987  7603  7944 I Process : Sending signal. PID: 7603 SIG: 9
 ^C
+
+r
+--------- beginning of crash
+09-29 23:08:18.831 18433 18503 E AndroidRuntime: FATAL EXCEPTION: [GT]ColdPool#9
+09-29 23:08:18.831 18433 18503 E AndroidRuntime: Process: com.tencent.mm, PID: 18433
+09-29 23:08:18.831 18433 18503 E AndroidRuntime: java.lang.NoClassDefFoundError: Failed resolution of: Lorg/apache/http/impl/client/DefaultHttpClient;
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at com.tencent.mm.plugin.report.service.o0.run(Unknown Source:311)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:520)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at java.util.concurrent.FutureTask.run(FutureTask.java:317)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at q36.l.run(Unknown Source:242)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at r36.v.run(Unknown Source:8)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1154)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:652)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at j36.c.run(Unknown Source:2)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        at java.lang.Thread.run(Thread.java:1563)
+09-29 23:08:18.831 18433 18503 E AndroidRuntime: Caused by: java.lang.ClassNotFoundException: org.apache.http.impl.client.DefaultHttpClient
+09-29 23:08:18.831 18433 18503 E AndroidRuntime:        ... 9 more

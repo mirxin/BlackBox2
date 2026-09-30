@@ -42,6 +42,66 @@ bool is_under_root(const std::string &path, const std::string &root) {
            path.compare(0, root.size(), root) == 0 && path[root.size()] == '/';
 }
 
+// path 是否等于 prefix 或位于 prefix 之下。要求边界必须是 '/'，
+// 避免 /data/data 误匹配 /data/database、/sdcard 误匹配 /sdcard0。
+bool has_path_prefix(const std::string &path, const std::string &prefix) {
+    if (prefix.empty() || path.size() < prefix.size()) {
+        return false;
+    }
+    if (path.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    return path.size() == prefix.size() || path[prefix.size()] == '/';
+}
+
+// prefix 之后的部分（含前导 '/'；正好等于 prefix 时为空串）。
+std::string path_suffix(const std::string &path, const std::string &prefix) {
+    return path.size() == prefix.size() ? std::string() : path.substr(prefix.size());
+}
+
+// /data/user/<uid>/... 与 /data/user_de/<uid>/...：保留调用者指定的 uid。
+bool map_data_user_path(const std::string &raw, const std::string &prefix,
+                        const std::string &in_v, std::string &mapped) {
+    if (in_v.empty() || raw.rfind(prefix, 0) != 0) {
+        return false;
+    }
+    const std::string tail = raw.substr(prefix.size());
+    const size_t slash = tail.find('/');
+    const std::string user = slash == std::string::npos ? tail : tail.substr(0, slash);
+    if (!is_digits(user)) {
+        return false;
+    }
+    const std::string suffix =
+        slash == std::string::npos ? std::string() : tail.substr(slash);
+    mapped = in_v + prefix + user + suffix;
+    return true;
+}
+
+// 外部存储别名：/sdcard、/mnt/sdcard、/storage/self/primary、
+// /storage/emulated/legacy 都归一到 ex_v/storage/emulated/<uid>。
+bool map_external_alias(const std::string &raw, const std::string &ex_v, int user_id,
+                        std::string &mapped) {
+    if (ex_v.empty()) {
+        return false;
+    }
+    static const char *const kAliases[] = {
+        "/sdcard",
+        "/mnt/sdcard",
+        "/storage/self/primary",
+        "/storage/emulated/legacy",
+    };
+    for (const char *alias : kAliases) {
+        const std::string prefix(alias);
+        if (!has_path_prefix(raw, prefix)) {
+            continue;
+        }
+        mapped = ex_v + "/storage/emulated/" + std::to_string(user_id) +
+                 path_suffix(raw, prefix);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 void set_redirect_user_id(int user_id) {
@@ -96,34 +156,28 @@ bool map_redirect_path(const char *path, std::string &mapped) {
         return false;
     }
 
-    // /data/user/<uid>/... 保留调用者指定的 uid。
-    if (raw.rfind("/data/user/", 0) == 0) {
-        if (in_v.empty()) {
-            return false;
-        }
-        const std::string tail = raw.substr(strlen("/data/user/"));
-        const size_t slash = tail.find('/');
-        const std::string user = slash == kNoPos ? tail : tail.substr(0, slash);
-        if (is_digits(user)) {
-            const std::string suffix = slash == kNoPos ? "" : tail.substr(slash);
-            mapped = in_v + "/data/user/" + user + suffix;
-            return true;
-        }
-        return false;
+    // /data/user/<uid>/... 与 /data/user_de/<uid>/... 保留调用者指定的 uid。
+    if (map_data_user_path(raw, "/data/user/", in_v, mapped) ||
+        map_data_user_path(raw, "/data/user_de/", in_v, mapped)) {
+        return true;
     }
-
-    // /data/data/... 映射到当前虚拟用户的 uid 目录。
-    if (raw == "/data/data" || raw.rfind("/data/data", 0) == 0) {
-        if (in_v.empty()) {
-            return false;
-        }
-        const std::string suffix =
-            raw == "/data/data" ? "" : raw.substr(strlen("/data/data"));
-        mapped = in_v + "/data/user/" + std::to_string(user_id) + suffix;
+    // /data/user、/data/user_de 本身也属于虚拟树。
+    if ((raw == "/data/user" || raw == "/data/user_de") && !in_v.empty()) {
+        mapped = in_v + raw;
         return true;
     }
 
-    // 放行 /data/app/~~**/base.apk，不做重定向。
+    // /data/data/... 映射到当前虚拟用户的 uid 目录。
+    if (has_path_prefix(raw, "/data/data")) {
+        if (in_v.empty()) {
+            return false;
+        }
+        mapped = in_v + "/data/user/" + std::to_string(user_id) +
+                 path_suffix(raw, "/data/data");
+        return true;
+    }
+
+    // 放行 /data/app/~~**/base.apk，不做重定向（宿主真实 APK 需要按原路径加载）。
     if (raw.rfind("/data/app/~~", 0) == 0) {
         const size_t baseApkPos = raw.rfind("/base.apk");
         if (baseApkPos != kNoPos && baseApkPos + strlen("/base.apk") == raw.size()) {
@@ -131,23 +185,21 @@ bool map_redirect_path(const char *path, std::string &mapped) {
         }
     }
 
-    if (raw == "/data/app" || raw.rfind("/data/app", 0) == 0) {
+    if (has_path_prefix(raw, "/data/app")) {
         if (in_v.empty()) {
             return false;
         }
-        const std::string suffix =
-            raw == "/data/app" ? "" : raw.substr(strlen("/data/app"));
-        mapped = in_v + "/data/app" + suffix;
+        mapped = in_v + "/data/app" + path_suffix(raw, "/data/app");
         return true;
     }
 
-    if (raw == "/sdcard" || raw.rfind("/sdcard", 0) == 0) {
-        if (ex_v.empty()) {
-            return false;
-        }
-        const std::string suffix =
-            raw == "/sdcard" ? "" : raw.substr(strlen("/sdcard"));
-        mapped = ex_v + "/storage/emulated/" + std::to_string(user_id) + suffix;
+    // 外部存储的各种别名统一映射到 ex_v/storage/emulated/<uid>。
+    if (map_external_alias(raw, ex_v, user_id, mapped)) {
+        return true;
+    }
+
+    if (raw == "/storage/emulated" && !ex_v.empty()) {
+        mapped = ex_v + "/storage/emulated";
         return true;
     }
 
@@ -175,8 +227,21 @@ const char *apply_redirect(const char *path, std::string &storage) {
     }
 
     storage.clear();
+
+    // 相对路径先基于 cwd 解析成绝对路径再映射：否则 chdir 到真实目录后，
+    // 所有相对路径都会由内核在真实目录里解析，完全绕过虚拟化。
+    const char *lookup = path;
+    std::string absolute;
+    if (path[0] != '/') {
+        absolute = resolve_at_path(AT_FDCWD, path);
+        if (absolute.empty()) {
+            return path;
+        }
+        lookup = absolute.c_str();
+    }
+
     std::string mapped;
-    if (!map_redirect_path(path, mapped)) {
+    if (!map_redirect_path(lookup, mapped)) {
         return path;
     }
 

@@ -153,6 +153,12 @@ void install_all_hooks() {
     installer.hook("fchmodat", hooked_fchmodat, g_fchmodat);
     installer.hook("realpath", hooked_realpath, g_realpath);
 
+    // ---- 工作目录 ----
+    // 相对路径由内核基于 cwd 解析，cwd 不虚拟化就会绕过全部路径重定向。
+    installer.hook("chdir", hooked_chdir, g_chdir);
+    installer.hook("getcwd", hooked_getcwd, g_getcwd);
+    installer.hook("__getcwd_chk", hooked_getcwd_chk, g_getcwd_chk);
+
     // ---- 扩展属性/监听 ----
     installer.hook("getxattr", hooked_getxattr, g_getxattr);
     installer.hook("lgetxattr", hooked_lgetxattr, g_lgetxattr);

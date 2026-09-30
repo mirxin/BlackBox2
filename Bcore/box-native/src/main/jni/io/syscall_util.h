@@ -47,6 +47,10 @@ int sys_chmod(const char *pathname, mode_t mode);
 int sys_fchmod(int fd, mode_t mode);
 int sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
 
+int sys_chdir(const char *pathname);
+// 返回 buf（调用者提供）或 malloc 的缓冲区（buf == nullptr），失败返回 nullptr。
+char *sys_getcwd(char *buf, size_t size);
+
 }  // namespace box::io
 
 #endif  // BOX_IO_SYSCALL_UTIL_H
