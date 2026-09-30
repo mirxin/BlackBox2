@@ -62,6 +62,7 @@ import xin.micro.blackbox.client.hook.proxies.system.LockSettingsStub;
 import xin.micro.blackbox.client.hook.proxies.system.SystemUpdateStub;
 import xin.micro.blackbox.client.hook.proxies.system.WifiScannerStub;
 import xin.micro.blackbox.client.hook.proxies.account.AccountManagerStub;
+import xin.micro.blackbox.client.hook.proxies.search.SearchManagerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.proxies.appwidget.AppWidgetManagerStub;
@@ -98,6 +99,7 @@ public class HookManager {
             addInjector(new ActivityManagerStub());
             // addInjector(new PackageManagerStub());
             addInjector(new LitePackageManagerStub());
+            addInjector(new SearchManagerStub());
             addInjector(new TelephonyManagerStub());
             addInjector(new TelephonyRegistryStub());   // 新增：代理 telephony.registry
             addInjector(new HCallbackStub());

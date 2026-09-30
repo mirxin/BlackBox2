@@ -110,6 +110,7 @@ public class BClient extends IBClient.Stub {
         
         Log.e(TAG, "EVENT: Client Init Process");
         
+        VMCore.load();//wtf??? 这个应该不被加载的
         VMCore.setUserId(clientConfig.userId);
         VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
         VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());

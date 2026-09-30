@@ -46,6 +46,13 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     public static final String TAG = "PackageManagerStub";
 
     private IInterface originalPackageManager;
+
+    /** The un-hooked {@code IPackageManager}, captured before BlackBox replaces it. */
+    private static IInterface sOriginalPackageManager;
+
+    public static IInterface getOriginalPackageManager() {
+        return sOriginalPackageManager;
+    }
     private IBinder originalBinder;
     // 继承字段 IBinder proxyBinder, IInterface proxyIInterface
     
@@ -53,6 +60,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         super(ActivityThread.sPackageManager.get(),"android.content.pm.IPackageManager$Stub");
         originalPackageManager = ActivityThread.sPackageManager.get();
         originalBinder = originalPackageManager.asBinder();
+        sOriginalPackageManager = originalPackageManager;
     }
 
     @Override
