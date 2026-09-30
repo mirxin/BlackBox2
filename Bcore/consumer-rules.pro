@@ -21,7 +21,6 @@
 #-renamesourcefileattribute SourceFile
 
 -keep class xin.micro.blackbox.** {*; }
--keep class xin.micro.jnihook.** {*; }
 -keep class mirror.** {*; }
 -keep class android.** {*; }
 -keep class com.android.** {*; }

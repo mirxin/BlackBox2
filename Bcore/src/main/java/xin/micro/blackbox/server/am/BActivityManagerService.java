@@ -101,7 +101,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 Slog.e(TAG, "bindApplication error", e);
             }
         }
-v
+
         Intent shadow = new Intent(intent);
         shadow.setPackage(ProcessCore.getInstance().getHostPackageName());
         shadow.setComponent(null);
