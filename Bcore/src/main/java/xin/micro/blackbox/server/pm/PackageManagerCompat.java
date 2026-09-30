@@ -14,8 +14,6 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 
-import java.util.HashSet;
-import java.util.Set;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
@@ -25,7 +23,7 @@ import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.utils.ArrayUtils;
-import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
@@ -318,7 +316,7 @@ public class PackageManagerCompat {
                 ApplicationInfoN.credentialProtectedDataDir.set(ai, ai.dataDir);
             }
         }
-        fixJar(ai);
+        fixJar(ai, p);
         return ai;
     }
 
@@ -333,27 +331,12 @@ public class PackageManagerCompat {
         return true;
     }
 
-    private static void fixJar(ApplicationInfo info) {
-        String APACHE_LEGACY_JAR = "/system/framework/org.apache.http.legacy.boot.jar";
-        String APACHE_LEGACY_JAR_Q = "/system/framework/org.apache.http.legacy.jar";
-        Set<String> sharedLibraryFileList = new HashSet<>();
-        if (info.sharedLibraryFiles != null) {
-            sharedLibraryFileList.addAll(java.util.Arrays.asList(info.sharedLibraryFiles));
-        }
-        if (BuildCompat.isQ()) {
-            if (FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
-            } else if (FileUtils.isExist(APACHE_LEGACY_JAR)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
-            }
-        } else {
-            if (FileUtils.isExist(APACHE_LEGACY_JAR)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
-            } else if (FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
-            }
-        }
-        sharedLibraryFileList.add(BEnvironmentX.JUNIT_JAR.getAbsolutePath());
-        info.sharedLibraryFiles = sharedLibraryFileList.toArray(new String[0]);
+    private static void fixJar(ApplicationInfo info, BPackage p) {
+        // 按 vapp 的 manifest 声明 / targetSdk 自动注入其需要的系统库
+        // （例如 org.apache.http.legacy），并保证落地文件以 .apk 结尾，
+        // 否则 Android 12+ 的 LoadedApk#makePaths 不会把它加进 ClassLoader 的 dex path。
+        SystemLibraryCompat.injectSystemLibraries(info,
+                p != null ? p.usesLibraries : null,
+                p != null ? p.usesOptionalLibraries : null);
     }
 }

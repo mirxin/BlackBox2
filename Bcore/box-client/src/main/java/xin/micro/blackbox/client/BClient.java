@@ -63,6 +63,7 @@ import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;
 import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.ActivityManagerCompat;
 import xin.micro.blackbox.utils.compat.StrictModeCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -274,6 +275,17 @@ public class BClient extends IBClient.Stub {
         LoadedApk.mSecurityViolation.set(loadedApk, false);
         // fix applicationInfo
         LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
+
+        // 兜底注入系统库：framework 会按 ApplicationInfo.sharedLibraryFiles 构建 vapp 的
+        // ClassLoader，但部分 ROM / Android 版本的实现有差异（Android 12+ 只认 .apk 结尾的
+        // 路径）。这里在应用类被大量加载之前探测一次，缺失就把系统库直接挂到 ClassLoader 上，
+        // 解决 NoClassDefFoundError: org.apache.http.* 之类的崩溃。
+        try {
+            ClassLoader appClassLoader = (ClassLoader) LoadedApk.getClassLoader.call(loadedApk);
+            SystemLibraryCompat.ensureApacheHttpLoaded(applicationInfo, appClassLoader);
+        } catch (Throwable e) {
+            Log.e(TAG, "ensure system libraries failed: " + e);
+        }
         int targetSdkVersion = applicationInfo.targetSdkVersion;
         if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
             StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())

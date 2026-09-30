@@ -51,14 +51,34 @@ public class BEnvironmentX {
 
     private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
 
-    //?????
-    public static File JUNIT_JAR = new File(PrivateRoot.Cache.getDir(), "junit.jar");
+    // 注意：framework 在 Android 12+ 只会把 sharedLibraryFiles 中以 .apk 结尾的路径
+    // 加入 ClassLoader 的 dex path（见 LoadedApk#makePaths），因此这里虽然资源是
+    // junit.jar，但落地文件名必须以 .apk 结尾，否则不会被加载。
+    public static File JUNIT_JAR = new File(PrivateRoot.Cache.getDir(), "junit.apk");
+
+    /**
+     * 注入给虚拟应用的系统库缓存目录。
+     * 这里存放从系统 /system/framework 等位置提取出来的 dex 库，
+     * 统一以 .apk 结尾，保证在 Android 12+ 上会被 framework 当作代码路径加载。
+     */
+    public static class SystemLibrary {
+        /** /virtual/system/lib/ */
+        public static File getDir() {
+            return new File(PrivateRoot.System.getDir(), "lib");
+        }
+
+        /** 系统库在缓存目录中的落地文件，例如 org.apache.http.legacy -> org.apache.http.legacy.apk */
+        public static File getDexFile(String libraryName) {
+            return new File(getDir(), libraryName + ".apk");
+        }
+    }
 
     public static void load() {
         FileUtils.mkdirs(sVirtualRoot);
         FileUtils.mkdirs(sExternalVirtualRoot);
         FileUtils.mkdirs(PrivateRoot.System.getDir());
         FileUtils.mkdirs(PrivateRoot.Cache.getDir());
+        FileUtils.mkdirs(SystemLibrary.getDir());
     }
 
     public static File getVirtualRoot() {
