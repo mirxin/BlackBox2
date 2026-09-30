@@ -45,7 +45,7 @@ public class BPackageManager {
         intentToResolve.setPackage(packageName); // 指定包名
 
         // 2. 查询匹配的Activity列表
-        List<ResolveInfo> ris = queryIntentActivities(intentToResolve,
+        List<ResolveInfo> ris = this.queryIntentActivities(intentToResolve,
                 0,
                 intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
                 userId);
@@ -57,7 +57,7 @@ public class BPackageManager {
             intentToResolve.addCategory(Intent.CATEGORY_LAUNCHER); // 桌面图标
             intentToResolve.setPackage(packageName);
 
-            ris = queryIntentActivities(intentToResolve,
+            ris = this.queryIntentActivities(intentToResolve,
                     0,
                     intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
                     userId);

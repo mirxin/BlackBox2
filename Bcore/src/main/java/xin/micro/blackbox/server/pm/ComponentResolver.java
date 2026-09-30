@@ -326,14 +326,12 @@ public class ComponentResolver {
     private static final class ServiceIntentResolver extends IntentResolver<BPackage.ServiceIntentInfo, ResolveInfo> {
 
         @Override
-        public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,
-                                             boolean defaultOnly, int userId) {
+        public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,boolean defaultOnly, int userId) {
             mFlags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
-        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
-                                      int userId) {
+        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,int userId) {
             mFlags = flags;
             return super.queryIntent(intent, resolvedType,
                     (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0,

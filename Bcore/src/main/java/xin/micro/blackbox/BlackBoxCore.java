@@ -191,7 +191,7 @@ public class BlackBoxCore {
     }
 
     public boolean launchApk(String packageName, int userId) {
-        Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
+        Intent launchIntentForPackage = BPackageManager.get().getLaunchIntentForPackage(packageName, userId);
         if (launchIntentForPackage == null) {
             return false;
         }
@@ -200,21 +200,21 @@ public class BlackBoxCore {
     }
 
     public boolean isInstalled(String packageName, int userId) {
-        return getBPackageManager().isInstalled(packageName, userId);
+        return BPackageManager.get().isInstalled(packageName, userId);
     }
 
     public void uninstallPackageAsUser(String packageName, int userId) {
-        getBPackageManager().uninstallPackageAsUser(packageName, userId);
+        BPackageManager.get().uninstallPackageAsUser(packageName, userId);
     }
 
     public void uninstallPackage(String packageName) {
-        getBPackageManager().uninstallPackage(packageName);
+        BPackageManager.get().uninstallPackage(packageName);
     }
 
     public InstallResult installPackageAsUser(String packageName, int userId) {
         try {
             PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
-            return getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir,
+            return BPackageManager.get().installPackageAsUser(packageInfo.applicationInfo.sourceDir,
                     InstallOption.installBySystem(), userId);
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
@@ -223,21 +223,21 @@ public class BlackBoxCore {
     }
 
     public InstallResult installPackageAsUser(File apk, int userId) {
-        return getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(),
+        return BPackageManager.get().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(),
                 userId);
     }
 
     public InstallResult installPackageAsUser(Uri apk, int userId) {
-        return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(),
+        return BPackageManager.get().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(),
                 userId);
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
-        return getBPackageManager().getInstalledApplications(flags, userId);
+        return BPackageManager.get().getInstalledApplications(flags, userId);
     }
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
-        return getBPackageManager().getInstalledPackages(flags, userId);
+        return BPackageManager.get().getInstalledPackages(flags, userId);
     }
 
     public List<BUserInfo> getUsers() {
