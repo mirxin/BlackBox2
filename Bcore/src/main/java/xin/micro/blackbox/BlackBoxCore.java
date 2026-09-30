@@ -20,6 +20,7 @@ import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BJobManager;
@@ -298,6 +299,8 @@ public class BlackBoxCore {
         try {
             InputStream open = context.getAssets().open("junit.jar");
             FileUtils.copyFile(open, JUNIT_JAR);
+            // Android 14+ 的 ART 拒绝加载当前 uid 可写的 dex，落地后立刻置为只读
+            SystemLibraryCompat.ensureReadOnly(JUNIT_JAR);
         } catch (IOException e) {
             e.printStackTrace();
         }

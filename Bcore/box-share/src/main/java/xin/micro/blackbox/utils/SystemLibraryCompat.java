@@ -96,6 +96,7 @@ public final class SystemLibraryCompat {
         // junit 也是历史上由系统库形式提供的，保持原有行为。
         File junit = BEnvironmentX.JUNIT_JAR;
         if (junit != null && junit.exists()) {
+            ensureReadOnly(junit);
             files.add(junit.getAbsolutePath());
         }
 
@@ -208,6 +209,7 @@ public final class SystemLibraryCompat {
             sApacheHttpResolved = true;
             File target = BEnvironmentX.SystemLibrary.getDexFile(APACHE_HTTP_LEGACY);
             if (isUsableDex(target)) {
+                ensureReadOnly(target);
                 sApacheHttpDex = target;
                 return sApacheHttpDex;
             }
@@ -301,7 +303,26 @@ public final class SystemLibraryCompat {
             tmp.delete();
             return false;
         }
+        // Android 14+ (ART) 拒绝加载当前 uid 可写 (access(W_OK)==0) 的 dex：
+        //   "Writable dex file '...' is not allowed."
+        // vapp 自己的 base.apk 在 CopyExecutor 里也被 chmod 成 0444，这里保持一致。
+        ensureReadOnly(target);
         return true;
+    }
+
+    /** 去掉属主/组/其他的写权限，避免 Android 14+ 的 writable-dex 安全检查。 */
+    public static void ensureReadOnly(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        try {
+            FileUtils.chmod(file.getAbsolutePath(),
+                    FileUtils.FileMode.MODE_IRUSR
+                            | FileUtils.FileMode.MODE_IRGRP
+                            | FileUtils.FileMode.MODE_IROTH);
+        } catch (Throwable e) {
+            Slog.w(TAG, "chmod read-only failed: " + file, e);
+        }
     }
 
     private static boolean contains(List<String> list, String value) {
