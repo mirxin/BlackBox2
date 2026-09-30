@@ -30,6 +30,37 @@ import xin.micro.blackbox.client.hook.proxies.net.ConnectivityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.view.AutofillManagerStub;
 import xin.micro.blackbox.client.hook.proxies.view.GraphicsStatsStub;
 import xin.micro.blackbox.client.hook.proxies.vm.WindowManagerStub;
+import xin.micro.blackbox.client.hook.proxies.clipboard.ClipBoardStub;
+import xin.micro.blackbox.client.hook.proxies.dropbox.DropBoxManagerStub;
+import xin.micro.blackbox.client.hook.proxies.network.NetworkManagementStub;
+import xin.micro.blackbox.client.hook.proxies.persistent_data_block.PersistentDataBlockServiceStub;
+import xin.micro.blackbox.client.hook.proxies.power.PowerManagerStub;
+import xin.micro.blackbox.client.hook.proxies.storage_stats.StorageStatsStub;
+import xin.micro.blackbox.client.hook.proxies.usage.UsageStatsManagerStub;
+import xin.micro.blackbox.client.hook.proxies.vibrator.VibratorStub;
+import xin.micro.blackbox.client.hook.proxies.fingerprint.FingerprintManagerStub;
+import xin.micro.blackbox.client.hook.proxies.imms.MmsStub;
+import xin.micro.blackbox.client.hook.proxies.input.InputMethodManagerStub;
+import xin.micro.blackbox.client.hook.proxies.isms.ISmsStub;
+import xin.micro.blackbox.client.hook.proxies.isub.ISubStub;
+import xin.micro.blackbox.client.hook.proxies.phonesubinfo.PhoneSubInfoStub;
+import xin.micro.blackbox.client.hook.proxies.telecom.TelecomManagerStub;
+import xin.micro.blackbox.client.hook.proxies.audio.AudioManagerStub;
+import xin.micro.blackbox.client.hook.proxies.backup.BackupManagerStub;
+import xin.micro.blackbox.client.hook.proxies.battery_stats.BatteryStatsHub;
+import xin.micro.blackbox.client.hook.proxies.context_hub.ContextHubServiceStub;
+import xin.micro.blackbox.client.hook.proxies.devicepolicy.DevicePolicyManagerStub;
+import xin.micro.blackbox.client.hook.proxies.permission.PermissionManagerStub;
+import xin.micro.blackbox.client.hook.proxies.permission.UriGrantsManagerStub;
+import xin.micro.blackbox.client.hook.proxies.wifi.WifiManagerStub;
+import xin.micro.blackbox.client.hook.proxies.media.router.MediaRouterServiceStub;
+import xin.micro.blackbox.client.hook.proxies.telephony.HwTelephonyStub;
+import xin.micro.blackbox.client.hook.proxies.appops.FlymePermissionServiceStub;
+import xin.micro.blackbox.client.hook.proxies.appops.SmtOpsManagerStub;
+import xin.micro.blackbox.client.hook.proxies.bluetooth.BluetoothStub;
+import xin.micro.blackbox.client.hook.proxies.system.LockSettingsStub;
+import xin.micro.blackbox.client.hook.proxies.system.SystemUpdateStub;
+import xin.micro.blackbox.client.hook.proxies.system.WifiScannerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.proxies.appwidget.AppWidgetManagerStub;
@@ -70,6 +101,15 @@ public class HookManager {
             addInjector(new TelephonyRegistryStub());   // 新增：代理 telephony.registry
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
+
+            // Samsung SMT app-ops service (present only on some Samsung ROMs)
+            if (mirror.com.android.internal.app.ISmtOpsService.TYPE != null) {
+                addInjector(new SmtOpsManagerStub());
+            }
+            // Meizu Flyme permission service
+            if (mirror.oem.IFlymePermissionService.TYPE != null) {
+                addInjector(new FlymePermissionServiceStub());
+            }
             addInjector(new NotificationManagerStub());
             addInjector(new AlarmManagerStub());
             addInjector(new AppWidgetManagerStub());
@@ -84,6 +124,73 @@ public class HookManager {
             addInjector(new JobServiceStub());
             addInjector(new AccessibilityManagerStub());
             addInjector(new ConnectivityManagerStub());
+            addInjector(new ClipBoardStub());
+            addInjector(new VibratorStub());
+            addInjector(new PowerManagerStub());
+            addInjector(new DropBoxManagerStub());
+            addInjector(new NetworkManagementStub());
+
+            // 5.0+
+            if (BuildCompat.isL()) {
+                addInjector(new UsageStatsManagerStub());
+                addInjector(new PersistentDataBlockServiceStub());
+            }
+            // 8.0+
+            if (BuildCompat.isOreo()) {
+                addInjector(new StorageStatsStub());
+            }
+
+            // Telephony / device identity cluster (VirtualBox port)
+            addInjector(new ISmsStub());
+            addInjector(new PhoneSubInfoStub());
+            addInjector(new InputMethodManagerStub());
+            // 5.0+
+            if (BuildCompat.isL()) {
+                addInjector(new ISubStub());
+                addInjector(new MmsStub());
+                addInjector(new TelecomManagerStub());
+            }
+            // 6.0+
+            if (BuildCompat.isM()) {
+                addInjector(new FingerprintManagerStub());
+            }
+
+            // Huawei-only telephony service
+            if (BuildCompat.isEMUI()) {
+                addInjector(new HwTelephonyStub());
+            }
+
+            // Audio / policy / backup cluster (VirtualBox port)
+            addInjector(new AudioManagerStub());
+            addInjector(new DevicePolicyManagerStub());
+            addInjector(new BackupManagerStub());
+            // 7.0+
+            if (BuildCompat.isN()) {
+                addInjector(new BatteryStatsHub());
+            }
+            // 8.0+
+            if (BuildCompat.isOreo()) {
+                addInjector(new ContextHubServiceStub());
+            }
+
+            // System fallbacks for ROMs that lack these services (VirtualBox port)
+            if (BuildCompat.isN()) {
+                addInjector(new WifiScannerStub());
+            }
+            if (BuildCompat.isPie()) {
+                addInjector(new SystemUpdateStub());
+                addInjector(new LockSettingsStub());
+            }
+
+            // Permission isolation (VirtualBox port)
+            addInjector(new UriGrantsManagerStub());
+            addInjector(new WifiManagerStub());
+            addInjector(new BluetoothStub());
+            addInjector(new MediaRouterServiceStub());
+            // 11.0+
+            if (BuildCompat.isR()) {
+                addInjector(new PermissionManagerStub());
+            }
 
             // 13.0 per-app locale (LocaleManager)，否则 vapp 在 <clinit> 里
             // 调 setApplicationLocales 会因 uid/包名不匹配抛 SecurityException。

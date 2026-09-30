@@ -241,6 +241,22 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public ComponentName getTaskTopActivity(int taskId, int userId) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            return userSpace.mStack.getTaskTopActivity(taskId, userId);
+        }
+    }
+
+    @Override
+    public ComponentName getTaskBaseActivity(int taskId, int userId) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            return userSpace.mStack.getTaskBaseActivity(taskId, userId);
+        }
+    }
+
+    @Override
     public ComponentName getCallingActivity(IBinder token, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {

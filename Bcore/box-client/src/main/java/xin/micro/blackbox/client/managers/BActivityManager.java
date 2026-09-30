@@ -7,11 +7,13 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
 
+import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.UnbindRecord;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.server.am.IBActivityManagerService;
 import xin.micro.blackbox.entity.am.PendingResultData;
+import xin.micro.blackbox.entity.am.RunningServiceInfo;
 
 /**
  * Created by Milk on 4/14/21.
@@ -204,6 +206,77 @@ public class BActivityManager {
         } catch (RemoteException e) {
             e.printStackTrace();
         }
+    }
+
+    public RunningServiceInfo getRunningServices(String callerPackage) {
+        try {
+            return getService().getRunningServices(callerPackage, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public ComponentName getTaskTopActivity(int taskId) {
+        try {
+            return getService().getTaskTopActivity(taskId, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public ComponentName getTaskBaseActivity(int taskId) {
+        try {
+            return getService().getTaskBaseActivity(taskId, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public String getCallingPackage(IBinder token) {
+        try {
+            return getService().getCallingPackage(token, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public ComponentName getCallingActivity(IBinder token) {
+        try {
+            return getService().getCallingActivity(token, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public void recordIntentSender(IBinder target, String packageName, int uid) {
+        try {
+            getService().getIntentSender(target, packageName, uid, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
+    public String getPackageForIntentSender(IBinder target) {
+        try {
+            return getService().getPackageForIntentSender(target, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public int getUidForIntentSender(IBinder target) {
+        try {
+            return getService().getUidForIntentSender(target, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return -1;
     }
 
     private IBActivityManagerService getService() {

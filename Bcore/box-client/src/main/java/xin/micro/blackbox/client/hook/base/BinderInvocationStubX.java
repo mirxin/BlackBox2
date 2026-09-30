@@ -20,6 +20,7 @@ import androidx.annotation.Nullable;
 
 import java.io.FileDescriptor;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Field;
@@ -161,7 +162,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                     return result;
                 }
                 result = targetMethod.invoke(proxyInvocation, args);// call ori
-                result = methodHook.afterHook(result);
+                result = methodHook.afterHook(result, targetMethod);
                 // 4. 调用远程方法
                 return result;
 
@@ -187,9 +188,9 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                     args[i] = readValueFromParcel(data, type);
                 }
 
-                // 恢复位置（很重要！因为调用方可能还需要使用 data）
-                // 但是我们已经读取了参数，后续不再使用 data
-                // 所以不需要恢复
+                // Restore the position: if the hook does not short-circuit, the original
+                // transact() is replayed with this same Parcel and must see it untouched.
+                data.setDataPosition(savedPos);
 
                 return args;
 
@@ -237,40 +238,67 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         }
 
         // ★ 写入结果到 Parcel
+        // The previous implementation wrote an unconditional presence int before every result,
+        // which corrupted primitive/String returns (the caller read that int as the value). The
+        // AIDL return value is now written according to its runtime type.
         private void writeResultToParcel(Parcel reply, Object result) throws Exception {
             if (result == null) {
                 reply.writeInt(0);
                 return;
             }
-            reply.writeInt(1);
-
-            if (result instanceof ApplicationInfo) {
-                ((ApplicationInfo) result).writeToParcel(reply, 0);
-                return;
-            }
-
-            if (result instanceof Parcelable) {
-                ((Parcelable) result).writeToParcel(reply, 0);
-                return;
-            }
-
-            // 处理 List
-            if (result instanceof List) {
-                // 使用 ParceledListSlice 或简单写入
-                writeListToParcel(reply, (List<?>) result);
-                return;
-            }
-
-            // 基本类型
-            if (result instanceof String) {
-                reply.writeString((String) result);
+            if (result instanceof Boolean) {
+                reply.writeInt(((Boolean) result) ? 1 : 0);
                 return;
             }
             if (result instanceof Integer) {
                 reply.writeInt((Integer) result);
                 return;
             }
-            // ...
+            if (result instanceof Long) {
+                reply.writeLong((Long) result);
+                return;
+            }
+            if (result instanceof Float) {
+                reply.writeFloat((Float) result);
+                return;
+            }
+            if (result instanceof Double) {
+                reply.writeDouble((Double) result);
+                return;
+            }
+            if (result instanceof String) {
+                reply.writeString((String) result);
+                return;
+            }
+            if (result instanceof byte[]) {
+                reply.writeByteArray((byte[]) result);
+                return;
+            }
+            if (result instanceof int[]) {
+                reply.writeIntArray((int[]) result);
+                return;
+            }
+            if (result instanceof long[]) {
+                reply.writeLongArray((long[]) result);
+                return;
+            }
+            if (result instanceof String[]) {
+                reply.writeStringArray((String[]) result);
+                return;
+            }
+            if (result instanceof Parcelable) {
+                reply.writeInt(1);
+                ((Parcelable) result).writeToParcel(reply, 0);
+                return;
+            }
+            // 处理 List -> ParceledListSlice (writeTypedObject-style presence + slice)
+            if (result instanceof List) {
+                reply.writeInt(1);
+                writeListToParcel(reply, (List<?>) result);
+                return;
+            }
+            // Fallback: writeValue handles most remaining Parcelable/Serializable types.
+            reply.writeValue(result);
         }
 
         private void writeListToParcel(Parcel reply, List<?> list) throws Exception {
@@ -346,14 +374,25 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String methodName = method.getName();
-            // Log.d("ABCD", "CALLED METHOD NAME : "+methodName);
-            if (method.getName().equals("asBinder")) {
+            if ("asBinder".equals(methodName)) {
                 return proxyBinder;
+            }
+            // Ported behaviour from ClassInvocationStub: hooks must also apply to the IInterface
+            // path (ApplicationPackageManager.mPM), not only to transact() on the proxy binder.
+            BinderMethodHook hook = methodHookMap.get(methodName);
+            if (hook != null && hook.isEnable()) {
+                Object early = hook.beforeHook(args);
+                if (early != null) {
+                    return early;
+                }
+                Object result = method.invoke(originalObject, args);
+                return hook.afterHook(result, method);
             }
             try {
                 return method.invoke(originalObject, args);
-            } catch (Throwable e) {
-                throw e.getCause();
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                throw cause != null ? cause : e;
             }
         }
     }

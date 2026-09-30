@@ -8,6 +8,7 @@ import java.lang.reflect.Method;
 import mirror.android.net.IConnectivityManager;
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
@@ -46,6 +47,9 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
         addMethodHook(new RegisterNetworkCallback());
         addMethodHook(new SendRequestForNetwork());
         addMethodHook(new GetNetworkCapabilities());
+        // Ported from VirtualBox connectivity/ConnectivityStub.
+        addMethodHook(new ResultStaticMethodHook("isTetheringSupported", true));
+        addMethodHook(new RequestNetwork());
     }
 
     /**
@@ -125,6 +129,28 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
         @Override
         protected String getMethodName() {
             return "getNetworkCapabilities";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            long token = Binder.clearCallingIdentity();
+            MethodParameterUtils.replaceLastAppPkg(args);
+            try {
+                return method.invoke(who, args);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+    }
+
+    /**
+     * Ported from VirtualBox connectivity/ConnectivityStub's R+ {@code requestNetwork} hook,
+     * following the same identity/pkg handling as the other callbacks in this stub.
+     */
+    private static class RequestNetwork extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "requestNetwork";
         }
 
         @Override

@@ -2,21 +2,16 @@ package xin.micro.blackbox.client.hook.proxies.context;
 
 import android.content.Context;
 
-import java.lang.reflect.Method;
-
 import mirror.android.content.IRestrictionsManager;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 
 /**
- * Created by Milk on 4/8/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
+ * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.restriction.RestrictionStub} and
+ * the original BlackBox stub.
+ *
+ * <p>Rewrites the calling package for restriction queries and permission-response notifications.</p>
  */
 public class RestrictionsManagerStub extends BinderInvocationStub {
 
@@ -42,20 +37,8 @@ public class RestrictionsManagerStub extends BinderInvocationStub {
     @Override
     protected void onBindMethod() {
         super.onBindMethod();
-        addMethodHook(new GetApplicationRestrictions());
-    }
-
-    static class GetApplicationRestrictions extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getApplicationRestrictions";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            args[0] = ProcessCore.getInstance().getHostPackageName();
-            return method.invoke(who, args);
-        }
+        addMethodHook(new ReplaceCallingPkgMethodHook("getApplicationRestrictions"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("notifyPermissionResponse"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("requestPermission"));
     }
 }

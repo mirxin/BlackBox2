@@ -582,6 +582,37 @@ public class ActivityStack {
         }
     }
 
+    public ComponentName getTaskTopActivity(int taskId, int userId) {
+        synchronized (mTasks) {
+            TaskRecord taskRecord = mTasks.get(taskId);
+            if (taskRecord == null) {
+                return null;
+            }
+            ActivityRecord top = taskRecord.getTopActivityRecord();
+            return top != null ? top.component : null;
+        }
+    }
+
+    public ComponentName getTaskBaseActivity(int taskId, int userId) {
+        synchronized (mTasks) {
+            TaskRecord taskRecord = mTasks.get(taskId);
+            if (taskRecord == null) {
+                return null;
+            }
+            synchronized (taskRecord.activities) {
+                for (ActivityRecord record : taskRecord.activities) {
+                    if (!record.finished) {
+                        return record.component;
+                    }
+                }
+                if (!taskRecord.activities.isEmpty()) {
+                    return taskRecord.activities.get(0).component;
+                }
+            }
+            return null;
+        }
+    }
+
     public String getCallingPackage(IBinder token, int userId) {
         synchronized (mTasks) {
             synchronizeTasks();

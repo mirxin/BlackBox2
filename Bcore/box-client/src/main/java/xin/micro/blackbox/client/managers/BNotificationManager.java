@@ -93,6 +93,31 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         }
     }
 
+    public boolean areNotificationsEnabledForPackage(String packageName) {
+        try {
+            return getService().areNotificationsEnabledForPackage(packageName, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return true;
+    }
+
+    public void setNotificationsEnabledForPackage(String packageName, boolean enable) {
+        try {
+            getService().setNotificationsEnabledForPackage(packageName, enable, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
+    public void cancelAllNotification(String packageName) {
+        try {
+            getService().cancelAllNotification(packageName, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
     public List<NotificationChannel> getNotificationChannels(String packageName) {
         try {
             return getService().getNotificationChannels(packageName, BClient.getUserId());

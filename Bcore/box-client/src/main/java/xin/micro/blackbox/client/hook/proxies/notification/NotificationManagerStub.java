@@ -1,23 +1,39 @@
 package xin.micro.blackbox.client.hook.proxies.notification;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
 import android.content.Context;
+import android.os.Build;
 import android.os.IInterface;
 
 import java.lang.reflect.Method;
+import java.util.List;
 
 import mirror.android.app.NotificationManager;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgAndLastUserIdMethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
+import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.managers.BNotificationManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
- * Created by Milk on 4/2/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶 つ０
- * しーＪ
- * 此处无Bug
+ * Notification manager.
+ *
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.notification.NotificationManagerStub}. Channel, enqueue and
+ * cancel operations are routed through BlackBox's own server-side notification store
+ * ({@code BNotificationManagerService}), which de-collides notification ids and renames channels/
+ * groups per vapp. That store previously existed but was never called by any proxy (dead code) and
+ * was inconsistent with the proxies; this wires both sides together.</p>
+ *
+ * <p>The admin/Zen/policy hooks and {@code getAppActiveNotifications} keep VirtualBox's precise
+ * calling-package handling. {@code cancelAllNotifications} stays blocked because the server does not
+ * expose a per-package cancel-all yet.</p>
  */
 public class NotificationManagerStub extends BinderInvocationStub {
 
@@ -33,20 +49,58 @@ public class NotificationManagerStub extends BinderInvocationStub {
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
         NotificationManager.sService.set((IInterface) getProxyInvocation());
+        if (mirror.android.widget.Toast.sService != null) {
+            mirror.android.widget.Toast.sService.set((IInterface) getProxyInvocation());
+        }
         replaceSystemService(Context.NOTIFICATION_SERVICE);
     }
 
     @Override
     protected void onBindMethod() {
         super.onBindMethod();
-        addMethodHook(new CancelNotificationWithTag());
-        addMethodHook(new CreateNotificationChannels());
-    }
 
-    @Override
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        MethodParameterUtils.replaceAllAppPkg(args);
-        return super.invoke(proxy, method, args);
+        // --- routed through the server-side notification store -------------------------------
+        addMethodHook(new EnqueueNotificationHook("enqueueNotification"));
+        addMethodHook(new EnqueueNotificationHook("enqueueNotificationWithTag"));
+        addMethodHook(new EnqueueNotificationHook("enqueueNotificationWithTagPriority"));
+        addMethodHook(new CancelNotificationWithTagHook());
+
+        addMethodHook(new CreateNotificationChannelsHook("createNotificationChannels",
+                NotificationChannel.class));
+        addMethodHook(new CreateNotificationChannelsHook("createNotificationChannelGroups",
+                NotificationChannelGroup.class));
+        addMethodHook(new GetChannelsHook("getNotificationChannels", true));
+        addMethodHook(new GetChannelsHook("getNotificationChannelGroups", true));
+        addMethodHook(new GetChannelsHook("getNotificationChannel", false));
+        addMethodHook(new DeleteChannelHook("deleteNotificationChannel"));
+        addMethodHook(new DeleteChannelHook("deleteNotificationChannelGroup"));
+
+        // --- kept on the real service with precise package handling ---------------------------
+        addMethodHook(new ReplaceCallingPkgMethodHook("enqueueToast"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("enqueueToastEx"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("cancelToast"));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            addMethodHook(new ReplaceCallingPkgMethodHook("removeAutomaticZenRules"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("getImportance"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("areNotificationsEnabled"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("setNotificationPolicy"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("getNotificationPolicy"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("setNotificationPolicyAccessGranted"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("isNotificationPolicyAccessGranted"));
+            addMethodHook(new ReplaceCallingPkgMethodHook("isNotificationPolicyAccessGrantedForPackage"));
+        }
+        if (BuildCompat.isSamsung()) {
+            addMethodHook(new ReplaceCallingPkgMethodHook("removeEdgeNotification"));
+        }
+        if (BuildCompat.isOreo()) {
+            addMethodHook(new ReplaceCallingPkgAndLastUserIdMethodHook("getNotificationChannelGroup"));
+        }
+        addMethodHook(new ReplaceCallingPkgMethodHook("setInterruptionFilter"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("getPackageImportance"));
+        addMethodHook(new GetAppActiveNotifications());
+        addMethodHook(new CancelAllNotificationsHook());
+        addMethodHook(new AreNotificationsEnabledForPackageHook());
+        addMethodHook(new SetNotificationsEnabledForPackageHook());
     }
 
     @Override
@@ -54,11 +108,197 @@ public class NotificationManagerStub extends BinderInvocationStub {
         return false;
     }
 
-    public static class CancelNotificationWithTag extends MethodHook {
+    // -----------------------------------------------------------------------------------------
+    // helpers
+    // -----------------------------------------------------------------------------------------
+
+    private static int firstIndexOf(Object[] args, Class<?> type) {
+        if (args == null) {
+            return -1;
+        }
+        for (int i = 0; i < args.length; i++) {
+            if (type.isInstance(args[i])) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String firstString(Object[] args) {
+        int i = firstIndexOf(args, String.class);
+        return i >= 0 ? (String) args[i] : null;
+    }
+
+    private static String lastString(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (int i = args.length - 1; i >= 0; i--) {
+            if (args[i] instanceof String) {
+                return (String) args[i];
+            }
+        }
+        return null;
+    }
+
+    private static void setIntArray(Object[] args, int value) {
+        int i = firstIndexOf(args, int[].class);
+        if (i >= 0 && args[i] instanceof int[]) {
+            ((int[]) args[i])[0] = value;
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // server-routed hooks
+    // -----------------------------------------------------------------------------------------
+
+    /** Routes enqueue to the server store (ported from VirtualBox's enqueue MethodProxies). */
+    static class EnqueueNotificationHook extends MethodHook {
+        private final String mName;
+
+        EnqueueNotificationHook(String name) {
+            this.mName = name;
+        }
 
         @Override
         protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int idIndex = firstIndexOf(args, Integer.class);
+            int notificationIndex = firstIndexOf(args, Notification.class);
+            if (idIndex < 0 || notificationIndex < 0) {
+                return method.invoke(who, args);
+            }
+            int id = (int) args[idIndex];
+            Notification notification = (Notification) args[notificationIndex];
+            BNotificationManager.get().enqueueNotificationWithTag(id, null, notification);
+            setIntArray(args, id);
+            return null;
+        }
+    }
+
+    /** Routes cancel to the server store. */
+    static class CancelNotificationWithTagHook extends MethodHook {
+        @Override
+        protected String getMethodName() {
             return "cancelNotificationWithTag";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int idIndex = firstIndexOf(args, Integer.class);
+            if (idIndex < 0) {
+                return null;
+            }
+            BNotificationManager.get().cancelNotificationWithTag((int) args[idIndex], null);
+            return null;
+        }
+    }
+
+    /** Routes channel/group creation to the server store. */
+    static class CreateNotificationChannelsHook extends MethodHook {
+        private final String mName;
+        private final Class<?> mItemType;
+
+        CreateNotificationChannelsHook(String name, Class<?> itemType) {
+            this.mName = name;
+            this.mItemType = itemType;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null) {
+                for (Object arg : args) {
+                    if (arg instanceof List) {
+                        for (Object item : (List<?>) arg) {
+                            if (item != null && mItemType.isInstance(item)) {
+                                if (item instanceof NotificationChannel) {
+                                    BNotificationManager.get()
+                                            .createNotificationChannel((NotificationChannel) item);
+                                } else {
+                                    BNotificationManager.get()
+                                            .createNotificationChannelGroup((NotificationChannelGroup) item);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Routes channel/group queries to the server store. */
+    static class GetChannelsHook extends MethodHook {
+        private final String mName;
+        private final boolean mByPackage;
+
+        GetChannelsHook(String name, boolean byPackage) {
+            this.mName = name;
+            this.mByPackage = byPackage;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (mByPackage) {
+                String pkg = firstString(args);
+                return "getNotificationChannelGroups".equals(mName)
+                        ? BNotificationManager.get().getNotificationChannelGroups(pkg)
+                        : BNotificationManager.get().getNotificationChannels(pkg);
+            }
+            return BNotificationManager.get().getNotificationChannel(lastString(args));
+        }
+    }
+
+    /** Routes channel/group deletion to the server store. */
+    static class DeleteChannelHook extends MethodHook {
+        private final String mName;
+
+        DeleteChannelHook(String name) {
+            this.mName = name;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String id = lastString(args);
+            if ("deleteNotificationChannelGroup".equals(mName)) {
+                BNotificationManager.get().deleteNotificationChannelGroup(id);
+            } else {
+                BNotificationManager.get().deleteNotificationChannel(id);
+            }
+            return null;
+        }
+    }
+
+    /** Returns 0 without touching the real notification service. */
+    static class BlockedMethodHook extends MethodHook {
+        private final String mName;
+
+        BlockedMethodHook(String name) {
+            this.mName = name;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
         }
 
         @Override
@@ -67,19 +307,83 @@ public class NotificationManagerStub extends BinderInvocationStub {
         }
     }
 
-    public static class CreateNotificationChannels extends MethodHook {
+    /**
+     * Ported from VirtualBox {@code MethodProxies.GetAppActiveNotifications}.
+     */
+    public static class GetAppActiveNotifications extends MethodHook {
 
         @Override
         protected String getMethodName() {
-            return "createNotificationChannels";
+            return "getAppActiveNotifications";
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // Slog.i("MicroLogXX", "createNotificationChannels called args: " + java.util.Arrays.toString(args)); // 打印内容
-
-            MethodParameterUtils.replaceLastAppPkg(args);
+            if (args != null) {
+                if (args.length > 0) {
+                    args[0] = ProcessCore.getInstance().getHostPackageName();
+                }
+                if (args.length > 1) {
+                    args[1] = 0;
+                }
+            }
             return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox {@code MethodProxies.CancelAllNotifications}. */
+    static class CancelAllNotificationsHook extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "cancelAllNotifications";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String pkg = firstString(args);
+            if (pkg != null && BPackageManager.get().isInstalled(pkg, BClient.getUserId())) {
+                BNotificationManager.get().cancelAllNotification(pkg);
+                return 0;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox {@code MethodProxies.AreNotificationsEnabledForPackage}. */
+    static class AreNotificationsEnabledForPackageHook extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "areNotificationsEnabledForPackage";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String pkg = firstString(args);
+            if (pkg == null || pkg.equals(ProcessCore.getInstance().getHostPackageName())) {
+                return method.invoke(who, args);
+            }
+            return BNotificationManager.get().areNotificationsEnabledForPackage(pkg);
+        }
+    }
+
+    /** Ported from VirtualBox {@code MethodProxies.SetNotificationsEnabledForPackage}. */
+    static class SetNotificationsEnabledForPackageHook extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "setNotificationsEnabledForPackage";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String pkg = firstString(args);
+            int enableIndex = firstIndexOf(args, Boolean.class);
+            if (pkg == null || enableIndex < 0
+                    || pkg.equals(ProcessCore.getInstance().getHostPackageName())) {
+                return method.invoke(who, args);
+            }
+            BNotificationManager.get()
+                    .setNotificationsEnabledForPackage(pkg, (Boolean) args[enableIndex]);
+            return 0;
         }
     }
 }

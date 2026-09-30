@@ -9,6 +9,7 @@ import mirror.com.android.internal.telephony.ITelephonyRegistry;   // 注意这�
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceSequencePkgMethodHook;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 public class TelephonyRegistryStub extends BinderInvocationStub {
@@ -41,6 +42,9 @@ public class TelephonyRegistryStub extends BinderInvocationStub {
         addMethodHook(new Listen());
         addMethodHook(new ListenWithEventList());
         addMethodHook(new AddOnSubscriptionsChangedListener());
+        // Ported from VirtualBox TelephonyRegistryStub (the fake-location event filtering needs
+        // a virtual-location subsystem BlackBox does not have; the package rewrite is kept).
+        addMethodHook(new ReplaceSequencePkgMethodHook("listenForSubscriber", 1));
     }
 
     /** 把 args 里所有匹配虚拟包名的 String 替换成宿主包名，绕过 system_server 的 UID 校验 */

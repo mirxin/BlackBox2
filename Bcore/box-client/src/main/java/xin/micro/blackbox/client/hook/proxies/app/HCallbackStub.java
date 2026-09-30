@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Message;
+import android.os.RemoteException;
 
 import androidx.annotation.NonNull;
 
@@ -64,6 +65,15 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
     public boolean handleMessage(@NonNull Message msg) {
         if (!mBeing.getAndSet(true)) {
             try {
+                // Ported from VirtualBox HCallbackStub: swallow the system's SCHEDULE_CRASH
+                // message so a vapp crash is not reported back to the system server.
+                int scheduleCrash = scheduleCrashWhat();
+                if (scheduleCrash != -1 && msg.what == scheduleCrash) {
+                    Object reason = msg.obj;
+                    new RemoteException(reason instanceof String ? (String) reason : String.valueOf(reason))
+                            .printStackTrace();
+                    return true;
+                }
                 if (BuildCompat.isPie()) {
                     if (msg.what == ActivityThread.H.EXECUTE_TRANSACTION.get()) {
                         if (handleLaunchActivity(msg.obj)) {
@@ -88,6 +98,14 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             }
         }
         return false;
+    }
+
+    private static int scheduleCrashWhat() {
+        try {
+            return ActivityThread.H.SCHEDULE_CRASH != null ? ActivityThread.H.SCHEDULE_CRASH.get() : -1;
+        } catch (Throwable e) {
+            return -1;
+        }
     }
 
     private Object getLaunchActivityItem(Object clientTransaction) {
@@ -152,6 +170,16 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             }
 
             int taskId = IActivityManager.getTaskForActivity.call(ActivityManagerNative.getDefault.call(), token, false);
+            // Ported from VirtualBox HCallbackStub: apply the target activity's requested
+            // orientation, which the system only knows about for the real (stub) activity.
+            if (activityInfo.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                try {
+                    IActivityManager.setRequestedOrientation.call(
+                            ActivityManagerNative.getDefault.call(), token, activityInfo.screenOrientation);
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+            }
             BActivityManager.get().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
             if (BuildCompat.isPie()) {

@@ -9,6 +9,7 @@ import mirror.android.view.IWindowManager;
 import mirror.android.view.WindowManagerGlobal;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 
 /**
  * Created by Milk on 4/6/21.
@@ -45,6 +46,9 @@ public class WindowManagerStub extends BinderInvocationStub {
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new OpenSession());
+        // Ported from VirtualBox window/MethodProxies.
+        addMethodHook(new ReplaceCallingPkgMethodHook("overridePendingAppTransition"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("overridePendingAppTransitionInPlace"));
     }
 
     static class OpenSession extends MethodHook {

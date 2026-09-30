@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.IBinder;
@@ -31,6 +32,11 @@ import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.AutoResultStaticMethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
+import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
+import xin.micro.blackbox.client.hook.base.StaticMethodHook;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.hook.delegate.ServiceConnectionStubX;
 import xin.micro.blackbox.client.stub.StubActivity;
@@ -95,11 +101,46 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new RegisterReceiver());
         addMethodHook(new GrantUriPermission());
 
+        // Ported from VirtualBox ActivityManagerStub: the entries that do not need any manager
+        // surface BlackBox's BActivityManager lacks.
+        addMethodHook(new StaticMethodHook("setRequestedOrientation") {
+            @Override
+            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                try {
+                    return super.hook(who, method, args);
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+                return 0;
+            }
+        });
+        addMethodHook(new ResultStaticMethodHook("registerUidObserver", 0));
+        addMethodHook(new ResultStaticMethodHook("unregisterUidObserver", 0));
+        addMethodHook(new AutoResultStaticMethodHook("updateConfiguration"));
+        addMethodHook(new ReplaceLastPkgMethodHook("getAppStartMode"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("setAppLockedVerifying"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("reportJunkFromApp"));
+        addMethodHook(new StaticMethodHook("checkUriPermission") {
+            @Override
+            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+        });
+        if (BuildCompat.isR()) {
+            addMethodHook(new ReplaceCallingPkgMethodHook("isTopActivityInFreeform"));
+        }
+
         addMethodHook(new CommonStub.StartActivity());
         addMethodHook(new CommonStub.StartActivities());
         addMethodHook(new CommonStub.ActivityDestroyed());
         addMethodHook(new CommonStub.ActivityResumed());
         addMethodHook(new CommonStub.FinishActivity());
+        addMethodHook(new CommonStub.GetCallingPackage());
+        addMethodHook(new CommonStub.GetCallingActivity());
+        addMethodHook(new CommonStub.GetTasks());
+        addMethodHook(new CommonStub.GetServices());
+        addMethodHook(new GetPackageForIntentSender());
+        addMethodHook(new GetUidForIntentSender());
     }
 
     @Override
@@ -371,7 +412,18 @@ public class ActivityManagerStub extends ClassInvocationStub {
             for (Intent intent : intents) {
                 intent.setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubActivity.P0.class.getName()));
             }
-            return method.invoke(who, args);
+            Object result = method.invoke(who, args);
+            // Ported from VirtualBox: remember the creator so getPackageForIntentSender()/
+            // getUidForIntentSender() report the vapp instead of the host.
+            if (result instanceof IInterface) {
+                try {
+                    BActivityManager.get().recordIntentSender(((IInterface) result).asBinder(),
+                            BClient.getVPackageName(), BClient.getVUid());
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+            }
+            return result;
         }
 
         private int getIntentsIndex() {
@@ -519,6 +571,46 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 args[8] = 2; // RECEIVER_NOT_EXPORTED
             }
             MethodParameterUtils.replaceLastUserId(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageForIntentSender}. */
+    static class GetPackageForIntentSender extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getPackageForIntentSender";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof IInterface) {
+                String pkg = BActivityManager.get()
+                        .getPackageForIntentSender(((IInterface) args[0]).asBinder());
+                if (pkg != null) {
+                    return pkg;
+                }
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox (getUidForIntentSender). */
+    static class GetUidForIntentSender extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getUidForIntentSender";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof IInterface) {
+                int uid = BActivityManager.get()
+                        .getUidForIntentSender(((IInterface) args[0]).asBinder());
+                if (uid != -1) {
+                    return uid;
+                }
+            }
             return method.invoke(who, args);
         }
     }

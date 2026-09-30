@@ -13,8 +13,10 @@ import android.os.RemoteException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.server.BProcessManager;
@@ -33,6 +35,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     private NotificationChannelManager mNotificationChannelManager;
     private final Map<String, NotificationRecord> mNotificationRecords = new HashMap<>();
+    private final Set<String> mDisables = new HashSet<>();
 
     private final NotificationManager mRealNotificationManager =
             (NotificationManager) ProcessCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
@@ -202,6 +205,34 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
         synchronized (notificationRecord.mIds) {
             notificationRecord.mIds.remove(notificationId);
+        }
+    }
+
+    @Override
+    public boolean areNotificationsEnabledForPackage(String packageName, int userId) {
+        return !mDisables.contains(packageName + ":" + userId);
+    }
+
+    @Override
+    public void setNotificationsEnabledForPackage(String packageName, boolean enable, int userId) {
+        String key = packageName + ":" + userId;
+        if (enable) {
+            mDisables.remove(key);
+        } else {
+            mDisables.add(key);
+        }
+    }
+
+    @Override
+    public void cancelAllNotification(String packageName, int userId) {
+        NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
+        List<Integer> ids;
+        synchronized (notificationRecord.mIds) {
+            ids = new ArrayList<>(notificationRecord.mIds);
+            notificationRecord.mIds.clear();
+        }
+        for (Integer id : ids) {
+            mRealNotificationManager.cancel(id);
         }
     }
 

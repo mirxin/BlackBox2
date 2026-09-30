@@ -52,6 +52,9 @@ public class ActivityTaskManagerStub extends BinderInvocationStub {
         addMethodHook(new CommonStub.ActivityDestroyed());
         addMethodHook(new CommonStub.ActivityResumed());
         addMethodHook(new CommonStub.FinishActivity());
+        addMethodHook(new CommonStub.GetCallingPackage());
+        addMethodHook(new CommonStub.GetCallingActivity());
+        addMethodHook(new CommonStub.GetTasks());
     }
 
     @Override

@@ -25,4 +25,10 @@ interface IBNotificationManagerService {
     void enqueueNotificationWithTag(int id, String tag, in Notification notification, int userId);
 
     void cancelNotificationWithTag(int id, String tag, int userId);
+
+    boolean areNotificationsEnabledForPackage(String packageName, int userId);
+
+    void setNotificationsEnabledForPackage(String packageName, boolean enable, int userId);
+
+    void cancelAllNotification(String packageName, int userId);
 }

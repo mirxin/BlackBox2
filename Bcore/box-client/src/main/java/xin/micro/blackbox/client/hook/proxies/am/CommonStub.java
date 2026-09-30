@@ -1,5 +1,6 @@
 package xin.micro.blackbox.client.hook.proxies.am;
 
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
@@ -12,8 +13,11 @@ import android.content.pm.ComponentInfo;
 import android.content.pm.ProviderInfo;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.entity.am.RunningServiceInfo;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.BClient;
@@ -200,6 +204,111 @@ public class CommonStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             BActivityManager.get().onFinishActivity((IBinder) args[0]);
             return method.invoke(who, args);
+        }
+    }
+
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetCallingPackage}.
+     * The server-side {@code ActivityStack} already tracks the real caller of each virtual
+     * activity; this exposes it to the vapp (the system AMS would only know the host stub).
+     */
+    public static class GetCallingPackage extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getCallingPackage";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                return BActivityManager.get().getCallingPackage((IBinder) args[0]);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.GetCallingActivity}. */
+    public static class GetCallingActivity extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getCallingActivity";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                return BActivityManager.get().getCallingActivity((IBinder) args[0]);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetTasks}: patch the task list returned by the
+     * system AMS so top/base activities point at the vapp's real activities (the system only knows
+     * the host stub activities).
+     */
+    public static class GetTasks extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getTasks";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            if (result instanceof List) {
+                for (Object item : (List<?>) result) {
+                    if (item instanceof ActivityManager.RunningTaskInfo) {
+                        patch((ActivityManager.RunningTaskInfo) item);
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static void patch(ActivityManager.RunningTaskInfo info) {
+            try {
+                ComponentName top = BActivityManager.get().getTaskTopActivity(info.id);
+                if (top != null) {
+                    info.topActivity = top;
+                }
+                ComponentName base = BActivityManager.get().getTaskBaseActivity(info.id);
+                if (base != null) {
+                    info.baseActivity = base;
+                }
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        }
+    }
+
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetServices}: report the vapp's running
+     * services (the server already rewrites process/service to the vapp) instead of the host's.
+     */
+    public static class GetServices extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getServices";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int maxNum = Integer.MAX_VALUE;
+            if (args != null && args.length > 0 && args[0] instanceof Integer) {
+                maxNum = (int) args[0];
+            }
+            RunningServiceInfo info = BActivityManager.get()
+                    .getRunningServices(BClient.getVPackageName());
+            List<android.app.ActivityManager.RunningServiceInfo> list =
+                    info != null && info.mRunningServiceInfoList != null
+                            ? info.mRunningServiceInfoList
+                            : new ArrayList<android.app.ActivityManager.RunningServiceInfo>();
+            if (maxNum > 0 && maxNum != Integer.MAX_VALUE && list.size() > maxNum) {
+                return new ArrayList<>(list.subList(0, maxNum));
+            }
+            return list;
         }
     }
 }

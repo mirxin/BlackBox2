@@ -1,7 +1,10 @@
 package xin.micro.blackbox.client.managers;
 
 import android.app.job.JobInfo;
+import android.app.job.JobWorkItem;
 import android.os.RemoteException;
+
+import java.util.List;
 
 
 import xin.micro.blackbox.client.BClient;
@@ -38,6 +41,33 @@ public class BJobManager {
     public JobRecord queryJobRecord(String processName, int jobId) {
         try {
             return getService().queryJobRecord(processName, jobId, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public int enqueue(JobInfo job, JobWorkItem workItem) {
+        try {
+            return getService().enqueue(job, workItem, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return -1;
+    }
+
+    public JobInfo getPendingJob(String processName, int jobId) {
+        try {
+            return getService().getPendingJob(processName, jobId, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public List<JobInfo> getAllPendingJobs(String processName) {
+        try {
+            return getService().getAllPendingJobs(processName, BClient.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }

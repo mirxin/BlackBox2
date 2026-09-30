@@ -1,8 +1,10 @@
 package xin.micro.blackbox.client.hook;
 
 import android.text.TextUtils;
+import android.util.Log;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -50,6 +52,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     @Override
     public void injectHook() {
         mBase = getWho();
+        if (mBase == null) {
+            // Ported robustness from VirtualBox: a service can be absent on some devices/ROMs.
+            // Do not crash the whole injection; simply leave the service un-hooked.
+            Log.w(TAG, "getWho() returned null, skip injectHook: " + getClass().getName());
+            return;
+        }
         mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
         if (!onlyProxy) {
             inject(mBase, mProxyInvocation);
@@ -109,8 +117,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         if (methodHook == null || !methodHook.isEnable()) {
             try {
                 return method.invoke(mBase, args);
-            } catch (Throwable e) {
-                throw e.getCause();
+            } catch (InvocationTargetException e) {
+                // Ported from VirtualBox MethodInvocationStub: only unwrap a real
+                // InvocationTargetException, never call getCause() blindly (it can be null and
+                // would mask the original failure with an NPE).
+                Throwable cause = e.getCause();
+                throw cause != null ? cause : e;
             }
         }
 
