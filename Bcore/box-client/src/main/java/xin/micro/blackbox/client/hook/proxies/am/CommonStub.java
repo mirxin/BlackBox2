@@ -45,7 +45,11 @@ public class CommonStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Object arg = args[getIntentIndex()];
+            int intentIndex = getIntentIndex(method);
+            if (intentIndex < 0 || intentIndex >= args.length) {
+                return method.invoke(who, args);
+            }
+            Object arg = args[intentIndex];
             if (arg instanceof Intent) {
                 Intent intent = (Intent) arg;
                 if (intent.getParcelableExtra("_VM_|_target_") != null) {
@@ -83,12 +87,15 @@ public class CommonStub {
             return method.invoke(who, args);
         }
 
-        private int getIntentIndex() {
-            if (BuildCompat.isR()) {
-                return 3;
-            } else {
-                return 2;
+        private int getIntentIndex(Method method) {
+            // 通过真实方法签名定位 Intent 参数，避免因系统版本新增参数导致下标错位
+            Class<?>[] parameterTypes = method.getParameterTypes();
+            for (int i = 0; i < parameterTypes.length; i++) {
+                if (parameterTypes[i] == Intent.class) {
+                    return i;
+                }
             }
+            return BuildCompat.isR() ? 3 : 2;
         }
     }
 
@@ -99,26 +106,47 @@ public class CommonStub {
             return "startActivities";
         }
 
+        //0.6.55 resolvedTypes 临时解决
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Intent[] intents = (Intent[]) args[2];
-            String[] resolvedTypes = (String[]) args[3];
-            IBinder resultTo = (IBinder) args[4];
-            Bundle options = (Bundle) args[5];
-            // todo ??
-            if (!isSelf(intents)) {
+            int intentsIndex = findIntentsIndex(method);
+            if (intentsIndex < 0 || intentsIndex >= args.length) {
+                return method.invoke(who, args);
+            }
+            Intent[] intents = (Intent[]) args[intentsIndex];
+            String[] resolvedTypes = args.length > intentsIndex + 1 && args[intentsIndex + 1] instanceof String[]
+                    ? (String[]) args[intentsIndex + 1] : null;
+            IBinder resultTo = args.length > intentsIndex + 2 && args[intentsIndex + 2] instanceof IBinder
+                    ? (IBinder) args[intentsIndex + 2] : null;
+            Bundle options = args.length > intentsIndex + 3 && args[intentsIndex + 3] instanceof Bundle
+                    ? (Bundle) args[intentsIndex + 3] : null;
+
+            if (intents == null || intents.length == 0 || !isSelf(intents)) {
                 return method.invoke(who, args);
             }
 
             for (Intent intent : intents) {
-                intent.setExtrasClassLoader(who.getClass().getClassLoader());
+                if (intent != null) {
+                    intent.setExtrasClassLoader(who.getClass().getClassLoader());
+                }
             }
             return BActivityManager.get().startActivities(BClient.getUserId(),
                     intents, resolvedTypes, resultTo, options);
         }
+
+        private int findIntentsIndex(Method method) {
+            Class<?>[] parameterTypes = method.getParameterTypes();
+            for (int i = 0; i < parameterTypes.length; i++) {
+                if (parameterTypes[i] == Intent[].class) {
+                    return i;
+                }
+            }
+            return -1;
+        }
     }
 
     public static boolean isSelf(Intent intent) {
+        if (intent == null) return false;
         ComponentName component = intent.getComponent();
         if (component == null || BClient.getVPackageName() == null) return false;
         return component.getPackageName().equals(BClient.getVPackageName());
