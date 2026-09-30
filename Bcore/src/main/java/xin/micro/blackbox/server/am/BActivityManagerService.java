@@ -241,6 +241,23 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public IBinder createActivityRecord(Intent intent, android.content.pm.ActivityInfo info, int userId)
+            throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            return userSpace.mStack.createActivityRecord(intent, info, userId);
+        }
+    }
+
+    @Override
+    public String getPackageForToken(IBinder token, int userId) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            return userSpace.mStack.getPackageForToken(token, userId);
+        }
+    }
+
+    @Override
     public ComponentName getTaskTopActivity(int taskId, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {

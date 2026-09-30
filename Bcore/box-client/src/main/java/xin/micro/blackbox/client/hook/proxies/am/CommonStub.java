@@ -1,7 +1,9 @@
 package xin.micro.blackbox.client.hook.proxies.am;
 
 import android.app.ActivityManager;
+import android.app.Application;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
@@ -11,6 +13,11 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.ProviderInfo;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -22,6 +29,7 @@ import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.MethodHook;
+import mirror.android.content.pm.UserInfo;
 import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.Slog;
@@ -309,6 +317,156 @@ public class CommonStub {
                 return new ArrayList<>(list.subList(0, maxNum));
             }
             return list;
+        }
+    }
+
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.SetTaskDescription}: when the activity does
+     * not provide a label/icon, fill them in from the vapp's own application info so the recents
+     * screen shows the vapp rather than the host stub.
+     */
+    public static class SetTaskDescription extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "setTaskDescription";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 1
+                    && args[1] instanceof ActivityManager.TaskDescription) {
+                ActivityManager.TaskDescription td = (ActivityManager.TaskDescription) args[1];
+                String label = td.getLabel();
+                Bitmap icon = td.getIcon();
+                if (label == null || icon == null) {
+                    Application app = BClient.getApplication();
+                    if (app != null && app.getApplicationInfo() != null) {
+                        PackageManager pm = app.getPackageManager();
+                        if (label == null) {
+                            CharSequence loaded = app.getApplicationInfo().loadLabel(pm);
+                            if (loaded != null) {
+                                label = loaded.toString();
+                            }
+                        }
+                        if (icon == null) {
+                            icon = drawableToBitmap(app.getApplicationInfo().loadIcon(pm));
+                        }
+                    }
+                }
+                if (label != null || icon != null) {
+                    args[1] = new ActivityManager.TaskDescription(label, icon, td.getPrimaryColor());
+                }
+            }
+            return method.invoke(who, args);
+        }
+
+        private static Bitmap drawableToBitmap(Drawable drawable) {
+            if (drawable == null) {
+                return null;
+            }
+            if (drawable instanceof BitmapDrawable) {
+                return ((BitmapDrawable) drawable).getBitmap();
+            }
+            int width = Math.max(1, drawable.getIntrinsicWidth());
+            int height = Math.max(1, drawable.getIntrinsicHeight());
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            drawable.draw(canvas);
+            return bitmap;
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.ShouldUpRecreateTask}. */
+    public static class ShouldUpRecreateTask extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "shouldUpRecreateTask";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageProcessState}. */
+    public static class GetPackageProcessState extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getPackageProcessState";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE (hidden constant)
+            return 4;
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.isUserRunning} (single-user model). */
+    public static class IsUserRunning extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "isUserRunning";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return true;
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.GetCurrentUser}. */
+    public static class GetCurrentUser extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getCurrentUser";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                if (UserInfo.ctor != null) {
+                    int flags = UserInfo.FLAG_PRIMARY != null ? UserInfo.FLAG_PRIMARY.get() : 1;
+                    return UserInfo.ctor.newInstance(0, "user", flags);
+                }
+            } catch (Throwable e) {
+                e.printStackTrace();
+            }
+            return null;
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageForToken}. */
+    public static class GetPackageForToken extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getPackageForToken";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                String pkg = BActivityManager.get().getPackageForToken((IBinder) args[0]);
+                if (pkg != null) {
+                    return pkg;
+                }
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    /** Ported from VirtualBox {@code am/MethodProxies.StartNextMatchingActivity} (blocked). */
+    public static class StartNextMatchingActivity extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "startNextMatchingActivity";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
         }
     }
 }

@@ -4,6 +4,7 @@ package xin.micro.blackbox.server.am;
 import android.content.Intent;
 import android.content.ComponentName;
 import android.content.pm.ServiceInfo;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.IBinder;
 import java.lang.String;
@@ -56,6 +57,10 @@ interface IBActivityManagerService {
     ComponentName getCallingActivity(in IBinder token, int userId);
 
     ComponentName getTaskTopActivity(int taskId, int userId);
+
+    String getPackageForToken(in IBinder token, int userId);
+
+    IBinder createActivityRecord(in Intent intent, in ActivityInfo info, int userId);
     ComponentName getTaskBaseActivity(int taskId, int userId);
 
     void getIntentSender(in IBinder target, String packageName, int uid, int userId);

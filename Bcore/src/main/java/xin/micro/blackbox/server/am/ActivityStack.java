@@ -455,6 +455,17 @@ public class ActivityStack {
         }
     }
 
+    /**
+     * Creates a detached {@link ActivityRecord} for a shortcut launch: the launcher starts the
+     * shortcut's shadow intent directly, so no client AMS call creates the record first.
+     */
+    public ActivityRecord createActivityRecord(Intent intent, ActivityInfo info, int userId) {
+        synchronized (mTasks) {
+            synchronizeTasks();
+        }
+        return newActivityRecord(intent, info, null, userId);
+    }
+
     ActivityRecord newActivityRecord(Intent intent, ActivityInfo info, IBinder resultTo,
                                      int userId) {
         ActivityRecord targetRecord = ActivityRecord.create(intent, info, resultTo, userId);
@@ -580,6 +591,17 @@ public class ActivityStack {
             activityRecord.finished = true;
             Log.d(TAG, "onFinishActivity : " + activityRecord.component.toString());
         }
+    }
+
+    public String getPackageForToken(IBinder token, int userId) {
+        ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
+        if (activityRecord == null) {
+            return null;
+        }
+        if (activityRecord.info != null) {
+            return activityRecord.info.packageName;
+        }
+        return activityRecord.component != null ? activityRecord.component.getPackageName() : null;
     }
 
     public ComponentName getTaskTopActivity(int taskId, int userId) {

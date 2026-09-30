@@ -35,6 +35,7 @@ import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.AutoResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
+import xin.micro.blackbox.client.hook.base.ReplaceSpecPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.StaticMethodHook;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
@@ -138,6 +139,22 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new CommonStub.GetCallingPackage());
         addMethodHook(new CommonStub.GetCallingActivity());
         addMethodHook(new CommonStub.GetTasks());
+        addMethodHook(new CommonStub.SetTaskDescription());
+        addMethodHook(new CommonStub.GetPackageForToken());
+        addMethodHook(new CommonStub.StartNextMatchingActivity());
+
+        // Ported from VirtualBox am/MethodProxies (simple, no manager surface needed)
+        addMethodHook(new CommonStub.ShouldUpRecreateTask());
+        addMethodHook(new CommonStub.GetPackageProcessState());
+        addMethodHook(new CommonStub.IsUserRunning());
+        addMethodHook(new CommonStub.GetCurrentUser());
+        addMethodHook(new ReplaceSpecPkgMethodHook("handleIncomingUser", -1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("getPackageAskScreenCompat", 0));
+        addMethodHook(new ReplaceSpecPkgMethodHook("setPackageAskScreenCompat", 0));
+        addMethodHook(new ReplaceCallingPkgMethodHook("grantUriPermissionFromOwner"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("updateDeviceOwner"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("checkGrantUriPermission"));
+        addMethodHook(new ReplaceCallingPkgMethodHook("getPersistedUriPermissions"));
         addMethodHook(new CommonStub.GetServices());
         addMethodHook(new GetPackageForIntentSender());
         addMethodHook(new GetUidForIntentSender());

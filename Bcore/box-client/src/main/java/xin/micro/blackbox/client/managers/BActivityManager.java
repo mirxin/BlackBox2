@@ -2,6 +2,7 @@ package xin.micro.blackbox.client.managers;
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -211,6 +212,24 @@ public class BActivityManager {
     public RunningServiceInfo getRunningServices(String callerPackage) {
         try {
             return getService().getRunningServices(callerPackage, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public IBinder createActivityRecord(Intent intent, ActivityInfo info) {
+        try {
+            return getService().createActivityRecord(intent, info, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public String getPackageForToken(IBinder token) {
+        try {
+            return getService().getPackageForToken(token, BClient.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }

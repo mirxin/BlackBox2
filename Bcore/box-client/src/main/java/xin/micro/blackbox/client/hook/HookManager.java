@@ -61,6 +61,7 @@ import xin.micro.blackbox.client.hook.proxies.bluetooth.BluetoothStub;
 import xin.micro.blackbox.client.hook.proxies.system.LockSettingsStub;
 import xin.micro.blackbox.client.hook.proxies.system.SystemUpdateStub;
 import xin.micro.blackbox.client.hook.proxies.system.WifiScannerStub;
+import xin.micro.blackbox.client.hook.proxies.account.AccountManagerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.proxies.appwidget.AppWidgetManagerStub;
@@ -101,6 +102,7 @@ public class HookManager {
             addInjector(new TelephonyRegistryStub());   // 新增：代理 telephony.registry
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
+            addInjector(new AccountManagerStub());
 
             // Samsung SMT app-ops service (present only on some Samsung ROMs)
             if (mirror.com.android.internal.app.ISmtOpsService.TYPE != null) {
