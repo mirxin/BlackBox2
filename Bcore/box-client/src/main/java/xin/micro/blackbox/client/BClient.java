@@ -56,6 +56,7 @@ import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
+import xin.micro.blackbox.client.utils.AppCompatCompat;
 
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
@@ -303,6 +304,13 @@ public class BClient extends IBClient.Stub {
             VMRuntime.setTargetSdkVersion.call(VMRuntime.getRuntime.call(), applicationInfo.targetSdkVersion);
         } catch (Exception e) {
         }
+
+        // 宿主进程是按宿主的 targetSdkVersion 绑定的，framework 已把宿主的“已禁用兼容性开关”
+        // 装进 AppCompatCallbacks；这里按虚拟 app 自己的 targetSdkVersion 修正回来，避免
+        // targetSdk<31 的老应用被 S+/U+ 规则误伤（典型：PendingIntent.checkPendingIntent 抛出
+        // “Targeting S+ ... requires that one of FLAG_IMMUTABLE or FLAG_MUTABLE”）。
+        // PS: AI的 Magic Change 至少我没看懂
+        AppCompatCompat.applyForGuest(targetSdkVersion);
 
         // VMCore.init(Build.VERSION.SDK_INT);// 初始化Native
         // assert packageContext != null;
