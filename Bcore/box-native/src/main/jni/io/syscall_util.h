@@ -51,6 +51,9 @@ int sys_chdir(const char *pathname);
 // 返回 buf（调用者提供）或 malloc 的缓冲区（buf == nullptr），失败返回 nullptr。
 char *sys_getcwd(char *buf, size_t size);
 
+// 无 trampoline 时的 execve 降级实现。成功不返回，失败返回 -1 并设置 errno。
+int sys_execve(const char *pathname, char *const argv[], char *const envp[]);
+
 }  // namespace box::io
 
 #endif  // BOX_IO_SYSCALL_UTIL_H

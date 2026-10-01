@@ -97,6 +97,9 @@ extern HookSlot<ChdirFunc> g_chdir;
 extern HookSlot<GetcwdFunc> g_getcwd;
 extern HookSlot<GetcwdChkFunc> g_getcwd_chk;
 
+// ---- 进程加载 ----
+extern HookSlot<ExecveFunc> g_execve;
+
 // ---- 扩展属性/监听 ----
 extern HookSlot<GetxattrFunc> g_getxattr;
 extern HookSlot<GetxattrFunc> g_lgetxattr;

@@ -93,6 +93,11 @@ int hooked_chdir(const char *pathname);
 char *hooked_getcwd(char *buf, size_t size);
 char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen);
 
+// ---- hooks_exec.cpp ----
+// 只 hook execve 一个符号：bionic 的 execv/execvp/execvpe/execl*/fexecve 以及
+// posix_spawn 最终都会调用它。
+int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
+
 // ---- hooks_xattr.cpp ----
 ssize_t hooked_getxattr(const char *pathname, const char *name, void *value,
                         size_t size);

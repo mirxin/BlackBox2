@@ -50,7 +50,8 @@ std::string normalize_path(const std::string &raw) {
         normalized.push_back('/');
     }
     for (size_t i = 0; i < parts.size(); ++i) {
-        if (i > 0 || absolute) {
+        // 绝对路径的根 '/' 已经写入了，这里只负责各段之间的分隔符。
+        if (i > 0) {
             normalized += "/";
         }
         normalized += parts[i];

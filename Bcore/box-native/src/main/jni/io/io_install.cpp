@@ -159,6 +159,11 @@ void install_all_hooks() {
     installer.hook("getcwd", hooked_getcwd, g_getcwd);
     installer.hook("__getcwd_chk", hooked_getcwd_chk, g_getcwd_chk);
 
+    // ---- 进程加载 ----
+    // execve 是路径交给内核加载可执行文件的最后一步，内核不认识虚拟根；
+    // 且 bionic 的 execv/execvp/execvpe/execl*/fexecve、posix_spawn 都汇聚到它。
+    installer.hook("execve", hooked_execve, g_execve);
+
     // ---- 扩展属性/监听 ----
     installer.hook("getxattr", hooked_getxattr, g_getxattr);
     installer.hook("lgetxattr", hooked_lgetxattr, g_lgetxattr);

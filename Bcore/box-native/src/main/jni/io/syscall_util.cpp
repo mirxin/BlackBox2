@@ -115,4 +115,8 @@ char *sys_getcwd(char *buf, size_t size) {
     return buf;
 }
 
+int sys_execve(const char *pathname, char *const argv[], char *const envp[]) {
+    return static_cast<int>(syscall(SYS_execve, pathname, argv, envp));
+}
+
 }  // namespace box::io

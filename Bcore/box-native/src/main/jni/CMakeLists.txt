@@ -19,6 +19,7 @@ add_library(vmcore SHARED
         io/path_util.cpp
         io/redirect.cpp
         io/syscall_util.cpp
+        io/exec_util.cpp
         io/hooks_open.cpp
         io/hooks_stat.cpp
         io/hooks_dir.cpp
@@ -27,6 +28,7 @@ add_library(vmcore SHARED
         io/hooks_fs.cpp
         io/hooks_perm.cpp
         io/hooks_cwd.cpp
+        io/hooks_exec.cpp
         io/hooks_xattr.cpp
         io/io_install.cpp
 

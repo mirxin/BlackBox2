@@ -87,6 +87,9 @@ HookSlot<ChdirFunc> g_chdir;
 HookSlot<GetcwdFunc> g_getcwd;
 HookSlot<GetcwdChkFunc> g_getcwd_chk;
 
+// ---- 进程加载 ----
+HookSlot<ExecveFunc> g_execve;
+
 // ---- 扩展属性/监听 ----
 HookSlot<GetxattrFunc> g_getxattr;
 HookSlot<GetxattrFunc> g_lgetxattr;

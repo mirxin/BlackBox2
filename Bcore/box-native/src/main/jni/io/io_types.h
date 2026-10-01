@@ -103,6 +103,9 @@ using ListxattrFunc = ssize_t (*)(const char *, char *, size_t);
 using RemovexattrFunc = int (*)(const char *, const char *);
 using InotifyAddWatchFunc = int (*)(int, const char *, uint32_t);
 
+// ---- 进程加载 ----
+using ExecveFunc = int (*)(const char *, char *const[], char *const[]);
+
 }  // namespace box::io
 
 #endif  // BOX_IO_IO_TYPES_H
