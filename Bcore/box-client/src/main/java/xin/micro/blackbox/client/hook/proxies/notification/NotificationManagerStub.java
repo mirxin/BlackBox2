@@ -38,12 +38,28 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public class NotificationManagerStub extends BinderInvocationStub {
 
     public NotificationManagerStub() {
-        super(NotificationManager.getService.call().asBinder());
+        super(serviceBinder());
     }
 
     @Override
     protected Object getWho() {
-        return NotificationManager.getService.call();
+        return getServiceInterface();
+    }
+
+    private static IInterface getServiceInterface() {
+        if (NotificationManager.getService == null) {
+            return null;
+        }
+        try {
+            return NotificationManager.getService.call();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static android.os.IBinder serviceBinder() {
+        IInterface service = getServiceInterface();
+        return service != null ? service.asBinder() : null;
     }
 
     @Override

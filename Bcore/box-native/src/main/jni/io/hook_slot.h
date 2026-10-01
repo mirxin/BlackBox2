@@ -120,7 +120,7 @@ bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
     }
 
     slot.publish(reinterpret_cast<Fn>(trampoline));
-    LOGI("hook %s ok", name);
+    // LOGI("hook %s ok", name);
     return true;
 }
 

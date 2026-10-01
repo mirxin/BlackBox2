@@ -1,6 +1,7 @@
 package xin.micro.blackbox.client.hook.proxies.vibrator;
 
 import android.content.Context;
+import android.os.IBinder;
 import android.os.Process;
 
 import java.lang.reflect.Method;
@@ -24,7 +25,11 @@ public class VibratorStub extends BinderInvocationStub {
 
     @Override
     protected Object getWho() {
-        return IVibratorService.Stub.asInterface.call(ServiceManager.getService.call(Context.VIBRATOR_SERVICE));
+        IBinder binder = ServiceManager.getService.call(Context.VIBRATOR_SERVICE);
+        if (binder == null || IVibratorService.Stub.asInterface == null) {
+            return null;
+        }
+        return IVibratorService.Stub.asInterface.call(binder);
     }
 
     @Override
@@ -34,7 +39,8 @@ public class VibratorStub extends BinderInvocationStub {
 
     @Override
     public boolean isBadEnv() {
-        return false;
+        // 关键：Stub 类或 asInterface 方法不存在时，直接判定为不支持
+        return (IVibratorService.Stub.TYPE == null || IVibratorService.Stub.asInterface == null);
     }
 
     @Override

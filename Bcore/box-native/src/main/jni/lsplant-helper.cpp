@@ -1271,12 +1271,12 @@ void *ResolveArtSymbol(std::string_view name)
     void *address = SymbolCache::Get().GetSymbol(name);
 
     if (address) {
-        LOGD(
-            "LSPlant: resolved '%.*s' => %p",
-            static_cast<int>(name.size()),
-            name.data(),
-            address
-        );
+        // LOGD(
+        //     "LSPlant: resolved '%.*s' => %p",
+        //     static_cast<int>(name.size()),
+        //     name.data(),
+        //     address
+        // );
 
         return address;
     }

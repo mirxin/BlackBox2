@@ -51,7 +51,14 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
 
     @Override
     public void injectHook() {
-        mBase = getWho();
+        try {
+            mBase = getWho();
+        } catch (Throwable t) {
+            // A mirror field can be null on some ROMs (e.g. a hidden Stub.asInterface that failed to
+            // bind). A single un-hookable service must never abort the whole injection pass.
+            Log.w(TAG, "getWho() threw, skip injectHook: " + getClass().getName(), t);
+            return;
+        }
         if (mBase == null) {
             // Ported robustness from VirtualBox: a service can be absent on some devices/ROMs.
             // Do not crash the whole injection; simply leave the service un-hooked.

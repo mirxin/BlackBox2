@@ -254,7 +254,17 @@ public class HookManager {
 
     void injectAll() {
         for (IInjectHook value : mInjectors.values()) {
-            value.injectHook();
+            try {
+                if (!value.isBadEnv()) {
+                    value.injectHook();
+                } else {
+                    value.injectHook();
+                    Log.e(TAG, "checkEnv: " + value.getClass().getSimpleName() + " is bad env");
+                }
+            } catch (Throwable t) {
+                // One broken stub must not prevent the remaining services from being hooked.
+                Log.e(TAG, "injectHook failed: " + value.getClass().getSimpleName(), t);
+            }
         }
     }
 }

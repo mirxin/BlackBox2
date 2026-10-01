@@ -6,16 +6,12 @@ import android.os.IInterface;
 import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefStaticMethod;
-import mirror.android.bluetooth.IBluetoothManager;
 
-/**
- * @author Lody
- */
 public class IStorageStatsManager {
-    public static Class<?> TYPE = RefClass.load(IBluetoothManager.class, "android.app.usage.IStorageStatsManager");
+    public static Class<?> TYPE = RefClass.load(IStorageStatsManager.class, "android.app.usage.IStorageStatsManager");
 
     public static class Stub {
-        public static Class<?> TYPE = RefClass.load(IBluetoothManager.Stub.class, "android.app.usage.IStorageStatsManager$Stub");
+        public static Class<?> TYPE = RefClass.load(IStorageStatsManager.Stub.class, "android.app.usage.IStorageStatsManager$Stub");
         @MethodParams({IBinder.class})
         public static RefStaticMethod<IInterface> asInterface;
     }
