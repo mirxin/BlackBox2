@@ -34,6 +34,10 @@ bool map_redirect_path(const char *path, std::string &mapped);
 //   - 无需重定向时返回原 path。
 const char *apply_redirect(const char *path, std::string &storage);
 
+// 路径是否已经位于内部/外部虚拟根之下（用于识别“访客文件”）。
+// apply_redirect 对已经是虚拟路径的输入会原样返回，此时需要靠本函数判断归属。
+bool is_virtual_path(const char *path);
+
 // *at 系列函数（openat/fstatat/...）的路径解析结果。
 // 未命中重定向时保留原始 dirfd + pathname，避免破坏相对路径语义；
 // 命中重定向时改为以 AT_FDCWD 为基准的绝对路径。

@@ -17,20 +17,28 @@
 //   open/stat 等 hook 只影响“当前进程主动读写路径”，而 execve 是把路径交给内核
 //   去加载可执行文件，内核不认识虚拟根。访客路径 /data/data/<guest>/... 在磁盘上
 //   其实位于 <virtual_root>/data/user/<uid>/<guest>/...，所以不重定向必然 ENOENT。
-//   Termux bootstrap 的 second-stage 脚本正是被 execve 直接执行的，报错即
-//   "Cannot run program ... error=2, No such file or directory"。
+//   Termux bootstrap 的 second-stage 脚本正是被 execve 直接执行的。
 //
 // 只 hook execve 就足够了：bionic 中 execv/execvp/execvpe/execl*/fexecve 以及
 // posix_spawn 最终都调用 execve 这个符号，Dobby 是 inline hook，函数体内/函数指针
 // 的调用都会命中。
 //
-// 除了路径本身，还有两处内核/链接器提前消费的信息无法被其它 hook 覆盖：
+// 除了路径本身，还有三处内核/链接器提前消费的信息无法被其它 hook 覆盖：
 //   1. shebang：内核会 exec 解释器，解释器路径同样需要重定向，必须自己解析并展开；
 //   2. ELF DT_RUNPATH/RPATH：动态链接器直接走 syscall 打开依赖库，不经 libc hook，
 //      因此要把映射后的库目录通过 LD_LIBRARY_PATH 透传下去（Termux 的 Android 7+
-//      环境默认还会主动删掉 LD_LIBRARY_PATH，只能由我们补上）。
+//      环境默认还会主动删掉 LD_LIBRARY_PATH，只能由我们补上）；
+//   3. SELinux：targetSdk >= 29 的进程属于 untrusted_app_29+ 域，策略禁止对
+//      app_data_file 做 execute_no_trans，直接 execve 虚拟树里的 ELF 会得到
+//      EACCES（error=13）。被显式放行的方式是 system_linker_exec：用系统链接器
+//      代跑 —— 这正是 bionic 支持的 "linker64 PROGRAM [ARGS...]" 用法。
 namespace box::io {
 namespace {
+
+// bionic 的 /system/bin/linker64 支持直接调用：linker64 PROGRAM [ARGS-FOR-PROGRAM...]，
+// 此时 __libc_shared_globals()->initial_linker_arg_count = 1，程序看到的 argv 正好是
+// [PROGRAM, ARGS...]。本库只构建 arm64-v8a，直接使用 64 位链接器。
+constexpr char kSystemLinkerPath[] = "/system/bin/linker64";
 
 // 冒号分隔的路径列表逐项重定向。发生变化时写入 mapped 并返回 true。
 bool map_path_list(const std::string &value, char separator, std::string &mapped) {
@@ -148,40 +156,87 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     // ---- 1. 程序路径重定向 ----
     std::string program_storage;
     const char *program = apply_redirect(pathname, program_storage);
+    const bool program_is_guest = (program != pathname) || is_virtual_path(program);
 
     // ---- 2. shebang 解释器重定向 ----
     std::string interpreter_guest;
     std::string interpreter_argument;
-    const bool is_script =
-        read_file_shebang(program, interpreter_guest, interpreter_argument);
+    const ExecFileKind kind =
+        classify_exec_file(program, interpreter_guest, interpreter_argument);
+    const bool is_script = (kind == ExecFileKind::kScript);
+    const bool program_is_elf = (kind == ExecFileKind::kElf);
 
     std::string interpreter_storage;
-    const char *script_runner = nullptr;
+    const char *interpreter = nullptr;
+    bool interpreter_is_guest = false;
+    bool interpreter_is_elf = false;
     if (is_script && !interpreter_guest.empty()) {
-        const char *interpreter =
-            apply_redirect(interpreter_guest.c_str(), interpreter_storage);
-        if (interpreter != interpreter_guest.c_str()) {
-            script_runner = interpreter;
-        }
+        interpreter = apply_redirect(interpreter_guest.c_str(), interpreter_storage);
+        interpreter_is_guest = (interpreter != interpreter_guest.c_str()) ||
+                               is_virtual_path(interpreter_guest.c_str());
+        interpreter_is_elf = is_elf_file(interpreter);
     }
 
-    // ---- 3. argv 展开（等价于内核的 shebang 处理）----
-    std::vector<std::string> argv_storage;
+    // 脚本本身或解释器只要有一个是访客路径，就必须自己展开 shebang：
+    //   - 解释器是访客路径：内核无法 exec 它；
+    //   - 脚本是访客路径：避免让内核去 exec 虚拟树里的脚本文件（同样会被 SELinux 拦）。
+    const bool expand_script =
+        is_script && interpreter != nullptr && (program_is_guest || interpreter_is_guest);
+
+    // 真正会被加载的文件，以及它是否是虚拟树里的 ELF（需要系统链接器代跑）。
+    // 只有真正的 ELF 才用链接器；无 shebang 的普通脚本保持内核原语义（ENOEXEC），
+    // 让 bionic 的 shell fallback 接手。
+    const char *program_to_load = expand_script ? interpreter : program;
+    const bool load_is_guest =
+        expand_script ? (interpreter_is_guest && interpreter_is_elf)
+                      : (program_is_guest && program_is_elf);
+    // 包装成系统链接器之前先记住访客 ELF 本身，RUNPATH 要从它里面读。
+    const char *guest_elf = load_is_guest ? program_to_load : nullptr;
+
+    // argv 为空时保持内核原语义（EFAULT），不做任何包装。
+    if (argv == nullptr) {
+        if (auto original = g_execve.get()) {
+            return original(program_to_load, argv, envp);
+        }
+        return sys_execve(program_to_load, argv, envp);
+    }
+
+    // ---- 3. argv 展开 + 必要时用系统链接器包装 ----
+    std::vector<std::string> argv_store;
     std::vector<char *> argv_view;
     char *const *final_argv = argv;
-    if (script_runner != nullptr) {
-        argv_storage.push_back(script_runner);
-        if (!interpreter_argument.empty()) {
-            argv_storage.push_back(interpreter_argument);
-        }
-        argv_storage.push_back(program);
-        if (argv != nullptr) {
+
+    if (expand_script || load_is_guest) {
+        if (expand_script) {
+            // 等价于内核的 shebang 展开：argv = [interp, (arg), script, argv[1..]]。
+            argv_store.push_back(interpreter);
+            if (!interpreter_argument.empty()) {
+                argv_store.push_back(interpreter_argument);
+            }
+            argv_store.push_back(program);
             for (size_t i = 1; argv[i] != nullptr; ++i) {
-                argv_storage.push_back(argv[i]);
+                argv_store.push_back(argv[i]);
+            }
+        } else {
+            // 直接执行的访客 ELF：argv[0] 必须是映射后的真实路径，
+            // 因为系统链接器用 argv[1] 作为要加载的程序（程序看到的 argv[0] 即该值）。
+            argv_store.push_back(program_to_load);
+            for (size_t i = 1; argv[i] != nullptr; ++i) {
+                argv_store.push_back(argv[i]);
             }
         }
-        argv_view.reserve(argv_storage.size() + 1);
-        for (const std::string &item : argv_storage) {
+
+        if (load_is_guest) {
+            std::vector<std::string> wrapped;
+            wrapped.reserve(argv_store.size() + 1);
+            wrapped.push_back(kSystemLinkerPath);
+            wrapped.insert(wrapped.end(), argv_store.begin(), argv_store.end());
+            argv_store = std::move(wrapped);
+            program_to_load = kSystemLinkerPath;
+        }
+
+        argv_view.reserve(argv_store.size() + 1);
+        for (const std::string &item : argv_store) {
             argv_view.push_back(const_cast<char *>(item.c_str()));
         }
         argv_view.push_back(nullptr);
@@ -189,18 +244,11 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     }
 
     // ---- 4. 计算需要透传给链接器的映射后 RUNPATH ----
-    //    仅当实际加载的是访客 ELF 时才需要；脚本交给系统解释器时无需处理。
-    const char *loaded_elf = nullptr;
-    if (script_runner != nullptr) {
-        loaded_elf = script_runner;
-    } else if (!is_script) {
-        loaded_elf = program;
-    }
-
+    //    系统解释器不需要访客库；访客 ELF 才需要。
     std::vector<std::string> mapped_lib_dirs;
-    if (loaded_elf != nullptr) {
+    if (guest_elf != nullptr) {
         std::vector<std::string> runpaths;
-        if (read_elf_runpath(loaded_elf, runpaths)) {
+        if (read_elf_runpath(guest_elf, runpaths)) {
             for (const std::string &runpath : runpaths) {
                 std::string storage;
                 const char *redirected = apply_redirect(runpath.c_str(), storage);
@@ -277,11 +325,10 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     }
 
     // ---- 6. 下发 ----
-    const char *final_program = script_runner != nullptr ? script_runner : program;
     if (auto original = g_execve.get()) {
-        return original(final_program, final_argv, final_envp);
+        return original(program_to_load, final_argv, final_envp);
     }
-    return sys_execve(final_program, final_argv, final_envp);
+    return sys_execve(program_to_load, final_argv, final_envp);
 }
 
 }  // namespace box::io

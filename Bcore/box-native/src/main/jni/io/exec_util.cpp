@@ -83,31 +83,37 @@ void split_on_colon(const std::string &value, std::vector<std::string> &out) {
 
 }  // namespace
 
-bool read_file_shebang(const char *path, std::string &interpreter,
-                       std::string &argument) {
+ExecFileKind classify_exec_file(const char *path, std::string &interpreter,
+                                std::string &argument) {
     interpreter.clear();
     argument.clear();
     if (path == nullptr) {
-        return false;
+        return ExecFileKind::kOther;
     }
 
     const int fd = sys_open(path, O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) {
-        return false;
+        return ExecFileKind::kOther;
     }
 
-    char buffer[256];
+    unsigned char buffer[256];
     const ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
     close(fd);
-    if (n < 2) {
-        return false;
+    if (n < 4) {
+        return ExecFileKind::kOther;
     }
     buffer[n] = '\0';
-    if (buffer[0] != '#' || buffer[1] != '!') {
-        return false;
+
+    if (buffer[0] == 0x7f && buffer[1] == 'E' && buffer[2] == 'L' &&
+        buffer[3] == 'F') {
+        return ExecFileKind::kElf;
     }
 
-    const char *cursor = buffer + 2;
+    if (buffer[0] != '#' || buffer[1] != '!') {
+        return ExecFileKind::kOther;
+    }
+
+    const char *cursor = reinterpret_cast<const char *>(buffer) + 2;
     while (*cursor == ' ' || *cursor == '\t') {
         ++cursor;
     }
@@ -118,7 +124,7 @@ bool read_file_shebang(const char *path, std::string &interpreter,
         ++cursor;
     }
     if (cursor == start) {
-        return false;
+        return ExecFileKind::kOther;
     }
     interpreter.assign(start, static_cast<size_t>(cursor - start));
 
@@ -133,7 +139,13 @@ bool read_file_shebang(const char *path, std::string &interpreter,
     if (cursor > start) {
         argument.assign(start, static_cast<size_t>(cursor - start));
     }
-    return true;
+    return ExecFileKind::kScript;
+}
+
+bool is_elf_file(const char *path) {
+    std::string interpreter;
+    std::string argument;
+    return classify_exec_file(path, interpreter, argument) == ExecFileKind::kElf;
 }
 
 bool read_elf_runpath(const char *path, std::vector<std::string> &runpaths) {

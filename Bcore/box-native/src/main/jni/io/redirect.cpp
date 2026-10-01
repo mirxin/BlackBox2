@@ -254,6 +254,26 @@ const char *apply_redirect(const char *path, std::string &storage) {
     return storage.c_str();
 }
 
+bool is_virtual_path(const char *path) {
+    if (path == nullptr || path[0] != '/') {
+        return false;
+    }
+
+    const RedirectConfig config = snapshot_redirect_config();
+    const std::string roots[2] = {trim_trailing_slashes(config.internal_prefix),
+                                  trim_trailing_slashes(config.external_prefix)};
+    const std::string raw(path);
+    for (const std::string &root : roots) {
+        if (root.empty() || root == "/") {
+            continue;
+        }
+        if (has_path_prefix(raw, root)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 AtPath redirect_at_path(int dirfd, const char *pathname) {
     AtPath result;
     result.dirfd = dirfd;
