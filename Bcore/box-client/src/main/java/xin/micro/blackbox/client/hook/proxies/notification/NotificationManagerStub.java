@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.IInterface;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 
 import mirror.android.app.NotificationManager;
@@ -20,6 +21,7 @@ import xin.micro.blackbox.client.managers.BNotificationManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
  * Notification manager.
@@ -271,11 +273,23 @@ public class NotificationManagerStub extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (mByPackage) {
                 String pkg = firstString(args);
-                return "getNotificationChannelGroups".equals(mName)
+                List<?> channels = "getNotificationChannelGroups".equals(mName)
                         ? BNotificationManager.get().getNotificationChannelGroups(pkg)
                         : BNotificationManager.get().getNotificationChannels(pkg);
+                // On Android 11+ the AIDL declares these as ParceledListSlice, not List. The
+                // in-process dynamic proxy bypasses parceling, so the raw List is returned straight
+                // to the caller (e.g. NotificationManager.getNotificationChannel -> apply()), which
+                // then casts it to ParceledListSlice. Convert it here to match the declared type.
+                return wrapParceledListSlice(method, channels);
             }
             return BNotificationManager.get().getNotificationChannel(lastString(args));
+        }
+
+        private static Object wrapParceledListSlice(Method method, List<?> list) {
+            if (!ParceledListSliceCompat.isReturnParceledListSlice(method)) {
+                return list;
+            }
+            return ParceledListSliceCompat.create(list != null ? list : new ArrayList<>());
         }
     }
 

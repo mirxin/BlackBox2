@@ -1,12 +1,18 @@
 package xin.micro.blackbox.client.hook.proxies.context.providers;
 
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IInterface;
 import android.os.Process;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
+import mirror.android.providers.Settings;
+import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.utils.Slog;
 
@@ -23,6 +29,23 @@ import xin.micro.blackbox.share.process.ProcessCore;
 public class SettingsProviderStub extends ClassInvocationStub implements VContentProvider {
     private static final String TAG = "SettingsProviderStub";
     private IInterface mBase;
+
+    // SettingsProvider 的 call 协议常量（对应 android.provider.Settings 中的 CALL_METHOD_*）
+    private static final String KEY_VALUE = "value";                       // NameValueTable.VALUE
+    private static final String KEY_USER = "_user";                        // CALL_METHOD_USER_KEY
+    private static final String KEY_FLAGS = "_flags";                      // CALL_METHOD_FLAGS_KEY
+    private static final String KEY_SET_ALL_RESULT = "config_set_all_return"; // KEY_CONFIG_SET_ALL_RETURN
+    private static final int SET_ALL_RESULT_SUCCESS = 1;                   // Settings.SET_ALL_RESULT_SUCCESS
+
+    /**
+     * 虚拟 settings 存储。
+     * 虚拟应用没有真实的 WRITE_SETTINGS 权限，直接转发给系统 provider 会被以
+     * SecurityException 拒绝；这里把写入拦截在容器内部，保证应用自身读写一致。
+     */
+    private static final Map<String, String> sVirtualSettings =
+            Collections.synchronizedMap(new HashMap<String, String>());
+
+    private static final Object NOT_HANDLED = new Object();
 
     @Override
     public IInterface wrapper(IInterface contentProviderProxy, String appPkg) {
@@ -49,6 +72,175 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    /**
+     * 判断字符串是否是 SettingsProvider 的 call 命令。
+     * 命令形如 GET_system / PUT_system / DELETE_secure / SET_ALL_config 等。
+     * 用户传入的 settings key 也可能以这些前缀开头，但命令参数总是排在 key 之前，
+     * 因此扫描到的第一个匹配项一定是命令本身。
+     */
+    private static boolean isSettingsCommand(String value) {
+        return value.startsWith("GET_") || value.startsWith("PUT_")
+                || value.startsWith("DELETE_") || value.startsWith("SET_ALL_")
+                || value.startsWith("RESET_") || value.startsWith("LIST_");
+    }
+
+    private static String namespaceOf(String command) {
+        int index = command.indexOf('_');
+        return index < 0 ? command : command.substring(index + 1);
+    }
+
+    /**
+     * 以 虚拟应用包名 + 命名空间 + 用户 + key 作为存储键，实现应用间隔离。
+     */
+    private static String storeKey(String namespace, String name, int userId) {
+        return getScope() + "|" + namespace + "|" + userId + "|" + name;
+    }
+
+    private static String getScope() {
+        try {
+            String pkg = BClient.getVPackageName();
+            if (pkg != null) {
+                return pkg;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return ProcessCore.getInstance().getHostPackageName() + ":" + Process.myPid();
+        } catch (Throwable ignored) {
+            return "unknown:" + Process.myPid();
+        }
+    }
+
+    /**
+     * 拦截并本地处理 settings 的读写命令。
+     *
+     * @return 处理后的返回值；返回 {@link #NOT_HANDLED} 表示需要继续交给系统 provider。
+     */
+    private Object handleSettingsCall(Object[] args) {
+        int cmdIndex = -1;
+        String command = null;
+        for (int i = 0; i < args.length; i++) {
+            Object arg = args[i];
+            if (arg instanceof String && isSettingsCommand((String) arg)) {
+                cmdIndex = i;
+                command = (String) arg;
+                break;
+            }
+        }
+        if (command == null) {
+            return NOT_HANDLED;
+        }
+
+        String name = null;
+        if (cmdIndex + 1 < args.length && args[cmdIndex + 1] instanceof String) {
+            name = (String) args[cmdIndex + 1];
+        }
+
+        Bundle extras = null;
+        for (Object arg : args) {
+            if (arg instanceof Bundle) {
+                extras = (Bundle) arg;
+                break;
+            }
+        }
+
+        String namespace = namespaceOf(command);
+        int userId = extras != null ? extras.getInt(KEY_USER, BClient.getUserId())
+                : BClient.getUserId();
+
+        // Config 的批量写入（Android 14+）
+        if ("SET_ALL_config".equals(command)) {
+            applySetAllConfig(extras, userId);
+            Bundle result = new Bundle();
+            result.putInt(KEY_SET_ALL_RESULT, SET_ALL_RESULT_SUCCESS);
+            return result;
+        }
+
+        // 写入：保存到虚拟存储并返回成功，不再请求系统 provider
+        if (command.startsWith("PUT_")) {
+            if (name != null) {
+                sVirtualSettings.put(storeKey(namespace, name, userId),
+                        extras != null ? extras.getString(KEY_VALUE) : null);
+                invalidateSettingCache(namespace, name);
+            }
+            return new Bundle();
+        }
+
+        // 删除：从虚拟存储移除
+        if (command.startsWith("DELETE_")) {
+            if (name != null) {
+                sVirtualSettings.remove(storeKey(namespace, name, userId));
+                invalidateSettingCache(namespace, name);
+            }
+            return new Bundle();
+        }
+
+        // 读取：命中虚拟存储时直接返回，否则回退到真实的系统 provider
+        if (command.startsWith("GET_")) {
+            if (name != null) {
+                String key = storeKey(namespace, name, userId);
+                if (sVirtualSettings.containsKey(key)) {
+                    Bundle result = new Bundle();
+                    result.putString(KEY_VALUE, sVirtualSettings.get(key));
+                    return result;
+                }
+            }
+            return NOT_HANDLED;
+        }
+
+        return NOT_HANDLED;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void applySetAllConfig(Bundle extras, int userId) {
+        if (extras == null) {
+            return;
+        }
+        Object flags = extras.getSerializable(KEY_FLAGS);
+        if (!(flags instanceof Map)) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : ((Map<String, String>) flags).entrySet()) {
+            String compositeName = entry.getKey();
+            if (compositeName == null) {
+                continue;
+            }
+            sVirtualSettings.put(storeKey("config", compositeName, userId), entry.getValue());
+            invalidateSettingCache("config", compositeName);
+        }
+    }
+
+    /**
+     * 写入虚拟存储后清理 NameValueCache 的进程内缓存，
+     * 否则之前缓存过 null（或旧值）的读取会看不到新写入的值。
+     */
+    private static void invalidateSettingCache(String namespace, String name) {
+        if (name == null) {
+            return;
+        }
+        try {
+            Object cache = null;
+            if ("system".equals(namespace)) {
+                cache = Settings.System.sNameValueCache.get();
+            } else if ("secure".equals(namespace)) {
+                cache = Settings.Secure.sNameValueCache.get();
+            } else if ("global".equals(namespace)) {
+                cache = Settings.Global.sNameValueCache.get();
+            }
+            if (cache == null) {
+                return;
+            }
+            Field valuesField = cache.getClass().getDeclaredField("mValues");
+            valuesField.setAccessible(true);
+            Object values = valuesField.get(cache);
+            if (values instanceof Map) {
+                ((Map<?, ?>) values).remove(name);
+            }
+        } catch (Throwable ignored) {
+            // 不同 Android 版本 NameValueCache 的内部字段可能不同，忽略即可
+        }
     }
 
     /**
@@ -154,6 +346,14 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
             return method.invoke(mBase, args);
         }
 
+        // settings 的读写优先在容器内部完成，避免宿主缺少 WRITE_SETTINGS 权限被系统拒绝
+        if ("call".equals(method.getName()) && args != null && args.length > 0) {
+            Object handled = handleSettingsCall(args);
+            if (handled != NOT_HANDLED) {
+                return handled;
+            }
+        }
+
         if (args != null && args.length > 0) {
             if (Build.VERSION.SDK_INT >= 31) {
                 replaceAttributionSource(args);
@@ -169,9 +369,9 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         } catch (Throwable e) {
             Throwable cause = e.getCause();
             if (cause instanceof SecurityException) {
-                // 某些 ROM 上 settings provider 会严格校验 AttributionSource 的 uid，
-                // 这里直接吞掉异常，返回 null，避免在初始化阶段导致宿主崩溃。
-                Slog.e(TAG, "Ignored SecurityException in SettingsProviderStub.call: " + cause.getMessage(), cause);
+                // 未在本地处理的 settings 操作仍可能被系统 provider 拒绝，
+                // 这里吞掉异常，返回 null，避免在初始化阶段导致宿主崩溃。
+                Slog.w(TAG, "Ignored SecurityException in SettingsProviderStub.call: " + cause.getMessage(), cause);
                 return null;
             }
             if (cause != null) {

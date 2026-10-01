@@ -77,7 +77,7 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * Created by Milk on 3/30/21.
  * * ∧＿∧
  * (`･ω･∥
- * 丶　つ０
+ * 丶 つ０
  * しーＪ
  * 此处无Bug
  */
@@ -101,7 +101,7 @@ public class HookManager {
             addInjector(new LitePackageManagerStub());
             addInjector(new SearchManagerStub());
             addInjector(new TelephonyManagerStub());
-            addInjector(new TelephonyRegistryStub());   // 新增：代理 telephony.registry
+            addInjector(new TelephonyRegistryStub()); // 新增：代理 telephony.registry
             addInjector(new HCallbackStub());
             addInjector(new AppOpsManagerStub());
             addInjector(new AccountManagerStub());
@@ -129,10 +129,14 @@ public class HookManager {
             addInjector(new AccessibilityManagerStub());
             addInjector(new ConnectivityManagerStub());
             addInjector(new ClipBoardStub());
-            addInjector(new VibratorStub());
             addInjector(new PowerManagerStub());
             addInjector(new DropBoxManagerStub());
             addInjector(new NetworkManagementStub());
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                // 该类自 Android 12 (API 31) 起被 VibratorManagerService 取代，不再存在。
+                addInjector(new VibratorStub());
+            }
 
             // 5.0+
             if (BuildCompat.isL()) {
