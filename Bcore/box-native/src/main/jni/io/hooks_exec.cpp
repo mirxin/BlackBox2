@@ -1,13 +1,18 @@
+#include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "exec_util.h"
 #include "io_hooks.h"
 #include "io_state.h"
+#include "log.h"
 #include "redirect.h"
 #include "syscall_util.h"
 
@@ -40,6 +45,25 @@ namespace {
 // [PROGRAM, ARGS...]。本库只构建 arm64-v8a，直接使用 64 位链接器。
 constexpr char kSystemLinkerPath[] = "/system/bin/linker64";
 
+// 供下面的映射函数判断“这是 shim 自己的 native 库，不要重定向”。
+const char *guest_preload_path();
+const char *guest_preload_dir();
+
+// shim (libboxio.so) 位于 APK 的 nativeLibraryDir，是宿主的 native 库，
+// 不属于访客虚拟文件系统。若把它按 /data/app -> <virtual>/data/app 映射，
+// 会让后续 exec 的 LD_PRELOAD/LD_LIBRARY_PATH 指向不存在的虚拟路径。
+bool is_shim_native_path(const std::string &item) {
+    const char *dir = guest_preload_dir();
+    if (dir == nullptr) {
+        return false;
+    }
+    const size_t length = strlen(dir);
+    if (item.size() < length || item.compare(0, length, dir) != 0) {
+        return false;
+    }
+    return item.size() == length || item[length] == '/';
+}
+
 // 冒号分隔的路径列表逐项重定向。发生变化时写入 mapped 并返回 true。
 bool map_path_list(const std::string &value, char separator, std::string &mapped) {
     std::string result;
@@ -50,7 +74,7 @@ bool map_path_list(const std::string &value, char separator, std::string &mapped
         const std::string item = (end == std::string::npos)
                                      ? value.substr(start)
                                      : value.substr(start, end - start);
-        if (item.empty()) {
+        if (item.empty() || is_shim_native_path(item)) {
             result += item;
         } else {
             std::string storage;
@@ -93,15 +117,19 @@ bool map_preload_list(const std::string &value, std::string &mapped) {
     bool changed = false;
     std::string result;
     for (const std::string &item : items) {
-        std::string storage;
-        const char *redirected = apply_redirect(item.c_str(), storage);
+        std::string mapped_item = item;
+        if (!is_shim_native_path(item)) {
+            std::string storage;
+            const char *redirected = apply_redirect(item.c_str(), storage);
+            mapped_item = redirected;
+            if (item != redirected) {
+                changed = true;
+            }
+        }
         if (!result.empty()) {
             result.push_back(' ');
         }
-        result += redirected;
-        if (item != redirected) {
-            changed = true;
-        }
+        result += mapped_item;
     }
     if (changed) {
         mapped = std::move(result);
@@ -148,6 +176,54 @@ void publish_env(const std::vector<std::string> &store, std::vector<char *> &vie
         view.push_back(const_cast<char *>(item.c_str()));
     }
     view.push_back(nullptr);
+}
+
+// 访客 shim (libboxio.so) 的绝对路径：与本库位于同一目录（APK 的 nativeLibraryDir）。
+// 宿主里本函数位于 libvmcore.so，访客进程里位于 libboxio.so，两者同目录，结果一致。
+const char *guest_preload_path() {
+    static std::once_flag once;
+    static std::string path;
+    std::call_once(once, []() {
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void *>(&hooked_execve), &info) == 0 ||
+            info.dli_fname == nullptr) {
+            return;
+        }
+        const std::string self(info.dli_fname);
+        const size_t slash = self.rfind('/');
+        if (slash == std::string::npos) {
+            return;
+        }
+        const std::string candidate = self.substr(0, slash + 1) + "libboxio.so";
+        // 确认 shim 真实存在，避免注入一个坏掉的 LD_PRELOAD。
+        const int fd = sys_open(candidate.c_str(), O_RDONLY | O_CLOEXEC, 0);
+        if (fd < 0) {
+            LOGE("guest shim not found at %s; guest processes will not be redirected",
+                 candidate.c_str());
+            return;
+        }
+        close(fd);
+        path = candidate;
+    });
+    return path.empty() ? nullptr : path.c_str();
+}
+
+// shim 所在目录（APK 的 nativeLibraryDir）。
+const char *guest_preload_dir() {
+    static std::once_flag once;
+    static std::string dir;
+    std::call_once(once, []() {
+        const char *shim = guest_preload_path();
+        if (shim == nullptr) {
+            return;
+        }
+        std::string value(shim);
+        const size_t slash = value.rfind('/');
+        if (slash != std::string::npos) {
+            dir = value.substr(0, slash);
+        }
+    });
+    return dir.empty() ? nullptr : dir.c_str();
 }
 
 }  // namespace
@@ -259,16 +335,23 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         }
     }
 
-    // ---- 5. 环境变量重定向 ----
+    // ---- 5. 环境变量重定向 + 访客 shim 注入 ----
+    // 只要这次 exec 涉及访客路径，就把 libboxio.so 注入 LD_PRELOAD，并把重定向
+    // 配置通过 BOX_IO_* 传下去；否则 guest 原生进程（bash/coreutils/...）没有任何
+    // 路径 hook，会直接看到 /data/data/com.termux/... 而失败。
+    const bool inject_guest_env = program_is_guest || interpreter_is_guest;
+
     std::vector<std::string> env_storage;
     std::vector<char *> env_view;
     char *const *final_envp = envp;
 
-    if (envp != nullptr) {
-        std::string ld_library_path;
-        bool has_ld_library_path = false;
-        bool env_changed = false;
+    std::string ld_library_path;
+    bool has_ld_library_path = false;
+    std::string ld_preload;
+    bool has_ld_preload = false;
+    bool env_changed = false;
 
+    if (envp != nullptr) {
         for (size_t i = 0; envp[i] != nullptr; ++i) {
             const char *entry = envp[i];
             const char *equals = strchr(entry, '=');
@@ -288,39 +371,74 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 }
                 ld_library_path = std::move(value);
             } else if (name == "LD_PRELOAD") {
+                has_ld_preload = true;
                 std::string mapped;
                 if (map_preload_list(value, mapped)) {
                     value = std::move(mapped);
                     env_changed = true;
                 }
-                env_storage.push_back(name + "=" + value);
+                ld_preload = std::move(value);
+            } else if (inject_guest_env && name.compare(0, 7, "BOX_IO_") == 0) {
+                // 由本函数统一下发，丢弃调用方可能残留的旧值。
             } else {
                 env_storage.push_back(entry);
             }
         }
+    }
 
-        if (!mapped_lib_dirs.empty()) {
-            std::vector<std::string> combined = mapped_lib_dirs;
-            if (!ld_library_path.empty()) {
-                append_colon_list_unique(ld_library_path, combined);
+    if (!mapped_lib_dirs.empty()) {
+        std::vector<std::string> combined = mapped_lib_dirs;
+        if (!ld_library_path.empty()) {
+            append_colon_list_unique(ld_library_path, combined);
+        }
+        ld_library_path = join_colon(combined);
+        has_ld_library_path = true;
+        env_changed = true;
+    }
+
+    if (inject_guest_env) {
+        const char *shim = guest_preload_path();
+        if (shim != nullptr) {
+            // shim 自身的 libc++_shared 兜底：把它的目录追加到 LD_LIBRARY_PATH 末尾，
+            // guest 的 $PREFIX/lib（前面已注入）优先，避免 host 版 libc++ 抢先生效。
+            std::string shim_dir(shim);
+            const size_t slash = shim_dir.rfind('/');
+            if (slash != std::string::npos) {
+                shim_dir.resize(slash);
+                if (ld_library_path.find(shim_dir) == std::string::npos) {
+                    if (!ld_library_path.empty()) {
+                        ld_library_path.push_back(':');
+                    }
+                    ld_library_path += shim_dir;
+                }
+                has_ld_library_path = true;
             }
-            ld_library_path = join_colon(combined);
-            has_ld_library_path = true;
-            env_changed = true;
-        }
 
-        if (has_ld_library_path) {
-            env_storage.push_back("LD_LIBRARY_PATH=" + ld_library_path);
+            if (ld_preload.find(shim) == std::string::npos) {
+                if (!ld_preload.empty()) {
+                    ld_preload.push_back(' ');
+                }
+                ld_preload += shim;
+            }
+            has_ld_preload = true;
         }
+        const RedirectConfig config = snapshot_redirect_config();
+        env_storage.push_back("BOX_IO_GUEST=1");
+        env_storage.push_back("BOX_IO_INTERNAL_PREFIX=" + config.internal_prefix);
+        env_storage.push_back("BOX_IO_EXTERNAL_PREFIX=" + config.external_prefix);
+        env_storage.push_back("BOX_IO_USER_ID=" + std::to_string(config.user_id));
+        env_changed = true;
+    }
 
-        if (env_changed) {
-            publish_env(env_storage, env_view);
-            final_envp = env_view.data();
-        }
-    } else if (!mapped_lib_dirs.empty()) {
-        env_storage.push_back("LD_LIBRARY_PATH=" + join_colon(mapped_lib_dirs));
-        env_view.push_back(const_cast<char *>(env_storage[0].c_str()));
-        env_view.push_back(nullptr);
+    if (has_ld_library_path) {
+        env_storage.push_back("LD_LIBRARY_PATH=" + ld_library_path);
+    }
+    if (has_ld_preload) {
+        env_storage.push_back("LD_PRELOAD=" + ld_preload);
+    }
+
+    if (env_changed) {
+        publish_env(env_storage, env_view);
         final_envp = env_view.data();
     }
 
