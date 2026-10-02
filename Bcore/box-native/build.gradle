@@ -1,18 +1,21 @@
-apply plugin: 'com.android.library'
+plugins {
+    id 'com.android.library'
+}
 
 android {
-    namespace 'xin.micro.blackbox.dobby'
-    compileSdkVersion rootProject.ext.compileSdkVersion
+    namespace = 'xin.micro.blackbox.dobby'
+    compileSdkVersion = rootProject.ext.compileSdkVersion
 
     defaultConfig {
-        minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
+        minSdkVersion = rootProject.ext.minSdkVersion
+        targetSdkVersion = rootProject.ext.targetSdkVersion
 
         externalNativeBuild {
             cmake {
                 // 配置单个 CMake 项目，该项目会同时构建 Dobby 和 hookmanager
-                abiFilters 'arm64-v8a'//仅arm 其他用不上
-                arguments "-DANDROID_STL=c++_shared",
+                abiFilters = ['arm64-v8a']  // 仅 arm 其他用不上
+                arguments = [
+                        "-DANDROID_STL=c++_shared",
                         "-DDOBBY_DEBUG=OFF",
                         "-DDOBBY_GENERATE_SHARED=ON",  // 生成动态库
                         "-DNearBranch=ON",
@@ -22,26 +25,27 @@ android {
                         "-DPlugin.Android.BionicLinkerUtil=OFF",
                         "-DDOBBY_BUILD_EXAMPLE=OFF",
                         "-DDOBBY_BUILD_TEST=OFF"
-                cppFlags "-fexceptions -frtti"
+                ]
+                cppFlags = ["-fexceptions", "-frtti"]
             }
         }
     }
 
     buildTypes {
         debug {
-            minifyEnabled false
-            jniDebuggable true
+            minifyEnabled = false
+            jniDebuggable = true
         }
         release {
-            minifyEnabled false
+            minifyEnabled = false
         }
     }
 
     externalNativeBuild {
         cmake {
             // 指向我们新的聚合 CMakeLists.txt，该文件会引入 Dobby 子项目并定义 hookmanager
-            path "src/main/jni/CMakeLists.txt"
-            version "3.22.1"
+            path = "src/main/jni/CMakeLists.txt"
+            version = "3.22.1"
         }
     }
 
@@ -52,19 +56,19 @@ android {
             // Dobby 自身的源代码由 CMake 处理，不需要在这里指定
         }
     }
-    
+
     buildFeatures {
-        prefab true
+        prefab = true
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_21
-        targetCompatibility JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 }
 
 dependencies {
     implementation 'androidx.annotation:annotation:1.7.0'
-    implementation 'com.fpliu.ndk.pkg.prefab.android.21:xz:5.2.5'//xz
+    implementation 'com.fpliu.ndk.pkg.prefab.android.21:xz:5.2.5'  // xz
     implementation project(':Bcore:lib-lsplant')
 }
