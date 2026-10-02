@@ -35,6 +35,7 @@ import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -95,6 +96,31 @@ public class BClient extends IBClient.Stub {
     private Application mInitialApplication;
     private ClientConfig clientConfig;
     private List<ProviderInfo> mProviders = new ArrayList<>();
+    /**
+     * bind 阶段因加固壳尚未解密/挂载真实 dex 而无法实例化的 provider。
+     * 壳通常在 Application.onCreate 里才把 classes*.dex 挂上 ClassLoader，
+     * 所以这里先跳过，等 onCreate 执行完再重试一次。
+     */
+    private final List<ProviderInfo> mDeferredProviders = new ArrayList<>();
+    /**
+     * 写进 framework {@code ActivityThread.AppBindData.providers} 的列表，<b>故意保持为空</b>。
+     *
+     * <p>加固壳（典型：网易易盾 {@code com.netease.android.protect.StubApp}）会在
+     * {@code Application.onCreate} 里把这个列表再交给
+     * {@code ActivityThread.installContentProviders} 重新安装一遍，而且它不吞异常。
+     * 这个「重装」在本环境里一定会出问题：
+     * <ul>
+     *   <li>类还没挂上的 provider 会抛 {@code NoClassDefFoundError}；</li>
+     *   <li>已经装好的 provider 会被第二次 {@code attachInfo}，而 attachInfo 并不幂等，
+     *       例如 {@code com.volcengine.zeus.FileProvider} 第二次会抛
+     *       {@code SecurityException: 仅允许定义一个FileProvider}。</li>
+     * </ul>
+     * 两种情况都会让异常冒回壳的 native 代码，在 JNI 边界被 {@code -Xcheck:jni} 抓到直接
+     * abort 整个进程。所以这里给 framework 一个空列表，guest 的 provider 全部由 BlackBox
+     * 自己安装（{@link #installProviders} / {@link #retryDeferredProviders}），
+     * 既避免重复 attachInfo，也避免壳把进程带崩。完整列表仍保留在 {@link #mProviders}。
+     */
+    private final List<ProviderInfo> mAdvertisedProviders = new ArrayList<>();
 
     public static final int HANDLE_FINISH = 0;
     public static final int HANDLE_NEW_INTENT = 0;
@@ -320,7 +346,10 @@ public class BClient extends IBClient.Stub {
         bindData.appInfo = applicationInfo;
         bindData.processName = processName;
         bindData.info = loadedApk;
-        bindData.providers = mProviders;
+        // 只给 framework 一个空列表：加固壳会在 onCreate 里拿它重装 provider，
+        // 重装非幂等（attachInfo 二次调用会抛 SecurityException / NoClassDefFoundError）。
+        // guest 的 provider 由 BlackBox 自己按 mProviders 安装。
+        bindData.providers = mAdvertisedProviders;
 
         try {
             ActivityThread.AppBindData.instrumentationName.set(boundApplication,
@@ -406,7 +435,7 @@ public class BClient extends IBClient.Stub {
             ActivityThread.mInitialApplication.set(BClient.mainThread(), mInitialApplication);
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BClient.mainThread()));
             ContextFixer.fix(mInitialApplication);
-            installProviders(mInitialApplication, bindData.processName, bindData.providers);
+            installProviders(mInitialApplication, bindData.processName, mProviders);
 
             // [已停用] AppLifecycleCallback - beforeApplicationOnCreate
             // BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(...)
@@ -416,6 +445,11 @@ public class BClient extends IBClient.Stub {
                 throw new NullPointerException("application is null");
             }
             AppInstrumentation.get().callApplicationOnCreate(application);
+
+            // 加固壳（如网易易盾 StubApp）往往在 Application.onCreate 里才解密并挂载真实的
+            // classes*.dex。bind 阶段解析不到的 provider 这时再装一次，避免
+            // NoClassDefFoundError: androidx.core.content.FileProvider 之类的崩溃。
+            retryDeferredProviders(mInitialApplication);
 
             // [已停用] AppLifecycleCallback - afterApplicationOnCreate
             // BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(...)
@@ -449,7 +483,9 @@ public class BClient extends IBClient.Stub {
             for (ProviderInfo providerInfo : provider) {
                 try {
                     if (processName.equals(providerInfo.processName)) {
-                        ActivityThread.installProvider(BClient.mainThread(), context, providerInfo, null);
+                        if (!installProvider(context, providerInfo)) {
+                            mDeferredProviders.add(providerInfo);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -458,6 +494,90 @@ public class BClient extends IBClient.Stub {
             Binder.restoreCallingIdentity(origId);
             ContentProviderDelegate.init();
         }
+    }
+
+    /**
+     * 安装单个 guest provider。
+     *
+     * <p>关键点：必须在交给 framework 之前，自己用纯 Java 的 {@link ClassLoader#loadClass}
+     * 确认 provider 类能解析。{@code ActivityThread.installProvider} 内部会走
+     * {@code AppComponentFactory.instantiateProvider}，类缺失时会抛出
+     * {@code NoClassDefFoundError}；加固壳（如网易易盾
+     * {@code com.netease.android.protect.StubApp}）的 native 代码随后在 JNI 边界上撞到这个
+     * pending exception 会直接 abort（logcat: {@code -Xcheck:jni} + {@code runtime.cc:722}
+     * {@code in call to GetFieldID}），Java 层的 try/catch 根本救不回来。
+     * 所以这里先探测，缺失就跳过并交给 {@link #retryDeferredProviders}。
+     *
+     * @return true 表示安装成功；false 表示当前还装不了，需要等 Application.onCreate 之后再试
+     */
+    private boolean installProvider(Context context, ProviderInfo providerInfo) {
+        if (providerInfo == null) {
+            return true;
+        }
+        String className = providerInfo.name;
+        if (TextUtils.isEmpty(className)) {
+            return true;
+        }
+        // manifest 里允许写成 ".MyProvider" 这种相对类名
+        if (className.startsWith(".") && !TextUtils.isEmpty(providerInfo.packageName)) {
+            className = providerInfo.packageName + className;
+        }
+        ClassLoader classLoader = context == null ? null : context.getClassLoader();
+        if (classLoader == null || !isClassAvailable(classLoader, className)) {
+            Slog.w(TAG, "provider class not available yet, defer: " + className
+                    + " (authority=" + providerInfo.authority + ")");
+            return false;
+        }
+        try {
+            ActivityThread.installProvider(BClient.mainThread(), context, providerInfo, null);
+            return true;
+        } catch (Throwable e) {
+            Slog.w(TAG, "install provider failed, defer: " + className
+                    + " (authority=" + providerInfo.authority + ")", e);
+            return false;
+        }
+    }
+
+    private static boolean isClassAvailable(ClassLoader classLoader, String className) {
+        try {
+            // 不触发类初始化，只确认能解析到；缺父类/静态块失败也会在这里变成可捕获的 Throwable
+            classLoader.loadClass(className);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * bind 阶段没装上的 provider，等 Application.onCreate 跑完后再装一次。
+     *
+     * <p>加固壳一般在这时候才解密并挂载真实的 classes*.dex；此时
+     * {@code LoadedApk#getClassLoader()} 已经能解析到 guest 自己的类（包括 androidx 等库），
+     * provider 也就能正常实例化了。仍然装不上的直接跳过并记日志——宁可少一个 provider，
+     * 也不能让缺失的 provider 类把整个进程带崩。
+     */
+    private void retryDeferredProviders(Context context) {
+        if (mDeferredProviders.isEmpty() || context == null) {
+            return;
+        }
+        long origId = Binder.clearCallingIdentity();
+        try {
+            Iterator<ProviderInfo> iterator = mDeferredProviders.iterator();
+            while (iterator.hasNext()) {
+                ProviderInfo providerInfo = iterator.next();
+                if (installProvider(context, providerInfo)) {
+                    iterator.remove();
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(origId);
+        }
+        for (ProviderInfo providerInfo : mDeferredProviders) {
+            Slog.w(TAG, "provider still unavailable after Application.onCreate, skipped: "
+                    + providerInfo.name + " (authority=" + providerInfo.authority + ")");
+        }
+        mDeferredProviders.clear();
+        ContentProviderDelegate.init();
     }
 
     // util method is used by handleBindApplication
