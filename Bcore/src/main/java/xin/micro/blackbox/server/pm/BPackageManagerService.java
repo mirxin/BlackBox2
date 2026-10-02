@@ -296,7 +296,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             // Normalize package name to handle renamed packages and static libs
             BPackageSettings ps = mPackages.get(packageName);
             if (ps != null) {
-                return PackageManagerCompat.generatePackageInfo(ps, flags, ps.readUserState(userId), userId);
+                PackageInfo pi = PackageManagerCompat.generatePackageInfo(ps, flags, ps.readUserState(userId), userId);
+                // A single PackageInfo can carry thousands of components (WeChat: 2098 activities),
+                // and every ComponentInfo would serialise its own full ApplicationInfo copy
+                // (~1.4KB x 2098 = ~2.9MB), which blows the 1MB binder transaction limit when a
+                // caller asks for GET_ACTIVITIES. The components do not need their own copy:
+                // BPackageManager#getPackageInfo puts the enclosing PackageInfo.applicationInfo
+                // back into them on the client side, after the reply has crossed binder.
+                return PackageManagerCompat.stripComponentApplicationInfo(pi);
             }
         }
         return null;

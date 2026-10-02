@@ -14,6 +14,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 
+import java.lang.reflect.Field;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
@@ -67,6 +68,13 @@ public class PackageManagerCompat {
         if (pi == null) {
             return null;
         }
+        // The host PackageInfo is only used as a template; its Bundle fields (metaData and, on
+        // Android 9+, SigningInfo) belong to the HOST app and must not leak into the virtual
+        // package's reply. metaData is a hidden field, so it has to be cleared reflectively.
+        // This is defensive: the observed 3.6MB overflow was caused by the per-component
+        // ApplicationInfo copies removed by stripComponentApplicationInfo(), not by this Bundle.
+        clearReflectiveField(pi, "metaData");
+        clearReflectiveField(pi, "signingInfo");
         pi.packageName = p.packageName;
         pi.versionCode = p.mVersionCode;
         pi.versionName = p.mVersionName;
@@ -190,19 +198,87 @@ public class PackageManagerCompat {
         }
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
             if (BuildCompat.isPie()) {
-                pi.signatures = p.mSigningDetails.signatures;
+                pi.signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : p.mSignatures;
             } else {
                 pi.signatures = p.mSignatures;
             }
         }
         if (BuildCompat.isPie()) {
             if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                signingDetails.signatures = p.mSigningDetails.signatures;
-                SigningInfo.mSigningDetails.set(pi.signingInfo, signingDetails);
+                // Never write through the template returned by the host PackageManager: on API 33+
+                // its SigningInfo may be null (NPE) and on older releases this would mutate the
+                // host's cached object. Build a fresh SigningInfo mirror target instead.
+                try {
+                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
+                    signingDetails.signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : null;
+                    android.content.pm.SigningInfo signingInfo = new android.content.pm.SigningInfo();
+                    if (SigningInfo.mSigningDetails != null) {
+                        SigningInfo.mSigningDetails.set(signingInfo, signingDetails);
+                    }
+                    pi.signingInfo = signingInfo;
+                } catch (Throwable ignored) {
+                    // keep signingInfo cleared by clearReflectiveField()
+                }
             }
         }
         return pi;
+    }
+
+    /**
+     * Sets a (possibly hidden) field to {@code null} without hard-coding the field name's
+     * availability at compile time. Silently ignored when the field does not exist on the
+     * current platform.
+     */
+    private static void clearReflectiveField(Object target, String fieldName) {
+        try {
+            Field field = target.getClass().getField(fieldName);
+            field.set(target, null);
+        } catch (Throwable ignored) {
+            // field missing / not accessible - nothing to clear
+        }
+    }
+
+    /**
+     * Removes the per-component {@code applicationInfo} copies from a reply before it crosses
+     * binder.
+     *
+     * <p>A virtual package can declare thousands of components (WeChat has 2098 activities) and
+     * {@link android.content.pm.ComponentInfo#writeToParcel} serialises the full
+     * {@link ApplicationInfo} for every single one of them. With an ApplicationInfo of ~1.4KB
+     * that alone is ~2.9MB, well past the 1MB binder transaction limit, so a plain
+     * {@code getPackageInfo(..., GET_ACTIVITIES)} reply dies with
+     * "FAILED BINDER TRANSACTION".</p>
+     *
+     * <p>The component copies are redundant: they are always the application's own
+     * ApplicationInfo (see {@link #generateActivityInfo} and friends). The client restores them
+     * from {@link PackageInfo#applicationInfo} as soon as the reply arrives
+     * (BPackageManager#getPackageInfo), so callers still see non-null
+     * ComponentInfo.applicationInfo.</p>
+     *
+     * <p>Providers are deliberately left untouched: BClient#handleBindApplication installs them
+     * straight from the raw binder reply without going through BPackageManager, and
+     * ActivityThread#installProvider inspects ProviderInfo.applicationInfo. They are few (tens)
+     * and therefore never the cause of the overflow.</p>
+     */
+    public static PackageInfo stripComponentApplicationInfo(PackageInfo pi) {
+        if (pi == null) {
+            return null;
+        }
+        stripComponentApplicationInfo(pi.activities);
+        stripComponentApplicationInfo(pi.receivers);
+        stripComponentApplicationInfo(pi.services);
+        return pi;
+    }
+
+    private static void stripComponentApplicationInfo(Object[] components) {
+        if (components == null) {
+            return;
+        }
+        for (Object component : components) {
+            if (component instanceof android.content.pm.ComponentInfo) {
+                ((android.content.pm.ComponentInfo) component).applicationInfo = null;
+            }
+        }
     }
 
     public static ActivityInfo generateActivityInfo(BPackage.Activity a, long flags, BPackageUserState state, int userId) {
@@ -284,6 +360,11 @@ public class PackageManagerCompat {
                     .getPackageArchiveInfo(sourceDir, 0).applicationInfo;
         }
         ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
+        // Same trap as in generatePackageInfo(): ApplicationInfo's copy constructor already
+        // carries the HOST's metaData Bundle. If the caller did not ask for metadata we must
+        // drop it, otherwise every reply inflates by the size of the host manifest metadata
+        // and overflows the binder buffer.
+        ai.metaData = null;
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }

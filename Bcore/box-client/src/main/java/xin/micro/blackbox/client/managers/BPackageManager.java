@@ -124,11 +124,43 @@ public class BPackageManager {
 
     public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
         try {
-            return getService().getPackageInfo(packageName, flags, userId);
+            return restoreComponentApplicationInfo(getService().getPackageInfo(packageName, flags, userId));
         } catch (RemoteException e) {
             crash(e);
         }
         return null;
+    }
+
+    /**
+     * The server (BPackageManagerService#getPackageInfo) clears {@code ComponentInfo.applicationInfo}
+     * before the reply crosses binder: a virtual package can declare thousands of components
+     * (WeChat has 2098 activities) and every ComponentInfo would otherwise serialise its own
+     * {@link ApplicationInfo} copy, pushing the reply to ~3.6MB and failing the transaction with
+     * "FAILED BINDER TRANSACTION / DeadObjectException". Re-attach the enclosing application info
+     * here, on the client side, so callers observe the same object graph as from the real PM.
+     */
+    private static PackageInfo restoreComponentApplicationInfo(PackageInfo packageInfo) {
+        if (packageInfo == null || packageInfo.applicationInfo == null) {
+            return packageInfo;
+        }
+        restoreComponentApplicationInfo(packageInfo.activities, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.receivers, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.services, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.providers, packageInfo.applicationInfo);
+        return packageInfo;
+    }
+
+    private static void restoreComponentApplicationInfo(android.content.pm.ComponentInfo[] components,
+                                                        ApplicationInfo applicationInfo) {
+        if (components == null) {
+            return;
+        }
+        for (android.content.pm.ComponentInfo component : components) {
+            if (component != null && component.applicationInfo == null) {
+                // A fresh copy per component, matching what the platform hands out.
+                component.applicationInfo = new ApplicationInfo(applicationInfo);
+            }
+        }
     }
 
     public ServiceInfo getServiceInfo(ComponentName component, long flags, int userId) {

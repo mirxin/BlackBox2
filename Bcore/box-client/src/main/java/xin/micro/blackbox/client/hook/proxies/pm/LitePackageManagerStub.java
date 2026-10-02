@@ -198,6 +198,8 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
+                // BPackageManager#getPackageInfo already re-attaches the component
+                // applicationInfo that the server dropped to keep the reply under the binder limit.
                 return BPackageManager.get().getPackageInfo((String) args[0],
                         flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
             }
