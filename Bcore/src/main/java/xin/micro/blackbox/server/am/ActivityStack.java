@@ -404,35 +404,18 @@ public class ActivityStack {
             }
         }
         
-        // 根据透明度选择不同的代理Activity
-        // 注意：这里假设透明Activity的类名有特定后缀，比如"Transparent"
-        // 如果StubManifest不支持透明参数，我们需要通过其他方式区分
-        String stubActivityName;
-        if (isTranslucent) {
-            // 尝试获取透明版本的代理Activity
-            // 这里假设StubManifest中有getTransparentStubActivity方法
-            // 如果没有，我们可以通过类名拼接的方式
-            try {
-                // 方法1：如果有专门的方法
-                // stubActivityName = StubManifest.getTransparentStubActivity(vpid);
-                
-                // 方法2：通过类名拼接（假设原始类名如：StubActivity$P0，透明版为StubActivity$P0T）
-                String baseStub = StubManifest.getStubActivity(vpid);
-                // 在最后一个$前插入Transparent标识
-                int lastDot = baseStub.lastIndexOf('$');
-                if (lastDot > 0) {
-                    stubActivityName = baseStub.substring(0, lastDot + 1) + "T" + baseStub.substring(lastDot + 1);
-                } else {
-                    stubActivityName = baseStub + "T";
-                }
-            } catch (Exception e) {
-                // 如果上述方法失败，回退到普通代理
-                Slog.e(TAG, "Failed to get transparent stub activity, use normal", e);
-                stubActivityName = StubManifest.getStubActivity(vpid);
-            }
-        } else {
-            stubActivityName = StubManifest.getStubActivity(vpid);
-        }
+        // 统一使用 AndroidManifest 里声明过的标准代理 Activity。
+        //
+        // 这里曾按 windowIsTranslucent 拼接 "StubActivity$TP<vpid>" 作为透明代理，但该名字
+        // 既没有对应的 Java 内部类（只有 P0..P99），也没有在清单中注册。系统 AMS 遇到未注册
+        // 组件时返回 START_CLASS_NOT_FOUND 而不会抛异常（realStartActivityLocked 只丢弃返回值），
+        // 于是完全静默：界面有点击反馈、startActivityLocked 也打了日志，但 Activity 永远不创建。
+        // 典型受害页面：微信登录页 MobileInputUI、注册页 RegByMobileRegAIOUI。
+        //
+        // 宿主代理只是给系统一个"已注册组件名"占位：真正被实例化的 Activity 由 HCallbackStub 在
+        // EXECUTE_TRANSACTION 阶段替换成访客自己的 target intent/ActivityInfo，窗口主题（含
+        // windowIsTranslucent）取自访客的 ActivityInfo，因此不需要透明代理变体。
+        String stubActivityName = StubManifest.getStubActivity(vpid);
         
         shadow.setComponent(new ComponentName(
             ProcessCore.getInstance().getHostPackageName(), 
