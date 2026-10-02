@@ -5,7 +5,7 @@ plugins {
 android {
     compileSdkVersion = rootProject.ext.compileSdkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
-    namespace = "xin.micro.blackbox"
+    namespace = "xin.micro.blackbox.client"
 
     defaultConfig {
         minSdkVersion = rootProject.ext.minSdkVersion

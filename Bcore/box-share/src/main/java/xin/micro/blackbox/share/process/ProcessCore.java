@@ -7,7 +7,7 @@ import android.os.Bundle;
 import android.os.Process;
 import android.app.ActivityManager;
 
-import xin.micro.blackbox.R;
+import xin.micro.blackbox.share.R;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.utils.Slog;
