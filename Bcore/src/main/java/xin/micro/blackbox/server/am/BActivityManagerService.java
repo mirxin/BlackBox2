@@ -118,15 +118,22 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
-    public void onActivityCreated(int taskId, IBinder token, IBinder activityRecord) throws RemoteException {
+    public void onActivityCreated(int taskId, IBinder token, String activityRecordId) throws RemoteException {
+        if (activityRecordId == null) {
+            return;
+        }
         int callingPid = Binder.getCallingPid();
         ProcessRecord process = BProcessManager.get().findProcessByPid(callingPid);
         if (process == null) {
             return;
         }
-        ActivityRecord record = (ActivityRecord) activityRecord;
         UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
         synchronized (userSpace.mStack) {
+            ActivityRecord record = userSpace.mStack.findLaunchingActivity(activityRecordId);
+            if (record == null) {
+                Slog.d(TAG, "onActivityCreated: unknown record " + activityRecordId);
+                return;
+            }
             userSpace.mStack.onActivityCreated(process, taskId, token, record);
         }
     }

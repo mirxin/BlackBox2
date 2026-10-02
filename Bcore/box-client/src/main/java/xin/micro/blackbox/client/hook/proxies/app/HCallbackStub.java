@@ -180,7 +180,7 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
                     e.printStackTrace();
                 }
             }
-            BActivityManager.get().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
+            BActivityManager.get().onActivityCreated(taskId, token, stubRecord.mActivityRecordId);
 
             if (BuildCompat.isPie()) {
                 LaunchActivityItem.mIntent.set(r, stubRecord.mTarget);

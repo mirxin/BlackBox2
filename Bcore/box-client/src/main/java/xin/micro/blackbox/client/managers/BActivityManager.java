@@ -177,9 +177,9 @@ public class BActivityManager {
         return null;
     }
 
-    public void onActivityCreated(int taskId, IBinder token, IBinder activityRecord) {
+    public void onActivityCreated(int taskId, IBinder token, String activityRecordId) {
         try {
-            getService().onActivityCreated(taskId, token, activityRecord);
+            getService().onActivityCreated(taskId, token, activityRecordId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }

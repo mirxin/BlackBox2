@@ -22,12 +22,11 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
 
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
@@ -56,7 +55,12 @@ public class ActivityStack {
 
     private ActivityManager mAms;
     private final Map<Integer, TaskRecord> mTasks = new LinkedHashMap<>();
-    private final Set<ActivityRecord> mLaunchingActivities = new HashSet<>();
+    /**
+     * Records that were created but not confirmed by the client yet, keyed by
+     * {@link ActivityRecord#id}. This id travels inside the stub intent so the client can report
+     * the record back without passing its Binder across processes.
+     */
+    private final Map<String, ActivityRecord> mLaunchingActivities = new HashMap<>();
 
     public static final int LAUNCH_TIME_OUT = 0;
     private final Handler mHandler = new Handler(Looper.getMainLooper()) {
@@ -67,7 +71,7 @@ public class ActivityStack {
                     ActivityRecord record = (ActivityRecord) msg.obj;
                     if (record != null) {
                         synchronized (mLaunchingActivities) {
-                            mLaunchingActivities.remove(record);
+                            mLaunchingActivities.remove(record.id);
                         }
                     }
                     break;
@@ -197,7 +201,7 @@ public class ActivityStack {
                 newIntentRecord = topActivityRecord;
             } else {
                 synchronized (mLaunchingActivities) {
-                    for (ActivityRecord launchingActivity : mLaunchingActivities) {
+                    for (ActivityRecord launchingActivity : mLaunchingActivities.values()) {
                         if (!launchingActivity.finished && launchingActivity.component.equals(intent.getComponent())) {
                             // todo update onNewIntent from intent
                             ignore = true;
@@ -275,7 +279,7 @@ public class ActivityStack {
     }
 
     private Intent startActivityProcess(int userId, Intent intent, ActivityInfo info, ActivityRecord record, int callingUid) {
-        StubActivityRecord stubRecord = new StubActivityRecord(userId, info, intent, record);
+        StubActivityRecord stubRecord = new StubActivityRecord(userId, info, intent, record.id);
         ProcessRecord targetApp = BProcessManager.get().startProcessIfNeedLocked(info.packageName, info.processName, userId, -1, Binder.getCallingUid(), Binder.getCallingPid());
         if (targetApp == null) {
             throw new RuntimeException("Unable to create process, name:" + info.name);
@@ -435,7 +439,7 @@ public class ActivityStack {
             stubActivityName
         ));
         
-        StubActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord, target.mUserId);
+        StubActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecordId, target.mUserId);
         return shadow;
     }
 
@@ -470,11 +474,20 @@ public class ActivityStack {
                                      int userId) {
         ActivityRecord targetRecord = ActivityRecord.create(intent, info, resultTo, userId);
         synchronized (mLaunchingActivities) {
-            mLaunchingActivities.add(targetRecord);
+            mLaunchingActivities.put(targetRecord.id, targetRecord);
             Message obtain = Message.obtain(mHandler, LAUNCH_TIME_OUT, targetRecord);
             mHandler.sendMessageDelayed(obtain, 2000);
         }
         return targetRecord;
+    }
+
+    /**
+     * Resolves a launching record previously handed to a client through its stub intent.
+     */
+    ActivityRecord findLaunchingActivity(String id) {
+        synchronized (mLaunchingActivities) {
+            return mLaunchingActivities.get(id);
+        }
     }
 
     private ActivityRecord findActivityRecordByComponentName(int userId, ComponentName componentName) {
@@ -536,7 +549,7 @@ public class ActivityStack {
 
     public void onActivityCreated(ProcessRecord processRecord, int taskId, IBinder token, ActivityRecord record) {
         synchronized (mLaunchingActivities) {
-            mLaunchingActivities.remove(record);
+            mLaunchingActivities.remove(record.id);
             mHandler.removeMessages(LAUNCH_TIME_OUT, record);
         }
         synchronized (mTasks) {

@@ -6,6 +6,8 @@ import android.content.pm.ActivityInfo;
 import android.os.Binder;
 import android.os.IBinder;
 
+import java.util.UUID;
+
 import xin.micro.blackbox.server.ProcessRecord;
 
 
@@ -18,6 +20,13 @@ import xin.micro.blackbox.server.ProcessRecord;
  * 此处无Bug
  */
 public class ActivityRecord extends Binder {
+    /**
+     * Stable identifier carried inside the stub intent. The record instance itself must not be
+     * passed back across processes: a Binder created in the server process comes back to the
+     * client as a {@link android.os.BinderProxy}, so the client has to report this id instead of
+     * the record object.
+     */
+    public final String id = UUID.randomUUID().toString();
     public TaskRecord task;
     public IBinder token;
     public IBinder resultTo;
