@@ -108,10 +108,10 @@ public class BClient extends IBClient.Stub {
                     + this.clientConfig.processName);
         }
         this.clientConfig = clientConfig;
-        
+
         Log.e(TAG, "EVENT: Client Init Process");
-        
-        VMCore.load();//wtf??? 这个应该不被加载的
+
+        VMCore.load();// wtf??? 这个应该不被加载的
         VMCore.setUserId(clientConfig.userId);
         VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
         VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
@@ -339,6 +339,22 @@ public class BClient extends IBClient.Stub {
         if (NetworkSecurityConfigProvider.install != null) {
             Security.removeProvider("AndroidNSSP");
             NetworkSecurityConfigProvider.install.call(packageContext);
+        }
+
+        // 在创建 Application 之前就把进程名（argv0）改成访客进程名。
+        //
+        // 部分加固壳（典型：网易易盾普通版 com.netease.android.protect.StubApp）会在
+        // Application.attachBaseContext 里读 /proc/self/cmdline 和 getPackageName() 比较，
+        // 只有两者相等才认为“当前进程是本应用的进程”，才会去解密/落地 classes*.dex。
+        // 原来的 setupRuntime（内部 Process.setArgV0）放在 makeApplication 之后调用，
+        // 于是 attachBaseContext 阶段 cmdline 仍是宿主进程名（xin.micro.blackboxa64:pX），
+        // 壳判定不合法 → 跳过解密 → 随后 StubApp.a() 里
+        // new CountDownLatch(已解密 dex 数 - 1) 拿到 -1 抛 IllegalArgumentException: count <
+        // 0。
+        try {
+            VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
+        } catch (Throwable e) {
+            Log.e(TAG, "setupRuntime before makeApplication failed: " + e);
         }
 
         Application application = null;

@@ -48,6 +48,7 @@ dependencies {
     
     implementation fileTree(dir: "libs", include: ["*.jar"])
     implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.7.0'
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
 
     // 使用支持Android 14的HiddenApiBypass
