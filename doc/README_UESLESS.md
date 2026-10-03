@@ -28,9 +28,6 @@ sContext - static变量
 
 核心技术实现大概类似fork自身
 
-
-
-
 client.framework.***Manager.java[getService()->MainServices] ->IPC(By .aidl)->
 BlackBoxService:process -> server./.***Service.java[by aidl-stub]
 
@@ -50,3 +47,9 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub{}
 
 2: Java Critical区不能使用NewStringUTF
  既定解决办法: 把BEnvironment在Native再实现一份 反正内容也不多
+
+2026.10.3 - v0.7.20
+刚刚解决了QQ"连不上网"的问题 (也算了结原项目README的"遗憾"了吧)
+现在在重新整理项目分散的doc
+然后留意到了 "前面吐槽的命名方法" 似乎是我错怪原作者了 骨骼Android Framework就是用这个框架的 :）
+现在大抵是很多应用勉强能跑起来了
