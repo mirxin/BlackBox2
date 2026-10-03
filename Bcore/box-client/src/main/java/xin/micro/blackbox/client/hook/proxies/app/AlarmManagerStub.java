@@ -2,6 +2,7 @@ package xin.micro.blackbox.client.hook.proxies.app;
 
 import android.content.Context;
 import android.os.Build;
+import android.util.Log;
 import android.os.IInterface;
 import android.os.WorkSource;
 
@@ -21,6 +22,8 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * {@code setTimeZone} so a vapp cannot change global time settings.</p>
  */
 public class AlarmManagerStub extends BinderInvocationStub {
+
+    private static final String TAG = "AlarmManagerStub";
 
     public AlarmManagerStub() {
         super(ServiceManager.getService.call(Context.ALARM_SERVICE));
@@ -71,7 +74,11 @@ public class AlarmManagerStub extends BinderInvocationStub {
                 try {
                     return super.hook(who, method, args);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    // 精确闹钟在 Android 12+ 需要宿主声明 SCHEDULE_EXACT_ALARM /
+                    // USE_EXACT_ALARM（已在 Bcore 的 AndroidManifest 中补上）。这里不再打印
+                    // 完整堆栈：否则每次心跳都会刷一大段 InvocationTargetException，
+                    // 把真正的网络日志淹掉。
+                    Log.w(TAG, "alarm set rejected: " + rootCause(e));
                 }
                 return 0;
             }
@@ -79,5 +86,13 @@ public class AlarmManagerStub extends BinderInvocationStub {
         addMethodHook(new ResultStaticMethodHook("setTime",
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP ? Boolean.FALSE : null));
         addMethodHook(new ResultStaticMethodHook("setTimeZone", null));
+    }
+
+    private static Throwable rootCause(Throwable t) {
+        Throwable c = t;
+        while (c.getCause() != null && c.getCause() != c) {
+            c = c.getCause();
+        }
+        return c;
     }
 }

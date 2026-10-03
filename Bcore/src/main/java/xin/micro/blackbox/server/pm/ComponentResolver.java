@@ -153,9 +153,9 @@ public class ComponentResolver {
                                         ? other.getComponentName() : null;
                         final String packageName =
                                 component != null ? component.getPackageName() : "?";
-                        Slog.w(TAG, "Skipping provider name " + name
-                                + " (in package " + pkg.applicationInfo.packageName + ")"
-                                + ": name already used by " + packageName);
+                        // Slog.w(TAG, "Skipping provider name " + name
+                        //         + " (in package " + pkg.applicationInfo.packageName + ")"
+                        //         + ": name already used by " + packageName);
                     }
                 }
             }

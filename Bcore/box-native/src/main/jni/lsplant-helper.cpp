@@ -1290,7 +1290,7 @@ void *ResolveArtSymbol(std::string_view name)
      * LSPlant's initialization.
      */
 
-    LOGE(
+    LOGW(
         "LSPlant: unresolved ART symbol '%.*s'",
         static_cast<int>(name.size()),
         name.data()
@@ -1316,7 +1316,7 @@ void *ResolveArtSymbolPrefix(std::string_view prefix)
         return address;
     }
 
-    LOGE(
+    LOGW(
         "LSPlant: unresolved ART symbol prefix '%.*s'",
         static_cast<int>(prefix.size()),
         prefix.data()
