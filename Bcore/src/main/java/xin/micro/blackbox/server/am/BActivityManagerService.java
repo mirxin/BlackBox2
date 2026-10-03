@@ -192,6 +192,11 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
             ActivityManager.RunningAppProcessInfo runningAppProcessInfo = runningProcessMap.get(processRecord.pid);
             if (runningAppProcessInfo != null) {
                 runningAppProcessInfo.processName = processRecord.processName;
+                // 真实进程属于宿主包（xin.micro.blackboxa64），pkgList 里也是宿主包。
+                // guest（典型：QQ/MSF）会按 pkgList/进程名找同应用的兄弟进程，所以这里
+                // 一并换成 guest 包名；uid 保持真实的宿主 uid —— 调用方 Binder 拿到的
+                // 就是宿主 uid，只有两者一致 MSF 的来源校验才能通过。
+                runningAppProcessInfo.pkgList = new String[]{processRecord.info.packageName};
                 appProcessInfo.mAppProcessInfoList.add(runningAppProcessInfo);
             }
         }

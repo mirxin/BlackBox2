@@ -16,6 +16,7 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 
 import mirror.android.app.ActivityManagerNative;
@@ -41,6 +42,7 @@ import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.stub.StubActivity;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.entity.am.RunningAppProcessInfo;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.Reflector;
@@ -380,6 +382,29 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // 让 guest 看到“自己这一组进程”的完整列表，且每个进程都换成 guest 进程名。
+            //
+            // QQ/MSF 就是靠这张表找同应用的兄弟进程：MSF 进程(:MSF)在连接建立时要回调
+            // 主进程 com.tencent.mobileqq，并用调用方的 uid/pid 到这张表里校验来源。
+            // 旧实现只把“当前 pid 自己”改名，于是从 MSF 进程看过去主进程仍然叫
+            // xin.micro.blackboxa64:p0 —— MSF 判定“主进程不存在 / 调用方 uid 非法”
+            //（QLog: isMainProcessExistWhenConnOpen:false、
+            //  MSF_Alive_Log found invalid uid call 10205），
+            // 主进程发来的 SSO/ECDH 请求因此永远不被受理，30s 后超时(code=1013)，
+            // KernelECDHServlet 拿到空包 → EOFException → QQ 显示无网络。
+            //
+            // 服务端 BActivityManagerService#getRunningAppProcesses 本来就是正确实现
+            // （按 package 取 BProcessManager 里该 guest 的所有进程并改名），这里直接用它。
+            String guestPackage = BClient.getVPackageName();
+            if (guestPackage != null && BClient.getClientConfig() != null) {
+                RunningAppProcessInfo processInfo =
+                        BActivityManager.get().getRunningAppProcesses(guestPackage);
+                if (processInfo != null && processInfo.mAppProcessInfoList != null
+                        && !processInfo.mAppProcessInfoList.isEmpty()) {
+                    return new ArrayList<>(processInfo.mAppProcessInfoList);
+                }
+            }
+            // 服务端不可用时的兜底：保留旧的“至少把当前进程改名”的行为。
             List<ActivityManager.RunningAppProcessInfo> invoke = (List<ActivityManager.RunningAppProcessInfo>) method.invoke(who, args);
             if (invoke == null || BClient.getClientConfig() == null)
                 return null;

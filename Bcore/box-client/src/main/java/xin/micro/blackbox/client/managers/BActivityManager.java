@@ -12,6 +12,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.UnbindRecord;
 import xin.micro.blackbox.entity.am.PendingResultData;
+import xin.micro.blackbox.entity.am.RunningAppProcessInfo;
 import xin.micro.blackbox.entity.am.RunningServiceInfo;
 import xin.micro.blackbox.server.am.IBActivityManagerService;
 import xin.micro.blackbox.share.ServicesNames;
@@ -212,6 +213,22 @@ public class BActivityManager {
     public RunningServiceInfo getRunningServices(String callerPackage) {
         try {
             return getService().getRunningServices(callerPackage, BClient.getUserId());
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    /**
+     * guest 自己的进程列表（每个进程的名字都已换成 guest 进程名）。
+     *
+     * <p>服务端 {@code BActivityManagerService#getRunningAppProcesses} 早就实现了正确逻辑，
+     * 之前 client 侧一直没接。QQ/MSF 靠这张表找同应用的兄弟进程，见
+     * {@code ActivityManagerStub.GetRunningAppProcesses}。</p>
+     */
+    public RunningAppProcessInfo getRunningAppProcesses(String callerPackage) {
+        try {
+            return getService().getRunningAppProcesses(callerPackage, BClient.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }

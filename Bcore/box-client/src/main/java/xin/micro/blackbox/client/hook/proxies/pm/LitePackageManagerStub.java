@@ -78,6 +78,18 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             addMethodHook("queryContentProviders", new QueryContentProvidersBinderHook());
             addMethodHook("setComponentEnabledSetting", new ConstantBinderHook(0));
             addMethodHook("getPackageUid", new ReplaceFirstPkgBinderHook());
+            // 反方向也要还原：uid → 包名。
+            //
+            // QQ/MSF 收到主进程的 binder 调用后，会用 Binder.getCallingUid() 反查包名来判断
+            // “这个调用是不是本应用发的”。真实系统里调用方 uid 是宿主 uid(10205)，查出来是
+            // 宿主包名 xin.micro.blackboxa64，于是 MSF 判定非法并丢弃请求：
+            //   QLog: MSF_Alive_Log found invalid uid call 10205
+            //   QLog: dim.Msf.invaildAppCall ... param_Reason= xin.micro.blackboxa64;
+            // 结果所有 SSO 请求（cmd_sec_dispatch_event / trpc.login.ecdh.EcdhService.SsoKeyExchange
+            // / cmd_getServerConfig …）都只会在 MSF 服务里超时(code=1013)，
+            // KernelECDHServlet 收到空包 → EOFException → QQ 显示无网络。
+            addMethodHook("getPackagesForUid", new ReplaceUidWithGuestPackageBinderHook());
+            addMethodHook("getNamesForUid", new ReplaceUidWithGuestPackageBinderHook());
             // Ported from VirtualBox pm/MethodProxies query hooks: merge the vapp's own results
             // with the host's so a vapp can resolve its own components (and still see real ones).
             addMethodHook("queryIntentActivities", new QueryIntentBinderHook(false));
@@ -137,6 +149,33 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceFirstAppPkg(args);
             return null;
+        }
+    }
+
+    /**
+     * {@code getPackagesForUid(uid)} / {@code getNamesForUid(uid)} 的“uid → 包名”还原。
+     *
+     * <p>与 {@link ReplaceFirstPkgBinderHook}（包名 → 宿主包名，好让系统按宿主身份放行）互为反向。
+     * 这里处理的是 guest 拿宿主 uid 去反查包名的场景：真实 PackageManager 只知道
+     * 10205 → xin.micro.blackboxa64，而 guest 期望看到的是自己的包名。</p>
+     *
+     * <p>只在本进程真实 uid / 本 guest 的虚拟 uid 上生效，其他 uid（如 system 的 1000）原样透传。</p>
+     */
+    static class ReplaceUidWithGuestPackageBinderHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (args == null || args.length == 0 || !(args[0] instanceof Integer)) {
+                return null;
+            }
+            int uid = (Integer) args[0];
+            if (uid != Process.myUid() && uid != BClient.getVUid() && uid != BClient.getUid()) {
+                return null;
+            }
+            String guestPackage = BClient.getVPackageName();
+            if (guestPackage == null) {
+                return null;
+            }
+            return new String[]{guestPackage};
         }
     }
 
