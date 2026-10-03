@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Arrays;
 
 import mirror.android.os.ServiceManager;
+import xin.micro.blackbox.client.hook.BinderProxy;
 import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
@@ -40,6 +41,8 @@ public abstract class BinderInvocationStubX implements IInjectHook {
 
     protected IBinder proxyBinder;
     protected IInterface proxyIInterface;
+
+    private BinderProxy marshallingBinder;
 
     private final Map<String, BinderMethodHook> methodHookMap = new HashMap<>();
 
@@ -399,7 +402,25 @@ public abstract class BinderInvocationStubX implements IInjectHook {
 
     protected void replaceSystemService(String name) {
         Map<String, IBinder> services = ServiceManager.sCache.get();
-        services.put(name, proxyBinder);
+        services.put(name, getMarshallingBinder());
+    }
+
+    /**
+     * proxyBinder 只是 implements IBinder 的动态代理，不是 android.os.Binder，
+     * 直接放进 Parcel 会被序列化成 null（见 BinderProxy 注释）。这里统一换成
+     * 真正的 Binder 外壳。
+     *
+     * <p>local 故意传 null：本类原来的 SmartBinderHandler 对 queryLocalInterface
+     * 就是返回 null（“强制走远程”），这样 IInterface.Stub.asInterface() 才会构造出
+     * 真正的 IPackageManager$Stub$Proxy 这类实现类。若在这里返回 java.lang.reflect.Proxy，
+     * native（JNI CallObjectMethod）调用它时会被 ART CheckJNI 判定签名不匹配而直接
+     * abort（"the return type of CallObjectMethod does not match ..."）。
+     */
+    protected IBinder getMarshallingBinder() {
+        if (marshallingBinder == null) {
+            marshallingBinder = new BinderProxy(proxyBinder, null);
+        }
+        return marshallingBinder;
     }
 
     protected void replaceSystemService(String name, IBinder binder) {

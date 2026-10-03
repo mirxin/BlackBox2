@@ -9,7 +9,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
-import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +40,12 @@ public final class SystemLibraryCompat {
 
     /** apache http legacy 的 uses-library 名。 */
     public static final String APACHE_HTTP_LEGACY = "org.apache.http.legacy";
+
+    /** junit 的 uses-library 名（历史遗留）。 */
+    public static final String JUNIT_LIBRARY = "junit";
+
+    /** 历史上通过 uses-library 依赖 junit 的测试运行时。 */
+    public static final String ANDROID_TEST_RUNNER = "android.test.runner";
 
     /** 用来判断 apache http 是否已经可用的探针类（就是崩溃日志里的那个类）。 */
     private static final String APACHE_HTTP_PROBE = "org.apache.http.entity.StringEntity";
@@ -83,7 +88,15 @@ public final class SystemLibraryCompat {
         }
         LinkedHashSet<String> files = new LinkedHashSet<>();
         if (info.sharedLibraryFiles != null) {
-            Collections.addAll(files, info.sharedLibraryFiles);
+            for (String path : info.sharedLibraryFiles) {
+                // sharedLibraryFiles 是会被持久化在 BPackage 里的。旧版本注入过的
+                // junit / apache 条目不会因为这里不再注入就消失，必须主动清掉，
+                // 否则 guest 的 ClassLoader dex path 会一直带着宿主包名的路径。
+                if (isManagedSharedLibrary(path)) {
+                    continue;
+                }
+                files.add(path);
+            }
         }
 
         if (needsApacheHttpLegacy(info, usesLibraries, usesOptionalLibraries)) {
@@ -93,28 +106,95 @@ public final class SystemLibraryCompat {
             }
         }
 
-        // junit 也是历史上由系统库形式提供的，保持原有行为。
-        File junit = BEnvironmentX.JUNIT_JAR;
-        if (junit != null && junit.exists()) {
-            ensureReadOnly(junit);
-            files.add(junit.getAbsolutePath());
+        if (needsJUnit(usesLibraries, usesOptionalLibraries)) {
+            File junit = BEnvironmentX.JUNIT_JAR;
+            if (junit != null && junit.exists()) {
+                ensureReadOnly(junit);
+                files.add(junit.getAbsolutePath());
+            }
         }
 
         info.sharedLibraryFiles = files.toArray(new String[0]);
     }
 
     /**
+     * 是否是 BlackBox 自己曾经塞进 sharedLibraryFiles 的落地文件。
+     *
+     * <p>这些条目会被 framework 挂到 guest ClassLoader 的 dex path 上，路径里带宿主
+     * 包名（{@code /data/user/0/<host>/virtual/...}），真机上绝不会出现。加固壳遍历
+     * ClassLoader 时就会判定 "Unsupported class loader" 并拒绝注册 native —— MT 管理器
+     * 正是倒在 {@code l.ۢ.<clinit>} 上。因为 sharedLibraryFiles 会持久化，所以这里要
+     * 无条件把它们从旧记录里剔除，再由下面的逻辑决定是否重新加回去。
+     */
+    private static boolean isManagedSharedLibrary(String path) {
+        if (path == null) {
+            return false;
+        }
+        File apache = BEnvironmentX.SystemLibrary.getDexFile(APACHE_HTTP_LEGACY);
+        if (apache != null && path.equals(apache.getAbsolutePath())) {
+            return true;
+        }
+        File junit = BEnvironmentX.JUNIT_JAR;
+        if (junit != null && path.equals(junit.getAbsolutePath())) {
+            return true;
+        }
+        // 旧版本用的是 junit.jar，文件名对不上，单独按名字兜一次。
+        String name = new File(path).getName();
+        return "junit.jar".equals(name) || "junit.apk".equals(name);
+    }
+
+    /**
+     * junit 注入总开关，默认关闭。
+     *
+     * <p>这是历史包袱：junit.apk 会被挂进 **每一个** vapp 的 ClassLoader，dex path 里
+     * 于是多出一条 {@code /data/user/0/<宿主包名>/virtual/cache/junit.apk} —— 这是
+     * 真机上绝不会出现的东西。加固壳遍历自己的 ClassLoader 时就会判定
+     * "Unsupported class loader" 并拒绝注册 native（MT 管理器正是倒在这里）。
+     *
+     * <p>确实需要 junit 的老应用（manifest 声明 junit / android.test.runner）再把这里
+     * 打开即可。
+     */
+    private static final boolean INJECT_JUNIT = false;
+
+    /**
+     * 是否需要给 vapp 挂 junit。
+     */
+    public static boolean needsJUnit(List<String> usesLibraries,
+                                     List<String> usesOptionalLibraries) {
+        if (!INJECT_JUNIT) {
+            return false;
+        }
+        return contains(usesLibraries, JUNIT_LIBRARY)
+                || contains(usesOptionalLibraries, JUNIT_LIBRARY)
+                || contains(usesLibraries, ANDROID_TEST_RUNNER)
+                || contains(usesOptionalLibraries, ANDROID_TEST_RUNNER);
+    }
+
+    /**
+     * 是否因为 manifest 声明了 {@code <uses-library org.apache.http.legacy>} 就注入。
+     *
+     * <p>默认关闭：Android 12+ 的 {@code LoadedApk#makePaths} 只把 sharedLibraryFiles
+     * 里以 {@code .apk} 结尾的路径加进 dex path，而系统自带的是
+     * {@code /system/framework/org.apache.http.legacy.jar}（{@code .jar}）—— 也就是说
+     * 真机上"声明了 uses-library"同样不会让这些类可见。BlackBox 再额外塞一个自制
+     * {@code .apk} 进去，只会让 guest 的 ClassLoader dex path 多出一条宿主包名的路径，
+     * 反而变成虚拟环境指纹。targetSdk &lt; 28 的老应用依旧照常注入。
+     */
+    private static final boolean INJECT_APACHE_ON_DECLARED = false;
+
+    /**
      * 判断 vapp 是否需要 apache http legacy：
      * <ul>
-     *     <li>manifest 显式声明了 uses-library（required 或 optional）；或</li>
-     *     <li>targetSdk &lt; 28，系统历史上会自动为其挂载该库（BlackBox 需要补回来）。</li>
+     *     <li>targetSdk &lt; 28，系统历史上会自动为其挂载该库（BlackBox 需要补回来）；或</li>
+     *     <li>manifest 显式声明了 uses-library，且 {@link #INJECT_APACHE_ON_DECLARED} 打开。</li>
      * </ul>
      */
     public static boolean needsApacheHttpLegacy(ApplicationInfo info,
                                                 List<String> usesLibraries,
                                                 List<String> usesOptionalLibraries) {
-        if (contains(usesLibraries, APACHE_HTTP_LEGACY)
-                || contains(usesOptionalLibraries, APACHE_HTTP_LEGACY)) {
+        if (INJECT_APACHE_ON_DECLARED
+                && (contains(usesLibraries, APACHE_HTTP_LEGACY)
+                    || contains(usesOptionalLibraries, APACHE_HTTP_LEGACY))) {
             return true;
         }
         return info != null

@@ -67,7 +67,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     public void injectHook() {
         try {
             
-            replaceSystemService("package", this.proxyBinder);
+            replaceSystemService("package", getMarshallingBinder());
             ActivityThread.sPackageManager.set(this.proxyIInterface);
             
             // 替换 ContextImpl 中的 PackageManager

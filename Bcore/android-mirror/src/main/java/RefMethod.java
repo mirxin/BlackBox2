@@ -62,13 +62,25 @@ public class RefMethod<T> {
         try {
             return (T) this.method.invoke(receiver, args);
         } catch (InvocationTargetException e) {
-            if (e.getCause() != null) {
-                e.getCause().printStackTrace();
+            Throwable cause = e.getCause();
+            if (cause != null) {
+                cause.printStackTrace();
+                // Errors (UnsatisfiedLinkError / NoClassDefFoundError /
+                // ExceptionInInitializerError ...) must not be swallowed: returning null
+                // hides the real failure and makes the caller blow up later at an
+                // unrelated place. Ordinary exceptions keep the old null-on-failure
+                // contract (use callWithException() when the cause is needed).
+                if (cause instanceof Error) {
+                    throw (Error) cause;
+                }
             } else {
                 e.printStackTrace();
             }
         } catch (Throwable e) {
             e.printStackTrace();
+            if (e instanceof Error) {
+                throw (Error) e;
+            }
         }
         return null;
     }
