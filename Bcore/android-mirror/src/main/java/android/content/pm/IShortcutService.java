@@ -6,7 +6,6 @@ import android.os.IInterface;
 import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefStaticMethod;
-import mirror.android.app.ISearchManager;
 
 /**
  * @author Lody

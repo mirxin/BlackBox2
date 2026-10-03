@@ -1,18 +1,14 @@
 package xin.micro.blackbox.client.managers;
 
-import android.content.Context;
-import android.content.Intent;
-import android.os.IBinder;
-import android.os.Process;
 import android.os.Bundle;
+import android.os.IBinder;
+
 import java.util.HashMap;
 import java.util.Map;
+
 import xin.micro.blackbox.client.StubManifest;
-import xin.micro.blackbox.utils.provider.ProviderCall;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.BundleCompat;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.utils.provider.ProviderCall;
 
 // Micro
 // frameworks下使用此

@@ -1,10 +1,10 @@
 package mirror;
 
+import static mirror.RefStaticMethod.getProtoType;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-
-import static mirror.RefStaticMethod.getProtoType;
 
 @SuppressWarnings("unchecked")
 public class RefMethod<T> {

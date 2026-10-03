@@ -3,21 +3,16 @@ package xin.micro.blackbox.server.pm;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
-import android.os.UserHandle;
 import android.util.ArrayMap;
-import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import xin.micro.blackbox.utils.Slog;
-import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
 
 /**

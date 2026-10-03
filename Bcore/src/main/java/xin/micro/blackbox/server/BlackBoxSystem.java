@@ -3,23 +3,22 @@ package xin.micro.blackbox.server;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.util.List;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.entity.pm.InstallOption;
-import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.am.BJobManagerService;
+import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageInstallerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.server.user.BUserManagerService;
-import xin.micro.blackbox.server.notification.BNotificationManagerService;
 
 /**
  * Created by Milk on 4/22/21.

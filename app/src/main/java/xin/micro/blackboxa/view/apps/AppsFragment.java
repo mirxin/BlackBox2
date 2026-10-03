@@ -1,5 +1,6 @@
 package xin.micro.blackboxa.view.apps;
 
+import android.app.ProgressDialog;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
@@ -13,13 +14,10 @@ import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.GridLayoutManager;
 
-import android.app.ProgressDialog;
-
 import xin.micro.blackboxa.databinding.FragmentAppsBinding;
 import xin.micro.blackboxa.util.InjectionUtil;
 import xin.micro.blackboxa.util.LoadingUtil;
 import xin.micro.blackboxa.util.ToastEx;
-import xin.micro.blackboxa.util.ViewBindingEx;
 import xin.micro.blackboxa.view.main.MainActivity;
 
 public class AppsFragment extends Fragment {

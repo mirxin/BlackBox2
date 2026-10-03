@@ -1,6 +1,7 @@
 package xin.micro.blackbox.client.hook.base;
 
 import java.lang.reflect.Method;
+
 import xin.micro.blackbox.share.process.ProcessCore;
 
 public abstract class BinderMethodHook {

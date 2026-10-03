@@ -32,19 +32,12 @@ import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Xml;
+
 import androidx.annotation.NonNull;
 import androidx.core.util.AtomicFile;
 import androidx.core.util.Preconditions;
 
-import xin.micro.blackbox.server.ISystemService;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.server.pm.PackageMonitor;
-import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.BlackBoxCore;
-import xin.micro.blackbox.utils.ArrayUtils;
-import xin.micro.blackbox.utils.CloseUtils;
-import xin.micro.blackbox.utils.FileUtils;
-import xin.micro.blackbox.utils.Slog;
+import org.xmlpull.v1.XmlPullParser;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -60,7 +53,16 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.xmlpull.v1.XmlPullParser;
+
+import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ISystemService;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.server.pm.PackageMonitor;
+import xin.micro.blackbox.server.user.BUserHandle;
+import xin.micro.blackbox.utils.ArrayUtils;
+import xin.micro.blackbox.utils.CloseUtils;
+import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.utils.Slog;
 
 /** Created by BlackBox on 2022/3/3. */
 @SuppressLint("InlinedApi")

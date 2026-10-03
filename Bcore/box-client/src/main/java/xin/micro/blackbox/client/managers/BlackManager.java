@@ -5,7 +5,6 @@ import android.os.IInterface;
 
 import java.lang.reflect.ParameterizedType;
 
-
 import xin.micro.blackbox.utils.Reflector;
 
 /**

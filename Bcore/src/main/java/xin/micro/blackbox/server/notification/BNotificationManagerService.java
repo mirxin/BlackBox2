@@ -18,12 +18,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
  * Created by BlackBox on 2022/3/15.

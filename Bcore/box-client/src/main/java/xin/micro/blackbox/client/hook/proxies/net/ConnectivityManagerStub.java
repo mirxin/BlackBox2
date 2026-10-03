@@ -7,9 +7,9 @@ import java.lang.reflect.Method;
 
 import mirror.android.net.IConnectivityManager;
 import mirror.android.os.ServiceManager;
+import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**

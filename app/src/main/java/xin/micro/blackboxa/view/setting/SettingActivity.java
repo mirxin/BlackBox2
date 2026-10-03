@@ -4,7 +4,6 @@ import android.os.Bundle;
 
 import xin.micro.blackboxa.R;
 import xin.micro.blackboxa.databinding.ActivitySettingBinding;
-import xin.micro.blackboxa.util.ViewBindingEx;
 import xin.micro.blackboxa.view.base.BaseActivity;
 
 public class SettingActivity extends BaseActivity {

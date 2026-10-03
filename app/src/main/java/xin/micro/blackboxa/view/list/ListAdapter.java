@@ -1,8 +1,7 @@
 package xin.micro.blackboxa.view.list;
 
-import android.view.ViewGroup;
-
 import android.view.LayoutInflater;
+import android.view.ViewGroup;
 
 import xin.micro.blackboxa.bean.AppInfo;
 import xin.micro.blackboxa.databinding.ItemPackageBinding;

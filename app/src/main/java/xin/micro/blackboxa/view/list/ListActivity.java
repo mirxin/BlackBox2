@@ -22,7 +22,6 @@ import xin.micro.blackboxa.R;
 import xin.micro.blackboxa.bean.AppInfo;
 import xin.micro.blackboxa.databinding.ActivityListBinding;
 import xin.micro.blackboxa.util.InjectionUtil;
-import xin.micro.blackboxa.util.ViewBindingEx;
 import xin.micro.blackboxa.view.base.BaseActivity;
 
 public class ListActivity extends BaseActivity {

@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook.proxies.context.providers;
 
-import android.os.Binder;
 import android.os.Build;
 import android.os.IInterface;
 import android.os.Process;
@@ -8,8 +7,8 @@ import android.os.Process;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
 /**

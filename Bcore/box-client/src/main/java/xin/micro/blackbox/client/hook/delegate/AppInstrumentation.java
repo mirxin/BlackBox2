@@ -13,10 +13,9 @@ import android.os.IBinder;
 import android.os.UserHandle;
 import android.util.Log;
 
-
 import java.lang.reflect.Field;
-import mirror.android.app.ActivityThread;
 
+import mirror.android.app.ActivityThread;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.IInjectHook;

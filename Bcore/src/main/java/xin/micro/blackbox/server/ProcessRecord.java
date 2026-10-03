@@ -3,7 +3,6 @@ package xin.micro.blackbox.server;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.ConditionVariable;
-
 import android.os.IInterface;
 import android.os.Parcel;
 import android.os.Parcelable;
@@ -12,9 +11,9 @@ import android.text.TextUtils;
 
 import java.util.Arrays;
 
-import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.client.IBClient;
 import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.entity.ClientConfig;
 
 public class ProcessRecord extends Binder implements Parcelable {
     public final ApplicationInfo info;

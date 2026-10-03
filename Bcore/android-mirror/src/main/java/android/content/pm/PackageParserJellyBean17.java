@@ -1,16 +1,20 @@
 package mirror.android.content.pm;
 
-import android.content.pm.*;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageParser;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ServiceInfo;
 import android.util.DisplayMetrics;
 
 import java.io.File;
 
+import mirror.MethodParams;
+import mirror.MethodReflectParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
 import mirror.RefMethod;
-import mirror.MethodParams;
-import mirror.MethodReflectParams;
 import mirror.RefStaticMethod;
 
 /**

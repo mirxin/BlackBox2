@@ -1,9 +1,9 @@
 package mirror.android.content.res;
 
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
 import mirror.RefMethod;
-import mirror.MethodParams;
 
 /**
  * @author Lody

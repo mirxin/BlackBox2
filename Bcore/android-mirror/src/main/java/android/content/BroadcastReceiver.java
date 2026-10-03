@@ -6,8 +6,8 @@ import android.os.IBinder;
 import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
-import mirror.RefObject;
 import mirror.RefMethod;
+import mirror.RefObject;
 
 public class BroadcastReceiver {
     public static Class<?> TYPE = RefClass.load(BroadcastReceiver.class, "android.content.BroadcastReceiver");

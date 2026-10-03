@@ -1,9 +1,10 @@
 package mirror.android.content.res;
 
 import android.content.pm.ApplicationInfo;
+
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
-import mirror.MethodParams;
 import mirror.RefStaticObject;
 
 public class CompatibilityInfo {

@@ -5,10 +5,12 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+
 import java.util.UUID;
-import xin.micro.blackbox.utils.compat.BuildCompat;
+
 import mirror.android.content.BroadcastReceiver.PendingResult;
 import mirror.android.content.BroadcastReceiver.PendingResultM;
+import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /** Created by BlackBox on 2022/2/28. */
 public class PendingResultData implements Parcelable {

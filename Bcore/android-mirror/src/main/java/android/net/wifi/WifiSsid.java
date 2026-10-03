@@ -3,7 +3,6 @@ package mirror.android.net.wifi;
 import android.annotation.TargetApi;
 import android.os.Build;
 
-
 import mirror.RefClass;
 import mirror.RefStaticMethod;
 

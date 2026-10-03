@@ -1,8 +1,8 @@
 package mirror.dalvik.system;
 
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefMethod;
-import mirror.MethodParams;
 import mirror.RefStaticMethod;
 
 /**

@@ -2,9 +2,9 @@ package mirror.com.android.internal.content;
 
 import android.content.Intent;
 
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefConstructor;
-import mirror.MethodParams;
 
 /**
  * @author Lody

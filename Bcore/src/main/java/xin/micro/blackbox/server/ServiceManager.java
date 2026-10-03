@@ -7,10 +7,10 @@ import java.util.Map;
 
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.am.BJobManagerService;
+import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserManagerService;
-import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 
 /**

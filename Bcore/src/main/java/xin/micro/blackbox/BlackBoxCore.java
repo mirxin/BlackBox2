@@ -1,5 +1,7 @@
 package xin.micro.blackbox;
 
+import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
+
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.content.Context;
@@ -12,35 +14,33 @@ import android.os.Build;
 import android.os.Process;
 import android.util.Log;
 
-import xin.micro.blackbox.client.managers.BUserManager;
-import xin.micro.blackbox.client.hook.HookManager;
-import xin.micro.blackbox.entity.pm.InstallOption;
-import xin.micro.blackbox.share.ServicesNames;
-import xin.micro.blackbox.entity.pm.InstallResult;
-import xin.micro.blackbox.server.DaemonService;
-import xin.micro.blackbox.server.user.BUserInfo;
-import xin.micro.blackbox.utils.FileUtils;
-import xin.micro.blackbox.utils.SystemLibraryCompat;
-import xin.micro.blackbox.utils.compat.BuildCompat;
-import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.client.managers.BJobManager;
-import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.ClientMain;
-import xin.micro.blackbox.share.model.ProcessType;
-import xin.micro.blackbox.share.process.ProcessCore;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 
-import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import mirror.android.app.ActivityThread;
-import xin.micro.blackbox.client.managers.BStorageManager;
+import xin.micro.blackbox.client.ClientMain;
+import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BJobManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.client.managers.BStorageManager;
+import xin.micro.blackbox.client.managers.BUserManager;
 import xin.micro.blackbox.client.managers.ServicesMain;
-
-import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
+import xin.micro.blackbox.entity.pm.InstallOption;
+import xin.micro.blackbox.entity.pm.InstallResult;
+import xin.micro.blackbox.server.DaemonService;
+import xin.micro.blackbox.server.user.BUserInfo;
+import xin.micro.blackbox.share.ServicesNames;
+import xin.micro.blackbox.share.model.ProcessType;
+import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.FileUtils;
+import xin.micro.blackbox.utils.SystemLibraryCompat;
+import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
  * Created by Milk on 3/30/21.

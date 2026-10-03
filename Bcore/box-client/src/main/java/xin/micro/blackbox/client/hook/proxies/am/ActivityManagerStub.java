@@ -1,5 +1,7 @@
 package xin.micro.blackbox.client.hook.proxies.am;
 
+import static android.content.pm.PackageManager.GET_META_DATA;
+
 import android.app.ActivityManager;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
@@ -18,18 +20,10 @@ import java.util.List;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityManagerOreo;
-
 import mirror.android.content.ContentProviderNative;
 import mirror.android.util.Singleton;
-import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
-import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
-import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.share.process.ProcessCore;
-
-import xin.micro.blackbox.entity.ClientConfig;
-import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.AutoResultStaticMethodHook;
@@ -40,13 +34,17 @@ import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.StaticMethodHook;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.hook.delegate.ServiceConnectionStubX;
+import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
+import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.stub.StubActivity;
-import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
-
-import static android.content.pm.PackageManager.GET_META_DATA;
 
 /**
  * Created by Milk on 3/30/21.

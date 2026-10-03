@@ -1,7 +1,7 @@
 package mirror.android.os;
 
-import mirror.RefClass;
 import mirror.MethodParams;
+import mirror.RefClass;
 import mirror.RefStaticMethod;
 
 public class Process {

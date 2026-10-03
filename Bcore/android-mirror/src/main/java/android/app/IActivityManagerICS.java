@@ -2,9 +2,10 @@ package mirror.android.app;
 
 import android.content.Intent;
 import android.os.IBinder;
+
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefMethod;
-import mirror.MethodParams;
 
 public class IActivityManagerICS {
     public static Class<?> TYPE = RefClass.load(IActivityManagerICS.class, "android.app.IActivityManager");

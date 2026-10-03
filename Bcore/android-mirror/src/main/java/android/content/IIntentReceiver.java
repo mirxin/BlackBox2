@@ -3,9 +3,9 @@ package mirror.android.content;
 import android.content.Intent;
 import android.os.Bundle;
 
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefMethod;
-import mirror.MethodParams;
 
 /**
  * @author Lody

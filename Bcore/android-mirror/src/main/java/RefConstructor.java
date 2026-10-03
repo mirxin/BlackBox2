@@ -1,9 +1,9 @@
 package mirror;
 
+import static mirror.RefStaticMethod.getProtoType;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-
-import static mirror.RefStaticMethod.getProtoType;
 
 public class RefConstructor<T> {
     private Constructor<?> ctor;

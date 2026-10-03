@@ -2,9 +2,9 @@ package mirror.android.os;
 
 import android.os.IBinder;
 
+import mirror.MethodParams;
 import mirror.RefClass;
 import mirror.RefMethod;
-import mirror.MethodParams;
 
 /**
  * @author Lody

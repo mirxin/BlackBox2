@@ -1,24 +1,8 @@
 package xin.micro.blackbox.client.hook.proxies.am;
 
-import android.content.Intent;
-import android.content.pm.ResolveInfo;
-import android.os.Bundle;
-import android.os.IBinder;
-
-import java.lang.reflect.Method;
-
 import mirror.android.app.IActivityTaskManager;
 import mirror.android.os.ServiceManager;
-
-import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
-import xin.micro.blackbox.utils.ComponentUtils;
-import xin.micro.blackbox.utils.compat.BuildCompat;
-import xin.micro.blackbox.utils.compat.StartActivityCompat;
-
-import static android.content.pm.PackageManager.GET_META_DATA;
 
 /**
  * Created by Milk on 3/31/21.

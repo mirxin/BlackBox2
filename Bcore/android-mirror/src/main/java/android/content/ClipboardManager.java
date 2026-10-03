@@ -3,8 +3,8 @@ package mirror.android.content;
 import android.os.IInterface;
 
 import mirror.RefClass;
-import mirror.RefStaticObject;
 import mirror.RefStaticMethod;
+import mirror.RefStaticObject;
 
 public class ClipboardManager {
     public static Class<?> TYPE = RefClass.load(ClipboardManager.class, android.content.ClipboardManager.class);

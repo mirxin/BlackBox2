@@ -2,7 +2,6 @@ package xin.micro.blackboxa;
 
 import android.app.Application;
 import android.content.Context;
-import android.util.Log;
 
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackboxa.view.main.BlackBoxLoadCallback;

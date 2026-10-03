@@ -7,7 +7,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import mirror.libcore.io.Libcore;
-import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 

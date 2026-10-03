@@ -7,13 +7,12 @@ import java.lang.reflect.Method;
 
 import mirror.android.os.ServiceManager;
 import mirror.android.view.IAutoFillManager;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceLastUserIdMethodHook;
+import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Autofill service ({@code autofill}).

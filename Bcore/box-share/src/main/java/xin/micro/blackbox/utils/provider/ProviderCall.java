@@ -7,8 +7,8 @@ import android.os.Parcelable;
 
 import java.io.Serializable;
 
-import xin.micro.blackbox.utils.compat.ContentProviderCompat;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.compat.ContentProviderCompat;
 
 /**
  * Created by Milk on 4/1/21.

@@ -1,6 +1,5 @@
 package xin.micro.blackboxa.util;
 
-import android.view.LayoutInflater;
 import android.view.ViewGroup;
 
 import androidx.viewbinding.ViewBinding;

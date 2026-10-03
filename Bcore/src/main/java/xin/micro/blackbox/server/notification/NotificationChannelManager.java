@@ -9,7 +9,6 @@ import android.os.Build;
 
 import androidx.annotation.RequiresApi;
 
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 /**

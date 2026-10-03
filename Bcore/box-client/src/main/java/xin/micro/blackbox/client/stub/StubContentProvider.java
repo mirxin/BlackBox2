@@ -9,8 +9,8 @@ import android.os.Bundle;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.utils.compat.BundleCompat;
 
 /**

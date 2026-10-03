@@ -7,7 +7,6 @@ import android.content.res.Configuration;
 import java.util.HashMap;
 import java.util.Map;
 
-
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BJobManager;
 import xin.micro.blackbox.entity.JobRecord;

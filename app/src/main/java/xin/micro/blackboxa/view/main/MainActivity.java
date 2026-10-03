@@ -4,6 +4,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.widget.Toast;
@@ -12,24 +14,20 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 
-import xin.micro.blackbox.BlackBoxCore;
-import xin.micro.blackboxa.R;
-import xin.micro.blackboxa.databinding.ActivityMainBinding;
-import xin.micro.blackboxa.util.RequestPermissions;
-import xin.micro.blackboxa.util.ViewBindingEx;
-import xin.micro.blackboxa.view.apps.AppsFragment;
-import xin.micro.blackboxa.view.base.BaseActivity;
-import xin.micro.blackboxa.view.list.ListActivity;
-import xin.micro.blackboxa.view.setting.SettingActivity;
-import android.content.Intent;
-import android.os.Handler;
-import android.os.Looper;
-
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.List;
+
+import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackboxa.R;
+import xin.micro.blackboxa.databinding.ActivityMainBinding;
+import xin.micro.blackboxa.util.RequestPermissions;
+import xin.micro.blackboxa.view.apps.AppsFragment;
+import xin.micro.blackboxa.view.base.BaseActivity;
+import xin.micro.blackboxa.view.list.ListActivity;
+import xin.micro.blackboxa.view.setting.SettingActivity;
 
 public class MainActivity extends BaseActivity {
     private ActivityMainBinding viewBinding;

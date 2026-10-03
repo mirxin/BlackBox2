@@ -1,7 +1,5 @@
 package xin.micro.blackbox.client.hook.proxies.location;
 
-import android.os.Build;
-
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;

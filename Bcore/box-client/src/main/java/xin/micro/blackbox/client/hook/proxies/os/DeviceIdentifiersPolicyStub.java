@@ -2,13 +2,12 @@ package xin.micro.blackbox.client.hook.proxies.os;
 
 
 import java.lang.reflect.Method;
-import java.util.UUID;
 
 import mirror.android.os.IDeviceIdentifiersPolicyService;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Md5Utils;
 
 /**

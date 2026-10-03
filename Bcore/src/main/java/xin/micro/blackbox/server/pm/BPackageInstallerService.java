@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import xin.micro.blackbox.entity.pm.InstallOption;
-import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.pm.installer.CopyExecutor;
 import xin.micro.blackbox.server.pm.installer.CreatePackageExecutor;

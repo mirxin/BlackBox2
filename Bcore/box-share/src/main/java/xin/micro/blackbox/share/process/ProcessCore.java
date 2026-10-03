@@ -1,14 +1,10 @@
 package xin.micro.blackbox.share.process;
 
-import android.content.Context;
-import android.content.Intent;
-import android.os.IBinder;
-import android.os.Bundle;
-import android.os.Process;
 import android.app.ActivityManager;
+import android.content.Context;
+import android.os.Process;
 
 import xin.micro.blackbox.share.R;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.utils.Slog;
 

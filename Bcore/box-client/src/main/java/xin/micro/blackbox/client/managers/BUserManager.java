@@ -5,7 +5,6 @@ import android.os.RemoteException;
 import java.util.Collections;
 import java.util.List;
 
-
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.server.user.IBUserManagerService;
 import xin.micro.blackbox.share.ServicesNames;

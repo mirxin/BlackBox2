@@ -5,7 +5,7 @@ import android.os.IBinder;
 import java.lang.reflect.Method;
 
 import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.telephony.ITelephonyRegistry;   // 注意这里
+import mirror.com.android.internal.telephony.ITelephonyRegistry;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;

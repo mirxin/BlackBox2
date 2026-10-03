@@ -7,18 +7,16 @@ import android.util.ArrayMap;
 
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 
 import mirror.android.app.ActivityThread;
 import mirror.android.app.IActivityManager;
 import mirror.android.content.ContentProviderHolderOreo;
 import mirror.android.providers.Settings;
-
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.SettingsProviderStub;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**

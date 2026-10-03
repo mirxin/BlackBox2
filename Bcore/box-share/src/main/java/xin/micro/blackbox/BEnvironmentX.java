@@ -5,8 +5,8 @@ package xin.micro.blackbox;
 import java.io.File;
 import java.util.Locale;
 
-import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.FileUtils;
 
 /**
  * 目录结构树：

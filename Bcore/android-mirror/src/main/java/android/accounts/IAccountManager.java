@@ -3,8 +3,8 @@ package mirror.android.accounts;
 import android.os.IBinder;
 import android.os.IInterface;
 
-import mirror.RefClass;
 import mirror.MethodParams;
+import mirror.RefClass;
 import mirror.RefStaticMethod;
 
 public class IAccountManager {

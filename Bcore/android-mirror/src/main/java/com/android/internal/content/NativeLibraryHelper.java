@@ -2,9 +2,9 @@ package mirror.com.android.internal.content;
 
 import java.io.File;
 
+import mirror.MethodParams;
 import mirror.RefBoolean;
 import mirror.RefClass;
-import mirror.MethodParams;
 import mirror.RefStaticMethod;
 
 /**

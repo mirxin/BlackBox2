@@ -2,19 +2,11 @@ package xin.micro.blackbox.server.am;
 
 import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.content.Context;
-import xin.micro.blackbox.entity.am.PendingResultData;
-import xin.micro.blackbox.client.stub.StubBroadcastReceiver;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.server.pm.BPackageSettings;
-import xin.micro.blackbox.server.pm.PackageMonitor;
-import xin.micro.blackbox.server.pm.BPackage;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.utils.Slog;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,6 +14,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import xin.micro.blackbox.client.stub.StubBroadcastReceiver;
+import xin.micro.blackbox.entity.am.PendingResultData;
+import xin.micro.blackbox.server.pm.BPackage;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.server.pm.BPackageSettings;
+import xin.micro.blackbox.server.pm.PackageMonitor;
+import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.Slog;
 
 /** Created by BlackBox on 2022/2/28. */
 public class BroadcastManager implements PackageMonitor {

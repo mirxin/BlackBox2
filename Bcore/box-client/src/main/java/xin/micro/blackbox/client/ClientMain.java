@@ -2,8 +2,6 @@ package xin.micro.blackbox.client;
 
 import android.util.Log;
 
-import xin.micro.blackbox.dobby.DobbyManager;
-import xin.micro.blackbox.client.VMCore;
 import xin.micro.blackbox.client.arthook.Loader;
 
 public class ClientMain {

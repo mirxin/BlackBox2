@@ -1,6 +1,7 @@
 package mirror.android.hardware.fingerprint;
 
-import android.os.*;
+import android.os.IBinder;
+import android.os.IInterface;
 
 import mirror.*;
 

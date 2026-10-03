@@ -4,13 +4,13 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.Service;
-import android.content.pm.ActivityInfo;
 import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -48,27 +48,24 @@ import mirror.android.app.LoadedApk;
 import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
-
-import xin.micro.blackbox.client.VMCore;
 import xin.micro.blackbox.client.hook.HookManager;
-import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
+import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
+import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.AppCompatCompat;
-
-import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
-import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
-import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.ActivityManagerCompat;
 import xin.micro.blackbox.utils.compat.StrictModeCompat;
-import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
  * Created by Milk on 3/31/21.

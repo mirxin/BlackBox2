@@ -1,5 +1,7 @@
 package xin.micro.blackbox.server.am;
 
+import static android.content.pm.PackageManager.GET_META_DATA;
+
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -15,21 +17,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.entity.ClientConfig;
-import xin.micro.blackbox.server.ISystemService;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.entity.UnbindRecord;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.server.ProcessRecord;
-import xin.micro.blackbox.server.BProcessManager;
-import xin.micro.blackbox.entity.am.RunningAppProcessInfo;
 import xin.micro.blackbox.entity.am.PendingResultData;
-import xin.micro.blackbox.entity.am.RunningServiceInfo;
 import xin.micro.blackbox.entity.am.ReceiverData;
+import xin.micro.blackbox.entity.am.RunningAppProcessInfo;
+import xin.micro.blackbox.entity.am.RunningServiceInfo;
+import xin.micro.blackbox.server.BProcessManager;
+import xin.micro.blackbox.server.ISystemService;
+import xin.micro.blackbox.server.ProcessRecord;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
-
-import static android.content.pm.PackageManager.GET_META_DATA;
 
 /**
  * Created by Milk on 3/31/21.

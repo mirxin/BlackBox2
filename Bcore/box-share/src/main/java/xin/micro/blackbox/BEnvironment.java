@@ -3,8 +3,8 @@ package xin.micro.blackbox;
 import java.io.File;
 import java.util.Locale;
 
-import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.utils.FileUtils;
 
 /**
  * Created by Milk on 4/22/21.

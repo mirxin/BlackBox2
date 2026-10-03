@@ -2,8 +2,8 @@ package xin.micro.blackbox.client.hook.proxies.app;
 
 import android.app.job.JobInfo;
 import android.app.job.JobWorkItem;
-import android.os.Build;
 import android.content.Context;
+import android.os.Build;
 import android.os.IBinder;
 
 import java.lang.reflect.Method;
@@ -11,7 +11,6 @@ import java.util.List;
 
 import mirror.android.app.job.IJobScheduler;
 import mirror.android.os.ServiceManager;
-
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;

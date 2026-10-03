@@ -4,10 +4,10 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 
-import mirror.RefClass;
-import mirror.RefMethod;
 import mirror.MethodParams;
 import mirror.MethodReflectParams;
+import mirror.RefClass;
+import mirror.RefMethod;
 import mirror.android.content.res.CompatibilityInfo;
 
 /**

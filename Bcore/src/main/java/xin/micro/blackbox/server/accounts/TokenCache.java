@@ -1,6 +1,7 @@
 package xin.micro.blackbox.server.accounts;
 
 import android.accounts.Account;
+
 import java.util.Objects;
 
 /** Created by BlackBox on 2022/3/3. */

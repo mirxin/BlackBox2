@@ -1,5 +1,7 @@
 package xin.micro.blackbox.client;
 
+import static android.app.Service.START_NOT_STICKY;
+
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -11,13 +13,10 @@ import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
 
-import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.record.service.ServiceRecord;
-import xin.micro.blackbox.entity.UnbindRecord;
-import xin.micro.blackbox.client.stub.record.StubServiceRecord;
 import xin.micro.blackbox.client.managers.BActivityManager;
-
-import static android.app.Service.START_NOT_STICKY;
+import xin.micro.blackbox.client.record.service.ServiceRecord;
+import xin.micro.blackbox.client.stub.record.StubServiceRecord;
+import xin.micro.blackbox.entity.UnbindRecord;
 
 
 /**

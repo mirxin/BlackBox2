@@ -5,10 +5,10 @@ import android.os.IInterface;
 
 import java.util.Map;
 
-import mirror.RefClass;
 import mirror.MethodParams;
-import mirror.RefStaticObject;
+import mirror.RefClass;
 import mirror.RefStaticMethod;
+import mirror.RefStaticObject;
 
 public class ServiceManager {
     public static Class<?> TYPE = RefClass.load(ServiceManager.class, "android.os.ServiceManager");

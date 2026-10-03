@@ -8,9 +8,9 @@ import android.os.IBinder;
 import mirror.MethodParams;
 import mirror.RefBoolean;
 import mirror.RefClass;
+import mirror.RefInt;
 import mirror.RefMethod;
 import mirror.RefObject;
-import mirror.RefInt;
 
 public class Activity {
     public static Class<?> TYPE = RefClass.load(Activity.class, "android.app.Activity");

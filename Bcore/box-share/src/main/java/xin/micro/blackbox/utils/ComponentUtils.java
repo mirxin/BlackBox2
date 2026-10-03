@@ -1,5 +1,7 @@
 package xin.micro.blackbox.utils;
 
+import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE;
+
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -7,8 +9,6 @@ import android.content.pm.ComponentInfo;
 import android.content.pm.ProviderInfo;
 
 import xin.micro.blackbox.utils.compat.ObjectsCompat;
-
-import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE;
 
 /**
  * @author Lody

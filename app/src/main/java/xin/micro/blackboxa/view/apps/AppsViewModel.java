@@ -2,11 +2,11 @@ package xin.micro.blackboxa.view.apps;
 
 import androidx.lifecycle.MutableLiveData;
 
+import java.util.List;
+
 import xin.micro.blackboxa.bean.AppInfo;
 import xin.micro.blackboxa.data.AppsRepository;
 import xin.micro.blackboxa.view.base.BaseViewModel;
-
-import java.util.List;
 
 public class AppsViewModel extends BaseViewModel {
     private final AppsRepository repo;

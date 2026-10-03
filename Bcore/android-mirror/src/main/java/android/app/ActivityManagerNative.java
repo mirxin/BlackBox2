@@ -4,8 +4,8 @@ package mirror.android.app;
 import android.os.IInterface;
 
 import mirror.RefClass;
-import mirror.RefStaticObject;
 import mirror.RefStaticMethod;
+import mirror.RefStaticObject;
 
 public class ActivityManagerNative {
     public static Class<?> TYPE = RefClass.load(ActivityManagerNative.class, "android.app.ActivityManagerNative");

@@ -1,42 +1,36 @@
 package xin.micro.blackbox.client.hook.proxies.am;
 
+import static android.content.pm.PackageManager.GET_META_DATA;
+
 import android.app.ActivityManager;
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.net.Uri;
-import android.os.Bundle;
-import android.os.IBinder;
-import android.content.ComponentName;
-import android.content.Intent;
-import android.content.pm.ActivityInfo;
-import android.content.pm.ComponentInfo;
-import android.content.pm.ProviderInfo;
-
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.IBinder;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.entity.am.RunningServiceInfo;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.client.managers.BPackageManager;
+import mirror.android.content.pm.UserInfo;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.MethodHook;
-import mirror.android.content.pm.UserInfo;
 import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.entity.am.RunningServiceInfo;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
-import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.StartActivityCompat;
-
-import static android.content.pm.PackageManager.GET_META_DATA;
 
 /**
  * Created by Milk on 4/21/21.
