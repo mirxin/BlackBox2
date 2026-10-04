@@ -1,6 +1,7 @@
 package xin.micro.blackbox.client.hook.proxies.app;
 
 import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.app.job.JobWorkItem;
 import android.content.Context;
 import android.os.Build;
@@ -110,9 +111,15 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                if (args == null || args.length == 0 || !(args[0] instanceof JobInfo)) {
+                    return JobScheduler.RESULT_FAILURE;
+                }
                 JobInfo jobInfo = (JobInfo) args[0];
                 JobInfo proxyJobInfo = BJobManager.get()
                         .schedule(jobInfo);
+                if (proxyJobInfo == null) {
+                    return JobScheduler.RESULT_FAILURE;
+                }
                 args[0] = proxyJobInfo;
                 return method.invoke(who, args);
             }

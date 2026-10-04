@@ -50,11 +50,17 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
+        if (info == null) {
+            return null;
+        }
         ComponentName componentName = info.getService();
+        if (componentName == null) {
+            return null;
+        }
         Intent intent = new Intent();
         intent.setComponent(componentName);
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveService(intent, PackageManager.GET_META_DATA, null, userId);
-        if (resolveInfo == null) {
+        if (resolveInfo == null || resolveInfo.serviceInfo == null) {
             return info;
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;

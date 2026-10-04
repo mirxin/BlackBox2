@@ -30,8 +30,12 @@ public class BJobManager {
     private IBJobManagerService mService;
 
     public JobInfo schedule(JobInfo info) {
+        if (info == null) {
+            return null;
+        }
         try {
-            return getService().schedule(info, BClient.getUserId());
+            IBJobManagerService service = getService();
+            return service == null ? null : service.schedule(info, BClient.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }
