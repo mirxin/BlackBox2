@@ -193,6 +193,14 @@ bool map_redirect_path(const char *path, std::string &mapped) {
         return true;
     }
 
+    if (has_path_prefix(raw, "/data/misc")) {
+        if (in_v.empty()) {
+            return false;
+        }
+        mapped = in_v + "/data/misc" + path_suffix(raw, "/data/misc");
+        return true;
+    }
+
     // 外部存储的各种别名统一映射到 ex_v/storage/emulated/<uid>。
     if (map_external_alias(raw, ex_v, user_id, mapped)) {
         return true;

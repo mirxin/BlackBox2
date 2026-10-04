@@ -176,11 +176,10 @@ public final class SystemLibraryCompat {
      * <p>默认关闭：Android 12+ 的 {@code LoadedApk#makePaths} 只把 sharedLibraryFiles
      * 里以 {@code .apk} 结尾的路径加进 dex path，而系统自带的是
      * {@code /system/framework/org.apache.http.legacy.jar}（{@code .jar}）—— 也就是说
-     * 真机上"声明了 uses-library"同样不会让这些类可见。BlackBox 再额外塞一个自制
-     * {@code .apk} 进去，只会让 guest 的 ClassLoader dex path 多出一条宿主包名的路径，
-     * 反而变成虚拟环境指纹。targetSdk &lt; 28 的老应用依旧照常注入。
+    * 单靠声明 uses-library 不能保证这些类可见。因此对显式依赖该库的虚拟应用也执行
+    * 注入；未声明的应用仍不会增加额外的 ClassLoader dex path。
      */
-    private static final boolean INJECT_APACHE_ON_DECLARED = false;
+    private static final boolean INJECT_APACHE_ON_DECLARED = true;
 
     /**
      * 判断 vapp 是否需要 apache http legacy：
