@@ -66,20 +66,20 @@ tasks.register('packagePlugin', Zip) {
     destinationDirectory = layout.buildDirectory.dir('outputs/plugin')
     from({
         def releaseApks = fileTree("${buildDir}/outputs/apk/release").matching { include '*.apk' }.files
-def debugApks   = fileTree("${buildDir}/outputs/apk/debug").matching   { include '*.apk' }.files
+        def debugApks   = fileTree("${buildDir}/outputs/apk/debug").matching   { include '*.apk' }.files
 
-def apks
-if (releaseApks.size() == 1) {
-    apks = releaseApks
-} else if (debugApks.size() == 1) {
-    apks = debugApks
-} else {
-    throw new GradleException(
-        "Expected one APK. release=${releaseApks.size()}, debug=${debugApks.size()}"
-    )
-}
+        def apks
+        if (releaseApks.size() == 1) {
+            apks = releaseApks
+        } else if (debugApks.size() == 1) {
+            apks = debugApks
+        } else {
+            throw new GradleException(
+                "Expected one APK. release=${releaseApks.size()}, debug=${debugApks.size()}"
+            )
+        }
 
-zipTree(apks.first())
+        zipTree(apks.first())
     }) {
         include 'classes.dex'
         include 'lib/arm64-v8a/**'
