@@ -52,7 +52,7 @@ import xin.micro.blackbox.utils.Slog;
 public class ActivityStack {
     public static final String TAG = "ActivityStack";
 
-    private ActivityManager mAms;
+    private final ActivityManager mAms;
     private final Map<Integer, TaskRecord> mTasks = new LinkedHashMap<>();
     /**
      * Records that were created but not confirmed by the client yet, keyed by
@@ -104,10 +104,14 @@ public class ActivityStack {
         return 0;
     }
 
-    public int startActivityLocked(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {
+    private void validateTaskStateLocked() {
         synchronized (mTasks) {
             synchronizeTasks();
         }
+    }
+
+    public int startActivityLocked(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {
+        validateTaskStateLocked();
 
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveActivity(intent, GET_ACTIVITIES, resolvedType, userId);
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
@@ -660,15 +664,16 @@ public class ActivityStack {
 
     private void synchronizeTasks() {
         List<ActivityManager.RecentTaskInfo> recentTasks = mAms.getRecentTasks(100, 0);
-        Map<Integer, TaskRecord> newTacks = new LinkedHashMap<>();
+        Map<Integer, TaskRecord> newTasks = new LinkedHashMap<>();
         for (int i = recentTasks.size() - 1; i >= 0; i--) {
             ActivityManager.RecentTaskInfo next = recentTasks.get(i);
             TaskRecord taskRecord = mTasks.get(next.id);
-            if (taskRecord == null)
+            if (taskRecord == null) {
                 continue;
-            newTacks.put(next.id, taskRecord);
+            }
+            newTasks.put(next.id, taskRecord);
         }
         mTasks.clear();
-        mTasks.putAll(newTacks);
+        mTasks.putAll(newTasks);
     }
 }

@@ -38,6 +38,9 @@ public class ActivityRecord extends Binder {
     public ProcessRecord processRecord;
 
     public static ActivityRecord create(Intent intent, ActivityInfo info, IBinder resultTo, int userId) {
+        if (info == null) {
+            throw new IllegalArgumentException("ActivityInfo can not be null");
+        }
         ActivityRecord record = new ActivityRecord();
         record.intent = intent;
         record.info = info;
@@ -45,5 +48,9 @@ public class ActivityRecord extends Binder {
         record.resultTo = resultTo;
         record.userId = userId;
         return record;
+    }
+
+    public boolean hasValidComponent() {
+        return component != null && component.getPackageName() != null && component.getClassName() != null;
     }
 }

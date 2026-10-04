@@ -44,8 +44,9 @@ public class ActiveServices {
 
     public void startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
-        if (resolveInfo == null)
+        if (resolveInfo == null) {
             return;
+        }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManager.get().startProcessIfNeedLocked(
                 serviceInfo.packageName,
@@ -62,14 +63,11 @@ public class ActiveServices {
 
         runningServiceRecord.getAndIncrementStartId();
         final Intent stubServiceIntent = createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    ProcessCore.getInstance().getContext().startService(stubServiceIntent);
-                } catch (Throwable e) {
-                    Log.e(TAG, "start service error", e);
-                }
+        new Thread(() -> {
+            try {
+                ProcessCore.getInstance().getContext().startService(stubServiceIntent);
+            } catch (Throwable e) {
+                Log.e(TAG, "start service error", e);
             }
         }).start();
     }
@@ -184,15 +182,15 @@ public class ActiveServices {
     }
 
     public void onServiceDestroy(Intent proxyIntent, int userId) {
-        if (proxyIntent == null)
+        if (proxyIntent == null) {
             return;
+        }
         StubServiceRecord stubServiceRecord = StubServiceRecord.create(proxyIntent);
         if (stubServiceRecord.mServiceIntent != null) {
             proxyIntent = stubServiceRecord.mServiceIntent;
         }
         RunningServiceRecord remove = mRunningServiceRecords.remove(new Intent.FilterComparison(proxyIntent));
         if (remove != null) {
-            // 使用remove本身作为key来移除
             mRunningTokens.remove(remove.asBinder());
         }
     }

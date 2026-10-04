@@ -36,13 +36,13 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * 此处无Bug
  */
 public class BJobManagerService extends IBJobManagerService.Stub implements ISystemService {
-    private static BJobManagerService sService = new BJobManagerService();
+    private static final BJobManagerService sService = new BJobManagerService();
 
     // process_jobId
-    private Map<String, JobRecord> mJobRecords = new HashMap<>();
+    private final Map<String, JobRecord> mJobRecords = new HashMap<>();
     // Original (vapp) service component, since the stored JobInfo's service is
     // rewritten to the host stub before being handed to the system AMS.
-    private Map<String, ComponentName> mOriginalServices = new HashMap<>();
+    private final Map<String, ComponentName> mOriginalServices = new HashMap<>();
 
     public static BJobManagerService get() {
         return sService;
@@ -64,16 +64,26 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             return info;
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
-        ProcessRecord processRecord = BProcessManager.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
-        if (processRecord == null) {
-            processRecord = BProcessManager.get().
-                    startProcessIfNeedLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingUid(), Binder.getCallingPid());
-            if (processRecord == null) {
-                throw new RuntimeException(
-                        "Unable to create Process " + serviceInfo.processName);
-            }
-        }
+        ProcessRecord processRecord = ensureProcessRecord(serviceInfo, userId);
         return scheduleJob(processRecord, info, serviceInfo);
+    }
+
+    private ProcessRecord ensureProcessRecord(ServiceInfo serviceInfo, int userId) {
+        ProcessRecord processRecord = BProcessManager.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
+        if (processRecord != null) {
+            return processRecord;
+        }
+        processRecord = BProcessManager.get().startProcessIfNeedLocked(
+                serviceInfo.packageName,
+                serviceInfo.processName,
+                userId,
+                -1,
+                Binder.getCallingUid(),
+                Binder.getCallingPid());
+        if (processRecord == null) {
+            throw new RuntimeException("Unable to create Process " + serviceInfo.processName);
+        }
+        return processRecord;
     }
 
     @Override
@@ -133,16 +143,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             return -1;
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
-        ProcessRecord processRecord = BProcessManager.get()
-                .findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
-        if (processRecord == null) {
-            processRecord = BProcessManager.get().startProcessIfNeedLocked(
-                    serviceInfo.packageName, serviceInfo.processName, userId, -1,
-                    Binder.getCallingUid(), Binder.getCallingPid());
-            if (processRecord == null) {
-                return -1;
-            }
-        }
+        ProcessRecord processRecord = ensureProcessRecord(serviceInfo, userId);
         JobRecord jobRecord = new JobRecord();
         jobRecord.mJobInfo = info;
         jobRecord.mServiceInfo = serviceInfo;

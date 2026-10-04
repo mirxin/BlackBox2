@@ -26,7 +26,7 @@ public class TaskRecord {
         this.taskAffinity = taskAffinity;
     }
 
-    public boolean needNewTask() {
+    public synchronized boolean needNewTask() {
         for (ActivityRecord activity : activities) {
             if (!activity.finished) {
                 return false;
@@ -35,15 +35,21 @@ public class TaskRecord {
         return true;
     }
 
-    public void addTopActivity(ActivityRecord record) {
+    public synchronized void addTopActivity(ActivityRecord record) {
+        if (record == null) {
+            return;
+        }
         activities.add(record);
     }
 
-    public void removeActivity(ActivityRecord record) {
+    public synchronized void removeActivity(ActivityRecord record) {
+        if (record == null) {
+            return;
+        }
         activities.remove(record);
     }
 
-    public ActivityRecord getTopActivityRecord() {
+    public synchronized ActivityRecord getTopActivityRecord() {
         for (int i = activities.size() - 1; i >= 0; i--) {
             ActivityRecord activityRecord = activities.get(i);
             if (!activityRecord.finished) {

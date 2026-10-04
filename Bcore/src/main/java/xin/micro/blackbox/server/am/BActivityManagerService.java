@@ -16,6 +16,7 @@ import android.os.RemoteException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.UnbindRecord;
@@ -40,10 +41,30 @@ import xin.micro.blackbox.utils.Slog;
  */
 public class BActivityManagerService extends IBActivityManagerService.Stub implements ISystemService {
     public static final String TAG = "BActivityManagerService";
-    private static BActivityManagerService sService = new BActivityManagerService();
-    private final Map<Integer, UserSpace> mUserSpaceMap = new HashMap<>();
+    private static final BActivityManagerService sService = new BActivityManagerService();
+    private final Map<Integer, UserSpace> mUserSpaceMap = new ConcurrentHashMap<>();
     private final BPackageManagerService mPms = BPackageManagerService.get();
     private final BroadcastManager mBroadcastManager;
+
+    @FunctionalInterface
+    private interface StackAction {
+        void run(ActivityStack stack) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface StackFunction<T> {
+        T run(ActivityStack stack) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface ServiceAction {
+        void run(ActiveServices services) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface ServiceFunction<T> {
+        T run(ActiveServices services) throws RemoteException;
+    }
 
     public static BActivityManagerService get() {
         return sService;
@@ -53,12 +74,46 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         mBroadcastManager = BroadcastManager.startSystem(this, mPms);
     }
 
-    @Override
-    public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
+    private ProcessRecord findProcessByCallingPid() {
+        return BProcessManager.get().findProcessByPid(Binder.getCallingPid());
+    }
+
+    private UserSpace getOrCreateSpaceLocked(int userId) {
+        return mUserSpaceMap.computeIfAbsent(userId, ignored -> new UserSpace());
+    }
+
+    private void runWithStackLocked(int userId, StackAction action) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            action.run(userSpace.mStack);
+        }
+    }
+
+    private <T> T readWithStackLocked(int userId, StackFunction<T> action) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mStack) {
+            return action.run(userSpace.mStack);
+        }
+    }
+
+    private void runWithServiceLocked(int userId, ServiceAction action) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.startService(intent, resolvedType, requireForeground, userId);
+            action.run(userSpace.mActiveServices);
         }
+    }
+
+    private <T> T readWithServiceLocked(int userId, ServiceFunction<T> action) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mActiveServices) {
+            return action.run(userSpace.mActiveServices);
+        }
+    }
+
+    @Override
+    public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId)
+            throws RemoteException {
+        runWithServiceLocked(userId, services -> services.startService(intent, resolvedType, requireForeground, userId));
         return null;
     }
 
@@ -110,10 +165,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public IBinder peekService(Intent intent, String resolvedType, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.peekService(intent, resolvedType, userId);
-        }
+        return readWithServiceLocked(userId, services -> services.peekService(intent, resolvedType, userId));
     }
 
     @Override
@@ -121,74 +173,70 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         if (activityRecordId == null) {
             return;
         }
-        int callingPid = Binder.getCallingPid();
-        ProcessRecord process = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord process = findProcessByCallingPid();
         if (process == null) {
             return;
         }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            ActivityRecord record = userSpace.mStack.findLaunchingActivity(activityRecordId);
+        runWithStackLocked(process.userId, stack -> {
+            ActivityRecord record = stack.findLaunchingActivity(activityRecordId);
             if (record == null) {
                 Slog.d(TAG, "onActivityCreated: unknown record " + activityRecordId);
                 return;
             }
-            userSpace.mStack.onActivityCreated(process, taskId, token, record);
-        }
+            stack.onActivityCreated(process, taskId, token, record);
+        });
     }
 
     @Override
     public void onActivityResumed(IBinder token) throws RemoteException {
-        int callingPid = Binder.getCallingPid();
-        ProcessRecord process = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord process = findProcessByCallingPid();
         if (process == null) {
             return;
         }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onActivityResumed(process.userId, token);
-        }
+        runWithStackLocked(process.userId, stack -> stack.onActivityResumed(process.userId, token));
     }
 
     @Override
     public void onActivityDestroyed(IBinder token) throws RemoteException {
-        int callingPid = Binder.getCallingPid();
-        ProcessRecord process = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord process = findProcessByCallingPid();
         if (process == null) {
             return;
         }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onActivityDestroyed(process.userId, token);
-        }
+        runWithStackLocked(process.userId, stack -> stack.onActivityDestroyed(process.userId, token));
     }
 
     @Override
     public void onFinishActivity(IBinder token) throws RemoteException {
-        int callingPid = Binder.getCallingPid();
-        ProcessRecord process = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord process = findProcessByCallingPid();
         if (process == null) {
             return;
         }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onFinishActivity(process.userId, token);
-        }
+        runWithStackLocked(process.userId, stack -> stack.onFinishActivity(process.userId, token));
     }
 
     @Override
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
         ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext()
                 .getSystemService(Context.ACTIVITY_SERVICE);
-        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
+        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager == null ? null : manager.getRunningAppProcesses();
         Map<Integer, ActivityManager.RunningAppProcessInfo> runningProcessMap = new HashMap<>();
-        for (ActivityManager.RunningAppProcessInfo runningProcess : runningAppProcesses) {
-            runningProcessMap.put(runningProcess.pid, runningProcess);
+        if (runningAppProcesses != null) {
+            for (ActivityManager.RunningAppProcessInfo runningProcess : runningAppProcesses) {
+                if (runningProcess != null) {
+                    runningProcessMap.put(runningProcess.pid, runningProcess);
+                }
+            }
         }
         List<ProcessRecord> packageProcessAsUser = BProcessManager.get().getPackageProcessAsUser(callerPackage, userId);
 
         RunningAppProcessInfo appProcessInfo = new RunningAppProcessInfo();
+        if (packageProcessAsUser == null) {
+            return appProcessInfo;
+        }
         for (ProcessRecord processRecord : packageProcessAsUser) {
+            if (processRecord == null || processRecord.info == null) {
+                continue;
+            }
             ActivityManager.RunningAppProcessInfo runningAppProcessInfo = runningProcessMap.get(processRecord.pid);
             if (runningAppProcessInfo != null) {
                 runningAppProcessInfo.processName = processRecord.processName;
@@ -245,51 +293,33 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public String getCallingPackage(IBinder token, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.getCallingPackage(token, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.getCallingPackage(token, userId));
     }
 
     @Override
     public IBinder createActivityRecord(Intent intent, android.content.pm.ActivityInfo info, int userId)
             throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.createActivityRecord(intent, info, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.createActivityRecord(intent, info, userId));
     }
 
     @Override
     public String getPackageForToken(IBinder token, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.getPackageForToken(token, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.getPackageForToken(token, userId));
     }
 
     @Override
     public ComponentName getTaskTopActivity(int taskId, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.getTaskTopActivity(taskId, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.getTaskTopActivity(taskId, userId));
     }
 
     @Override
     public ComponentName getTaskBaseActivity(int taskId, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.getTaskBaseActivity(taskId, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.getTaskBaseActivity(taskId, userId));
     }
 
     @Override
     public ComponentName getCallingActivity(IBinder token, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return userSpace.mStack.getCallingActivity(token, userId);
-        }
+        return readWithStackLocked(userId, stack -> stack.getCallingActivity(token, userId));
     }
 
     @Override
@@ -308,11 +338,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
             PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            if (record != null) {
-                return record.packageName;
-            }
+            return record != null ? record.packageName : null;
         }
-        return null;
     }
 
     @Override
@@ -320,67 +347,43 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
             PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            if (record != null) {
-                return record.uid;
-            }
+            return record != null ? record.uid : -1;
         }
-        return -1;
     }
 
     @Override
     public void stopServiceToken(ComponentName className, IBinder token, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.stopServiceToken(className, token, userId);
-        }
+        runWithServiceLocked(userId, services -> services.stopServiceToken(className, token, userId));
     }
 
     @Override
     public void onStartCommand(Intent intent, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.onStartCommand(intent, userId);
-        }
+        runWithServiceLocked(userId, services -> services.onStartCommand(intent, userId));
     }
 
     @Override
     public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.onServiceUnbind(proxyIntent, userId);
-        }
+        return readWithServiceLocked(userId, services -> services.onServiceUnbind(proxyIntent, userId));
     }
 
     @Override
     public void onServiceDestroy(Intent proxyIntent, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.onServiceDestroy(proxyIntent, userId);
-        }
+        runWithServiceLocked(userId, services -> services.onServiceDestroy(proxyIntent, userId));
     }
 
     @Override
-    public int stopService(Intent intent, String resolvedType, int userId) {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.stopService(intent, resolvedType, userId);
-        }
+    public int stopService(Intent intent, String resolvedType, int userId) throws RemoteException {
+        return readWithServiceLocked(userId, services -> services.stopService(intent, resolvedType, userId));
     }
 
     @Override
     public Intent bindService(Intent service, IBinder binder, String resolvedType, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.bindService(service, binder, resolvedType, userId);
-        }
+        return readWithServiceLocked(userId, services -> services.bindService(service, binder, resolvedType, userId));
     }
 
     @Override
     public void unbindService(IBinder binder, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.unbindService(binder, userId);
-        }
+        runWithServiceLocked(userId, services -> services.unbindService(binder, userId));
     }
 
     @Override
@@ -398,41 +401,23 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
-    public void startActivity(Intent intent, int userId) {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.startActivityLocked(userId, intent, null, null, null, -1, -1, null);
-        }
+    public void startActivity(Intent intent, int userId) throws RemoteException {
+        runWithStackLocked(userId, stack -> stack.startActivityLocked(userId, intent, null, null, null, -1, -1, null));
     }
 
     @Override
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
             int requestCode, int flags, Bundle options) throws RemoteException {
-        UserSpace space = getOrCreateSpaceLocked(userId);
-        synchronized (space.mStack) {
-            return space.mStack.startActivityLocked(userId, intent, resolvedType, resultTo, resultWho, requestCode,
-                    flags, options);
-        }
+        return readWithStackLocked(userId,
+                stack -> stack.startActivityLocked(userId, intent, resolvedType, resultTo, resultWho, requestCode,
+                        flags, options));
     }
 
     @Override
     public int startActivities(int userId, Intent[] intent, String[] resolvedType, IBinder resultTo, Bundle options)
             throws RemoteException {
-        UserSpace space = getOrCreateSpaceLocked(userId);
-        synchronized (space.mStack) {
-            return space.mStack.startActivitiesLocked(userId, intent, resolvedType, resultTo, options);
-        }
-    }
-
-    private UserSpace getOrCreateSpaceLocked(int userId) {
-        synchronized (mUserSpaceMap) {
-            UserSpace userSpace = mUserSpaceMap.get(userId);
-            if (userSpace != null)
-                return userSpace;
-            userSpace = new UserSpace();
-            mUserSpaceMap.put(userId, userSpace);
-            return userSpace;
-        }
+        return readWithStackLocked(userId,
+                stack -> stack.startActivitiesLocked(userId, intent, resolvedType, resultTo, options));
     }
 
     @Override

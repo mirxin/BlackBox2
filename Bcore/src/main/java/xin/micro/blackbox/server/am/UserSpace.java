@@ -2,8 +2,9 @@ package xin.micro.blackbox.server.am;
 
 import android.os.IBinder;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * Created by Milk on 4/25/21.
  * * ∧＿∧
@@ -15,5 +16,5 @@ import java.util.Map;
 public class UserSpace {
     public final ActiveServices mActiveServices = new ActiveServices();
     public final ActivityStack mStack = new ActivityStack();
-  public final Map<IBinder, PendingIntentRecord> mIntentSenderRecords = new HashMap<>();
+    public final Map<IBinder, PendingIntentRecord> mIntentSenderRecords = new ConcurrentHashMap<>();
 }
