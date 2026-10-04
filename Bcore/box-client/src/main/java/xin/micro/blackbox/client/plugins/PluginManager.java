@@ -31,6 +31,7 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 import xin.micro.blackbox.BEnvironmentX;
+import xin.micro.blackbox.utils.FileUtils;
 
 public final class PluginManager {
     public static final int API_VERSION = 1;
@@ -172,6 +173,12 @@ public final class PluginManager {
                 File dexFile = new File(pluginDir, descriptor.dex);
                 if (!dexFile.isFile()) {
                     throw new IOException("Plugin dex is missing: " + descriptor.dex);
+                }
+                try {
+                    FileUtils.chmod(dexFile.getAbsolutePath(), FileUtils.FileMode.MODE_IRUSR
+                            | FileUtils.FileMode.MODE_IRGRP | FileUtils.FileMode.MODE_IROTH);
+                } catch (Exception e) {
+                    throw new IOException("Unable to make plugin dex read-only", e);
                 }
                 File optimizedDir = new File(pluginDir, "odex");
                 if (!optimizedDir.isDirectory() && !optimizedDir.mkdirs()) {
