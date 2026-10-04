@@ -19,6 +19,18 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags '-std=c++17'
+                arguments = [
+                        "-DANDROID_STL=c++_shared",
+                        "-DDOBBY_DEBUG=OFF",
+                        "-DDOBBY_GENERATE_SHARED=ON",
+                        "-DNearBranch=ON",
+                        "-DFullFloatingPointRegisterPack=OFF",
+                        "-DPlugin.SymbolResolver=ON",
+                        "-DPlugin.ImportTableReplace=OFF",
+                        "-DPlugin.Android.BionicLinkerUtil=OFF",
+                        "-DBUILD_EXAMPLE=OFF",
+                        "-DBUILD_TEST=OFF"
+                ]
             }
         }
     }
