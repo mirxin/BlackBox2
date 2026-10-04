@@ -119,7 +119,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         final String name = method.getName();
-        Log.i(TAG, "Metchod called -> name=" + name);
+        // Log.i(TAG, "Metchod called -> name=" + name);
 
         switch (name) {
             case "asBinder":

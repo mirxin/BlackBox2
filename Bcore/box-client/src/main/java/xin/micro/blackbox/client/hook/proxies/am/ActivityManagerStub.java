@@ -631,6 +631,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // registerReceiverWithFeature 也需要把 guest 包名替换成宿主包名，
+            // 否则 AMS 会看到“访客包名在宿主进程中注册”，触发 SecurityException。
+            MethodParameterUtils.replaceFirstAppPkg(args);
             // flags is args[8], set to RECEIVER_NOT_EXPORTED if 0
             if (args.length >= 9 && args[8] instanceof Integer && ((Integer) args[8]) == 0) {
                 args[8] = 2; // RECEIVER_NOT_EXPORTED
