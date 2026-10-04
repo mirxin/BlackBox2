@@ -100,6 +100,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new SendIntentSender());
         addMethodHook(new RegisterReceiverWithFeature());
         addMethodHook(new RegisterReceiver());
+        addMethodHook(new UnregisterReceiver());
         addMethodHook(new GrantUriPermission());
 
         // Ported from VirtualBox ActivityManagerStub: the entries that do not need any manager
@@ -579,8 +580,32 @@ public class ActivityManagerStub extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceFirstAppPkg(args);
-            args[4] = null;
+            if (args != null && args.length > 4) {
+                args[4] = null;
+            }
             return method.invoke(who, args);
+        }
+    }
+
+    static class UnregisterReceiver extends MethodHook {
+
+        @Override
+        protected String getMethodName() {
+            return "unregisterReceiver";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return method.invoke(who, args);
+            } catch (IllegalArgumentException e) {
+                // Some guest apps register receivers through the host-side proxy layer and then
+                // destroy the activity in a different lifecycle phase. The framework can legally
+                // report "Receiver not registered" in that case, but the guest should not crash or
+                // produce a leaked-receiver warning from the host side because the original
+                // registration never fully survived the virtualization layer.
+                return null;
+            }
         }
     }
 
