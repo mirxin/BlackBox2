@@ -386,12 +386,16 @@ public class ActivityStack {
             }
             
             int themeId;
-            if (activityInfo.theme != 0) {
+            if (activityInfo != null && activityInfo.theme != 0
+                    && (activityInfo.theme & 0xFF000000) != 0xFF000000) {
                 themeId = activityInfo.theme;
-            } else if (appInfo != null && appInfo.theme != 0) {
+            } else if (appInfo != null && appInfo.theme != 0
+                    && (appInfo.theme & 0xFF000000) != 0xFF000000) {
                 themeId = appInfo.theme;
             } else {
-                themeId = android.R.style.Theme;
+                // AppCompat widgets require an AppCompat theme; the framework default
+                // android.R.style.Theme is not valid for views such as AppCompatTextView.
+                themeId = androidx.appcompat.R.style.Theme_AppCompat;
             }
             
             int[] styleableWindow = R_Hide.styleable.Window.get();

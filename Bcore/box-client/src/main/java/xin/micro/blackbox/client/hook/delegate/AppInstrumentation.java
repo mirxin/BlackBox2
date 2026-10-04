@@ -115,6 +115,23 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         return super.newApplication(cl, className, context);
     }
 
+    private int resolveSafeThemeResourceId(ActivityInfo info) {
+        if (info == null) {
+            return 0;
+        }
+        int themeId = info.theme;
+        if (themeId == 0) {
+            return 0;
+        }
+        // Resource IDs from a bogus/host-resolved theme can show up as 0xFFFFFFFF,
+        // which is not a valid Android resource package ID. Those IDs crash the theme
+        // inflation path before AppCompat can create the widget factory.
+        if ((themeId & 0xFF000000) == 0xFF000000) {
+            return 0;
+        }
+        return themeId;
+    }
+
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         // QQHacker.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
@@ -123,8 +140,14 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         ActivityInfo info = mirror.android.app.Activity.mActivityInfo.get(activity);
         ContextFixer.fix(activity);
         ActivityFixer.fix(activity);
-        if (info.theme != 0) {
-            activity.setTheme(info.theme);
+        int themeId = resolveSafeThemeResourceId(info);
+        if (themeId != 0) {
+            activity.setTheme(themeId);
+        } else {
+            // Some guest apps rely on AppCompat widgets but do not resolve an explicit theme.
+            // Falling back to the plain Android default theme breaks these views; use an
+            // AppCompat theme so the widget factory can initialize correctly.
+            activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat);
         }
         activity.setRequestedOrientation(info.screenOrientation);
         super.callActivityOnCreate(activity, icicle);
