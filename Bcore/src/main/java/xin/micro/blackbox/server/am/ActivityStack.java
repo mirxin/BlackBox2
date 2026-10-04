@@ -141,6 +141,9 @@ public class ActivityStack {
         switch (activityInfo.launchMode) {
             case ActivityInfo.LAUNCH_SINGLE_TOP:
             case ActivityInfo.LAUNCH_MULTIPLE:
+                taskRecord = !newTask && sourceTask != null
+                        ? sourceTask : findTaskRecordByTaskAffinityLocked(userId, taskAffinity);
+                break;
             case ActivityInfo.LAUNCH_SINGLE_TASK:
                 taskRecord = findTaskRecordByTaskAffinityLocked(userId, taskAffinity);
                 if (taskRecord == null && !newTask) {
@@ -497,7 +500,7 @@ public class ActivityStack {
             for (TaskRecord next : mTasks.values()) {
                 if (userId == next.userId) {
                     for (ActivityRecord activity : next.activities) {
-                        if (activity.token == token) {
+                        if (activity.token != null && activity.token.equals(token)) {
                             record = activity;
                             break;
                         }
