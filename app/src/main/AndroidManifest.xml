@@ -19,6 +19,7 @@
         android:requestLegacyExternalStorage="true"
         tools:targetApi="n">
         <activity android:name=".view.setting.SettingActivity"></activity>
+        <activity android:name=".view.plugins.PluginManagerActivity" />
         <activity
             android:name=".view.main.WelcomeActivity"
             android:launchMode="singleTop"

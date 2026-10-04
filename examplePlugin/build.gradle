@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    compileSdkVersion rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    namespace = 'com.example.plugin'
+
+    defaultConfig {
+        applicationId 'com.example.plugin'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName '1.0'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version rootProject.ext.cmakeVersion
+        }
+    }
+}
+
+dependencies {
+    compileOnly project(':Bcore:box-client')
+}
+
+tasks.register('packagePlugin', Zip) {
+    group = 'build'
+    description = 'Packages the plugin dex, native libraries, and boxplugin.json into a plugin ZIP.'
+    dependsOn tasks.named('assembleRelease')
+    archiveFileName = 'examplePlugin.zip'
+    destinationDirectory = layout.buildDirectory.dir('outputs/plugin')
+    from({
+        def releaseApks = fileTree("${buildDir}/outputs/apk/release").matching { include '*.apk' }.files
+def debugApks   = fileTree("${buildDir}/outputs/apk/debug").matching   { include '*.apk' }.files
+
+def apks
+if (releaseApks.size() == 1) {
+    apks = releaseApks
+} else if (debugApks.size() == 1) {
+    apks = debugApks
+} else {
+    throw new GradleException(
+        "Expected one APK. release=${releaseApks.size()}, debug=${debugApks.size()}"
+    )
+}
+
+zipTree(apks.first())
+    }) {
+        include 'classes.dex'
+        include 'lib/arm64-v8a/**'
+    }
+    from('src/main/plugin') {
+        include 'boxplugin.json'
+    }
+}

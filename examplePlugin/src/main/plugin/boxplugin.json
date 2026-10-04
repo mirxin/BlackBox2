@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "examplePlugin",
+  "name": "示例插件",
+  "description": "打印 Hello World 并加载 so",
+  "versionCode": 1,
+  "dex": "classes.dex",
+  "mainClass": "com.example.plugin.Entry"
+}

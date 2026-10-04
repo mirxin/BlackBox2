@@ -2,7 +2,9 @@ package xin.micro.blackbox.client;
 
 import android.util.Log;
 
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.client.arthook.Loader;
+import xin.micro.blackbox.client.plugins.PluginManager;
 
 public class ClientMain {
     private static final String TAG = "ClientMain";
@@ -19,6 +21,7 @@ public class ClientMain {
 
         VMCore.load();
         Loader.hookLog();
+        PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
         Log.i(TAG, "ClientMain init completed");
     }
 }

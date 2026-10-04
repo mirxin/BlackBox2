@@ -59,6 +59,8 @@ import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.client.plugins.PluginEvent;
+import xin.micro.blackbox.client.plugins.PluginManager;
 import xin.micro.blackbox.client.utils.AppCompatCompat;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;
@@ -140,6 +142,7 @@ public class BClient extends IBClient.Stub {
         VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
         VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
         VMCore.initIORedirect();
+        PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_INIT, clientConfig);
     }
 
     public boolean isInit() {
@@ -236,6 +239,7 @@ public class BClient extends IBClient.Stub {
     }
 
     public void bindApplication(final String packageName, final String processName) {
+        PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_BIND_APPLICATION, packageName, processName);
         if (Looper.myLooper() != Looper.getMainLooper()) {
             final ConditionVariable conditionVariable = new ConditionVariable();
             new Handler(Looper.getMainLooper()).post(new Runnable() {

@@ -1,1 +1,1 @@
-./gradlew :Bcore:assembleDebug
+./gradlew :examplePlugin:packagePlugin

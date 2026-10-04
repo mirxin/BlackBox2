@@ -24,6 +24,7 @@ import java.util.List;
 import mirror.android.app.ActivityThread;
 import xin.micro.blackbox.client.ClientMain;
 import xin.micro.blackbox.client.hook.HookManager;
+import xin.micro.blackbox.client.plugins.PluginManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BJobManager;
@@ -149,6 +150,7 @@ public class BlackBoxCore {
 
         if (this.mProcessType == ProcessType.Main) {
             initJarEnv();
+            PluginManager.syncInstalledPlugins(context);
         }
 
         if (this.mProcessType == ProcessType.BAppClient) {

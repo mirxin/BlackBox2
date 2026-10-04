@@ -8,6 +8,14 @@
     <string name="open_source_path">开源地址</string>
     <string name="exit">关闭应用</string>
     <string name="setting">软件设置</string>
+    <string name="plugin_manager">插件管理</string>
+    <string name="plugin_add">添加插件 ZIP</string>
+    <string name="plugin_empty">尚未安装插件</string>
+    <string name="plugin_remove_title">删除插件</string>
+    <string name="plugin_remove_message">确定删除 %1$s？</string>
+    <string name="plugin_imported">插件已添加：%1$s，重启虚拟应用后加载</string>
+    <string name="plugin_deleted">插件已删除。已运行的虚拟进程需重启后完全卸载</string>
+    <string name="plugin_import_failed">插件导入失败：%1$s</string>
     <string name="hider">伪装</string>
     <string name="hide_root">隐藏Root</string>
     <string name="save_log">保存日志到文件</string>
