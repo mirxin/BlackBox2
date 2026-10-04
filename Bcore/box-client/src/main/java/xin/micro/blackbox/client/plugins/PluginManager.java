@@ -170,6 +170,7 @@ public final class PluginManager {
                 PluginDescriptor descriptor = readDescriptor(archive, id);
                 deleteRecursively(pluginDir);
                 extractArchive(archive, pluginDir);
+                makePluginNativeLibrariesReadOnly(new File(pluginDir, "lib"));
                 File dexFile = new File(pluginDir, descriptor.dex);
                 if (!dexFile.isFile()) {
                     throw new IOException("Plugin dex is missing: " + descriptor.dex);
@@ -227,6 +228,33 @@ public final class PluginManager {
             }
         }
         return false;
+    }
+
+    private static void makePluginNativeLibrariesReadOnly(File directory) throws IOException {
+        if (!directory.exists()) {
+            return;
+        }
+        if (!directory.isDirectory()) {
+            throw new IOException("Plugin lib path is not a directory");
+        }
+        File[] files = directory.listFiles();
+        if (files == null) {
+            throw new IOException("Unable to list plugin native libraries");
+        }
+        for (File file : files) {
+            if (file.isDirectory()) {
+                makePluginNativeLibrariesReadOnly(file);
+            } else if (file.isFile() && file.getName().endsWith(".so")) {
+                try {
+                    FileUtils.chmod(file.getAbsolutePath(), FileUtils.FileMode.MODE_IRUSR
+                            | FileUtils.FileMode.MODE_IXUSR | FileUtils.FileMode.MODE_IRGRP
+                            | FileUtils.FileMode.MODE_IXGRP | FileUtils.FileMode.MODE_IROTH
+                            | FileUtils.FileMode.MODE_IXOTH);
+                } catch (Exception e) {
+                    throw new IOException("Unable to make plugin native library read-only: " + file, e);
+                }
+            }
+        }
     }
 
     private static PluginDescriptor readDescriptor(File archive, String expectedId) throws IOException {

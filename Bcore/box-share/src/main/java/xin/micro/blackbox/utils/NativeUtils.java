@@ -104,12 +104,14 @@ public class NativeUtils {
 
             File libFile = new File(nativeLibDir, libName);
             if (libFile.exists() && libFile.length() == entry.getSize()) {
+                makeNativeLibraryReadOnly(libFile);
                 Log.d(TAG, libName + " skip copy");
                 continue;
             }
             FileOutputStream fos = new FileOutputStream(libFile);
             Log.d(TAG, "copy so " + entry.getName() + " of " + cpuArch);
             copySo(buffer, zipfile.getInputStream(entry), fos);
+            makeNativeLibraryReadOnly(libFile);
         }
 
         if (!findLib) {
@@ -118,6 +120,20 @@ public class NativeUtils {
         }
 
         return findSo;
+    }
+
+    private static void makeNativeLibraryReadOnly(File libFile) {
+        try {
+            FileUtils.chmod(libFile.getAbsolutePath(),
+                    FileUtils.FileMode.MODE_IRUSR
+                            | FileUtils.FileMode.MODE_IXUSR
+                            | FileUtils.FileMode.MODE_IRGRP
+                            | FileUtils.FileMode.MODE_IXGRP
+                            | FileUtils.FileMode.MODE_IROTH
+                            | FileUtils.FileMode.MODE_IXOTH);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to make native library read-only: " + libFile, e);
+        }
     }
 
     private static void copySo(byte[] buffer, InputStream input, OutputStream output) throws IOException {
