@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.os.IBinder;
 import android.os.RemoteException;
 
 import java.util.Collections;
@@ -431,8 +432,11 @@ public class BPackageManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBPackageManagerService.Stub
-                .asInterface(ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER));
-        return getService();
+        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
+        if (binder == null) {
+            return null;
+        }
+        mService = IBPackageManagerService.Stub.asInterface(binder);
+        return mService;
     }
 }

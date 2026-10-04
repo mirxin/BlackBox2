@@ -22,16 +22,26 @@ public abstract class BlackManager<Service extends IInterface> {
             return mService;
         }
         try {
+            IBinder binder = ServicesMain.getInstance().getService(getServiceName());
+            if (binder == null) {
+                return null;
+            }
             mService = Reflector.on(getTClass().getName() + "$Stub").method("asInterface", IBinder.class)
-                    .call(ServicesMain.getInstance().getService(getServiceName()));
+                    .call(binder);
+            if (mService == null || mService.asBinder() == null) {
+                return null;
+            }
             mService.asBinder().linkToDeath(new IBinder.DeathRecipient() {
                 @Override
                 public void binderDied() {
+                    if (mService == null || mService.asBinder() == null) {
+                        return;
+                    }
                     mService.asBinder().unlinkToDeath(this, 0);
                     mService = null;
                 }
             }, 0);
-            return getService();
+            return mService;
         } catch (Throwable e) {
             e.printStackTrace();
             return null;

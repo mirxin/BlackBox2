@@ -15,6 +15,7 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
 // client以ipc调用BlackBoxService??
 public class ServicesMain {
     private static ServicesMain instance = new ServicesMain();
+    private static final ThreadLocal<Boolean> sResolvingService = ThreadLocal.withInitial(() -> false);
 
     private ServicesMain() {
 
@@ -32,12 +33,24 @@ public class ServicesMain {
         if (binder != null && binder.isBinderAlive()) {
             return binder;
         }
-        Bundle bundle = new Bundle();
-        bundle.putString("_VM_|_server_name_", name);
-        Bundle vm = ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle);
-        assert vm != null;
-        binder = BundleCompat.getBinder(vm, "_VM_|_server_");
-        mServices.put(name, binder);
-        return binder;
+        if (Boolean.TRUE.equals(sResolvingService.get())) {
+            return null;
+        }
+        sResolvingService.set(true);
+        try {
+            Bundle bundle = new Bundle();
+            bundle.putString("_VM_|_server_name_", name);
+            Bundle vm = ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle);
+            if (vm == null) {
+                return null;
+            }
+            binder = BundleCompat.getBinder(vm, "_VM_|_server_");
+            if (binder != null && binder.isBinderAlive()) {
+                mServices.put(name, binder);
+            }
+            return binder;
+        } finally {
+            sResolvingService.set(false);
+        }
     }
 }

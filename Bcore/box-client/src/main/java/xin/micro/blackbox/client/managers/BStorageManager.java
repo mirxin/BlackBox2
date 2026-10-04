@@ -1,6 +1,7 @@
 package xin.micro.blackbox.client.managers;
 
 import android.net.Uri;
+import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.storage.StorageVolume;
 
@@ -45,7 +46,11 @@ public class BStorageManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBStorageManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER));
-        return getService();
+        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
+        if (binder == null) {
+            return null;
+        }
+        mService = IBStorageManagerService.Stub.asInterface(binder);
+        return mService;
     }
 }

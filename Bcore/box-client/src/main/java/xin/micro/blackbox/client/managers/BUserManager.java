@@ -1,5 +1,6 @@
 package xin.micro.blackbox.client.managers;
 
+import android.os.IBinder;
 import android.os.RemoteException;
 
 import java.util.Collections;
@@ -55,7 +56,11 @@ public class BUserManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBUserManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.USER_MANAGER));
-        return getService();
+        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.USER_MANAGER);
+        if (binder == null) {
+            return null;
+        }
+        mService = IBUserManagerService.Stub.asInterface(binder);
+        return mService;
     }
 }

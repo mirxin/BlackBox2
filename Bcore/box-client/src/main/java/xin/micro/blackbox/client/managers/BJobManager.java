@@ -2,6 +2,7 @@ package xin.micro.blackbox.client.managers;
 
 import android.app.job.JobInfo;
 import android.app.job.JobWorkItem;
+import android.os.IBinder;
 import android.os.RemoteException;
 
 import java.util.List;
@@ -94,7 +95,11 @@ public class BJobManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBJobManagerService.Stub.asInterface(ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER));
-        return getService();
+        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER);
+        if (binder == null) {
+            return null;
+        }
+        mService = IBJobManagerService.Stub.asInterface(binder);
+        return mService;
     }
 }

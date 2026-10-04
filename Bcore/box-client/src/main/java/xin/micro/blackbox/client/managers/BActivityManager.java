@@ -319,8 +319,11 @@ public class BActivityManager {
         if (mService != null && mService.asBinder().isBinderAlive()) {
             return mService;
         }
-        mService = IBActivityManagerService.Stub
-                .asInterface(ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER));
-        return getService();
+        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
+        if (binder == null) {
+            return null;
+        }
+        mService = IBActivityManagerService.Stub.asInterface(binder);
+        return mService;
     }
 }
