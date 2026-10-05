@@ -3,3 +3,5 @@
 以解决Android BuildGradle不能同时两个CMakeLists.txt的问题
 
 ./Dobby下内容应该遵循最小修改原则
+
+Native大多是给client用的

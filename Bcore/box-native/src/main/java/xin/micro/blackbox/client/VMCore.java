@@ -31,6 +31,7 @@ public class VMCore {
     public static native void init(); // early
 
     public static native void initIORedirect();
+    public static native int hideModuleMemory(String moduleAbsolutePath);
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);
     public static native void setExternalDirectoryPrefix(String prefix);

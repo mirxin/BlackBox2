@@ -6,6 +6,7 @@
 
 #include "io/io_hook.h"
 #include "io/redirect.h"
+#include "hide/memory_hider.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
 
@@ -73,6 +74,23 @@ Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
     box::io::init_file_redirect_hooks();
+}
+
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_client_VMCore_hideModuleMemory(JNIEnv *env, jclass clazz, jstring moduleAbsolutePath)
+{
+    if (moduleAbsolutePath == nullptr) {
+        return 0;
+    }
+
+    const char *absolutePath = env->GetStringUTFChars(moduleAbsolutePath, nullptr);
+    if (absolutePath == nullptr) {
+        return 0;
+    }
+
+    const int replacedRegions = box::hide::replace_module_mappings(absolutePath);
+    env->ReleaseStringUTFChars(moduleAbsolutePath, absolutePath);
+    return replacedRegions;
 }
 
 JNIEXPORT void JNICALL

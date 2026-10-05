@@ -34,6 +34,7 @@ set(BOX_IO_SOURCES
 # 声明我们自己的库
 add_library(vmcore SHARED
         vmcore.cpp
+        hide/memory_hider.cpp
 
         ${BOX_IO_SOURCES}
 
