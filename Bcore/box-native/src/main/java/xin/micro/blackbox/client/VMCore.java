@@ -30,6 +30,9 @@ public class VMCore {
     //private
     public static native void init(); // early
 
+    /** 安装 vApp so 加载监听；每个 so 加载成功后扫描其中的 mprotect syscall。 */
+    public static native int testMprotectHook();
+
     public static native void initIORedirect();
     public static native int hideModuleMemory(String moduleAbsolutePath);
     public static native void setUserId(int userId);

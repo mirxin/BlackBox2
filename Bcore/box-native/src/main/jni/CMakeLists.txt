@@ -35,6 +35,8 @@ set(BOX_IO_SOURCES
 add_library(vmcore SHARED
         vmcore.cpp
         hide/memory_hider.cpp
+        syscall/BinarySyscallFinder.cpp
+        syscall/mprotect-hook.cpp
 
         ${BOX_IO_SOURCES}
 

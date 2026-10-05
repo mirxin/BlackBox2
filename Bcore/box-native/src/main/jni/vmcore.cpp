@@ -9,6 +9,8 @@
 #include "hide/memory_hider.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
+int install_mprotect_syscall_test_hook();
+uint64_t get_mprotect_syscall_hit_count();
 
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 #define LOG_TAG "VMCoreJNI"
@@ -66,6 +68,12 @@ JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
+}
+
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_client_VMCore_testMprotectHook(JNIEnv *env, jclass clazz)
+{
+    return install_mprotect_syscall_test_hook();
 }
 
 JNIEXPORT void JNICALL

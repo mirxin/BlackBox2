@@ -28,6 +28,7 @@ public class ClientMain {
         Loader.hookLog();
         PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
         hideNativeLibraryMappings();
+        // int i = VMCore.testMprotectHook();// syscall hook
         Log.i(TAG, "ClientMain init completed");
     }
 
