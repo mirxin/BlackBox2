@@ -4,6 +4,7 @@ package mirror.android.app;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
 
 import mirror.MethodParams;
 import mirror.RefClass;
@@ -16,6 +17,7 @@ public class ContextImpl {
     @MethodParams({Context.class})
     public static RefObject<String> mBasePackageName;
     public static RefObject<Object> mPackageInfo;
+    public static RefObject<Resources> mResources;
     public static RefObject<PackageManager> mPackageManager;
     public static RefObject<ContentResolver> mContentResolver;
     public static RefStaticMethod<Object> createAppContext;

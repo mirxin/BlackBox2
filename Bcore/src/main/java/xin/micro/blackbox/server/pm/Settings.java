@@ -20,6 +20,7 @@ import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
 /**
  * Created by Milk on 4/13/21.
@@ -164,11 +165,22 @@ import xin.micro.blackbox.utils.Slog;
                 PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
                         PackageManager.GET_META_DATA);
                 String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
-                if (!currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath)) {
-                    // update baseCodePath And Re install
-                    BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
-                    bPackageSettings.pkg.baseCodePath = currPackageSourcePath;
-                    BPackageInstallerService.get().updatePackage(bPackageSettings);
+                boolean sourcePathChanged = !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
+                PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
+                if (parsedPackage != null) {
+                    if (sourcePathChanged) {
+                        BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
+                    }
+                    BPackage refreshedPackage = new BPackage(parsedPackage);
+                    refreshedPackage.baseCodePath = currPackageSourcePath;
+                    refreshedPackage.mExtras = bPackageSettings;
+                    bPackageSettings.pkg = refreshedPackage;
+                    if (sourcePathChanged) {
+                        // Refresh path-dependent package files when the APK location changes.
+                        BPackageInstallerService.get().updatePackage(bPackageSettings);
+                    }
+                } else {
+                    Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
                 }
             }
             bPackageSettings.pkg.mExtras = bPackageSettings;
@@ -187,6 +199,17 @@ import xin.micro.blackbox.utils.Slog;
             Slog.d(TAG, "bad Package: " + packageName);
         } finally {
             packageSettingsIn.recycle();
+        }
+    }
+
+    private PackageParser.Package parsePackage(String packagePath) {
+        try {
+            File packageFile = new File(packagePath);
+            PackageParser parser = PackageParserCompat.createParser(packageFile);
+            return PackageParserCompat.parsePackage(parser, packageFile, 0);
+        } catch (Throwable e) {
+            Slog.e(TAG, "failed to parse updated package " + packagePath, e);
+            return null;
         }
     }
 }

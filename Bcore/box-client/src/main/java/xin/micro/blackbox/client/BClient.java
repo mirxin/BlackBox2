@@ -17,6 +17,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.content.res.Resources;
 import android.os.Binder;
 import android.os.Build;
 import android.os.ConditionVariable;
@@ -305,6 +306,8 @@ public class BClient extends IBClient.Stub {
         LoadedApk.mSecurityViolation.set(loadedApk, false);
         // fix applicationInfo
         LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
+        installGuestResources(applicationInfo, packageContext, loadedApk);
+        sanitizeNetworkSecurityConfigResource(applicationInfo, packageContext);
 
         // 兜底注入系统库：framework 会按 ApplicationInfo.sharedLibraryFiles 构建 vapp 的
         // ClassLoader，但部分 ROM / Android 版本的实现有差异（Android 12+ 只认 .apk 结尾的
@@ -478,6 +481,82 @@ public class BClient extends IBClient.Stub {
             throw new RuntimeException("Unable to makeApplication", e);
         }
         VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
+    }
+
+    // util method
+    private void installGuestResources(ApplicationInfo applicationInfo, Context packageContext, Object loadedApk) {
+        try {
+            android.content.res.AssetManager assets = mirror.android.content.res.AssetManager.ctor.newInstance();
+            int baseCookie = mirror.android.content.res.AssetManager.addAssetPath.call(assets,
+                    applicationInfo.sourceDir);
+            if (baseCookie == 0) {
+                Log.e(TAG, "unable to add guest APK resource path: " + applicationInfo.sourceDir);
+                return;
+            }
+            if (applicationInfo.splitSourceDirs != null) {
+                for (String splitSourceDir : applicationInfo.splitSourceDirs) {
+                    mirror.android.content.res.AssetManager.addAssetPath.call(assets, splitSourceDir);
+                }
+            }
+            Resources hostResources = packageContext.getResources();
+            Resources guestResources = new Resources(assets, hostResources.getDisplayMetrics(),
+                    hostResources.getConfiguration());
+                logMissingGuestResource(guestResources, getNetworkSecurityConfigResourceId(applicationInfo),
+                    "network security config", applicationInfo.sourceDir);
+            logMissingGuestResource(guestResources, applicationInfo.labelRes,
+                    "application label", applicationInfo.sourceDir);
+            boolean loadedApkUpdated = LoadedApk.mResources.set(loadedApk, guestResources);
+            boolean contextUpdated = ContextImpl.mResources.set(packageContext, guestResources);
+            if (!loadedApkUpdated || !contextUpdated) {
+                Log.e(TAG, "unable to replace guest Resources (LoadedApk=" + loadedApkUpdated
+                        + ", ContextImpl=" + contextUpdated + ")");
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "unable to install guest APK resources", e);
+        }
+    }
+
+    private int getNetworkSecurityConfigResourceId(ApplicationInfo applicationInfo) {
+        try {
+            Field configField = ApplicationInfo.class.getDeclaredField("networkSecurityConfigRes");
+            configField.setAccessible(true);
+            return configField.getInt(applicationInfo);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to read guest network security config resource", e);
+            return 0;
+        }
+    }
+
+    private void logMissingGuestResource(Resources resources, int resourceId, String resourceName, String sourceDir) {
+        if (resourceId == 0) {
+            return;
+        }
+        try {
+            resources.getResourceEntryName(resourceId);
+        } catch (Resources.NotFoundException e) {
+            Log.e(TAG, "guest APK resource table is missing " + resourceName + " 0x"
+                    + Integer.toHexString(resourceId) + " (" + sourceDir + ")", e);
+        }
+    }
+
+    // util method
+    private void sanitizeNetworkSecurityConfigResource(ApplicationInfo applicationInfo, Context packageContext) {
+        try {
+            Field configField = ApplicationInfo.class.getDeclaredField("networkSecurityConfigRes");
+            configField.setAccessible(true);
+            int resourceId = configField.getInt(applicationInfo);
+            if (resourceId == 0) {
+                return;
+            }
+            try {
+                packageContext.getResources().getResourceEntryName(resourceId);
+            } catch (Resources.NotFoundException e) {
+                configField.setInt(applicationInfo, 0);
+                Log.w(TAG, "guest network security config resource is unavailable; using platform defaults", e);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to validate guest network security config resource", e);
+        }
     }
 
     // util method

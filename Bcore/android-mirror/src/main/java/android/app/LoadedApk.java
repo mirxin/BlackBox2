@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.IIntentReceiver;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
+import android.content.res.Resources;
 import android.os.Handler;
 import android.os.IInterface;
 
@@ -23,6 +24,7 @@ import mirror.RefObject;
 public class LoadedApk {
     public static Class Class = RefClass.load(LoadedApk.class, "android.app.LoadedApk");
     public static RefObject<ApplicationInfo> mApplicationInfo;
+    public static RefObject<Resources> mResources;
     @MethodParams({boolean.class, Instrumentation.class})
     public static RefMethod<Application> makeApplication;
     @MethodParams({ServiceConnection.class, Context.class, Handler.class, int.class})
