@@ -54,13 +54,12 @@ ext {
     // Build
     compileSdkVersion = 36
     targetSdkVersion = 34
-    minSdk = 21
+    minSdk = 23 // 23 = Android 6
     minSdkVersion = minSdk  // 添加别名以保持兼容性
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
     cmakeVersion = "3.22.1"
 
     //implementation
-    blackReflection = '1.1.2'
-    hiddenApiBypass = '4.3'
+    hiddenApiBypass = '6.2'
 }
