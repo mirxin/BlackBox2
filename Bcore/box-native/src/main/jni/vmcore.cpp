@@ -6,6 +6,7 @@
 
 #include "io/io_hook.h"
 #include "io/redirect.h"
+#include "hide/map_hider.h"
 #include "hide/memory_hider.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
@@ -99,6 +100,14 @@ Java_xin_micro_blackbox_client_VMCore_hideModuleMemory(JNIEnv *env, jclass clazz
     const int replacedRegions = box::hide::replace_module_mappings(absolutePath);
     env->ReleaseStringUTFChars(moduleAbsolutePath, absolutePath);
     return replacedRegions;
+}
+
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_client_VMCore_installMapHider(JNIEnv *env, jclass clazz)
+{
+    // 安装 /proc/self/maps 的 read 过滤：把被 hook 拆散的 libart.so 等
+    // 连续碎片重新合并成一行，隐藏 inline hook 留下的痕迹。
+    return box::hide::install_map_hider();
 }
 
 JNIEXPORT void JNICALL

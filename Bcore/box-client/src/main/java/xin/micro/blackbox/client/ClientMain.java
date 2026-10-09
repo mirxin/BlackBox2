@@ -27,6 +27,7 @@ public class ClientMain {
         VMCore.load();
         Loader.hookLog();
         PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
+        hideArtMappings();
         hideNativeLibraryMappings();
         // int i = VMCore.testMprotectHook();// syscall hook
         Log.i(TAG, "ClientMain init completed");
@@ -38,6 +39,15 @@ public class ClientMain {
             "dobby",
             "lsplant"
     };
+
+    private void hideArtMappings() {
+        try {
+            int hooks = VMCore.installMapHider();
+            Log.i(TAG, "Installed map hider with " + hooks + " hooks");
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to install map hider", t);
+        }
+    }
 
     private void hideNativeLibraryMappings() {
         String nativeLibraryDir = ProcessCore.getInstance().getContext()

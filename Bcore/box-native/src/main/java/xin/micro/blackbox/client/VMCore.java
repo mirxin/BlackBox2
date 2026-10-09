@@ -35,6 +35,10 @@ public class VMCore {
 
     public static native void initIORedirect();
     public static native int hideModuleMemory(String moduleAbsolutePath);
+
+    /** 安装 /proc/self/maps 的 read 过滤；返回实际安装的 hook 数量。 */
+    public static native int installMapHider();
+
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);
     public static native void setExternalDirectoryPrefix(String prefix);
