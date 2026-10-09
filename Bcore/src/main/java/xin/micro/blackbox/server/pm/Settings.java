@@ -165,22 +165,29 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
                 PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
                         PackageManager.GET_META_DATA);
                 String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
-                boolean sourcePathChanged = !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
-                PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
-                if (parsedPackage != null) {
-                    if (sourcePathChanged) {
-                        BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
-                    }
-                    BPackage refreshedPackage = new BPackage(parsedPackage);
-                    refreshedPackage.baseCodePath = currPackageSourcePath;
-                    refreshedPackage.mExtras = bPackageSettings;
-                    bPackageSettings.pkg = refreshedPackage;
-                    if (sourcePathChanged) {
+                boolean hasPackageMetadata = bPackageSettings.pkg != null
+                        && bPackageSettings.pkg.baseCodePath != null;
+                boolean sourcePathChanged = !hasPackageMetadata
+                        || !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
+                // Only (re)parse when the APK location changed (install/update/relocate) or the
+                // stored metadata is unusable. Parsing unconditionally on every startup scan made
+                // the framework PackageParser emit "Unknown element under <manifest>/<application>/
+                // <activity>" warnings for each virtual package, which is pure log noise.
+                if (sourcePathChanged) {
+                    PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
+                    if (parsedPackage != null) {
+                        if (hasPackageMetadata) {
+                            BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
+                        }
+                        BPackage refreshedPackage = new BPackage(parsedPackage);
+                        refreshedPackage.baseCodePath = currPackageSourcePath;
+                        refreshedPackage.mExtras = bPackageSettings;
+                        bPackageSettings.pkg = refreshedPackage;
                         // Refresh path-dependent package files when the APK location changes.
                         BPackageInstallerService.get().updatePackage(bPackageSettings);
+                    } else {
+                        Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
                     }
-                } else {
-                    Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
                 }
             }
             bPackageSettings.pkg.mExtras = bPackageSettings;
