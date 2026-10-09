@@ -13,6 +13,7 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.RemoteException;
 import android.text.TextUtils;
+import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,21 +52,27 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
         if (info == null) {
+            Log.i("BJobManagerService", "schedule: null jobInfo, userId=" + userId);
             return null;
         }
         ComponentName componentName = info.getService();
         if (componentName == null) {
+            Log.i("BJobManagerService", "schedule: null service in jobId=" + info.getId() + ", userId=" + userId);
             return null;
         }
         Intent intent = new Intent();
         intent.setComponent(componentName);
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveService(intent, PackageManager.GET_META_DATA, null, userId);
         if (resolveInfo == null || resolveInfo.serviceInfo == null) {
+            Log.i("BJobManagerService", "schedule: service not found for " + componentName + ", userId=" + userId);
             return info;
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = ensureProcessRecord(serviceInfo, userId);
-        return scheduleJob(processRecord, info, serviceInfo);
+        JobInfo scheduled = scheduleJob(processRecord, info, serviceInfo);
+        Log.i("BJobManagerService", "schedule: processName=" + processRecord.processName
+                + ", jobId=" + info.getId() + ", scheduled=" + (scheduled != null));
+        return scheduled;
     }
 
     private ProcessRecord ensureProcessRecord(ServiceInfo serviceInfo, int userId) {
@@ -92,6 +99,9 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     }
 
     public JobInfo scheduleJob(ProcessRecord processRecord, JobInfo info, ServiceInfo serviceInfo) {
+        if (info == null) {
+            return null;
+        }
         JobRecord jobRecord = new JobRecord();
         jobRecord.mJobInfo = info;
         jobRecord.mServiceInfo = serviceInfo;
@@ -99,7 +109,25 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         String key = formatKey(processRecord.processName, info.getId());
         mOriginalServices.put(key, info.getService());
         mJobRecords.put(key, jobRecord);
-        mirror.android.app.job.JobInfo.service.set(info, new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubJobService(processRecord.vpid)));
+        ComponentName stubService = new ComponentName(
+                ProcessCore.getInstance().getHostPackageName(),
+                StubManifest.getStubJobService(processRecord.vpid));
+        mirror.android.app.job.JobInfo.service.set(info, stubService);
+
+        JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
+                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (scheduler == null) {
+            Log.i("BJobManagerService", "scheduleJob: job scheduler is null for " + stubService);
+            return null;
+        }
+        int result = scheduler.schedule(info);
+        Log.i("BJobManagerService", "scheduleJob: jobId=" + info.getId() + ", result=" + result
+                + ", stubService=" + stubService);
+        if (result == JobScheduler.RESULT_FAILURE) {
+            mJobRecords.remove(key);
+            mOriginalServices.remove(key);
+            return null;
+        }
         return info;
     }
 
@@ -176,16 +204,47 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     @Override
     public void cancelAll(String processName, int userId) throws RemoteException {
         if (TextUtils.isEmpty(processName)) return;
+        Log.i("BJobManagerService", "cancelAll: processName=" + processName + ", userId=" + userId);
+        JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
+                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        List<String> keysToRemove = new ArrayList<>();
         for (String key : mJobRecords.keySet()) {
             if (key.startsWith(processName + "_")) {
                 JobRecord jobRecord = mJobRecords.get(key);
-                // todo
+                if (jobRecord != null && jobRecord.mJobInfo != null) {
+                    Log.i("BJobManagerService", "cancelAll: cancel jobId=" + jobRecord.mJobInfo.getId()
+                            + ", key=" + key);
+                    if (scheduler != null) {
+                        scheduler.cancel(jobRecord.mJobInfo.getId());
+                    }
+                }
+                keysToRemove.add(key);
             }
+        }
+        for (String key : keysToRemove) {
+            mJobRecords.remove(key);
+            mOriginalServices.remove(key);
         }
     }
 
     @Override
     public int cancel(String processName, int jobId, int userId) throws RemoteException {
+        if (TextUtils.isEmpty(processName)) {
+            return jobId;
+        }
+        Log.i("BJobManagerService", "cancel: processName=" + processName + ", jobId=" + jobId
+                + ", userId=" + userId);
+        String key = formatKey(processName, jobId);
+        JobRecord jobRecord = mJobRecords.remove(key);
+        if (jobRecord != null) {
+            mOriginalServices.remove(key);
+            JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
+                    .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null && jobRecord.mJobInfo != null) {
+                Log.i("BJobManagerService", "cancel: cancel jobId=" + jobRecord.mJobInfo.getId());
+                scheduler.cancel(jobRecord.mJobInfo.getId());
+            }
+        }
         return jobId;
     }
 

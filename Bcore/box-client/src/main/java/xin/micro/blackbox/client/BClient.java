@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.Service;
+import android.app.job.JobInfo;
+import xin.micro.blackbox.client.managers.BJobManager;
 import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -713,10 +715,30 @@ public class BClient extends IBClient.Stub {
         ClientServiceManager.get().stopService(componentName);
     }
 
-    // todo unfinish
     @Override
     public void restartJobService(String selfId) throws RemoteException {
-
+        if (TextUtils.isEmpty(selfId)) {
+            Log.i(TAG, "restartJobService: empty selfId");
+            return;
+        }
+        Log.i(TAG, "restartJobService: selfId=" + selfId);
+        int separator = selfId.lastIndexOf('_');
+        if (separator <= 0 || separator >= selfId.length() - 1) {
+            Log.i(TAG, "restartJobService: malformed selfId, skip re-schedule");
+            return;
+        }
+        String processName = selfId.substring(0, separator);
+        try {
+            int jobId = Integer.parseInt(selfId.substring(separator + 1));
+            JobInfo jobInfo = BJobManager.get().getPendingJob(processName, jobId);
+            Log.i(TAG, "restartJobService: processName=" + processName + ", jobId=" + jobId
+                    + ", pendingJob=" + (jobInfo != null));
+            if (jobInfo != null) {
+                BJobManager.get().schedule(jobInfo);
+            }
+        } catch (NumberFormatException ignored) {
+            Log.i(TAG, "restartJobService: malformed selfId, ignore: " + selfId);
+        }
     }
 
     @Override

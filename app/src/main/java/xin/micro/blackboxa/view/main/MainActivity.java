@@ -127,53 +127,63 @@ public class MainActivity extends BaseActivity {
             startActivity(intent);
         } else if (itemId == R.id.main_plugins) {
             startActivity(new Intent(this, PluginManagerActivity.class));
-} else if (itemId == R.id.main_exit) {
-    // 1. 通知所有子进程主动退出（:black / :vat 等）
-    Intent exitIntent = new Intent("xin.micro.blackbox.ACTION_EXIT");
-    exitIntent.setPackage(getPackageName());
-    sendBroadcast(exitIntent);
+        } else if (itemId == R.id.main_exit) {
+            // 1. 通知所有子进程主动退出（:black / :vat 等）
+            Intent exitIntent = new Intent("xin.micro.blackbox.ACTION_EXIT");
+            exitIntent.setPackage(getPackageName());
+            sendBroadcast(exitIntent);
 
-    // 2. 给子进程一点时间处理 stopSelf / stopForeground
-    new Handler(Looper.getMainLooper()).postDelayed(() -> {
-        // 3. 关闭当前 Activity 栈
-        finishAffinity();
+            // 2. 给子进程一点时间处理 stopSelf / stopForeground
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                // 3. 关闭当前 Activity 栈
+                finishAffinity();
 
-        // 4. 兜底：杀掉同 uid 的所有进程（含 :black、:vat）
-        killSameUidProcesses();
+                // 4. 兜底：杀掉同 uid 的所有进程（含 :black、:vat）
+                killSameUidProcesses();
 
-        // 5. 杀掉自己 + 退出 JVM
-        android.os.Process.killProcess(android.os.Process.myPid());
-        System.exit(0);
-    }, 500);
-}
+                // 5. 杀掉自己 + 退出 JVM
+                android.os.Process.killProcess(android.os.Process.myPid());
+                System.exit(0);
+            }, 500);
+        }
         return true;
     }
+
     private void killSameUidProcesses() {
-    int myUid = android.os.Process.myUid();
-    int myPid = android.os.Process.myPid();
-    File procDir = new File("/proc");
-    File[] files = procDir.listFiles();
-    if (files == null) return;
-    for (File f : files) {
-        if (!f.isDirectory()) continue;
-        try {
-            int pid = Integer.parseInt(f.getName());
-            if (pid == myPid) continue;
-            BufferedReader br = new BufferedReader(
-                    new FileReader(new File(f, "status")));
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (line.startsWith("Uid:")) {
-                    String[] parts = line.trim().split("\\s+");
-                    if (parts.length > 1 && Integer.parseInt(parts[1]) == myUid) {
-                        android.os.Process.killProcess(pid);
+        int myUid = android.os.Process.myUid();
+        int myPid = android.os.Process.myPid();
+        File procDir = new File("/proc");
+        File[] files = procDir.listFiles();
+        if (files == null)
+            return;
+        for (File f : files) {
+            if (!f.isDirectory())
+                continue;
+            try {
+                int pid = Integer.parseInt(f.getName());
+                if (pid == myPid)
+                    continue;
+                BufferedReader br = new BufferedReader(
+                        new FileReader(new File(f, "status")));
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("Uid:")) {
+                        String[] parts = line.trim().split("\\s+");
+                        if (parts.length > 1 && Integer.parseInt(parts[1]) == myUid) {
+                            try {
+                                new ProcessBuilder("kill", "-9", String.valueOf(pid))
+                                        .redirectErrorStream(true)
+                                        .start()
+                                        .waitFor();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        break;
                     }
-                    break;
                 }
+                br.close();
+            } catch (Exception ignored) {
             }
-            br.close();
-        } catch (Exception ignored) {
         }
     }
-}
 }

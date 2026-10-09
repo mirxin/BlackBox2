@@ -6,6 +6,7 @@ import android.app.job.JobWorkItem;
 import android.content.Context;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -61,9 +62,12 @@ public class JobServiceStub extends BinderInvocationStub {
 
                 @Override
                 protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                    Log.i(TAG, "enqueue: args=" + (args == null ? 0 : args.length));
                     if (args != null && args.length > 1
                             && args[0] instanceof JobInfo && args[1] instanceof JobWorkItem) {
-                        return BJobManager.get().enqueue((JobInfo) args[0], (JobWorkItem) args[1]);
+                        int result = BJobManager.get().enqueue((JobInfo) args[0], (JobWorkItem) args[1]);
+                        Log.i(TAG, "enqueue: jobId=" + ((JobInfo) args[0]).getId() + ", result=" + result);
+                        return result;
                     }
                     return method.invoke(who, args);
                 }
@@ -77,8 +81,9 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                List<JobInfo> jobs = BJobManager.get()
-                        .getAllPendingJobs(BClient.getClientConfig().processName);
+                String processName = BClient.getClientConfig().processName;
+                List<JobInfo> jobs = BJobManager.get().getAllPendingJobs(processName);
+                Log.i(TAG, "getAllPendingJobs: processName=" + processName + ", count=" + (jobs == null ? 0 : jobs.size()));
                 if (jobs == null) {
                     return method.invoke(who, args);
                 }
@@ -97,8 +102,10 @@ public class JobServiceStub extends BinderInvocationStub {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
                 if (args != null && args.length > 0 && args[0] instanceof Integer) {
-                    return BJobManager.get()
-                            .getPendingJob(BClient.getClientConfig().processName, (Integer) args[0]);
+                    int jobId = (Integer) args[0];
+                    JobInfo job = BJobManager.get().getPendingJob(BClient.getClientConfig().processName, jobId);
+                    Log.i(TAG, "getPendingJob: jobId=" + jobId + ", found=" + (job != null));
+                    return job;
                 }
                 return method.invoke(who, args);
             }
@@ -112,16 +119,20 @@ public class JobServiceStub extends BinderInvocationStub {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
                 if (args == null || args.length == 0 || !(args[0] instanceof JobInfo)) {
+                    Log.i(TAG, "schedule: invalid args");
                     return JobScheduler.RESULT_FAILURE;
                 }
                 JobInfo jobInfo = (JobInfo) args[0];
-                JobInfo proxyJobInfo = BJobManager.get()
-                        .schedule(jobInfo);
+                Log.i(TAG, "schedule: originalJobId=" + jobInfo.getId() + ", pkg=" + jobInfo.getService());
+                JobInfo proxyJobInfo = BJobManager.get().schedule(jobInfo);
                 if (proxyJobInfo == null) {
+                    Log.i(TAG, "schedule: blackbox scheduled failed, jobId=" + jobInfo.getId());
                     return JobScheduler.RESULT_FAILURE;
                 }
                 args[0] = proxyJobInfo;
-                return method.invoke(who, args);
+                int result = (Integer) method.invoke(who, args);
+                Log.i(TAG, "schedule: host result=" + result + ", jobId=" + jobInfo.getId());
+                return result;
             }
         });
         addMethodHook(new MethodHook() {
@@ -132,8 +143,12 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                args[0] = BJobManager.get()
-                        .cancel(BClient.getClientConfig().processName, (Integer) args[0]);
+                if (args != null && args.length > 0 && args[0] instanceof Integer) {
+                    int jobId = (Integer) args[0];
+                    int result = BJobManager.get().cancel(BClient.getClientConfig().processName, jobId);
+                    Log.i(TAG, "cancel: processName=" + BClient.getClientConfig().processName + ", jobId=" + jobId + ", result=" + result);
+                    return result;
+                }
                 return method.invoke(who, args);
             }
         });
@@ -145,8 +160,10 @@ public class JobServiceStub extends BinderInvocationStub {
 
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                BJobManager.get().cancelAll(BClient.getClientConfig().processName);
-                return method.invoke(who, args);
+                String processName = BClient.getClientConfig().processName;
+                BJobManager.get().cancelAll(processName);
+                Log.i(TAG, "cancelAll: processName=" + processName + ", handledByBlackBox=true");
+                return 0;
             }
         });
     }
