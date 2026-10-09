@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.RemoteException;
 
@@ -37,7 +38,7 @@ public class BActivityManager {
         try {
             return getService().initProcess(packageName, processName, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -46,7 +47,7 @@ public class BActivityManager {
         try {
             getService().restartProcess(packageName, processName, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -54,7 +55,7 @@ public class BActivityManager {
         try {
             getService().startActivity(intent, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -64,7 +65,7 @@ public class BActivityManager {
             return getService().startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
                     options);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return -1;
     }
@@ -73,7 +74,7 @@ public class BActivityManager {
         try {
             return getService().startActivities(userId, intent, resolvedType, resultTo, options);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return -1;
     }
@@ -87,7 +88,7 @@ public class BActivityManager {
         try {
             getService().finishBroadcast(data);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -95,7 +96,7 @@ public class BActivityManager {
         try {
             return getService().startService(intent, resolvedType, requireForeground, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -104,25 +105,51 @@ public class BActivityManager {
         try {
             return getService().stopService(intent, resolvedType, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return -1;
     }
 
     public Intent bindService(Intent service, IBinder binder, String resolvedType, int userId) {
+        IBActivityManagerService am = getService();
+        if (am == null) {
+            return null;
+        }
         try {
-            return getService().bindService(service, binder, resolvedType, userId);
+            return am.bindService(service, binder, resolvedType, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
+            // 服务端刚才可能被冻结/重启：重新解析 binder 后再试一次。
+            // 冻结时内核是 fail-fast（BR_FROZEN_REPLY），不会阻塞，所以重试是安全的。
+            am = getService();
+            if (am != null) {
+                try {
+                    return am.bindService(service, binder, resolvedType, userId);
+                } catch (RemoteException retry) {
+                    onRemoteException(retry);
+                }
+            }
         }
         return null;
     }
 
     public void unbindService(IBinder binder, int userId) {
+        IBActivityManagerService am = getService();
+        if (am == null) {
+            return;
+        }
         try {
-            getService().unbindService(binder, userId);
+            am.unbindService(binder, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
+            am = getService();
+            if (am != null) {
+                try {
+                    am.unbindService(binder, userId);
+                } catch (RemoteException retry) {
+                    onRemoteException(retry);
+                }
+            }
         }
     }
 
@@ -130,7 +157,7 @@ public class BActivityManager {
         try {
             getService().onStartCommand(proxyIntent, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -138,7 +165,7 @@ public class BActivityManager {
         try {
             return getService().onServiceUnbind(proxyIntent, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -147,7 +174,7 @@ public class BActivityManager {
         try {
             getService().onServiceDestroy(proxyIntent, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -155,7 +182,7 @@ public class BActivityManager {
         try {
             return getService().acquireContentProviderClient(providerInfo);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -164,7 +191,7 @@ public class BActivityManager {
         try {
             return getService().sendBroadcast(intent, resolvedType, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -173,7 +200,7 @@ public class BActivityManager {
         try {
             return getService().peekService(intent, resolvedType, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -182,7 +209,7 @@ public class BActivityManager {
         try {
             getService().onActivityCreated(taskId, token, activityRecordId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -190,7 +217,7 @@ public class BActivityManager {
         try {
             getService().onActivityResumed(token);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -198,7 +225,7 @@ public class BActivityManager {
         try {
             getService().onActivityDestroyed(token);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -206,7 +233,7 @@ public class BActivityManager {
         try {
             getService().onFinishActivity(token);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -214,7 +241,7 @@ public class BActivityManager {
         try {
             return getService().getRunningServices(callerPackage, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -230,7 +257,7 @@ public class BActivityManager {
         try {
             return getService().getRunningAppProcesses(callerPackage, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -239,7 +266,7 @@ public class BActivityManager {
         try {
             return getService().createActivityRecord(intent, info, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -248,7 +275,7 @@ public class BActivityManager {
         try {
             return getService().getPackageForToken(token, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -257,7 +284,7 @@ public class BActivityManager {
         try {
             return getService().getTaskTopActivity(taskId, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -266,7 +293,7 @@ public class BActivityManager {
         try {
             return getService().getTaskBaseActivity(taskId, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -275,7 +302,7 @@ public class BActivityManager {
         try {
             return getService().getCallingPackage(token, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -284,7 +311,7 @@ public class BActivityManager {
         try {
             return getService().getCallingActivity(token, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -293,7 +320,7 @@ public class BActivityManager {
         try {
             getService().getIntentSender(target, packageName, uid, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
     }
 
@@ -301,7 +328,7 @@ public class BActivityManager {
         try {
             return getService().getPackageForIntentSender(target, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return null;
     }
@@ -310,9 +337,23 @@ public class BActivityManager {
         try {
             return getService().getUidForIntentSender(target, BClient.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            onRemoteException(e);
         }
         return -1;
+    }
+
+    /**
+     * 服务端进程被 Cached Apps Freezer 冻结（"Transaction failed because process frozen"）
+     * 或被杀重启时，缓存的 binder 可能仍然 {@code isBinderAlive() == true}。
+     * 收到 {@code DeadObjectException} 后必须丢弃缓存，下一次 getService() 会重新
+     * 通过 BindProvider 获取 binder，这一步会顺带让系统把 :black 拉回前台/重启。
+     */
+    private void onRemoteException(RemoteException e) {
+        if (e instanceof DeadObjectException) {
+            mService = null;
+            ServicesMain.getInstance().invalidate(ServicesNames.ACTIVITY_MANAGER);
+        }
+        e.printStackTrace();
     }
 
     private IBActivityManagerService getService() {

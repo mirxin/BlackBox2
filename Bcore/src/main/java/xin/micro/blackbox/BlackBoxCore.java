@@ -41,7 +41,6 @@ import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
  * Created by Milk on 3/30/21.
@@ -153,6 +152,27 @@ public class BlackBoxCore {
             PluginManager.syncInstalledPlugins(context);
         }
 
+        // 服务端进程 :black 承载所有 BlackBox binder 服务（AMS/PMS/...）。
+        // 它必须始终保持前台，否则会落进 cached bucket 被 Android 11+ 的
+        // Cached Apps Freezer 冻结，guest 的每次 bindService/resolveService 都会变成
+        // "Transaction failed because process frozen" -> DeadObjectException。
+        //
+        // 这里让“所有”进程都尝试拉起守护服务：
+        //  - Main/BAppClient 进程被拉起时通常处于前台，可以合法 startForegroundService，
+        //    不受 Android 12+ 后台启动前台服务限制；:black 进程会被顺带创建；
+        //  - Server 进程自己再确保一次（它可能是被后台的 BindProvider 访问创建的，
+        //    这一次可能被限制，但前两种进程里的调用会兜住）。
+        //
+        // 注意：必须放在下面的 HookManager.init() 之前执行。虚拟 AMS 一旦安装，
+        // guest 进程里的 bindService() 会被 ActivityManagerStub 接管并改写成
+        // “绑定虚拟服务”，这里的 keep-alive 绑定就会失效。
+        DaemonService.start(this.context);
+        if (this.mProcessType != ProcessType.Server) {
+            // 第二条保险：用 BIND_IMPORTANT 绑住服务端，把 :black 的 oom_adj
+            // 抬到 PERCEPTIBLE，即使前台服务被 ROM 限制也不会被 Freezer 冻结。
+            DaemonService.keepAlive(this.context);
+        }
+
         if (this.mProcessType == ProcessType.BAppClient) {
             // if (processName.endsWith("p0")) {
             // android.os.Debug.waitForDebugger();
@@ -160,19 +180,6 @@ public class BlackBoxCore {
             // android.os.Debug.waitForDebugger();
             HookManager.get().init();
             ClientMain.getInstance().init();
-        }
-        if (this.mProcessType == ProcessType.Server) {
-            Intent intent = new Intent();
-            intent.setClass(this.context, DaemonService.class);
-            try {
-                if (BuildCompat.isOreo()) {
-                    this.context.startForegroundService(intent);
-                } else {
-                    this.context.startService(intent);
-                }
-            } catch (Exception e) {
-                Log.e("BlackBoxCore", "[BlackBoxCore] Failed to start DaemonService", e);
-            }
         }
     }
 
@@ -182,6 +189,12 @@ public class BlackBoxCore {
         // fix contentProvider
         if (isVirtualProcess()) {
             ContentProviderDelegate.init();
+        }
+        // 仅 Main 进程在这里重试：Main 没有安装虚拟 AMS Hook，startForegroundService
+        // 走的是真实系统；BAppClient 里的 startService 会被 ActivityManagerStub 改写，
+        // 守护服务的拉起已经在 doAttachBaseContext()（Hook 安装前）完成了。
+        if (isMainProcess()) {
+            DaemonService.start(this.context);
         }
         if (!isServerProcess()) {
             initService();

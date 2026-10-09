@@ -3,8 +3,8 @@ package xin.micro.blackbox.client.managers;
 import android.os.Bundle;
 import android.os.IBinder;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.utils.compat.BundleCompat;
@@ -25,7 +25,7 @@ public class ServicesMain {
         return instance;
     }
 
-    private Map<String, IBinder> mServices = new HashMap<>();
+    private Map<String, IBinder> mServices = new ConcurrentHashMap<>();
 
     // getService 通过ipc跨进程binder
     public IBinder getService(String name) {
@@ -52,5 +52,22 @@ public class ServicesMain {
         } finally {
             sResolvingService.set(false);
         }
+    }
+
+    /**
+     * 丢弃某个服务端的缓存 binder。
+     *
+     * <p>当服务端进程被系统冻结或重启后，旧 binder 可能仍然
+     * {@code isBinderAlive() == true}（冻结时进程没死），导致客户端一直拿着它重试并
+     * 持续失败。收到 {@code DeadObjectException} 后调用这里，下一次 getService()
+     * 会重新通过 BindProvider 拿 binder —— 这一步会顺带让系统把服务端进程重新拉回
+     * 前台/重新启动。</p>
+     */
+    public void invalidate(String name) {
+        mServices.remove(name);
+    }
+
+    public void invalidateAll() {
+        mServices.clear();
     }
 }

@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.RemoteException;
 
@@ -290,10 +291,23 @@ public class BPackageManager {
     // ====================
 
     public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
+        IBPackageManagerService service = getService();
+        if (service == null) {
+            return null;
+        }
         try {
-            return getService().resolveServiceInt(intent, flags, resolvedType, userId);
+            return service.resolveServiceInt(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
             crash(e);
+            // 服务端可能刚被冻结/重启：刷新 binder 后再试一次。
+            service = getService();
+            if (service != null) {
+                try {
+                    return service.resolveServiceInt(intent, flags, resolvedType, userId);
+                } catch (RemoteException retry) {
+                    crash(retry);
+                }
+            }
         }
         return null;
     }
@@ -425,6 +439,13 @@ public class BPackageManager {
     }
 
     private void crash(Throwable e) {
+        // 服务端进程被 Cached Apps Freezer 冻结或重启时，缓存 binder 可能仍然
+        // isBinderAlive()==true，必须丢掉它，下一次 getService() 才会重新通过
+        // BindProvider 取 binder（并顺带把服务端拉回前台/重启）。
+        if (e instanceof DeadObjectException) {
+            mService = null;
+            ServicesMain.getInstance().invalidate(ServicesNames.PACKAGE_MANAGER);
+        }
         e.printStackTrace();
     }
 
