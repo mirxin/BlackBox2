@@ -5,7 +5,6 @@ import static android.os.Build.VERSION_CODES.JELLY_BEAN_MR1;
 import static android.os.Build.VERSION_CODES.LOLLIPOP;
 import static android.os.Build.VERSION_CODES.LOLLIPOP_MR1;
 import static android.os.Build.VERSION_CODES.M;
-import static android.os.Build.VERSION_CODES.N;
 
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -22,7 +21,9 @@ import android.util.DisplayMetrics;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import mirror.RefConstructor;
 import mirror.RefMethod;
@@ -86,11 +87,6 @@ public class PackageParserCompat {
     @SuppressWarnings("unchecked")
     private static RefStaticMethod<PackageInfo> getGeneratePackageInfo(String className) {
         return (RefStaticMethod<PackageInfo>) mirrorField(className, "generatePackageInfo");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static RefMethod<Void> getCollectCertificates(String className) {
-        return (RefMethod<Void>) mirrorField(className, "collectCertificates");
     }
 
     private static Object createUserState() {
@@ -398,64 +394,49 @@ public class PackageParserCompat {
     }
 
     public static void collectCertificates(PackageParser parser, Package p, int flags) throws Throwable {
-        if (USE_MODERN_PACKAGE_PARSER) {
-            if (parser != null && p != null) {
-                try {
-                    parser.collectCertificates(p, flags);
-                    return;
-                } catch (NoSuchMethodError ignored) {
-                    Method legacyCollectCertificates = parser.getClass().getMethod("collectCertificates",
-                            PackageParser.Package.class, int.class);
-                    legacyCollectCertificates.invoke(parser, p, flags);
-                    return;
-                }
-            }
+        if (p == null) {
             return;
         }
-        if (BuildCompat.isPie()) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserPie");
-            if (method != null) {
-                method.callWithException(p, true);
-                return;
+        // The collectCertificates signature changed several times across releases:
+        //   - Android 9+ (API 28+): static collectCertificates(Package, boolean skipVerify)
+        //   - Android 7/8 (API 24..27): static collectCertificates(Package, int flags)
+        //   - Android 6 and older: instance collectCertificates(Package, int flags)
+        // Resolve the overload actually present on the running ROM instead of hard-coding one;
+        // on Android 14+ the legacy (Package, int) method is gone entirely, which used to make
+        // every install fail with NoSuchMethodException.
+        Class<?> parserClass = parser != null ? parser.getClass() : PackageParser.class;
+        Method method = findCollectCertificates(parserClass, boolean.class);
+        Object[] args;
+        if (method != null) {
+            args = new Object[]{p, Boolean.TRUE};
+        } else {
+            method = findCollectCertificates(parserClass, int.class);
+            if (method == null) {
+                throw new NoSuchMethodException(
+                        "android.content.pm.PackageParser.collectCertificates(Package, boolean|int)");
             }
-        } else if (API_LEVEL >= N) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserNougat");
-            if (method != null) {
-                method.callWithException(p, flags);
-                return;
-            }
-        } else if (API_LEVEL == Build.VERSION_CODES.M) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserMarshmallow");
-            if (method != null) {
-                method.callWithException(parser, p, flags);
-                return;
-            }
-        } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserLollipop22");
-            if (method != null) {
-                method.callWithException(parser, p, flags);
-                return;
-            }
-        } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserLollipop");
-            if (method != null) {
-                method.callWithException(parser, p, flags);
-                return;
-            }
-        } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserJellyBean17");
-            if (method != null) {
-                method.callWithException(parser, p, flags);
-                return;
-            }
-        } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
-            RefMethod<Void> method = getCollectCertificates("mirror.android.content.pm.PackageParserJellyBean");
-            if (method != null) {
-                method.callWithException(parser, p, flags);
-                return;
+            args = new Object[]{p, flags};
+        }
+        boolean isStatic = Modifier.isStatic(method.getModifiers());
+        try {
+            method.invoke(isStatic ? null : parser, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause() != null ? e.getCause() : e;
+        }
+    }
+
+    private static Method findCollectCertificates(Class<?> parserClass, Class<?> flagType) {
+        for (Class<?> type = parserClass; type != null; type = type.getSuperclass()) {
+            try {
+                Method method = type.getDeclaredMethod("collectCertificates",
+                        PackageParser.Package.class, flagType);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+                // Try the next signature / superclass.
             }
         }
-        mirror.android.content.pm.PackageParser.collectCertificates.call(parser, p, flags);
+        return null;
     }
 
 }
