@@ -15,6 +15,11 @@ namespace box::io {
 // 初始化文件操作重定向 Hook。幂等，并发安全。
 void init_file_redirect_hooks();
 
+// preload 阶段入口：先从环境变量读取访客重定向配置，再安装 Hook。
+// 环境变量：BOX_IO_INTERNAL_PREFIX / BOX_IO_EXTERNAL_PREFIX / BOX_IO_USER_ID。
+// 无环境配置时等价于 init_file_redirect_hooks()。幂等，并发安全。
+void preload_init();
+
 }  // namespace box::io
 
 #endif  // BOX_IO_IO_HOOK_H

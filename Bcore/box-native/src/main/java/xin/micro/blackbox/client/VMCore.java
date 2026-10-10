@@ -34,10 +34,12 @@ public class VMCore {
     public static native int testMprotectHook();
 
     public static native void initIORedirect();
-    public static native int hideModuleMemory(String moduleAbsolutePath);
 
-    /** 安装 /proc/self/maps 的 read 过滤；返回实际安装的 hook 数量。 */
-    public static native int installMapHider();
+    /**
+     * 触发宿主进程的 preload 初始化（隐藏模块等）。
+     * 与访客 vmpreload.so 的构造函数共用同一套模块回调，幂等。
+     */
+    public static native void initPreload();
 
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);

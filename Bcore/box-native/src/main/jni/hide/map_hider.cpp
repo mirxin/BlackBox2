@@ -73,6 +73,11 @@ struct MapsStream {
     std::string out;    // 已转换好、等待返回给调用方的字节
     bool eof = false;
     bool has_pending = false;
+    // 我们已经从这个 fd 向内核读了多少字节（即内核 fd 偏移应有的值）。
+    // 用来识别 fd 号被复用：新 open 的 fd 偏移是 0，而残留流已经读过很多，
+    // 靠这个差值就能发现并丢弃旧状态。
+    size_t kernel_position = 0;
+    bool position_valid = false;
     MapEntry pending;   // 正在累积、尚未输出的合并条目
 };
 
@@ -451,6 +456,46 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
+
+    // lookup_stream() 返回的是裸指针，取到它之后、拿到 g_mutex 之前，别的线程可能
+    // 已经 close(fd) 并经由 release_stream() 把它 delete 掉（fd 复用场景）。必须在
+    // 锁内重新确认该 fd 仍然对应同一个 MapsStream，否则就是 use-after-free：之后
+    // 解引用/释放它的 std::string 堆缓冲会在下一次 free 时被 Scudo 判成
+    // "invalid chunk state when deallocating address"。
+    if (g_streams[fd].load(std::memory_order_relaxed) != stream) {
+        return real(fd, buf, count);
+    }
+
+    // fd 号会被复用，而 dup2/dup3、close_range、裸 syscall(SYS_close) 关闭 fd 时
+    // 不会经过 close hook，release_stream() 就不会清表。此时 g_streams[fd] 里还留着
+    // 上一次 maps 的 MapsStream，fd 被复用成普通文件（典型是 Unity 的 APK/zip fd）后，
+    // 这里会把残留的 maps 文本（或已 EOF 的 0 字节）当成文件内容返回，直接把上层
+    // 数据搞坏 —— 表现就是
+    //   Unity: Inflate Error: invalid code lengths set (... result: fffffffd)
+    // 所以每次命中缓存的 maps 流都重新确认一次 fd 还是 maps；不是就清表并透传。
+    if (!fd_is_maps(fd)) {
+        delete stream;
+        g_streams[fd].store(nullptr, std::memory_order_release);
+        return real(fd, buf, count);
+    }
+
+    // fd 复用的第二种形式：fd 号又被打开成另一份 maps，残留流却已经 EOF。
+    // 新 open 的内核偏移是 0，而残留流累计已读入很多字节，两者不一致就丢弃旧
+    // 转换状态重新开始；否则 KittyMemory::getAllMaps 这类调用会读到 0 字节，
+    // 表现为 "getAllMaps err couldn't find any map"。
+    const long kernel_offset = syscall(__NR_lseek, fd, 0, SEEK_CUR);
+    if (kernel_offset >= 0) {
+        const size_t position = static_cast<size_t>(kernel_offset);
+        if (!stream->position_valid || stream->kernel_position != position) {
+            stream->raw.clear();
+            stream->out.clear();
+            stream->eof = false;
+            stream->has_pending = false;
+            stream->kernel_position = position;
+            stream->position_valid = true;
+        }
+    }
+
     for (;;) {
         if (!stream->out.empty()) {
             const size_t length = std::min(count, stream->out.size());
@@ -473,6 +518,7 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
             continue;
         }
 
+        stream->kernel_position += static_cast<size_t>(read_bytes);
         stream->raw.append(chunk, static_cast<size_t>(read_bytes));
         process_lines(*stream, false);
     }

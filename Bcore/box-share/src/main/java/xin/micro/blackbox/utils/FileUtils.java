@@ -252,16 +252,26 @@ public class FileUtils {
             FileChannel iChannel = inputStream.getChannel();
             FileChannel oChannel = outputStream.getChannel();
 
-            ByteBuffer buffer = ByteBuffer.allocate(1024);
+            // FileChannel.write() 只保证“至少写一个字节”，返回值可能小于
+            // remaining()。原来只 write 一次就丢弃剩余字节，大文件（典型是
+            // 拷贝进虚拟目录的 base.apk / 资源包）会被静默截断，访客随后解压
+            // ZIP 时就会报
+            //   Unity: Inflate Error: invalid code lengths set (... result: fffffffd)
+            // 这类数据损坏。这里循环写到缓冲区清空为止，并 fsync 落盘。
+            ByteBuffer buffer = ByteBuffer.allocate(64 * 1024);
             while (true) {
                 buffer.clear();
                 int r = iChannel.read(buffer);
                 if (r == -1)
                     break;
-                buffer.limit(buffer.position());
-                buffer.position(0);
-                oChannel.write(buffer);
+                if (r == 0)
+                    continue;
+                buffer.flip();
+                while (buffer.hasRemaining()) {
+                    oChannel.write(buffer);
+                }
             }
+            oChannel.force(false);
         } finally {
             closeQuietly(inputStream);
             closeQuietly(outputStream);

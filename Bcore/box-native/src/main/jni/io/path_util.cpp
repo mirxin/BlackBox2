@@ -135,6 +135,14 @@ char *fallback_realpath(const char *path, char *resolved) {
         return nullptr;
     }
 
+    // realpath 的输出缓冲区契约是 PATH_MAX；比 PATH_MAX 还长的结果必须报错，
+    // 而不是 strcpy 写穿调用者的缓冲区（堆/栈越界会在之后某次 free 上表现为
+    // "invalid chunk state when deallocating"）。
+    if (absolute.size() >= PATH_MAX) {
+        errno = ENAMETOOLONG;
+        return nullptr;
+    }
+
     if (resolved != nullptr) {
         return strcpy(resolved, absolute.c_str());
     }

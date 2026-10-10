@@ -13,6 +13,7 @@
 
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "mprotect-hook.h"
 
 namespace
 {
@@ -42,7 +43,7 @@ bool is_injected_library(const char *path)
 
     static const char *const injected_names[] = {
         "libvmcore.so",
-        "libboxio.so",
+        "libvmpreload.so",
         "libdobby.so",
         "liblzma.so",
         "liblsplant.so"};
@@ -385,3 +386,12 @@ uint64_t get_mprotect_syscall_hit_count()
 {
     return g_mprotect_hit_count.load(std::memory_order_relaxed);
 }
+
+namespace box::syscall {
+
+void preload_init()
+{
+    install_mprotect_syscall_test_hook();
+}
+
+}  // namespace box::syscall

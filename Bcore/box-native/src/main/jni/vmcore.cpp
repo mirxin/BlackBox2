@@ -6,12 +6,10 @@
 
 #include "io/io_hook.h"
 #include "io/redirect.h"
-#include "hide/map_hider.h"
-#include "hide/memory_hider.h"
+#include "preload.h"
+#include "syscall/mprotect-hook.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
-int install_mprotect_syscall_test_hook();
-uint64_t get_mprotect_syscall_hit_count();
 
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 #define LOG_TAG "VMCoreJNI"
@@ -71,12 +69,6 @@ Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
 }
 
-JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_client_VMCore_testMprotectHook(JNIEnv *env, jclass clazz)
-{
-    return install_mprotect_syscall_test_hook();
-}
-
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
 {
@@ -85,29 +77,12 @@ Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
     box::io::init_file_redirect_hooks();
 }
 
-JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_client_VMCore_hideModuleMemory(JNIEnv *env, jclass clazz, jstring moduleAbsolutePath)
+// 宿主进程的 preload 初始化入口：与访客 vmpreload.so 的构造函数共用同一套
+// 模块回调（hide / io / syscall）。幂等，重复调用只会执行一次。
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_initPreload(JNIEnv *env, jclass clazz)
 {
-    if (moduleAbsolutePath == nullptr) {
-        return 0;
-    }
-
-    const char *absolutePath = env->GetStringUTFChars(moduleAbsolutePath, nullptr);
-    if (absolutePath == nullptr) {
-        return 0;
-    }
-
-    const int replacedRegions = box::hide::replace_module_mappings(absolutePath);
-    env->ReleaseStringUTFChars(moduleAbsolutePath, absolutePath);
-    return replacedRegions;
-}
-
-JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_client_VMCore_installMapHider(JNIEnv *env, jclass clazz)
-{
-    // 安装 /proc/self/maps 的 read 过滤：把被 hook 拆散的 libart.so 等
-    // 连续碎片重新合并成一行，隐藏 inline hook 留下的痕迹。
-    return box::hide::install_map_hider();
+    box::preload::run();
 }
 
 JNIEXPORT void JNICALL

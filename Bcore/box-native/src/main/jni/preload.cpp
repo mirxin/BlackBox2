@@ -1,0 +1,118 @@
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <mutex>
+#include <vector>
+
+#include "hide/hide_init.h"
+#include "io/io_hook.h"
+#include "log.h"
+#include "preload.h"
+#include "syscall/mprotect-hook.h"
+
+// 通用 preload 入口。
+//
+// 访客原生进程：Dobby 的 inline hook 只作用于“安装 hook 的那个进程镜像”。
+// 宿主 (libvmcore.so) exec 出 guest 的 bash 之后，那是一个全新的进程镜像，宿主的
+// hook 全部消失。于是 bash 自己 stat("/data/data/com.termux/files/usr/bin/id") 会
+// 失败，报 "command not found"（exit 127）。因此把需要覆盖 guest 进程的模块编译
+// 进 vmpreload.so，由宿主的 exec hook 通过 LD_PRELOAD 注入到每个访客进程；本库的
+// 构造函数在 main() 之前执行所有已注册模块的初始化，后续访客进程再依次继承
+// LD_PRELOAD，形成链式覆盖。
+//
+// 宿主进程：不会 LD_PRELOAD 本库，因此构造函数用 BOX_VM_PRELOAD 显式开关避免误装；
+// 宿主改由 JNI 入口显式调用 box::preload::run()，与访客共用同一套回调。
+namespace box::preload {
+namespace {
+
+struct ModuleEntry {
+    const char *name;
+    InitCallback callback;
+    int priority;
+};
+
+std::mutex &registry_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<ModuleEntry> &registry() {
+    static std::vector<ModuleEntry> modules;
+    return modules;
+}
+
+bool &has_run() {
+    static bool ran = false;
+    return ran;
+}
+
+// 内置模块。priority 越小越先执行：
+//   hide 先装 /proc/self/maps 过滤，之后的 io/syscall 才能看到隐藏后的映射视图；
+//   syscall 最后挂 vApp SO 加载监听。
+void register_builtin_modules() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        register_module("hide", &box::hide::preload_init, 100);
+        register_module("io", &box::io::preload_init, 200);
+        register_module("syscall", &box::syscall::preload_init, 300);
+    });
+}
+
+}  // namespace
+
+void register_module(const char *name, InitCallback callback, int priority) {
+    if (callback == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(registry_mutex());
+    registry().push_back({name != nullptr ? name : "anonymous", callback, priority});
+}
+
+int run() {
+    register_builtin_modules();
+
+    std::vector<ModuleEntry> modules;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        if (has_run()) {
+            LOGD("preload: already executed; skip");
+            return 0;
+        }
+        has_run() = true;
+        modules = registry();
+    }
+
+    std::stable_sort(modules.begin(), modules.end(),
+                     [](const ModuleEntry &lhs, const ModuleEntry &rhs) {
+                         return lhs.priority < rhs.priority;
+                     });
+
+    LOGI("preload: running %zu module(s) in pid %d", modules.size(), getpid());
+    for (const ModuleEntry &module : modules) {
+        LOGI("preload: initializing module %s (priority=%d)", module.name, module.priority);
+        module.callback();
+    }
+    return static_cast<int>(modules.size());
+}
+
+bool is_enabled() {
+    const char *enabled = getenv("BOX_VM_PRELOAD");
+    if (enabled == nullptr) {
+        // 兼容旧变量名（boxio 时代的开关）。
+        enabled = getenv("BOX_IO_GUEST");
+    }
+    return enabled != nullptr && strcmp(enabled, "1") == 0;
+}
+
+}  // namespace box::preload
+
+// 访客进程的 preload 入口。构造函数在 main() 之前运行，因此这里只做必须早于
+// guest 业务代码的安装动作；宿主进程没有该环境变量，直接跳过。
+extern "C" __attribute__((constructor)) void vm_preload_init() {
+    if (!box::preload::is_enabled()) {
+        return;
+    }
+    box::preload::run();
+}

@@ -49,7 +49,7 @@ constexpr char kSystemLinkerPath[] = "/system/bin/linker64";
 const char *guest_preload_path();
 const char *guest_preload_dir();
 
-// shim (libboxio.so) 位于 APK 的 nativeLibraryDir，是宿主的 native 库，
+// shim (libvmpreload.so) 位于 APK 的 nativeLibraryDir，是宿主的 native 库，
 // 不属于访客虚拟文件系统。若把它按 /data/app -> <virtual>/data/app 映射，
 // 会让后续 exec 的 LD_PRELOAD/LD_LIBRARY_PATH 指向不存在的虚拟路径。
 bool is_shim_native_path(const std::string &item) {
@@ -178,8 +178,8 @@ void publish_env(const std::vector<std::string> &store, std::vector<char *> &vie
     view.push_back(nullptr);
 }
 
-// 访客 shim (libboxio.so) 的绝对路径：与本库位于同一目录（APK 的 nativeLibraryDir）。
-// 宿主里本函数位于 libvmcore.so，访客进程里位于 libboxio.so，两者同目录，结果一致。
+// 访客 shim (libvmpreload.so) 的绝对路径：与本库位于同一目录（APK 的 nativeLibraryDir）。
+// 宿主里本函数位于 libvmcore.so，访客进程里位于 libvmpreload.so，两者同目录，结果一致。
 const char *guest_preload_path() {
     static std::once_flag once;
     static std::string path;
@@ -194,7 +194,7 @@ const char *guest_preload_path() {
         if (slash == std::string::npos) {
             return;
         }
-        const std::string candidate = self.substr(0, slash + 1) + "libboxio.so";
+        const std::string candidate = self.substr(0, slash + 1) + "libvmpreload.so";
         // 确认 shim 真实存在，避免注入一个坏掉的 LD_PRELOAD。
         const int fd = sys_open(candidate.c_str(), O_RDONLY | O_CLOEXEC, 0);
         if (fd < 0) {
@@ -336,7 +336,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     }
 
     // ---- 5. 环境变量重定向 + 访客 shim 注入 ----
-    // 只要这次 exec 涉及访客路径，就把 libboxio.so 注入 LD_PRELOAD，并把重定向
+    // 只要这次 exec 涉及访客路径，就把 libvmpreload.so 注入 LD_PRELOAD，并把重定向
     // 配置通过 BOX_IO_* 传下去；否则 guest 原生进程（bash/coreutils/...）没有任何
     // 路径 hook，会直接看到 /data/data/com.termux/... 而失败。
     const bool inject_guest_env = program_is_guest || interpreter_is_guest;
@@ -378,7 +378,9 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                     env_changed = true;
                 }
                 ld_preload = std::move(value);
-            } else if (inject_guest_env && name.compare(0, 7, "BOX_IO_") == 0) {
+            } else if (inject_guest_env &&
+                       (name.compare(0, 7, "BOX_IO_") == 0 ||
+                        name.compare(0, 7, "BOX_VM_") == 0)) {
                 // 由本函数统一下发，丢弃调用方可能残留的旧值。
             } else {
                 env_storage.push_back(entry);
@@ -423,7 +425,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
             has_ld_preload = true;
         }
         const RedirectConfig config = snapshot_redirect_config();
-        env_storage.push_back("BOX_IO_GUEST=1");
+        env_storage.push_back("BOX_VM_PRELOAD=1");
         env_storage.push_back("BOX_IO_INTERNAL_PREFIX=" + config.internal_prefix);
         env_storage.push_back("BOX_IO_EXTERNAL_PREFIX=" + config.external_prefix);
         env_storage.push_back("BOX_IO_USER_ID=" + std::to_string(config.user_id));

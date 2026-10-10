@@ -42,6 +42,15 @@ public class CopyExecutor implements Executor {
                 } else {
                     FileUtils.copyFile(origFile, newFile);
                 }
+                // 兜底校验：拷贝/改名后长度必须与原 APK 一致，否则说明拷贝被截断
+                // （历史上 FileChannel.write() 未循环写会导致这种静默损坏），
+                // 直接判安装失败，避免把一个坏掉的 base.apk 留给访客——
+                // 那会在运行时表现为 Unity/zip 解压报
+                // "Inflate Error: invalid code lengths set"。
+                if (newFile.length() != origFile.length()) {
+                    newFile.delete();
+                    return -1;
+                }
                 try {
                     int mode = FileUtils.FileMode.MODE_IRUSR
                             | FileUtils.FileMode.MODE_IRGRP

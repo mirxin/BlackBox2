@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.io.File;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.ActivityThread;
@@ -308,8 +309,9 @@ public class BClient extends IBClient.Stub {
         LoadedApk.mSecurityViolation.set(loadedApk, false);
         // fix applicationInfo
         LoadedApk.mApplicationInfo.set(loadedApk, applicationInfo);
-        installGuestResources(applicationInfo, packageContext, loadedApk);
+        installGuestResources(applicationInfo, packageContext);
         sanitizeNetworkSecurityConfigResource(applicationInfo, packageContext);
+        logGuestApkState(applicationInfo);
 
         // 兜底注入系统库：framework 会按 ApplicationInfo.sharedLibraryFiles 构建 vapp 的
         // ClassLoader，但部分 ROM / Android 版本的实现有差异（Android 12+ 只认 .apk 结尾的
@@ -486,9 +488,35 @@ public class BClient extends IBClient.Stub {
     }
 
     // util method
-    private void installGuestResources(ApplicationInfo applicationInfo, Context packageContext, Object loadedApk) {
+    //
+    // 把访客 APK 的资源路径补进 framework 已经托管的 AssetManager，而**不要**自己
+    // new Resources 再写回 LoadedApk.mResources / ContextImpl.mResources。
+    //
+    // 为什么自建 Resources 会打死访客（Android 15/16）：
+    //   Resources(AssetManager, DisplayMetrics, Configuration) 会先 this(null) ->
+    //   Resources(ClassLoader)，后者调用
+    //   ResourcesManager.registerAllResourcesReference(this)，把这个对象登记进
+    //   mAllResourceReferences。之后只要有组件（典型如 WebView）注册 shared-lib
+    //   assets，ResourcesManager.appendLibAssetsLocked() 就会走到
+    //   redirectAllResourcesToNewImplLocked()：对“应用自建、ResourcesManager 不
+    //   认识”的 Resources，它会 new ResourcesImpl(oldImpl) 并 r.setImpl(newImpl)，
+    //   把底层 AssetManager 整个换掉。
+    //   于是 framework 自己给我们这个 context 建的那个 ResourcesImpl 被丢弃
+    //   （日志里的 "ResourcesManager: Found a null ResourcesImpl, skipped."），
+    //   我们自建的 AssetManager 也会被换下。被换下的 AssetManager 之后被 GC，
+    //   AssetManager.finalize() 无条件 nativeDestroy() 掉它自己的 ResTable；而访客
+    //   手里还有指向该 ResTable 的 Resources/Theme，下一次访问或释放命中的就是已释放
+    //   内存，表现为 "scudo: Scudo ERROR: invalid chunk state when deallocating
+    //   address"（两份日志都是这个签名）。
+    //
+    // 直接往 framework 托管的 AssetManager 追加资源路径没有这个问题：
+    // AssetManager.addAssetPath() 内部按 ApkAssets.getAssetPath() 去重，路径已存在
+    // 时是 no-op；ResourcesManager 重建 ResourcesImpl 时会用 ResourcesKey（其
+    // mResDir 就是访客 ApplicationInfo.sourceDir）重新加载同一批路径，不会丢资源。
+    private void installGuestResources(ApplicationInfo applicationInfo, Context packageContext) {
         try {
-            android.content.res.AssetManager assets = mirror.android.content.res.AssetManager.ctor.newInstance();
+            Resources guestResources = packageContext.getResources();
+            android.content.res.AssetManager assets = guestResources.getAssets();
             int baseCookie = mirror.android.content.res.AssetManager.addAssetPath.call(assets,
                     applicationInfo.sourceDir);
             if (baseCookie == 0) {
@@ -500,21 +528,42 @@ public class BClient extends IBClient.Stub {
                     mirror.android.content.res.AssetManager.addAssetPath.call(assets, splitSourceDir);
                 }
             }
-            Resources hostResources = packageContext.getResources();
-            Resources guestResources = new Resources(assets, hostResources.getDisplayMetrics(),
-                    hostResources.getConfiguration());
-                logMissingGuestResource(guestResources, getNetworkSecurityConfigResourceId(applicationInfo),
+            logMissingGuestResource(guestResources, getNetworkSecurityConfigResourceId(applicationInfo),
                     "network security config", applicationInfo.sourceDir);
             logMissingGuestResource(guestResources, applicationInfo.labelRes,
                     "application label", applicationInfo.sourceDir);
-            boolean loadedApkUpdated = LoadedApk.mResources.set(loadedApk, guestResources);
-            boolean contextUpdated = ContextImpl.mResources.set(packageContext, guestResources);
-            if (!loadedApkUpdated || !contextUpdated) {
-                Log.e(TAG, "unable to replace guest Resources (LoadedApk=" + loadedApkUpdated
-                        + ", ContextImpl=" + contextUpdated + ")");
-            }
         } catch (Throwable e) {
             Log.e(TAG, "unable to install guest APK resources", e);
+        }
+    }
+
+    // 诊断用：把访客 APK / split 的路径、大小、能否作为 ZIP 打开打进日志。
+    //
+    // 访客解压 assets 用的是它自己的 zip 实现；如果它读到的是 BlackBox 拷贝进虚拟
+    // 目录的 base.apk，而这个拷贝被截断/损坏过，就会报
+    //   Unity: Inflate Error: invalid code lengths set (... result: fffffffd)
+    // 这里在 bind 阶段把真实路径抖出来，便于区分 BlackBox 到底把访客指向了
+    // 系统里那份完整 APK，还是虚拟目录里那份可能坏掉的副本。
+    private void logGuestApkState(ApplicationInfo applicationInfo) {
+        try {
+            java.util.List<String> paths = new java.util.ArrayList<>();
+            if (applicationInfo.sourceDir != null) {
+                paths.add(applicationInfo.sourceDir);
+            }
+            if (applicationInfo.splitSourceDirs != null) {
+                java.util.Collections.addAll(paths, applicationInfo.splitSourceDirs);
+            }
+            for (String path : paths) {
+                File file = new File(path);
+                try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+                    Log.i(TAG, "guest apk " + path + " size=" + file.length()
+                            + " entries=" + zip.size());
+                } catch (Throwable e) {
+                    Log.e(TAG, "guest apk is not a readable zip: " + path
+                            + " size=" + file.length(), e);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 

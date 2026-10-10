@@ -1,0 +1,71 @@
+#include "hide_init.h"
+
+#include <dlfcn.h>
+
+#include <string>
+
+#include "log.h"
+#include "map_hider.h"
+#include "memory_hider.h"
+
+// 原 ClientMain.hideArtMappings / hideNativeLibraryMappings 的 native 实现。
+//
+// 原先由 Java 侧通过 ProcessCore.getContext().getApplicationInfo().nativeLibraryDir
+// 拿到 APK 的 native 库目录，再逐个库调用 VMCore.hideModuleMemory。迁移到 native
+// 后直接用 dladdr 解析本库所在目录，宿主与访客进程都能得到正确结果：
+//   - 宿主：本库是 libvmcore.so；
+//   - 访客：本库是 libvmpreload.so；
+//   两者都位于 APK 的 nativeLibraryDir。
+namespace box::hide {
+namespace {
+
+// 需要从 /proc/self/maps 中隐藏的注入库（与旧 ClientMain.HIDDEN_LIBRARIES 对齐，
+// 并补上重命名后的 vmpreload）。
+constexpr const char *kHiddenLibraries[] = {
+    "vmcore",
+    "vmpreload",
+    "lzma",
+    "dobby",
+    "lsplant",
+};
+
+// 本库所在目录，以 '/' 结尾；解析失败返回空串。
+std::string own_library_dir() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void *>(&preload_init), &info) == 0 ||
+        info.dli_fname == nullptr) {
+        return {};
+    }
+
+    std::string path(info.dli_fname);
+    const size_t slash = path.rfind('/');
+    if (slash == std::string::npos) {
+        return {};
+    }
+    path.resize(slash + 1);
+    return path;
+}
+
+}  // namespace
+
+void preload_init() {
+    // 先装 maps 过滤：之后的 memory hider 通过 fopen("/proc/self/maps") 读取映射，
+    // 因此顺序与旧 ClientMain 保持一致。
+    const int hooks = install_map_hider();
+    LOGI("hide preload: installed map hider with %d hooks", hooks);
+
+    const std::string directory = own_library_dir();
+    if (directory.empty()) {
+        LOGW("hide preload: unable to resolve own library directory; skip memory hiding");
+        return;
+    }
+
+    for (const char *name : kHiddenLibraries) {
+        const std::string library = directory + "lib" + name + ".so";
+        const int replaced = replace_module_mappings(library.c_str());
+        LOGI("hide preload: replaced %d %s memory mappings for %s",
+             replaced, name, library.c_str());
+    }
+}
+
+}  // namespace box::hide

@@ -1,4 +1,6 @@
 #include <dlfcn.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <vector>
@@ -8,6 +10,7 @@
 #include "io_hooks.h"
 #include "io_state.h"
 #include "log.h"
+#include "redirect.h"
 
 namespace box::io {
 namespace {
@@ -192,6 +195,28 @@ void init_file_redirect_hooks() {
     install_all_hooks();
     g_init_state.store(InitState::kDone, std::memory_order_release);
     LOGI("file redirect hooks initialization complete");
+}
+
+void preload_init() {
+    // 访客进程的重定向配置通过环境变量下发（见 io/hooks_exec.cpp）。
+    // 宿主进程没有这些变量，配置由 JNI set* 接口另行写入。
+    const char *internal = getenv("BOX_IO_INTERNAL_PREFIX");
+    const char *external = getenv("BOX_IO_EXTERNAL_PREFIX");
+    const char *user_id = getenv("BOX_IO_USER_ID");
+
+    if (internal != nullptr) {
+        set_internal_directory_prefix(internal);
+    }
+    if (external != nullptr) {
+        set_external_directory_prefix(external);
+    }
+    if (user_id != nullptr) {
+        set_redirect_user_id(atoi(user_id));
+    }
+
+    LOGI("io preload: installing path hooks in pid %d (uid=%s)",
+         getpid(), user_id != nullptr ? user_id : "?");
+    init_file_redirect_hooks();
 }
 
 }  // namespace box::io

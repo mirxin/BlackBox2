@@ -118,26 +118,34 @@ ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
 
+    // buflen 是 FORTIFY 给的对象真实大小，bufsiz 是调用者想写的长度。bionic 的
+    // __readlink_chk 在 bufsiz > buflen 时会 __fortify_fatal；这里至少不能写得
+    // 超过 buflen，并且反向映射后的字符串长度必须以 buflen 为上限，否则会把
+    // 调用者缓冲区写穿。
+    const size_t limit = bufsiz < buflen ? bufsiz : buflen;
+
     ssize_t n;
     if (auto original = g_readlink_chk.get()) {
-        n = original(final_path, buf, bufsiz, buflen);
+        n = original(final_path, buf, limit, buflen);
     } else {
-        n = sys_readlink(final_path, buf, bufsiz);
+        n = sys_readlink(final_path, buf, limit);
     }
-    return reverse_readlink_result(n, buf, bufsiz);
+    return reverse_readlink_result(n, buf, limit);
 }
 
 ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
                               size_t bufsiz, size_t buflen) {
     const AtPath at = redirect_at_path(dirfd, pathname);
 
+    const size_t limit = bufsiz < buflen ? bufsiz : buflen;
+
     ssize_t n;
     if (auto original = g_readlinkat_chk.get()) {
-        n = original(at.dirfd, at.path(), buf, bufsiz, buflen);
+        n = original(at.dirfd, at.path(), buf, limit, buflen);
     } else {
-        n = sys_readlinkat(at.dirfd, at.path(), buf, bufsiz);
+        n = sys_readlinkat(at.dirfd, at.path(), buf, limit);
     }
-    return reverse_readlink_result(n, buf, bufsiz);
+    return reverse_readlink_result(n, buf, limit);
 }
 
 }  // namespace box::io
