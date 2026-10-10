@@ -9,6 +9,7 @@ import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
+import xin.micro.blackbox.client.hook.proxies.global.VirtualIdentity;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.phonesubinfo.PhoneSubInfoStub}.
@@ -56,8 +57,10 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
         addMethodHook(new ReplaceLastPkgMethodHook("getNaiForSubscriber"));
         addMethodHook(new ReplaceCallingPkgMethodHook("getDeviceSvn"));
         addMethodHook(new ReplaceLastPkgMethodHook("getDeviceSvnUsingSubId"));
-        addMethodHook(new ReplaceCallingPkgMethodHook("getSubscriberId"));
-        addMethodHook(new ReplaceLastPkgMethodHook("getSubscriberIdForSubscriber"));
+        // IMSI is a hardware identifier: forwarding it (even with a rewritten calling package)
+        // exposes the host device's subscriber. Blank it, or use the configured fake.
+        addMethodHook(new SubscriberIdMethodHook("getSubscriberId"));
+        addMethodHook(new SubscriberIdMethodHook("getSubscriberIdForSubscriber"));
         addMethodHook(new ReplaceCallingPkgMethodHook("getGroupIdLevel1"));
         addMethodHook(new ReplaceLastPkgMethodHook("getGroupIdLevel1ForSubscriber"));
         addMethodHook(new ReplaceCallingPkgMethodHook("getLine1AlphaTag"));
@@ -70,6 +73,25 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
         addMethodHook(new ReplaceLastPkgMethodHook("getVoiceMailAlphaTagForSubscriber"));
         addMethodHook(new ReplaceCallingPkgMethodHook("getLine1Number"));
         addMethodHook(new ReplaceLastPkgMethodHook("getLine1NumberForSubscriber"));
+    }
+
+    private static final class SubscriberIdMethodHook extends MethodHook {
+        private final String mName;
+
+        private SubscriberIdMethodHook(String name) {
+            this.mName = name;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String fake = VirtualIdentity.subscriberIdOrNull();
+            return fake != null ? fake : "";
+        }
     }
 
     private static final class EmptyIdentifierMethodHook extends MethodHook {

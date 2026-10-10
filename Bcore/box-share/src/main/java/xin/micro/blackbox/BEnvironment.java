@@ -56,6 +56,11 @@ public class BEnvironment {
         return new File(getSystemDir(), "uid.conf");
     }
 
+    /** Persisted fake-location / fake-cell configuration (server side). */
+    public static File getFakeLocationConf() {
+        return new File(getSystemDir(), "fake_location.conf");
+    }
+
     public static File getPackageConf(String packageName) {
         return new File(getAppDir(packageName), "package.conf");
     }

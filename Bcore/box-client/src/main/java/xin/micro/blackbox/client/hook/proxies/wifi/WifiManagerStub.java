@@ -112,10 +112,20 @@ public class WifiManagerStub extends BinderInvocationStub {
                 }
                 MethodParameterUtils.replaceFirstAppPkg(args);
                 Object result = super.hook(who, method, args);
+                // Always hide the host's real hardware identifiers. Even without a configured fake
+                // profile the MAC/BSSID are replaced by a fixed non-routable value, matching
+                // BlackBox's Bluetooth policy; only the SSID is left untouched so apps that key on
+                // the connected network keep working.
                 DeviceConfig config = DeviceConfig.get();
-                if (result != null && config.hasWifiMac()
-                        && mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
-                    mirror.android.net.wifi.WifiInfo.mMacAddress.set(result, config.wifiMac);
+                if (result != null) {
+                    if (mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
+                        mirror.android.net.wifi.WifiInfo.mMacAddress.set(
+                                result, config.wifiMacOr(DeviceConfig.DEFAULT_MAC));
+                    }
+                    if (mirror.android.net.wifi.WifiInfo.mBSSID != null) {
+                        mirror.android.net.wifi.WifiInfo.mBSSID.set(
+                                result, config.wifiBssidOrDefault());
+                    }
                 }
                 return result;
             }

@@ -7,6 +7,7 @@ import java.util.Map;
 
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.am.BJobManagerService;
+import xin.micro.blackbox.server.location.BLocationManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
@@ -48,7 +49,7 @@ public class ServiceManager {
         mCaches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
         mCaches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
         // mCaches.put(ACCOUNT_MANAGER, BAccountManagerService.get());
-        // mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
+        mCaches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
         mCaches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
 
 

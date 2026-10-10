@@ -40,5 +40,7 @@ public class MediaRouterServiceStub extends BinderInvocationStub {
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceCallingPkgMethodHook("registerClientAsUser"));
+        // Ported from the upstream snapshot's IMediaRouterServiceProxy.
+        addMethodHook(new ReplaceCallingPkgMethodHook("registerRouter2"));
     }
 }

@@ -13,6 +13,7 @@ import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.am.BJobManagerService;
+import xin.micro.blackbox.server.location.BLocationManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageInstallerService;
@@ -58,6 +59,7 @@ public class BlackBoxSystem {
         mServices.add(BPackageInstallerService.get());
         // mServices.add(BProcessManager.get());
         mServices.add(BNotificationManagerService.get());
+        mServices.add(BLocationManagerService.get());
 
         for (ISystemService service : mServices) {
             service.systemReady();

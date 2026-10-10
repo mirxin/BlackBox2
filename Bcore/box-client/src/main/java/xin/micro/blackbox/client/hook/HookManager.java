@@ -32,6 +32,14 @@ import xin.micro.blackbox.client.hook.proxies.devicepolicy.DevicePolicyManagerSt
 import xin.micro.blackbox.client.hook.proxies.display.DisplayManagerStub;
 import xin.micro.blackbox.client.hook.proxies.dropbox.DropBoxManagerStub;
 import xin.micro.blackbox.client.hook.proxies.fingerprint.FingerprintManagerStub;
+import xin.micro.blackbox.client.hook.proxies.gms.GmsServiceStub;
+import xin.micro.blackbox.client.hook.proxies.global.AndroidIdStub;
+import xin.micro.blackbox.client.hook.proxies.global.ClassLoaderStub;
+import xin.micro.blackbox.client.hook.proxies.global.FeatureFlagUtilsStub;
+import xin.micro.blackbox.client.hook.proxies.global.PermissionCacheCompat;
+import xin.micro.blackbox.client.hook.proxies.hardware.SensorPrivacyStub;
+import xin.micro.blackbox.client.hook.proxies.miui.MiuiSecurityStub;
+import xin.micro.blackbox.client.hook.proxies.view.SensitiveContentProtectionStub;
 import xin.micro.blackbox.client.hook.proxies.imms.MmsStub;
 import xin.micro.blackbox.client.hook.proxies.input.InputMethodManagerStub;
 import xin.micro.blackbox.client.hook.proxies.isms.ISmsStub;
@@ -238,6 +246,32 @@ public class HookManager {
             // 5.0
             if (BuildCompat.isL()) {
                 addInjector(new JobServiceStub());
+            }
+
+            // ---------------------------------------------------------------------------------
+            // Global (static-method) hooks ported from the upstream snapshot. These do not proxy an
+            // object; they install lsplant hooks on framework static methods (Settings.Secure,
+            // FeatureFlagUtils, Class.forName). Order relative to the Binder stubs is irrelevant.
+            // ---------------------------------------------------------------------------------
+            addInjector(new AndroidIdStub());
+            addInjector(new FeatureFlagUtilsStub());
+            addInjector(new ClassLoaderStub());
+            addInjector(new PermissionCacheCompat());
+
+            // Google Play services broker (skipped when GMS classes / the service are unavailable).
+            addInjector(new GmsServiceStub());
+
+            // 12.0 sensor-privacy toggle (must never mask the guest's own mic/camera permission).
+            if (BuildCompat.isS()) {
+                addInjector(new SensorPrivacyStub());
+            }
+            // 14.0 sensitive-content protection service.
+            if (Build.VERSION.SDK_INT >= 34) {
+                addInjector(new SensitiveContentProtectionStub());
+            }
+            // Xiaomi MIUI/HyperOS vendor security service (skipped when absent).
+            if (BuildCompat.isMIUI()) {
+                addInjector(new MiuiSecurityStub());
             }
         }
         injectAll();

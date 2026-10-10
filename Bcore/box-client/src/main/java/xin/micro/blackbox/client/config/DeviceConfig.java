@@ -48,6 +48,31 @@ public final class DeviceConfig {
     /** Fake Bluetooth MAC address. */
     public volatile String bluetoothMac;
 
+    /** Fake Android ID ({@code Settings.Secure.ANDROID_ID}); null derives one per virtual app. */
+    public volatile String androidId;
+
+    /** Fake IMSI ({@code getSubscriberId}); null keeps BlackBox's blank default. */
+    public volatile String subscriberId;
+
+    /**
+     * Reject a small set of test-only / device-probing classes in the {@code Class.forName} hook
+     * ({@code org.robolectric.*}, {@code kotlinx.coroutines.test.*}, MediaTek perf-hal factories).
+     * Production classes are never blocked.
+     */
+    public volatile boolean blockProblematicClasses = true;
+
+    /**
+     * Install the {@code Class.forName} compatibility hook (host/system class-loader fallback).
+     * Disable to keep framework class resolution completely untouched.
+     */
+    public volatile boolean enableClassLoaderCompat = true;
+
+    /**
+     * Skip guest {@code ContentProvider}s that exist only to detect a sandbox/emulator and then
+     * kill the process (Meituan Hades, Douyin SecurityGuard, generic AV detectors).
+     */
+    public volatile boolean skipAntiDetectProviders = true;
+
     /** Whether {@code LocationManager} should return a fake location. */
     public volatile boolean fakeLocationEnabled = false;
 
@@ -71,6 +96,19 @@ public final class DeviceConfig {
 
     public boolean hasBluetoothMac() {
         return enable && bluetoothMac != null && !bluetoothMac.isEmpty();
+    }
+
+    /**
+     * Whether an explicit Android ID override was configured. Independent of {@link #enable}: when
+     * absent, {@code VirtualIdentity} still derives a stable per-app ID.
+     */
+    public boolean hasAndroidId() {
+        return androidId != null && !androidId.isEmpty();
+    }
+
+    /** Whether an explicit IMSI override was configured. */
+    public boolean hasSubscriberId() {
+        return subscriberId != null && !subscriberId.isEmpty();
     }
 
     /**

@@ -9,6 +9,7 @@ import mirror.android.app.admin.IDevicePolicyManager;
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
+import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.StaticMethodHook;
 import xin.micro.blackbox.share.process.ProcessCore;
 
@@ -59,5 +60,20 @@ public class DevicePolicyManagerStub extends BinderInvocationStub {
                 return super.hook(who, method, args);
             }
         });
+        // Ported from the upstream snapshot's IDevicePolicyManagerProxy: report the virtual app
+        // itself as the owner and the device as provisioned, so management-aware apps initialise.
+        addMethodHook(new StaticMethodHook("getDeviceOwnerName") {
+            @Override
+            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                return BClient.getVPackageName();
+            }
+        });
+        addMethodHook(new StaticMethodHook("getProfileOwnerName") {
+            @Override
+            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                return BClient.getVPackageName();
+            }
+        });
+        addMethodHook(new ResultStaticMethodHook("isDeviceProvisioned", true));
     }
 }

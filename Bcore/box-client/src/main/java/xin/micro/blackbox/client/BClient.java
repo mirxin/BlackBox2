@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.app.Service;
 import android.app.job.JobInfo;
 import xin.micro.blackbox.client.managers.BJobManager;
+import xin.micro.blackbox.client.managers.BLocationManager;
 import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -31,6 +32,7 @@ import android.os.RemoteException;
 import android.os.StrictMode;
 import android.text.TextUtils;
 import android.util.Log;
+import android.webkit.WebView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -59,6 +61,8 @@ import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
+import xin.micro.blackbox.client.hook.proxies.global.AntiDetectHelper;
+import xin.micro.blackbox.client.hook.proxies.global.ClassLoaderStub;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.managers.BActivityManager;
@@ -395,6 +399,27 @@ public class BClient extends IBClient.Stub {
             Log.e(TAG, "setupRuntime before makeApplication failed: " + e);
         }
 
+        // Ported from the upstream snapshot's BActivityThread: Android P+ refuses to use WebView in
+        // a non-default process unless WebView.setDataDirectorySuffix(suffix) has been called first.
+        // Every guest app runs inside a host process, so without this any WebView usage throws.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                WebView.setDataDirectorySuffix(
+                        BClient.getUserId() + ":" + packageName + ":" + processName);
+            } catch (Throwable e) {
+                Log.w(TAG, "setDataDirectorySuffix failed: " + e);
+            }
+        }
+
+        // Pull the host-configured fake location into this process's DeviceConfig, which is what
+        // LocationManagerStub / FakeLocationDispatcher read. Without this the fake-location stack
+        // was unreachable because nothing ever wrote DeviceConfig.
+        try {
+            BLocationManager.get().applyToDeviceConfig(packageName, BClient.getUserId());
+        } catch (Throwable e) {
+            Log.w(TAG, "apply fake location config failed: " + e);
+        }
+
         Application application = null;
         try {
             // [已停用] AppLifecycleCallback (2026-02-21)
@@ -666,6 +691,18 @@ public class BClient extends IBClient.Stub {
         // manifest 里允许写成 ".MyProvider" 这种相对类名
         if (className.startsWith(".") && !TextUtils.isEmpty(providerInfo.packageName)) {
             className = providerInfo.packageName + className;
+        }
+        // A provider that exists only to detect the sandbox can kill the guest process from its
+        // onCreate (ported from the upstream snapshot's BActivityThread); known-broken provider
+        // classes must never be instantiated either.
+        if (AntiDetectHelper.isAntiDetectProvider(className)) {
+            Slog.w(TAG, "skip anti-detect provider: " + className
+                    + " (authority=" + providerInfo.authority + ")");
+            return true;
+        }
+        if (ClassLoaderStub.isProblematicClass(className)) {
+            Slog.w(TAG, "skip problematic provider class: " + className);
+            return true;
         }
         ClassLoader classLoader = context == null ? null : context.getClassLoader();
         if (classLoader == null || !isClassAvailable(classLoader, className)) {

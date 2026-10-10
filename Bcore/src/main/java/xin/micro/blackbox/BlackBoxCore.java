@@ -28,6 +28,7 @@ import xin.micro.blackbox.client.plugins.PluginManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BJobManager;
+import xin.micro.blackbox.client.managers.BLocationManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.managers.BStorageManager;
 import xin.micro.blackbox.client.managers.BUserManager;
@@ -100,6 +101,10 @@ public class BlackBoxCore {
 
     public static BStorageManager getBStorageManager() {
         return BStorageManager.get();
+    }
+
+    public static BLocationManager getBLocationManager() {
+        return BLocationManager.get();
     }
 
     private static String getProcessName(Context context) {
