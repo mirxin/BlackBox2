@@ -1,7 +1,7 @@
 //
 // Created by Micro 2026.7.18
 //
-package xin.micro.blackbox.client.hook.base;
+package xin.micro.blackbox.client.hook;
 
 // import androidx.annotation.CallSuper;
 

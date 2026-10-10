@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client.hook.base;
+package xin.micro.blackbox.client.hook;
 
 import java.lang.reflect.Method;
 
