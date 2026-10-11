@@ -13,8 +13,8 @@
 // 原先由 Java 侧通过 ProcessCore.getContext().getApplicationInfo().nativeLibraryDir
 // 拿到 APK 的 native 库目录，再逐个库调用 VMCore.hideModuleMemory。迁移到 native
 // 后直接用 dladdr 解析本库所在目录，宿主与访客进程都能得到正确结果：
-//   - 宿主：本库是 libvmcore.so；
-//   - 访客：本库是 libvmpreload.so；
+//   - 宿主：本库是作为 libvmcore.so 依赖载入的 libvmpreload.so；
+//   - 访客：本库是被 LD_PRELOAD 注入的 libvmpreload.so；
 //   两者都位于 APK 的 nativeLibraryDir。
 namespace box::hide {
 namespace {

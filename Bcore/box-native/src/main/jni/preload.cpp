@@ -12,18 +12,18 @@
 #include "preload.h"
 #include "syscall/mprotect-hook.h"
 
-// 通用 preload 入口。
+// 通用 preload 入口（只编译进 libvmpreload.so）。
 //
 // 访客原生进程：Dobby 的 inline hook 只作用于“安装 hook 的那个进程镜像”。
-// 宿主 (libvmcore.so) exec 出 guest 的 bash 之后，那是一个全新的进程镜像，宿主的
-// hook 全部消失。于是 bash 自己 stat("/data/data/com.termux/files/usr/bin/id") 会
-// 失败，报 "command not found"（exit 127）。因此把需要覆盖 guest 进程的模块编译
-// 进 vmpreload.so，由宿主的 exec hook 通过 LD_PRELOAD 注入到每个访客进程；本库的
-// 构造函数在 main() 之前执行所有已注册模块的初始化，后续访客进程再依次继承
-// LD_PRELOAD，形成链式覆盖。
+// 宿主 exec 出 guest 的 bash 之后，那是一个全新的进程镜像，宿主的 hook 全部消失。
+// 于是 bash 自己 stat("/data/data/com.termux/files/usr/bin/id") 会失败，报
+// "command not found"（exit 127）。因此需要覆盖 guest 进程的模块都在本库中，由宿主
+// 的 exec hook 通过 LD_PRELOAD 注入到每个访客进程；本库的构造函数在 main() 之前执行
+// 所有已注册模块的初始化，后续访客进程再依次继承 LD_PRELOAD，形成链式覆盖。
 //
-// 宿主进程：不会 LD_PRELOAD 本库，因此构造函数用 BOX_VM_PRELOAD 显式开关避免误装；
-// 宿主改由 JNI 入口显式调用 box::preload::run()，与访客共用同一套回调。
+// 宿主进程：libvmcore.so 通过 DT_NEEDED 加载本库，但宿主不会 LD_PRELOAD 本库，
+// 所以构造函数用 BOX_VM_PRELOAD 显式开关避免误装；宿主改由 JNI 入口显式调用
+// box::preload::run()，与访客共用同一套回调（同一份代码，不再重复编译）。
 namespace box::preload {
 namespace {
 

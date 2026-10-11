@@ -179,7 +179,7 @@ void publish_env(const std::vector<std::string> &store, std::vector<char *> &vie
 }
 
 // 访客 shim (libvmpreload.so) 的绝对路径：与本库位于同一目录（APK 的 nativeLibraryDir）。
-// 宿主里本函数位于 libvmcore.so，访客进程里位于 libvmpreload.so，两者同目录，结果一致。
+// 本函数只在 libvmpreload.so 中编译，宿主进程里该库是 libvmcore.so 的依赖，两者同目录，结果一致。
 const char *guest_preload_path() {
     static std::once_flag once;
     static std::string path;

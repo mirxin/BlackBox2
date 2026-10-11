@@ -4,10 +4,12 @@
 // 通用 preload 入口。
 //
 // 背景：
-//   - 宿主进程加载 libvmcore.so，通过 JNI 显式触发一次初始化；
-//   - 访客原生进程由宿主的 exec hook 通过 LD_PRELOAD 注入 vmpreload.so，
-//     其构造函数在 main() 之前触发初始化。
-//   两者共用本文件定义的同一套初始化框架，各功能模块（io / hide / syscall ...）
+//   - 本框架只编译进 libvmpreload.so；
+//   - 访客原生进程由宿主的 exec hook 通过 LD_PRELOAD 注入 libvmpreload.so，
+//     其构造函数在 main() 之前触发初始化；
+//   - 宿主进程加载 libvmcore.so 时，其 DT_NEEDED 会一并把 libvmpreload.so
+//     载入宿主进程，再由 JNI 入口显式触发一次初始化。
+//   两者跑的是同一份实现，各功能模块（io / hide / syscall ...）
 //   只需要暴露一个无参回调并在此注册，即可被 preload 阶段拉起。
 //
 // 线程安全：

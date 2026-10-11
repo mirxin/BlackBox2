@@ -43,34 +43,36 @@ set(BOX_SYSCALL_SOURCES
         syscall/mprotect-hook.cpp
 )
 
-# 通用 preload 入口：宿主 libvmcore.so 与访客 vmpreload.so 共用同一份实现，
-# 各功能模块通过 box::preload::register_module 注册初始化回调。
+# 通用 preload 入口：宿主与访客共用同一份实现，各功能模块通过
+# box::preload::register_module 注册初始化回调。
+# 该实现只编译进访客 shim libvmpreload.so，宿主 libvmcore.so 直接加载它，
+# 不再把 IO / hide / syscall / preload 源码重复编译一份。
 set(BOX_PRELOAD_SOURCES
         preload.cpp
 )
 
-# 宿主库：完整功能（IO 重定向 + 隐藏 + syscall hook + preload + lsplant）。
-add_library(vmcore SHARED
-        vmcore.cpp
-
-        ${BOX_HIDE_SOURCES}
-        ${BOX_SYSCALL_SOURCES}
-        ${BOX_IO_SOURCES}
-        ${BOX_PRELOAD_SOURCES}
-
-        lsplant/lsplant-loader.cpp
-        lsplant/lsplant-helper.cpp
-        lsplant/lsplant-bridge.cpp
-)
-
-# 访客原生进程的 LD_PRELOAD shim：IO hook + 隐藏 + syscall hook + Dobby，
+# 访客原生进程的 LD_PRELOAD shim：IO hook + 隐藏 + syscall hook + preload 入口 + Dobby，
 # 不拖入 lsplant/xz，避免在 guest 进程里解析 ART 符号。宿主 exec guest ELF 时
-# 把它注入 LD_PRELOAD。
+# 把它注入 LD_PRELOAD；宿主进程自身也通过 libvmcore.so 的 DT_NEEDED 加载同一份实现。
+#
+# 注意：本库是 vmcore 的依赖，反向不成立（vmpreload 不依赖 vmcore/lsplant/xz），
+# 因此在 guest 进程里 LD_PRELOAD 它仍然是干净的最小依赖。
 add_library(vmpreload SHARED
         ${BOX_HIDE_SOURCES}
         ${BOX_SYSCALL_SOURCES}
         ${BOX_IO_SOURCES}
         ${BOX_PRELOAD_SOURCES}
+)
+
+# 宿主库：只保留宿主进程专属部分（JNI 入口 + lsplant）。
+# IO 重定向 / hide / preload 框架全部复用 libvmpreload.so，vmcore 里对这些
+# 符号的引用由链接期写下的 DT_NEEDED 在加载 libvmcore.so 时一并解析。
+add_library(vmcore SHARED
+        vmcore.cpp
+
+        lsplant/lsplant-loader.cpp
+        lsplant/lsplant-helper.cpp
+        lsplant/lsplant-bridge.cpp
 )
 
 
@@ -97,8 +99,11 @@ message(STATUS "xz_TARGETS = ${xz_TARGETS}")
 target_compile_definitions(vmcore PRIVATE LSPLANT_HELPER_HAS_XZ)
 # 链接 Dobby 库和 Android log 库
 # 现在 "dobby" 这个库目标通过 add_subdirectory 已经可用
+# vmcore 依赖 vmpreload：libvmpreload.so 随 libvmcore.so 一起加载，宿主进程的
+# IO/hide/preload 实现全部来自它（lsplant 需要 Dobby，故 vmcore 也直连 dobby）。
 target_link_libraries(vmcore
         PRIVATE
+        vmpreload
         dobby
         lsplant::lsplant
         xz::liblzma.so
