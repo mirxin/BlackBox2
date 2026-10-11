@@ -33,9 +33,6 @@ import xin.micro.blackbox.client.hook.proxies.display.DisplayManagerStub;
 import xin.micro.blackbox.client.hook.proxies.dropbox.DropBoxManagerStub;
 import xin.micro.blackbox.client.hook.proxies.fingerprint.FingerprintManagerStub;
 import xin.micro.blackbox.client.hook.proxies.gms.GmsServiceStub;
-import xin.micro.blackbox.client.hook.proxies.global.AndroidIdStub;
-import xin.micro.blackbox.client.hook.proxies.global.ClassLoaderStub;
-import xin.micro.blackbox.client.hook.proxies.global.FeatureFlagUtilsStub;
 import xin.micro.blackbox.client.hook.proxies.global.PermissionCacheCompat;
 import xin.micro.blackbox.client.hook.proxies.hardware.SensorPrivacyStub;
 import xin.micro.blackbox.client.hook.proxies.miui.MiuiSecurityStub;
@@ -249,13 +246,12 @@ public class HookManager {
             }
 
             // ---------------------------------------------------------------------------------
-            // Global (static-method) hooks ported from the upstream snapshot. These do not proxy an
-            // object; they install lsplant hooks on framework static methods (Settings.Secure,
-            // FeatureFlagUtils, Class.forName). Order relative to the Binder stubs is irrelevant.
+            // Process-wide compatibility fix that does not proxy a Binder object. The former
+            // lsplant-based static-method hooks (Settings.Secure Android ID, FeatureFlagUtils,
+            // Class.forName) were removed together with the lsplant dependency; only the
+            // reflection-only permission-cache fix remains. Order relative to the Binder stubs is
+            // irrelevant.
             // ---------------------------------------------------------------------------------
-            addInjector(new AndroidIdStub());
-            addInjector(new FeatureFlagUtilsStub());
-            addInjector(new ClassLoaderStub());
             addInjector(new PermissionCacheCompat());
 
             // Google Play services broker (skipped when GMS classes / the service are unavailable).

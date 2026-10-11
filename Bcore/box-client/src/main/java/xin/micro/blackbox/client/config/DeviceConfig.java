@@ -55,17 +55,11 @@ public final class DeviceConfig {
     public volatile String subscriberId;
 
     /**
-     * Reject a small set of test-only / device-probing classes in the {@code Class.forName} hook
+     * Reject a small set of test-only / device-probing classes when guest providers are installed
      * ({@code org.robolectric.*}, {@code kotlinx.coroutines.test.*}, MediaTek perf-hal factories).
      * Production classes are never blocked.
      */
     public volatile boolean blockProblematicClasses = true;
-
-    /**
-     * Install the {@code Class.forName} compatibility hook (host/system class-loader fallback).
-     * Disable to keep framework class resolution completely untouched.
-     */
-    public volatile boolean enableClassLoaderCompat = true;
 
     /**
      * Skip guest {@code ContentProvider}s that exist only to detect a sandbox/emulator and then
