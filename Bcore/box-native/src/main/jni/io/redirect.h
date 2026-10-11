@@ -15,11 +15,18 @@ struct RedirectConfig {
     int user_id = 0;
     std::string internal_prefix;  // 内部存储虚拟根，例如 /data/.../virtual/
     std::string external_prefix;  // 外部存储虚拟根
+    // 宿主包名。宿主自身的私有目录（/data/data/<host>、
+    // /data/user[_de]/<uid>/<host>）必须保持真实路径：虚拟根就坐落在宿主数据目录
+    // 之下，而 framework / 系统库会绕过 Java 层直接用 libc 打开这些真实路径。
+    // 例如 libEGL 的 shader cache 目录由 Java 用裸 mkdir 创建在真实路径上，
+    // 若在这里被重定向进虚拟树，就会因为虚拟侧不存在同名目录而报 ENOENT。
+    std::string host_package;
 };
 
 void set_redirect_user_id(int user_id);
 void set_internal_directory_prefix(const char *prefix);
 void set_external_directory_prefix(const char *prefix);
+void set_host_package_name(const char *package_name);
 
 // 返回配置的一份线程安全快照。
 RedirectConfig snapshot_redirect_config();

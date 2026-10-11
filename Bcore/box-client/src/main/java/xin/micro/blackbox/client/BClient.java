@@ -149,6 +149,9 @@ public class BClient extends IBClient.Stub {
         VMCore.setUserId(clientConfig.userId);
         VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
         VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
+        // 宿主的私有目录必须保持真实路径：native IO hook 不能把 /data/user_de/0/<host>
+        // 之类的路径重定向进虚拟树，否则 libEGL 等系统库会因为虚拟侧目录不存在而 ENOENT。
+        VMCore.setHostPackageName(ProcessCore.getInstance().getHostPackageName());
         VMCore.initIORedirect();
         PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_INIT, clientConfig);
     }

@@ -20,12 +20,12 @@ public class ClientMain {
     public void init() {
         Log.i("CoreApp", "EVENT: ClientMain");
 
-        VMCore.load();
-        Loader.hookLog();
-        PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
         // 映射隐藏（map hider / memory hider）已迁移到 native 的 hide 模块，
         // 由 preload 框架统一初始化：宿主通过 VMCore 入口，访客通过 vmpreload.so。
-        VMCore.initPreload();
+        VMCore.load();//自动调用initPreload
+        Loader.hookLog();
+        PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
+
         Log.i(TAG, "ClientMain init completed");
     }
 }

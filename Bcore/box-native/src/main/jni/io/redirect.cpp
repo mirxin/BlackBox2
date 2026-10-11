@@ -77,6 +77,45 @@ bool map_data_user_path(const std::string &raw, const std::string &prefix,
     return true;
 }
 
+// 提取私有数据路径中的包名：
+//   /data/data/<pkg>/...            -> <pkg>
+//   /data/user/<uid>/<pkg>/...      -> <pkg>
+//   /data/user_de/<uid>/<pkg>/...   -> <pkg>
+// 不匹配时返回空串。
+std::string data_path_package(const std::string &path) {
+    static const char kDataData[] = "/data/data/";
+    if (path.rfind(kDataData, 0) == 0) {
+        const size_t start = strlen(kDataData);
+        const size_t slash = path.find('/', start);
+        return path.substr(start, slash == std::string::npos ? std::string::npos
+                                                             : slash - start);
+    }
+
+    static const char *const kUserRoots[] = {"/data/user/", "/data/user_de/"};
+    for (const char *root : kUserRoots) {
+        const size_t root_len = strlen(root);
+        if (path.rfind(root, 0) != 0) {
+            continue;
+        }
+        const size_t user_start = root_len;
+        const size_t user_slash = path.find('/', user_start);
+        if (user_slash == std::string::npos) {
+            return std::string();
+        }
+        const std::string user = path.substr(user_start, user_slash - user_start);
+        if (!is_digits(user)) {
+            return std::string();
+        }
+        const size_t package_start = user_slash + 1;
+        const size_t package_slash = path.find('/', package_start);
+        return path.substr(package_start,
+                           package_slash == std::string::npos
+                               ? std::string::npos
+                               : package_slash - package_start);
+    }
+    return std::string();
+}
+
 // 外部存储别名：/sdcard、/mnt/sdcard、/storage/self/primary、
 // /storage/emulated/legacy 都归一到 ex_v/storage/emulated/<uid>。
 bool map_external_alias(const std::string &raw, const std::string &ex_v, int user_id,
@@ -125,6 +164,14 @@ void set_external_directory_prefix(const char *prefix) {
     g_config.external_prefix = prefix;
 }
 
+void set_host_package_name(const char *package_name) {
+    if (package_name == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_config.host_package = package_name;
+}
+
 RedirectConfig snapshot_redirect_config() {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     return g_config;
@@ -153,6 +200,15 @@ bool map_redirect_path(const char *path, std::string &mapped) {
     // 已经在配置好的虚拟根之下：绝不二次映射。
     // 不依赖硬编码 marker，防止 FORTIFY 包装函数二次进入本 hook 时路径被反复加长。
     if (is_under_root(raw, in_v) || is_under_root(raw, ex_v)) {
+        return false;
+    }
+
+    // 宿主自身的私有目录永远保持真实路径。虚拟根本身就在宿主数据目录里，而且
+    // framework / 系统库会用 libc 直接访问这些真实路径（典型：libEGL 的 shader
+    // cache 目录由 Java 用裸 mkdir 建在真实路径上，随后 native 用 open 打开）。
+    // 一旦把它们重定向进虚拟树，虚拟侧并不存在同名目录，只会得到 ENOENT。
+    if (!config.host_package.empty() &&
+        data_path_package(raw) == config.host_package) {
         return false;
     }
 

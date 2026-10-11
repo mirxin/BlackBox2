@@ -18,7 +18,6 @@ struct
 {
     JavaVM *vm;
     jclass VMCoreClass;
-    jmethodID redirectPath; // 在java部分定义
 } VMCore;
 
 JNIEnv *getEnv()
@@ -64,26 +63,19 @@ extern "C" {
 #endif
 
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_init(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_client_VMCore_initPreload(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
+    box::preload::run();
 }
 
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
-    VMCore.redirectPath = env->GetStaticMethodID(VMCore.VMCoreClass, "getRedirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
     box::io::init_file_redirect_hooks();
 }
 
-// 宿主进程的 preload 初始化入口：与访客 vmpreload.so 的构造函数共用同一套
-// 模块回调（hide / io / syscall）。幂等，重复调用只会执行一次。
-JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_initPreload(JNIEnv *env, jclass clazz)
-{
-    box::preload::run();
-}
 
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_client_VMCore_setUserId(JNIEnv *env, jclass clazz, jint userId)
@@ -130,51 +122,25 @@ Java_xin_micro_blackbox_client_VMCore_setExternalDirectoryPrefix(JNIEnv *env, jc
     env->ReleaseStringUTFChars(prefix, prefixChars);
 }
 
+// 宿主包名：宿主自身的私有目录不能被重定向进虚拟根（见 io/redirect.h）。
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_setHostPackageName(JNIEnv *env, jclass clazz, jstring packageName)
+{
+    if (packageName == nullptr) {
+        return;
+    }
+
+    const char *packageChars = env->GetStringUTFChars(packageName, nullptr);
+    if (packageChars == nullptr) {
+        return; // 内存不足
+    }
+
+    box::io::set_host_package_name(packageChars);
+
+    // 用完必须释放！
+    env->ReleaseStringUTFChars(packageName, packageChars);
+}
+
 #ifdef __cplusplus
 }
 #endif
-
-//============ CallJavaSpace ============
-//已弃用
-jstring redirectPathJava(JNIEnv *env, jstring path)
-{
-    env = ensureEnvCreated();
-    return (jstring)env->CallStaticObjectMethod(VMCore.VMCoreClass, VMCore.redirectPath, path);
-}
-
-//============ Utils ==============
-
-static char *duplicateCString(const char *value)
-{
-    if (value == nullptr)
-    {
-        return nullptr;
-    }
-    const size_t length = strlen(value);
-    char *result = static_cast<char *>(malloc(length + 1));
-    if (result == nullptr)
-    {
-        return nullptr;
-    }
-    memcpy(result, value, length + 1);
-    return result;
-}
-
-// redirectPathString 的兼容实现：
-//   - 返回 malloc 内存，调用者负责 free（保持旧约定）；
-//   - 规则本身已迁移到 io/redirect，且带线程安全配置。
-const char *redirectPathString(const char *ori_path)
-{
-    if (ori_path == nullptr)
-    {
-        return nullptr;
-    }
-
-    std::string mapped;
-    const char *source = ori_path;
-    if (box::io::map_redirect_path(ori_path, mapped))
-    {
-        source = mapped.c_str();
-    }
-    return duplicateCString(source);
-}

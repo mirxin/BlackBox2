@@ -429,6 +429,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         env_storage.push_back("BOX_IO_INTERNAL_PREFIX=" + config.internal_prefix);
         env_storage.push_back("BOX_IO_EXTERNAL_PREFIX=" + config.external_prefix);
         env_storage.push_back("BOX_IO_USER_ID=" + std::to_string(config.user_id));
+        env_storage.push_back("BOX_IO_HOST_PACKAGE=" + config.host_package);
         env_changed = true;
     }
 

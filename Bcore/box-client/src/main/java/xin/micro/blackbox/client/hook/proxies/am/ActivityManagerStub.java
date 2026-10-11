@@ -47,6 +47,7 @@ import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
  * Created by Milk on 3/30/21.
@@ -159,6 +160,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new CommonStub.GetServices());
         addMethodHook(new GetPackageForIntentSender());
         addMethodHook(new GetUidForIntentSender());
+        addMethodHook(new GetHistoricalProcessExitReasons());
     }
 
     @Override
@@ -680,6 +682,33 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 }
             }
             return method.invoke(who, args);
+        }
+    }
+
+    /**
+     * 访客调用 {@code ActivityManager.getHistoricalProcessExitReasons()} 时，进程 uid 属于宿主，
+     * 而查询目标却是访客包名，AMS 的 {@code enforceDumpPermissionForPackage} 会把它当成
+     * “普通应用查询别人的退出记录”，因缺少 {@code android.permission.DUMP} 抛
+     * SecurityException（日志里 VA-Android17Diagnostics 的
+     * "Failed to persist historical process exit snapshot" 就是它）。
+     *
+     * <p>虚拟容器里给访客伪造“历史退出原因”没有意义，也拿不到真实数据，直接在本地返回空
+     * 列表：既绕开权限检查，也避免把宿主的进程退出记录泄漏给访客。binder 层返回类型按需
+     * 适配 {@code ParceledListSlice} 或 {@code List}。</p>
+     */
+    static class GetHistoricalProcessExitReasons extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "getHistoricalProcessExitReasons";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            List<Object> empty = new ArrayList<>();
+            if (ParceledListSliceCompat.isReturnParceledListSlice(method)) {
+                return ParceledListSliceCompat.create(empty);
+            }
+            return empty;
         }
     }
 }

@@ -18,7 +18,7 @@ public class VMCore {
         try {
             System.loadLibrary("vmcore");
             loaded = true;
-            init();
+            initPreload();
 
             Log.i(TAG, "vmcore library loaded successfully");
         } catch (UnsatisfiedLinkError e) {
@@ -27,24 +27,19 @@ public class VMCore {
         }
     }
 
-    //private
-    public static native void init(); // early
-
-    public static native void initIORedirect();
 
     /**
      * 触发宿主进程的 preload 初始化（隐藏模块等）。
      * 与访客 vmpreload.so 的构造函数共用同一套模块回调，幂等。
      */
-    public static native void initPreload();
+    //private
+    public static native void initPreload();// early
+
+    public static native void initIORedirect();
+
 
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);
     public static native void setExternalDirectoryPrefix(String prefix);
-
-    @Keep
-    public static String getRedirectPath(String path) {
-        return path;
-    }
-
+    public static native void setHostPackageName(String packageName);
 }

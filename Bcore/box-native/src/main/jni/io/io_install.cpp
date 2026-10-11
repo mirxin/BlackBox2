@@ -203,6 +203,7 @@ void preload_init() {
     const char *internal = getenv("BOX_IO_INTERNAL_PREFIX");
     const char *external = getenv("BOX_IO_EXTERNAL_PREFIX");
     const char *user_id = getenv("BOX_IO_USER_ID");
+    const char *host_package = getenv("BOX_IO_HOST_PACKAGE");
 
     if (internal != nullptr) {
         set_internal_directory_prefix(internal);
@@ -212,6 +213,9 @@ void preload_init() {
     }
     if (user_id != nullptr) {
         set_redirect_user_id(atoi(user_id));
+    }
+    if (host_package != nullptr) {
+        set_host_package_name(host_package);
     }
 
     LOGI("io preload: installing path hooks in pid %d (uid=%s)",
