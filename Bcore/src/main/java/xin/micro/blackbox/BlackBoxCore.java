@@ -183,8 +183,8 @@ public class BlackBoxCore {
             // android.os.Debug.waitForDebugger();
             // }
             // android.os.Debug.waitForDebugger();
-            HookManager.get().init();
             ClientMain.getInstance().init();
+            HookManager.get().init();
         }
     }
 

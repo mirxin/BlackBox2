@@ -49,6 +49,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
 
     @Override
     public void injectHook() {
+        super.injectHook();
         try {
             
             replaceSystemService("package", getMarshallingBinder());

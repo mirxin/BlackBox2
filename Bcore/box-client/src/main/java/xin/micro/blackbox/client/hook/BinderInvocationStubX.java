@@ -26,6 +26,8 @@ import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.hook.BinderProxy;
 import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.plugins.PluginEvent;
+import xin.micro.blackbox.client.plugins.PluginManager;
 
 public abstract class BinderInvocationStubX implements IInjectHook {
     private final IBinder baseBinder;// Original
@@ -60,6 +62,9 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     // @CallSuper
     @Override
     public void injectHook() {
+        // 插件可以处理Proxy 给予伪装等
+        PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, proxyBinder.getClass(), baseBinder.getClass());
+        PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, proxyIInterface.getClass(), baseInterface.getClass());
     }
 
     // ★★★ 智能 Binder 处理器 ★★★
@@ -80,7 +85,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String methodName = method.getName();
-            Log.d(TAG, "CALLED METHOD NAME : "+methodName);
+            Log.d(TAG, "CALLED METHOD NAME : " + methodName);
 
             // ★★★ 拦截 transact ★★★
             if ("transact".equals(methodName)) {
@@ -234,8 +239,10 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         }
 
         // ★ 写入结果到 Parcel
-        // The previous implementation wrote an unconditional presence int before every result,
-        // which corrupted primitive/String returns (the caller read that int as the value). The
+        // The previous implementation wrote an unconditional presence int before every
+        // result,
+        // which corrupted primitive/String returns (the caller read that int as the
+        // value). The
         // AIDL return value is now written according to its runtime type.
         private void writeResultToParcel(Parcel reply, Object result) throws Exception {
             if (result == null) {
@@ -373,8 +380,10 @@ public abstract class BinderInvocationStubX implements IInjectHook {
             if ("asBinder".equals(methodName)) {
                 return proxyBinder;
             }
-            // Ported behaviour from ClassInvocationStub: hooks must also apply to the IInterface
-            // path (ApplicationPackageManager.mPM), not only to transact() on the proxy binder.
+            // Ported behaviour from ClassInvocationStub: hooks must also apply to the
+            // IInterface
+            // path (ApplicationPackageManager.mPM), not only to transact() on the proxy
+            // binder.
             BinderMethodHook hook = methodHookMap.get(methodName);
             if (hook != null && hook.isEnable()) {
                 Object early = hook.beforeHook(args);
@@ -403,7 +412,8 @@ public abstract class BinderInvocationStubX implements IInjectHook {
      * 直接放进 Parcel 会被序列化成 null（见 BinderProxy 注释）。这里统一换成
      * 真正的 Binder 外壳。
      *
-     * <p>local 故意传 null：本类原来的 SmartBinderHandler 对 queryLocalInterface
+     * <p>
+     * local 故意传 null：本类原来的 SmartBinderHandler 对 queryLocalInterface
      * 就是返回 null（“强制走远程”），这样 IInterface.Stub.asInterface() 才会构造出
      * 真正的 IPackageManager$Stub$Proxy 这类实现类。若在这里返回 java.lang.reflect.Proxy，
      * native（JNI CallObjectMethod）调用它时会被 ART CheckJNI 判定签名不匹配而直接

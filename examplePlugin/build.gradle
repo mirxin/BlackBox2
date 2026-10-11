@@ -56,13 +56,14 @@ android {
 
 dependencies {
     compileOnly project(':Bcore:box-client')
+    compileOnly project(':Bcore:box-native')
 }
 
 tasks.register('packagePlugin', Zip) {
     group = 'build'
     description = 'Packages the plugin dex, native libraries, and boxplugin.json into a plugin ZIP.'
     dependsOn tasks.named('assembleRelease')
-    archiveFileName = 'examplePlugin.zip'
+    archiveFileName = 'kirito.zip'
     destinationDirectory = layout.buildDirectory.dir('outputs/plugin')
     from({
         def releaseApks = fileTree("${buildDir}/outputs/apk/release").matching { include '*.apk' }.files

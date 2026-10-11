@@ -11,6 +11,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.plugins.PluginEvent;
+import xin.micro.blackbox.client.plugins.PluginManager;
 
 /**
  * Created by Milk on 3/30/21.
@@ -66,6 +68,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             return;
         }
         mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
+        //插件可以处理Proxy 给予伪装等
+        PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, mProxyInvocation.getClass(), mBase.getClass());
         if (!onlyProxy) {
             inject(mBase, mProxyInvocation);
         }

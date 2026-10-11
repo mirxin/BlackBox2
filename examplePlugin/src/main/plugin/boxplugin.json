@@ -1,9 +1,9 @@
 {
   "apiVersion": 1,
-  "id": "examplePlugin",
-  "name": "示例插件",
-  "description": "打印 Hello World 并加载 so",
-  "versionCode": 1,
+  "id": "kirito",
+  "name": "Kirito",
+  "description": "提供一些额外的检测修补(这是一个样板插件",
+  "versionCode": 2,
   "dex": "classes.dex",
   "mainClass": "com.example.plugin.Entry"
 }
