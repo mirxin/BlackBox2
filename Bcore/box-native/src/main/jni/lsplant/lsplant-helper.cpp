@@ -28,7 +28,14 @@ namespace lsplant_helper {
 
 namespace {
 
+// ============================================================
+// Logging
+// ============================================================
 static constexpr const char *kTag = "LSPlant";
+
+// #define LSPLANT_HELPER_DEBUG // uncomment to enable log print
+
+#if defined(LSPLANT_HELPER_DEBUG)
 
 #define LOGI(fmt, ...) \
     __android_log_print(ANDROID_LOG_INFO, kTag, fmt, ##__VA_ARGS__)
@@ -41,6 +48,15 @@ static constexpr const char *kTag = "LSPlant";
 
 #define LOGE(fmt, ...) \
     __android_log_print(ANDROID_LOG_ERROR, kTag, fmt, ##__VA_ARGS__)
+#else
+
+#define LOGI(fmt, ...) ((void)0)
+#define LOGD(fmt, ...) ((void)0)
+#define LOGW(fmt, ...) ((void)0)
+#define LOGE(fmt, ...) ((void)0)
+
+#endif  // LSPLANT_HELPER_DEBUG
+
 
 // ============================================================
 // Utility

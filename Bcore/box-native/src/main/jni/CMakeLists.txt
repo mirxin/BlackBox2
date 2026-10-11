@@ -60,7 +60,7 @@ add_library(vmcore SHARED
 
         lsplant/lsplant-loader.cpp
         lsplant/lsplant-helper.cpp
-        lsplant/lsplant_bridge.cpp
+        lsplant/lsplant-bridge.cpp
 )
 
 # 访客原生进程的 LD_PRELOAD shim：IO hook + 隐藏 + syscall hook + Dobby，
