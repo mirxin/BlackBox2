@@ -169,14 +169,21 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
                         && bPackageSettings.pkg.baseCodePath != null;
                 boolean sourcePathChanged = !hasPackageMetadata
                         || !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
-                // Only (re)parse when the APK location changed (install/update/relocate) or the
-                // stored metadata is unusable. Parsing unconditionally on every startup scan made
-                // the framework PackageParser emit "Unknown element under <manifest>/<application>/
-                // <activity>" warnings for each virtual package, which is pure log noise.
-                if (sourcePathChanged) {
+                // Older builds persisted packages without their certificates (collectCertificates
+                // used to fail on some ROMs). Without them every signature lookup for the virtual
+                // app returns a null array, which makes Tinker/RFix abort with
+                // "ShareSecurityCheck init public key fail". Re-parse such packages so the
+                // signatures are restored and persisted again.
+                boolean signaturesMissing = !hasSignatures(bPackageSettings.pkg);
+                // Only (re)parse when the APK location changed (install/update/relocate), the
+                // stored metadata is unusable or signatures are missing. Parsing unconditionally
+                // on every startup scan made the framework PackageParser emit "Unknown element
+                // under <manifest>/<application>/<activity>" warnings for each virtual package,
+                // which is pure log noise.
+                if (sourcePathChanged || signaturesMissing) {
                     PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
                     if (parsedPackage != null) {
-                        if (hasPackageMetadata) {
+                        if (hasPackageMetadata && sourcePathChanged) {
                             BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
                         }
                         BPackage refreshedPackage = new BPackage(parsedPackage);
@@ -184,7 +191,9 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
                         refreshedPackage.mExtras = bPackageSettings;
                         bPackageSettings.pkg = refreshedPackage;
                         // Refresh path-dependent package files when the APK location changes.
-                        BPackageInstallerService.get().updatePackage(bPackageSettings);
+                        if (sourcePathChanged) {
+                            BPackageInstallerService.get().updatePackage(bPackageSettings);
+                        }
                     } else {
                         Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
                     }
@@ -213,10 +222,33 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         try {
             File packageFile = new File(packagePath);
             PackageParser parser = PackageParserCompat.createParser(packageFile);
-            return PackageParserCompat.parsePackage(parser, packageFile, 0);
+            PackageParser.Package parsedPackage = PackageParserCompat.parsePackage(parser, packageFile, 0);
+            if (parsedPackage != null) {
+                // collectCertificates fills in mSigningDetails/mSignatures. It is best effort:
+                // a failure must not drop the whole package, signature lookups fall back to
+                // reading the APK on demand (PackageManagerCompat#resolveSignatures).
+                try {
+                    PackageParserCompat.collectCertificates(parser, parsedPackage, 0);
+                } catch (Throwable e) {
+                    Slog.w(TAG, "failed to collect certificates for " + packagePath, e);
+                }
+            }
+            return parsedPackage;
         } catch (Throwable e) {
             Slog.e(TAG, "failed to parse updated package " + packagePath, e);
             return null;
         }
+    }
+
+    private static boolean hasSignatures(BPackage pkg) {
+        if (pkg == null) {
+            return false;
+        }
+        if (pkg.mSigningDetails != null
+                && pkg.mSigningDetails.signatures != null
+                && pkg.mSigningDetails.signatures.length > 0) {
+            return true;
+        }
+        return pkg.mSignatures != null && pkg.mSignatures.length > 0;
     }
 }

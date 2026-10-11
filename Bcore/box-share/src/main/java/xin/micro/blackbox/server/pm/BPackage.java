@@ -123,7 +123,9 @@ public class BPackage implements Parcelable {
         this.requestedPermissions = aPackage.requestedPermissions;
         if (BuildCompat.isPie()) {
             this.mSigningDetails = new SigningDetails(aPackage.mSigningDetails);
-            this.mSignatures = this.mSigningDetails.signatures;
+            this.mSignatures = this.mSigningDetails.signatures != null
+                    ? this.mSigningDetails.signatures
+                    : aPackage.mSignatures;
         } else {
             this.mSignatures = aPackage.mSignatures;
         }
@@ -446,8 +448,17 @@ public class BPackage implements Parcelable {
             dest.writeTypedArray(this.signatures, flags);
         }
 
+        public SigningDetails() {
+        }
+
+        public SigningDetails(Signature[] signatures) {
+            this.signatures = signatures;
+        }
+
         public SigningDetails(PackageParser.SigningDetails signingDetails) {
-            this.signatures = signingDetails.signatures;
+            // A parsed package may carry no SigningDetails at all (e.g. it was parsed without
+            // collectCertificates); tolerate that instead of throwing inside the BPackage ctor.
+            this.signatures = signingDetails != null ? signingDetails.signatures : null;
         }
 
         protected SigningDetails(Parcel in) {

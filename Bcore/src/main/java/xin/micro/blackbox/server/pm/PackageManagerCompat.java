@@ -8,22 +8,26 @@ import android.content.pm.FeatureInfo;
 import android.content.pm.InstrumentationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageParser;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
 import android.os.Build;
 
+import java.io.File;
 import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
-import mirror.android.content.pm.SigningInfo;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ArrayUtils;
+import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
@@ -37,6 +41,8 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 @SuppressLint("SdCardPath")
 public class PackageManagerCompat {
+
+    private static final String TAG = "PackageManagerCompat";
 
     public static PackageInfo generatePackageInfo(BPackageSettings ps, long flags, BPackageUserState state, int userId) {
         if (ps == null) {
@@ -75,6 +81,11 @@ public class PackageManagerCompat {
         // ApplicationInfo copies removed by stripComponentApplicationInfo(), not by this Bundle.
         clearReflectiveField(pi, "metaData");
         clearReflectiveField(pi, "signingInfo");
+        // The certificate fields of the template are the HOST's. Drop them unless (and until)
+        // the caller actually asked for the guest's certificates below, otherwise a plain
+        // getPackageInfo() would hand every virtual app the host signature and break integrity
+        // checks such as Tinker/RFix's.
+        clearReflectiveField(pi, "signatures");
         pi.packageName = p.packageName;
         pi.versionCode = p.mVersionCode;
         pi.versionName = p.mVersionName;
@@ -196,32 +207,124 @@ public class PackageManagerCompat {
                 }
             }
         }
+        Signature[] signatures = null;
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
-            if (BuildCompat.isPie()) {
-                pi.signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : p.mSignatures;
-            } else {
-                pi.signatures = p.mSignatures;
-            }
+            signatures = resolveSignatures(p);
+            pi.signatures = signatures;
         }
         if (BuildCompat.isPie()) {
             if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
                 // Never write through the template returned by the host PackageManager: on API 33+
                 // its SigningInfo may be null (NPE) and on older releases this would mutate the
-                // host's cached object. Build a fresh SigningInfo mirror target instead.
-                try {
-                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    signingDetails.signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : null;
-                    android.content.pm.SigningInfo signingInfo = new android.content.pm.SigningInfo();
-                    if (SigningInfo.mSigningDetails != null) {
-                        SigningInfo.mSigningDetails.set(signingInfo, signingDetails);
-                    }
+                // host's cached object. Hand out the guest's own SigningInfo instead.
+                android.content.pm.SigningInfo signingInfo = resolveSigningInfo(p);
+                if (signingInfo != null) {
                     pi.signingInfo = signingInfo;
-                } catch (Throwable ignored) {
-                    // keep signingInfo cleared by clearReflectiveField()
                 }
             }
         }
         return pi;
+    }
+
+    /**
+     * Returns the guest's current signing certificates, healing packages whose certificates were
+     * never persisted (older builds could not run {@code collectCertificates} on some ROMs).
+     *
+     * <p>A virtual app that queries its own signature would otherwise receive a null array, which
+     * makes integrity checks inside the app fail - Tinker/RFix for instance aborts patch loading
+     * with "ShareSecurityCheck init public key fail" because it indexes {@code signatures[0]}. The
+     * certificates are read once from the base APK and cached back onto the {@link BPackage}.</p>
+     */
+    private static Signature[] resolveSignatures(BPackage p) {
+        Signature[] signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : null;
+        if ((signatures == null || signatures.length == 0)
+                && p.mSignatures != null && p.mSignatures.length > 0) {
+            signatures = p.mSignatures;
+        }
+        if (signatures == null || signatures.length == 0) {
+            signatures = loadSignaturesFromArchive(p);
+            if (signatures != null && signatures.length > 0) {
+                // Cache so subsequent lookups (and the next save() of the package settings) keep
+                // the certificates without re-parsing the APK.
+                p.mSignatures = signatures;
+                if (p.mSigningDetails == null) {
+                    p.mSigningDetails = new BPackage.SigningDetails(signatures);
+                } else {
+                    p.mSigningDetails.signatures = signatures;
+                }
+            }
+        }
+        return signatures;
+    }
+
+    /**
+     * Cached {@code android.content.pm.SigningInfo} per virtual package, read from the base APK.
+     * Keyed by identity: a re-parsed package is a new {@link BPackage} and drops its stale entry.
+     */
+    private static final Map<BPackage, android.content.pm.SigningInfo> sSigningInfoCache =
+            Collections.synchronizedMap(new WeakHashMap<BPackage, android.content.pm.SigningInfo>());
+
+    /**
+     * Returns the guest's {@code SigningInfo} as built by the platform from the base APK.
+     *
+     * <p>It is deliberately not re-created here: on Android 14+ the field backing
+     * {@code SigningInfo} is the top-level {@code android.content.pm.SigningDetails}, which is
+     * unrelated to the legacy {@code PackageParser$SigningDetails} exposed by our compile-time
+     * stub, so any hand-built value would be rejected. Reusing the framework's own object keeps
+     * the certificate history, rotation and signing scheme knowledge intact.</p>
+     */
+    private static android.content.pm.SigningInfo resolveSigningInfo(BPackage p) {
+        android.content.pm.SigningInfo cached = sSigningInfoCache.get(p);
+        if (cached != null) {
+            return cached;
+        }
+        PackageInfo archiveInfo = loadArchivePackageInfo(p);
+        if (archiveInfo != null && archiveInfo.signingInfo != null) {
+            sSigningInfoCache.put(p, archiveInfo.signingInfo);
+            return archiveInfo.signingInfo;
+        }
+        return null;
+    }
+
+    /**
+     * Reads the certificates straight from the guest base APK. {@code getPackageArchiveInfo} runs
+     * the framework APK parser locally (it does not go through the hooked package service), so it
+     * observes the real, unmodified signing block of the cloned APK.
+     */
+    private static Signature[] loadSignaturesFromArchive(BPackage p) {
+        PackageInfo archiveInfo = loadArchivePackageInfo(p);
+        if (archiveInfo == null) {
+            return null;
+        }
+        Signature[] signatures = archiveInfo.signatures;
+        if ((signatures == null || signatures.length == 0)
+                && BuildCompat.isPie() && archiveInfo.signingInfo != null) {
+            signatures = archiveInfo.signingInfo.getSigningCertificateHistory();
+        }
+        if (signatures == null || signatures.length == 0) {
+            return null;
+        }
+        return signatures;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo loadArchivePackageInfo(BPackage p) {
+        if (p == null || p.baseCodePath == null) {
+            return null;
+        }
+        try {
+            if (!new File(p.baseCodePath).exists()) {
+                return null;
+            }
+            int flags = PackageManager.GET_SIGNATURES;
+            if (BuildCompat.isPie()) {
+                flags |= PackageManager.GET_SIGNING_CERTIFICATES;
+            }
+            return BlackBoxCore.getPackageManager().getPackageArchiveInfo(p.baseCodePath, flags);
+        } catch (Throwable e) {
+            Slog.w(TAG, "failed to read signatures from " + p.baseCodePath, e);
+            return null;
+        }
     }
 
     /**
