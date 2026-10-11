@@ -187,6 +187,9 @@ public class BProcessManager {
                 public void binderDied() {
                     Log.d(TAG, "Client Died: " + app.processName);
                     client.unlinkToDeath(this, 0);
+                    // binder 死亡本身不含死因，向 AMS 查询该 pid 的 ApplicationExitInfo
+                    // （native crash / lmkd / 自杀 / 外部 SIGKILL），异步执行。
+                    GuestExitReport.report(app.processName, app.pid);
                     onProcessDie(app);
                 }
             }, 0);
@@ -204,7 +207,7 @@ public class BProcessManager {
 
     public void onProcessDie(ProcessRecord record) {
         synchronized (mProcessLock) {
-            record.kill();
+            // record.kill();
             Map<String, ProcessRecord> remove = mProcessMap.remove(record.vuid);
             if (remove != null)
                 remove.remove(record.processName);

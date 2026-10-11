@@ -43,6 +43,12 @@ set(BOX_SYSCALL_SOURCES
         syscall/mprotect-hook.cpp
 )
 
+# 致命信号诊断模块：绕过 libsigchain 在内核层面接管致命信号，打印
+# 信号/fault 地址/所属映射/回溯，并链回原处理者（见 fatal/）。
+set(BOX_FATAL_SOURCES
+        fatal/fatal_init.cpp
+)
+
 # 通用 preload 入口：宿主与访客共用同一份实现，各功能模块通过
 # box::preload::register_module 注册初始化回调。
 # 该实现只编译进访客 shim libvmpreload.so，宿主 libvmcore.so 直接加载它，
@@ -61,6 +67,7 @@ add_library(vmpreload SHARED
         ${BOX_HIDE_SOURCES}
         ${BOX_SYSCALL_SOURCES}
         ${BOX_IO_SOURCES}
+        ${BOX_FATAL_SOURCES}
         ${BOX_PRELOAD_SOURCES}
 )
 

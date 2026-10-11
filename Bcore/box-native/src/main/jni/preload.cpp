@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include "fatal/fatal_init.h"
 #include "hide/hide_init.h"
 #include "io/io_hook.h"
 #include "log.h"
@@ -49,12 +50,14 @@ bool &has_run() {
 }
 
 // 内置模块。priority 越小越先执行：
+//   fatal 最先接住致命信号（越早装越能覆盖 ACE/mod 之后的 sigaction 注册）；
 //   hide 先装 /proc/self/maps 过滤，之后的 io/syscall 才能看到隐藏后的映射视图；
 //   syscall 最后挂 vApp SO 加载监听。
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
-        register_module("hide", &box::hide::preload_init, 100);
+        // register_module("fatal", &box::fatal::preload_init, 50);
+        register_module("hide", &box::hide::preload_init, 100); //会有严重问题
         register_module("io", &box::io::preload_init, 200);
         // register_module("syscall", &box::syscall::preload_init, 300);
     });

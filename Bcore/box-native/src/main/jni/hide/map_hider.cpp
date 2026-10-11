@@ -369,14 +369,21 @@ void release_stream(int fd) {
         return;  // 热路径：绝大多数 fd 从未被 read 过或已被清理
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
-    MapsStream *stream = g_streams[fd].load(std::memory_order_relaxed);
-    if (stream != nullptr) {
-        if (stream != kIgnored) {
-            delete stream;
+    MapsStream *doomed = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        MapsStream *stream = g_streams[fd].load(std::memory_order_relaxed);
+        if (stream != nullptr) {
+            g_streams[fd].store(nullptr, std::memory_order_release);
+            if (stream != kIgnored) {
+                doomed = stream;
+            }
         }
-        g_streams[fd].store(nullptr, std::memory_order_release);
     }
+    // delete 放到锁外：MapsStream 里的 std::string 缓冲可能很大，释放时 Scudo 可能
+    // madvise/munmap，那会去抢 mmap_lock；持着 g_mutex 抢 mmap_lock 就是锁序反转的
+    // 另一半。槽位已在锁内清空，晚到的读者只会在锁内核对槽位后返回，不会解引用它。
+    delete doomed;
 }
 
 void reset_stream(int fd) {
@@ -411,28 +418,39 @@ MapsStream *lookup_stream(int fd) {
         return stream;
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
-    stream = g_streams[fd].load(std::memory_order_relaxed);
-    if (stream == kIgnored) {
-        return nullptr;
-    }
-    if (stream != nullptr) {
-        return stream;
-    }
-
+    // 分类过程刻意不取任何锁：ART 的 CMC GC 会在持 mmap_write_lock 的情况下处理
+    // userfaultfd 缺页，而缺页处理会 read(uffd_fd) 走到这里。如果这里要等一把正被
+    // “读 /proc/self/maps（读 maps 需要 mmap_read_lock）”的线程持有的全局锁，就是
+    // 经典的锁序反转：读 maps 者持锁等 mmap_read_lock，缺页者持 mmap_write_lock 等锁，
+    // 双方互等。后果就是 ART 的 uffd 操作超时
+    // （logcat: userfaultfd: MOVE ioctl seems unsupported: Connection timed out），
+    // 之后 uffd 托管页再被访问即 SIGBUS(BUS_ADRERR)。
+    // fd_is_maps 用的是裸 readlinkat 系统调用，本身不需要 mmap_lock，可安全无锁调用。
     if (!fd_is_maps(fd)) {
         if (g_cache_negative.load(std::memory_order_acquire)) {
-            g_streams[fd].store(kIgnored, std::memory_order_release);
+            MapsStream *expected = nullptr;
+            g_streams[fd].compare_exchange_strong(expected, kIgnored,
+                                                  std::memory_order_release,
+                                                  std::memory_order_acquire);
         }
         return nullptr;
     }
 
-    stream = new (std::nothrow) MapsStream();
-    if (stream == nullptr) {
+    MapsStream *fresh = new (std::nothrow) MapsStream();
+    if (fresh == nullptr) {
         return nullptr;
     }
-    g_streams[fd].store(stream, std::memory_order_release);
-    return stream;
+    MapsStream *expected = nullptr;
+    if (!g_streams[fd].compare_exchange_strong(expected, fresh,
+                                               std::memory_order_release,
+                                               std::memory_order_acquire)) {
+        // 别的线程同时发布了状态：以它为准。
+        delete fresh;
+        stream = expected;
+    } else {
+        stream = fresh;
+    }
+    return stream == kIgnored ? nullptr : stream;
 }
 
 // ---------------------------------------------------------------------------
@@ -455,62 +473,90 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
         return real(fd, buf, count);
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
-
-    // lookup_stream() 返回的是裸指针，取到它之后、拿到 g_mutex 之前，别的线程可能
-    // 已经 close(fd) 并经由 release_stream() 把它 delete 掉（fd 复用场景）。必须在
-    // 锁内重新确认该 fd 仍然对应同一个 MapsStream，否则就是 use-after-free：之后
-    // 解引用/释放它的 std::string 堆缓冲会在下一次 free 时被 Scudo 判成
+    // lookup_stream() 返回的是裸指针，取到它之后、进入 g_mutex 之前，别的线程可能已经
+    // close(fd) 并经由 release_stream() 把它 delete 掉（fd 复用场景）。因此所有对
+    // stream 的解引用都必须在锁内、并先重新确认槽位仍然是它，否则就是 use-after-free：
+    // 之后解引用/释放它的 std::string 堆缓冲会在下一次 free 时被 Scudo 判成
     // "invalid chunk state when deallocating address"。
-    if (g_streams[fd].load(std::memory_order_relaxed) != stream) {
-        return real(fd, buf, count);
-    }
-
-    // fd 号会被复用，而 dup2/dup3、close_range、裸 syscall(SYS_close) 关闭 fd 时
-    // 不会经过 close hook，release_stream() 就不会清表。此时 g_streams[fd] 里还留着
-    // 上一次 maps 的 MapsStream，fd 被复用成普通文件（典型是 Unity 的 APK/zip fd）后，
-    // 这里会把残留的 maps 文本（或已 EOF 的 0 字节）当成文件内容返回，直接把上层
-    // 数据搞坏 —— 表现就是
-    //   Unity: Inflate Error: invalid code lengths set (... result: fffffffd)
-    // 所以每次命中缓存的 maps 流都重新确认一次 fd 还是 maps；不是就清表并透传。
+    //
+    // fd 号会被复用，而 dup2/dup3、close_range、裸 syscall(SYS_close) 关闭 fd 时不会
+    // 经过 close hook，release_stream() 就不会清表。此时 g_streams[fd] 里还留着上一次
+    // maps 的 MapsStream，fd 被复用成普通文件（典型是 Unity 的 APK/zip fd）后，这里会把
+    // 残留的 maps 文本（或已 EOF 的 0 字节）当成文件内容返回，直接把上层数据搞坏 ——
+    // 表现就是 Unity: Inflate Error: invalid code lengths set。所以每次命中缓存的 maps
+    // 流都重新确认一次 fd 还是 maps；不是就清表并透传。这个确认是系统调用，必须在锁外做。
     if (!fd_is_maps(fd)) {
-        delete stream;
-        g_streams[fd].store(nullptr, std::memory_order_release);
+        // 无锁清槽：这条路径在 userfaultfd 缺页处理（持 mmap_write_lock）里也会走到，
+        // 绝不能在这里取 g_mutex。对象不 delete 只遗弃：晚到的读者会先在锁内核对槽位、
+        // 发现不是自己就返回，不会解引用；这种“fd 被 dup2/close_range/裸 syscall 换掉”
+        // 的情况极少，遗留几个几十字节的对象可以接受。
+        MapsStream *expected = stream;
+        g_streams[fd].compare_exchange_strong(expected, nullptr,
+                                              std::memory_order_release,
+                                              std::memory_order_acquire);
         return real(fd, buf, count);
     }
 
-    // fd 复用的第二种形式：fd 号又被打开成另一份 maps，残留流却已经 EOF。
-    // 新 open 的内核偏移是 0，而残留流累计已读入很多字节，两者不一致就丢弃旧
-    // 转换状态重新开始；否则 KittyMemory::getAllMaps 这类调用会读到 0 字节，
-    // 表现为 "getAllMaps err couldn't find any map"。
-    const long kernel_offset = syscall(__NR_lseek, fd, 0, SEEK_CUR);
-    if (kernel_offset >= 0) {
-        const size_t position = static_cast<size_t>(kernel_offset);
-        if (!stream->position_valid || stream->kernel_position != position) {
-            stream->raw.clear();
-            stream->out.clear();
-            stream->eof = false;
-            stream->has_pending = false;
-            stream->kernel_position = position;
-            stream->position_valid = true;
-        }
-    }
-
+    char chunk[kReadChunk];
     for (;;) {
-        if (!stream->out.empty()) {
-            const size_t length = std::min(count, stream->out.size());
-            memcpy(buf, stream->out.data(), length);
-            stream->out.erase(0, length);
-            return static_cast<ssize_t>(length);
+        // 纯偏移查询，不涉及 mmap_lock，可以放在锁外。
+        const long kernel_offset = syscall(__NR_lseek, fd, 0, SEEK_CUR);
+
+        // ---- 锁内：只判断状态 / 吐缓冲，绝不发任何可能阻塞的系统调用 ----
+        bool recycled = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (g_streams[fd].load(std::memory_order_relaxed) != stream) {
+                recycled = true;
+            } else {
+                // fd 复用的第二种形式：fd 号又被打开成另一份 maps，残留流却已经 EOF。
+                // 新 open 的内核偏移是 0，而残留流累计已读入很多字节，两者不一致就丢弃旧
+                // 转换状态重新开始；否则 KittyMemory::getAllMaps 这类调用会读到 0 字节，
+                // 表现为 "getAllMaps err couldn't find any map"。
+                if (kernel_offset >= 0) {
+                    const size_t position = static_cast<size_t>(kernel_offset);
+                    if (!stream->position_valid || stream->kernel_position != position) {
+                        stream->raw.clear();
+                        stream->out.clear();
+                        stream->eof = false;
+                        stream->has_pending = false;
+                        stream->kernel_position = position;
+                        stream->position_valid = true;
+                    }
+                }
+
+                if (!stream->out.empty()) {
+                    const size_t length = std::min(count, stream->out.size());
+                    memcpy(buf, stream->out.data(), length);
+                    stream->out.erase(0, length);
+                    return static_cast<ssize_t>(length);
+                }
+                if (stream->eof) {
+                    return 0;
+                }
+            }
         }
-        if (stream->eof) {
-            return 0;
+        if (recycled) {
+            // 流已被 close()/release_stream() 回收：透传，且不能在锁内做这个 read。
+            return real(fd, buf, count);
         }
 
-        char chunk[kReadChunk];
+        // ---- 锁外：向内核要数据 ----
+        // 绝不能持着 g_mutex 发这个 read：读 /proc/self/maps 需要 mmap_read_lock，而
+        // ART 的 CMC GC 会在持 mmap_write_lock 的情况下处理 userfaultfd 缺页，缺页处理
+        // 又会 read(uffd_fd) 进入本 hook（lookup_stream 已经不取锁）。若这里持锁等
+        // mmap_lock，缺页线程同时持 mmap_write_lock 等 g_mutex，就形成锁序反转：
+        // ART 的 uffd 操作超时（userfaultfd: MOVE ioctl ... Connection timed out），
+        // 之后 uffd 托管页再被任何线程访问就是 SIGBUS(BUS_ADRERR)。
         const ssize_t read_bytes = real(fd, chunk, sizeof(chunk));
         if (read_bytes < 0) {
             return read_bytes;
+        }
+
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_streams[fd].load(std::memory_order_relaxed) != stream) {
+            // 读内核期间该 fd 已被 close/复用：不能再解引用 stream，这一块数据丢弃。
+            return 0;
         }
         if (read_bytes == 0) {
             process_lines(*stream, true);
