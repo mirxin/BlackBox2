@@ -54,6 +54,7 @@ import mirror.android.app.LoadedApk;
 import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.client.arthook.QQHacker;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
@@ -147,12 +148,18 @@ public class BClient extends IBClient.Stub {
 
         VMCore.load();// wtf??? 这个应该不被加载的
         VMCore.setUserId(clientConfig.userId);
-        VMCore.setInternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getVirtualRoot().getAbsolutePath());
-        VMCore.setExternalDirectoryPrefix(xin.micro.blackbox.BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
+        VMCore.setInternalDirectoryPrefix(BEnvironmentX.getVirtualRoot().getAbsolutePath());
+        VMCore.setExternalDirectoryPrefix(BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
         // 宿主的私有目录必须保持真实路径：native IO hook 不能把 /data/user_de/0/<host>
         // 之类的路径重定向进虚拟树，否则 libEGL 等系统库会因为虚拟侧目录不存在而 ENOENT。
         VMCore.setHostPackageName(ProcessCore.getInstance().getHostPackageName());
         VMCore.initIORedirect();
+        // 真机上 /data/misc/profiles/{cur,ref}/… 由 installd 在安装阶段建好；虚拟树里没有
+        // installd，而 /data/misc 又被重定向了进来，于是 ART 的 ProfileSaver 每次保存 profile
+        // 都因父目录缺失而 ENOENT（"Failed to create temp profile file …"）。宿主和当前访客
+        // 的目录在这里一起补上，只建一次，后续 ProfileSaver 正常落盘。
+        BEnvironmentX.createSystemDirs(ProcessCore.getInstance().getHostPackageName(), clientConfig.userId);
+        BEnvironmentX.createSystemDirs(clientConfig.packageName, clientConfig.userId);
         PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_INIT, clientConfig);
     }
 

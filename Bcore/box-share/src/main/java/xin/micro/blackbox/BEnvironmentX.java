@@ -81,6 +81,28 @@ public class BEnvironmentX {
         FileUtils.mkdirs(SystemLibrary.getDir());
     }
 
+    /**
+     * 补齐“真机上由系统在安装阶段预建、虚拟树里必须由我们自己创建”的目录。
+     *
+     * <p>目前只有 ART 的 profile 目录。系统中的 {@code ProfileSaver} / {@code ArtManager}
+     * 只会往里 {@code open(O_CREAT)} / {@code rename}，从不 mkdir；父目录缺失时就会在
+     * logcat 里反复报：
+     * <pre>
+     *   W .blackboxa64:p0: Failed to create temp profile file for
+     *       /data/misc/profiles/cur/0/&lt;pkg&gt;/primary.prof: No such file or directory
+     *   W .blackboxa64:p0: Could not save profiling info to ...
+     * </pre>
+     * 这些路径会被 native IO 重定向进虚拟树（见 io/redirect.cpp 对 /data/misc 的映射），
+     * 所以在客户端建进程时按包补一遍即可。
+     */
+    public static void createSystemDirs(String packageName, int userId) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        FileUtils.mkdirs(PrivateRoot.Misc.Profiles.getCurDir(packageName, userId));
+        FileUtils.mkdirs(PrivateRoot.Misc.Profiles.getRefDir(packageName));
+    }
+
     public static File getVirtualRoot() {
         return sVirtualRoot;
     }
@@ -166,6 +188,23 @@ public class BEnvironmentX {
             public static class UserDe {
                 public static File getPackageDir(String packageName, int userId) {
                     return new File(sVirtualRoot,String.format(Locale.CHINA, "data/user_de/%d/%s", userId, packageName));
+                }
+            }
+        }
+        /**
+         * /virtual/data/misc，对应真实系统的 /data/misc。
+         */
+        public static class Misc {
+            public static class Profiles {
+                /** /virtual/data/misc/profiles/cur/&lt;userId&gt;/&lt;packageName&gt;/ */
+                public static File getCurDir(String packageName, int userId) {
+                    return new File(sVirtualRoot, String.format(Locale.CHINA,
+                            "data/misc/profiles/cur/%d/%s", userId, packageName));
+                }
+                /** /virtual/data/misc/profiles/ref/&lt;packageName&gt;/ */
+                public static File getRefDir(String packageName) {
+                    return new File(sVirtualRoot, String.format(Locale.CHINA,
+                            "data/misc/profiles/ref/%s", packageName));
                 }
             }
         }

@@ -56,7 +56,7 @@ void register_builtin_modules() {
     std::call_once(once, []() {
         register_module("hide", &box::hide::preload_init, 100);
         register_module("io", &box::io::preload_init, 200);
-        register_module("syscall", &box::syscall::preload_init, 300);
+        // register_module("syscall", &box::syscall::preload_init, 300);
     });
 }
 
@@ -99,10 +99,6 @@ int run() {
 
 bool is_enabled() {
     const char *enabled = getenv("BOX_VM_PRELOAD");
-    if (enabled == nullptr) {
-        // 兼容旧变量名（boxio 时代的开关）。
-        enabled = getenv("BOX_IO_GUEST");
-    }
     return enabled != nullptr && strcmp(enabled, "1") == 0;
 }
 

@@ -47,7 +47,7 @@ struct Installer {
         if (target != nullptr) {
             for (const void *address : seen) {
                 if (address == target) {
-                    LOGI("skip %s: shares address with an already handled hook", name);
+                    // LOGI("skip %s: shares address with an already handled hook", name);
                     return;
                 }
             }
