@@ -302,25 +302,68 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (ComponentUtils.isGmsService(intent)) {
                 return 0;
             }
+
+            // “开放”系统包（WebView / Camera / android ...）的服务是真实系统服务，
+            // 必须原样交给真实 system AMS 绑定，不能再经过 BlackBox 服务端。
+            //
+            // 旧实现把这条路径也转发给 :black 做 resolve，于是有两个致命问题：
+            //  1. :black 一旦被 Cached Apps Freezer 冻结，转发立即以
+            //     "Transaction failed because process frozen" -> DeadObjectException
+            //     结束，方法只能返回 0，绑定被丢弃。Chromium 的
+            //     ChildProcessConnection 正好走 bindIsolatedService 绑定 WebView 沙箱
+            //     子进程，于是日志被 "ChildProcessConnection.start failed, trying again"
+            //     刷屏，WebView renderer 永远起不来；
+            //  2. 即使 :black 活着，这类服务在虚拟 PM 里也解析不出 stub 目标，转发
+            //     只是白白多一次跨进程往返，还会用 ServiceConnectionStubX 把原始
+            //     IServiceConnection 包一层，真实 AMS 收到非原生连接对象时容易失败。
+            //
+            // 因此这里短路为真实 AMS 调用：callingPackage 换成宿主包名（真实 AMS
+            // 才能通过 uid 归属校验），其余参数（尤其是 instanceName）保持原样。
+            // 注意这里绝不能走 BPackageManager.isInstalled() 之类的服务端调用，
+            // 否则又会被冻结的 :black 拖死，失去短路的意义。
+            if (isOpenSystemService(intent)) {
+                replaceCallingPackage(args);
+                return method.invoke(who, args);
+            }
+
             ResolveInfo resolveInfo = BPackageManager.get().resolveService(intent, 0, resolvedType, BClient.getUserId());
-                        if (resolveInfo != null || ClientSystemEnv.isOpenPackage(intent.getComponent())) {
-                Log.d("FUCKKKAAA", "resolveInfo: " + resolveInfo + ", isOpenPackage: " + ClientSystemEnv.isOpenPackage(intent.getComponent()));
+            if (resolveInfo != null) {
                 Intent proxyIntent = BActivityManager.get().bindService(intent,
                         connection == null ? null : connection.asBinder(),
                         resolvedType,
                         BClient.getUserId());
-                Log.d("FUCKKKAAA", "proxyIntent: " + proxyIntent + ", connection: " + connection);
                 if (connection != null) {
                     args[4] = ServiceConnectionStubX.createProxy(connection, intent);
-                Log.d("FUCKKKAAA", "ARG4: " + args[4]);
                 }
                 if (proxyIntent != null) {
                     args[2] = proxyIntent;
-                    Log.d("FUCKKKAAA", "method.invoke(who, args)");
                     return method.invoke(who, args);
                 }
             }
             return 0;
+        }
+
+        /**
+         * 是否是“开放”系统包（WebView / Camera / android ...）的服务绑定。
+         *
+         * <p>既看显式 ComponentName，也看 {@code Intent#setPackage()} 指定的包，
+         * 避免隐式 Intent 漏判。</p>
+         */
+        protected static boolean isOpenSystemService(Intent intent) {
+            return intent != null
+                    && (ClientSystemEnv.isOpenPackage(intent.getComponent())
+                    || ClientSystemEnv.isOpenPackage(intent.getPackage()));
+        }
+
+        /**
+         * 把真实 AMS 需要的 callingPackage 换成宿主包名。调用 package 参数的索引随
+         * 签名版本不同（见各子类 override），但都在 resolvedType 之后、userId 之前。
+         */
+        protected void replaceCallingPackage(Object[] args) {
+            // Q 起 bindService 才有 callingPackage 参数（index 6），更早的版本没有。
+            if (BuildCompat.isQ() && args.length > 6 && args[6] instanceof String) {
+                args[6] = ProcessCore.getInstance().getHostPackageName();
+            }
         }
     }
 
@@ -333,9 +376,25 @@ public class ActivityManagerStub extends ClassInvocationStub {
 
         @Override
         protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
-            // instanceName
-            args[6] = null;
+            // instanceName 只对“虚拟服务”清空：guest 服务不需要隔离实例。
+            // 系统包的沙箱子进程（WebView renderer 就绑在 bindIsolatedService 上）
+            // 恰恰依赖 instanceName 为每个 renderer 创建独立沙箱进程，清掉会让
+            // renderer 无法创建 / 全部挤在同一个沙箱里。
+            Intent intent = args.length > 2 && args[2] instanceof Intent ? (Intent) args[2] : null;
+            if (!isOpenSystemService(intent)) {
+                // instanceName
+                args[6] = null;
+            }
             return super.beforeHook(who, method, args);
+        }
+
+        @Override
+        protected void replaceCallingPackage(Object[] args) {
+            // bindIsolatedService: 0 caller, 1 token, 2 service, 3 resolvedType,
+            // 4 connection, 5 flags, 6 instanceName, 7 callingPackage, 8 userId
+            if (args.length > 7 && args[7] instanceof String) {
+                args[7] = ProcessCore.getInstance().getHostPackageName();
+            }
         }
     }
 
@@ -350,9 +409,20 @@ public class ActivityManagerStub extends ClassInvocationStub {
         protected Object beforeHook(Object who, Method method, Object[] args) throws Throwable {
             // callingPackage - use host package to pass UID ownership check
             args[7] = ProcessCore.getInstance().getHostPackageName();
-            // instanceName
-            args[6] = null;
+            Intent intent = args.length > 2 && args[2] instanceof Intent ? (Intent) args[2] : null;
+            if (!isOpenSystemService(intent)) {
+                // instanceName：虚拟服务才清空，系统包的沙箱子进程必须保留
+                args[6] = null;
+            }
             return super.beforeHook(who, method, args);
+        }
+
+        @Override
+        protected void replaceCallingPackage(Object[] args) {
+            // bindServiceInstance 与 bindIsolatedService 参数布局一致
+            if (args.length > 7 && args[7] instanceof String) {
+                args[7] = ProcessCore.getInstance().getHostPackageName();
+            }
         }
     }
 

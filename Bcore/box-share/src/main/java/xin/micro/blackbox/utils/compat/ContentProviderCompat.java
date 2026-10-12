@@ -18,19 +18,36 @@ public class ContentProviderCompat {
         if (VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
             return context.getContentResolver().call(uri, method, arg, extras);
         }
-        ContentProviderClient client = acquireContentProviderClientRetry(context, uri, retryCount);
-        try {
-            if (client == null) {
-                android.util.Log.e("BlackBoxCore", "[ContentProviderCompat] Failed to acquire client for " + uri);
-                throw new IllegalAccessException("ContentProviderClient is null for " + uri);
+        // 服务端进程（:black）可能被 Android 11+ 的 Cached Apps Freezer 冻结。
+        // 冻结时 binder 调用会立刻失败并抛 DeadObjectException
+        // ("Transaction failed because process frozen")，而 acquire 拿到的连接
+        // 可能还是缓存里的旧连接，于是 call 直接失败。
+        //
+        // 每次重试都重新 acquire：这一步会重新走 system_server 的 getContentProvider，
+        // AMS 由此把承载该 provider 的 :black 进程重新算进前台/可感知的 oom_adj，
+        // 从而解冻它；随后再一次 call 才能成功。
+        int attempts = Math.max(1, retryCount);
+        RemoteException lastError = null;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            ContentProviderClient client = acquireContentProviderClientRetry(context, uri, 1);
+            try {
+                if (client == null) {
+                    android.util.Log.e("BlackBoxCore", "[ContentProviderCompat] Failed to acquire client for " + uri);
+                    throw new IllegalAccessException("ContentProviderClient is null for " + uri);
+                }
+                return client.call(method, arg, extras);
+            } catch (RemoteException e) {
+                lastError = e;
+                android.util.Log.e("BlackBoxCore", "[ContentProviderCompat] RemoteException for " + uri
+                        + " (attempt " + (attempt + 1) + "/" + attempts + ")", e);
+                if (attempt < attempts - 1) {
+                    SystemClock.sleep(50L * (attempt + 1));
+                }
+            } finally {
+                releaseQuietly(client);
             }
-            return client.call(method, arg, extras);
-        } catch (RemoteException e) {
-            android.util.Log.e("BlackBoxCore", "[ContentProviderCompat] RemoteException for " + uri, e);
-            throw new IllegalAccessException(e.getMessage());
-        } finally {
-            releaseQuietly(client);
         }
+        throw new IllegalAccessException(lastError != null ? lastError.getMessage() : ("call failed for " + uri));
     }
 
 
