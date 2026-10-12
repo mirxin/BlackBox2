@@ -23,6 +23,9 @@ public class ClientMain {
         // 映射隐藏（map hider / memory hider）已迁移到 native 的 hide 模块，
         // 由 preload 框架统一初始化：宿主通过 VMCore 入口，访客通过 vmpreload.so。
         VMCore.load();//自动调用initPreload
+        // 伪装设备信息：native 侧 hook 系统属性（ro.product.*），JNI 侧覆写
+        // android.os.Build 的静态字段，供 guest 业务代码读取。
+        VMCore.fakeBuild();
         Loader.hookLog();
         // 让 BlackBox 生成的动态代理在 getClass().getName() 上伪装成系统原本的
         // Stub$Proxy（ActivityManager.getService()/NotificationManager 等入口的兜底，

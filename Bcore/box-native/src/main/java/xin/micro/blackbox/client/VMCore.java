@@ -37,6 +37,13 @@ public class VMCore {
 
     public static native void initIORedirect();
 
+    /**
+     * 覆写 {@code android.os.Build} 的静态字段（BRAND / MANUFACTURER / MODEL /
+     * PRODUCT / DEVICE / BOARD / HARDWARE），使 guest 进程读到伪造的设备信息。
+     * 必须在 ART 已启动后、业务代码读取 Build 字段之前调用。
+     */
+    public static native void fakeBuild();
+
 
     public static native void setUserId(int userId);
     public static native void setInternalDirectoryPrefix(String prefix);

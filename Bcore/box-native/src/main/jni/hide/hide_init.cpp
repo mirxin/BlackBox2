@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "fake_prop.h"
 #include "log.h"
 #include "map_hider.h"
 #include "memory_hider.h"
@@ -53,6 +54,10 @@ void preload_init() {
     // 因此顺序与旧 ClientMain 保持一致。
     const int hooks = install_map_hider();
     LOGI("hide preload: installed map hider with %d hooks", hooks);
+
+    // 属性伪造：hook libc 的属性读取入口，让 guest 读到一台“新设备”。
+    const int prop_hooks = install_fake_prop_hooks();
+    LOGI("hide preload: installed fake property hooks with %d hooks", prop_hooks);
 
     const std::string directory = own_library_dir();
     if (directory.empty()) {

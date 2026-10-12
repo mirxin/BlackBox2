@@ -34,6 +34,8 @@ set(BOX_IO_SOURCES
 set(BOX_HIDE_SOURCES
         hide/memory_hider.cpp
         hide/map_hider.cpp
+        hide/fake_prop.cpp
+        hide/fake_build.cpp
         hide/hide_init.cpp
 )
 

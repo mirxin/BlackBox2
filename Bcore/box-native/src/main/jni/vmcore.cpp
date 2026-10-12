@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "hide/fake_build.h"
 #include "io/io_hook.h"
 #include "io/redirect.h"
 #include "preload.h"
@@ -74,6 +75,18 @@ Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     box::io::init_file_redirect_hooks();
+}
+
+// 覆写 android.os.Build 的静态字段（BRAND / MODEL / DEVICE ...）。
+// 在 guest 进程 Java 侧调用，必须在 ART 已启动后、业务读取 Build 字段之前执行。
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_fakeBuild(JNIEnv *env, jclass clazz)
+{
+    if (!box::hide::apply_fake_build(env))
+    {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                            "fakeBuild: some Build fields were not applied");
+    }
 }
 
 
