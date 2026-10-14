@@ -79,6 +79,12 @@ struct MapsStream {
     size_t kernel_position = 0;
     bool position_valid = false;
     MapEntry pending;   // 正在累积、尚未输出的合并条目
+
+    // smaps：结构与 maps 不同（每个 VMA 头后面跟多行明细），因此不做合并，
+    // 只在行级别应用过滤器。
+    bool smaps = false;
+    // 当前 smaps 记录（VMA 头 + 明细）已被过滤器整体隐藏，明细行也要一并丢弃。
+    bool suppress_details = false;
 };
 
 // "这个 fd 不是 maps" 的缓存标记。用一个静态变量的地址做哨兵，绝不解引用。
@@ -109,6 +115,9 @@ std::atomic<bool> g_cache_negative{false};
 box::io::HookSlot<ReadFn> g_read;
 box::io::HookSlot<CloseFn> g_close;
 box::io::HookSlot<LseekFn> g_lseek;
+
+// maps / smaps 行过滤器：由其它模块（crc 影子 libc）注册，热路径上只读。
+std::atomic<MapsLineFilter> g_line_filter{nullptr};
 
 // ---------------------------------------------------------------------------
 // 解析与合并
@@ -274,7 +283,54 @@ void flush_pending(MapsStream &stream) {
     stream.has_pending = false;
 }
 
-void handle_line(MapsStream &stream, const std::string &line) {
+// smaps 的明细行（Size:/Rss:/VmFlags: ...）不带缩进，只有 VMA 头行以
+// “十六进制地址-十六进制地址”开头，据此区分。
+bool looks_like_vma_header(const std::string &line) {
+    size_t pos = 0;
+    uint64_t value = 0;
+    return parse_hex(line, pos, value) && pos < line.size() && line[pos] == '-';
+}
+
+// smaps：每个 VMA 头一行，后面跟若干明细行。过滤器只能隐藏整条记录，
+// 因此头行被清空后，需要把紧随其后的明细行一起吞掉，直到下一个头行。
+void handle_smaps_line(MapsStream &stream, const std::string &line) {
+    if (!looks_like_vma_header(line)) {
+        if (!stream.suppress_details) {
+            stream.out += line;
+        }
+        return;
+    }
+
+    std::string filtered = line;
+    MapsLineFilter filter = g_line_filter.load(std::memory_order_acquire);
+    if (filter != nullptr && filter(filtered)) {
+        if (filtered.empty()) {
+            stream.suppress_details = true;
+            return;
+        }
+        stream.suppress_details = false;
+        stream.out += filtered;
+        return;
+    }
+
+    stream.suppress_details = false;
+    stream.out += line;
+}
+
+void handle_line(MapsStream &stream, const std::string &raw_line) {
+    if (stream.smaps) {
+        handle_smaps_line(stream, raw_line);
+        return;
+    }
+
+    // 先过一遍可选过滤器：允许其它模块隐藏或改写某一行。改写后的行仍走下面的
+    // 解析 / 合并逻辑，因此隐藏 libc 行不会打断相邻条目的合并。
+    std::string line = raw_line;
+    MapsLineFilter filter = g_line_filter.load(std::memory_order_acquire);
+    if (filter != nullptr && filter(line) && line.empty()) {
+        return;
+    }
+
     MapEntry entry;
     if (!parse_map_entry(line, entry) || entry.path.empty() ||
         entry.path[0] != '/') {
@@ -325,20 +381,32 @@ void process_lines(MapsStream &stream, bool final) {
 // fd 识别
 // ---------------------------------------------------------------------------
 
-bool is_maps_path(const char *path) {
+// maps 与 smaps 是同一族 /proc VMA 视图，处理方式不同：
+//   - maps：head + 每行一个 VMA，可合并碎片；
+//   - smaps：head + 每个 VMA 后跟缩进明细，只做行级过滤，不合并。
+enum class MapsKind { kNone, kMaps, kSmaps };
+
+MapsKind maps_kind_of_path(const char *path) {
     static constexpr char kProcPrefix[] = "/proc/";
-    if (strncmp(path, kProcPrefix, sizeof(kProcPrefix) - 1) != 0) {
-        return false;
+    if (path == nullptr ||
+        strncmp(path, kProcPrefix, sizeof(kProcPrefix) - 1) != 0) {
+        return MapsKind::kNone;
     }
     const char *base = strrchr(path, '/');
     if (base == nullptr) {
-        return false;
+        return MapsKind::kNone;
     }
     ++base;
-    return strcmp(base, "maps") == 0;
+    if (strcmp(base, "maps") == 0) {
+        return MapsKind::kMaps;
+    }
+    if (strcmp(base, "smaps") == 0) {
+        return MapsKind::kSmaps;
+    }
+    return MapsKind::kNone;
 }
 
-bool fd_is_maps(int fd) {
+MapsKind classify_fd(int fd) {
     char link_path[64];
     snprintf(link_path, sizeof(link_path), "/proc/self/fd/%d", fd);
 
@@ -347,10 +415,10 @@ bool fd_is_maps(int fd) {
     const long length =
         syscall(__NR_readlinkat, AT_FDCWD, link_path, target, sizeof(target) - 1);
     if (length <= 0) {
-        return false;
+        return MapsKind::kNone;
     }
     target[length] = '\0';
-    return is_maps_path(target);
+    return maps_kind_of_path(target);
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +470,7 @@ void reset_stream(int fd) {
         stream->out.clear();
         stream->eof = false;
         stream->has_pending = false;
+        stream->suppress_details = false;
     }
 }
 
@@ -425,8 +494,9 @@ MapsStream *lookup_stream(int fd) {
     // 双方互等。后果就是 ART 的 uffd 操作超时
     // （logcat: userfaultfd: MOVE ioctl seems unsupported: Connection timed out），
     // 之后 uffd 托管页再被访问即 SIGBUS(BUS_ADRERR)。
-    // fd_is_maps 用的是裸 readlinkat 系统调用，本身不需要 mmap_lock，可安全无锁调用。
-    if (!fd_is_maps(fd)) {
+    // classify_fd 用的是裸 readlinkat 系统调用，本身不需要 mmap_lock，可安全无锁调用。
+    const MapsKind kind = classify_fd(fd);
+    if (kind == MapsKind::kNone) {
         if (g_cache_negative.load(std::memory_order_acquire)) {
             MapsStream *expected = nullptr;
             g_streams[fd].compare_exchange_strong(expected, kIgnored,
@@ -440,6 +510,7 @@ MapsStream *lookup_stream(int fd) {
     if (fresh == nullptr) {
         return nullptr;
     }
+    fresh->smaps = (kind == MapsKind::kSmaps);
     MapsStream *expected = nullptr;
     if (!g_streams[fd].compare_exchange_strong(expected, fresh,
                                                std::memory_order_release,
@@ -484,8 +555,12 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
     // maps 的 MapsStream，fd 被复用成普通文件（典型是 Unity 的 APK/zip fd）后，这里会把
     // 残留的 maps 文本（或已 EOF 的 0 字节）当成文件内容返回，直接把上层数据搞坏 ——
     // 表现就是 Unity: Inflate Error: invalid code lengths set。所以每次命中缓存的 maps
-    // 流都重新确认一次 fd 还是 maps；不是就清表并透传。这个确认是系统调用，必须在锁外做。
-    if (!fd_is_maps(fd)) {
+    // 流都重新确认一次 fd 还是同一种映射文件；不是就清表并透传。这个确认是系统调用，
+    // 必须在锁外做。
+    const MapsKind current_kind = classify_fd(fd);
+    const MapsKind stream_kind =
+        stream->smaps ? MapsKind::kSmaps : MapsKind::kMaps;
+    if (current_kind != stream_kind) {
         // 无锁清槽：这条路径在 userfaultfd 缺页处理（持 mmap_write_lock）里也会走到，
         // 绝不能在这里取 g_mutex。对象不 delete 只遗弃：晚到的读者会先在锁内核对槽位、
         // 发现不是自己就返回，不会解引用；这种“fd 被 dup2/close_range/裸 syscall 换掉”
@@ -520,6 +595,7 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
                         stream->out.clear();
                         stream->eof = false;
                         stream->has_pending = false;
+                        stream->suppress_details = false;
                         stream->kernel_position = position;
                         stream->position_valid = true;
                     }
@@ -655,6 +731,10 @@ int install_map_hider() {
 
 void set_map_hider_enabled(bool enabled) {
     g_enabled.store(enabled, std::memory_order_release);
+}
+
+void set_maps_line_filter(MapsLineFilter filter) {
+    g_line_filter.store(filter, std::memory_order_release);
 }
 
 }  // namespace box::hide

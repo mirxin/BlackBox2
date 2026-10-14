@@ -1,6 +1,23 @@
 #pragma once
 
+#include <string>
+
 namespace box::hide {
+
+// maps / smaps 的行过滤器。给其它模块（如 crc 影子 libc）一个在行级别改写 / 隐藏
+// 映射视图的挂点，避免多个模块重复 inline hook 同一个 read。
+//
+// 约定：
+//   - 返回 false 表示不处理，行按原样进入 map hider 的合并逻辑；
+//   - 返回 true 表示已接管：line 被改写则以改写后的内容输出；
+//   - 返回 true 且 line 为空表示丢弃该行；对 smaps 会连同其后的明细行一起丢弃，
+//     直到下一个 VMA 头。
+//
+// 过滤器在 read 热路径上被调用，实现必须无锁、不可阻塞。
+using MapsLineFilter = bool (*)(std::string &line);
+
+// 注册 / 清空（filter=nullptr）行过滤器。线程安全，可在安装前后任意时刻调用。
+void set_maps_line_filter(MapsLineFilter filter);
 
 // 通过 inline hook libc 的 read，对 /proc/self/maps（以及 /proc/<pid>/maps、
 // /proc/self/task/<tid>/maps）的读取结果做一次“合并”：
