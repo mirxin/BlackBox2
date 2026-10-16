@@ -42,7 +42,7 @@ set(BOX_HIDE_SOURCES
 # syscall hook 模块：vApp SO 加载监听 + mprotect syscall 扫描（见 syscall/）。
 set(BOX_SYSCALL_SOURCES
         syscall/BinarySyscallFinder.cpp
-        syscall/mprotect-hook.cpp
+        syscall/syscall_hook.cpp
 )
 
 # 致命信号诊断模块：绕过 libsigchain 在内核层面接管致命信号，打印

@@ -11,7 +11,7 @@
 #include "io/io_hook.h"
 #include "log.h"
 #include "preload.h"
-#include "syscall/mprotect-hook.h"
+#include "syscall/syscall_hook.h"
 
 // 通用 preload 入口（只编译进 libvmpreload.so）。
 //

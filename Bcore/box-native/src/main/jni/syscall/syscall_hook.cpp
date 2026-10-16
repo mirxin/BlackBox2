@@ -13,7 +13,7 @@
 
 #include "../log.h"
 #include "BinarySyscallFinder.h"
-#include "mprotect-hook.h"
+#include "syscall_hook.h"
 
 namespace
 {
@@ -23,9 +23,6 @@ std::mutex g_install_mutex;
 std::mutex g_loader_hook_mutex;
 
 std::unordered_map<void *, std::string> g_hooked_sites;
-
-std::atomic<uint64_t> g_mprotect_hit_count{0};
-std::atomic<uint64_t> g_syscall_callback_count{0};
 
 bool g_loader_hooks_installed = false;
 int g_loader_hooks_count = 0;
@@ -110,39 +107,26 @@ void on_syscall_instruction(void *address, DobbyRegisterContext *context)
      *
      * 如果这个 SVC 被频繁执行，不会产生大量 log。
      */
-    if (callback_count <= 10)
-    {
-        LOGW("syscall instrumentation callback: address=%p x8=%llu count=%llu",
+    LOGI("syscall instrumentation callback: address=%p x8=%llu count=%llu",
              address, (unsigned long long)x8, (unsigned long long)callback_count);
-    }
 
-    /*
-     * Android ARM64:
-     *
-     * __NR_mprotect = 226
-     */
-    if (x8 == (uint64_t)__NR_mprotect)
-    {
-        const uint64_t hit_count = g_mprotect_hit_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    // if (x8 == (uint64_t)__NR_mprotect)
+    // {
 
-        LOGW("mprotect syscall callback hit: address=%p x8=%llu hit=%llu",
-             address, (unsigned long long)x8, (unsigned long long)hit_count);
-    }
+    //     LOGW("mprotect syscall callback hit: address=%p x8=%llu",
+    //          address, (unsigned long long)x8);
+    // }
 }
 
-bool hook_mprotect_syscall(const char *path, int syscall_number, void *instruction)
+bool on_found_raw_syscall(const char *path, int syscall_number, void *instruction)
 {
     if (instruction == nullptr)
         return true;
 
     /*
      * syscall_number:
-     *
-     * 226 = 静态识别为 mprotect
-     *
+     * number = 静态识别为指定syscall
      * -1  = 静态无法识别，需要 runtime 判断 x8
-     *
-     * 其他值 = 已知不是 mprotect
      */
     if (syscall_number != __NR_mprotect && syscall_number != -1)
     {
@@ -264,7 +248,7 @@ int scan_loaded_vapp_library(const char *requested_path)
     for (const std::string &path : matched_libraries)
     {
         LOGI("scanning newly loaded vApp SO %s", path.c_str());
-        findSyscalls(path.c_str(), hook_mprotect_syscall);
+        findSyscalls(path.c_str(), on_found_raw_syscall);
     }
 
     LOGI("finished mprotect scan for %s: matched %zu mapped library paths",
@@ -347,7 +331,7 @@ bool install_loader_hook(const char *symbol,
 
 } // namespace
 
-int install_mprotect_syscall_test_hook()
+int install_raw_syscall_hook()
 {
     std::lock_guard<std::mutex> lock(g_loader_hook_mutex);
 
@@ -382,16 +366,11 @@ int install_mprotect_syscall_test_hook()
     return installed;
 }
 
-uint64_t get_mprotect_syscall_hit_count()
-{
-    return g_mprotect_hit_count.load(std::memory_order_relaxed);
-}
-
 namespace box::syscall {
 
 void preload_init()
 {
-    install_mprotect_syscall_test_hook();
+    install_raw_syscall_hook();
 }
 
 }  // namespace box::syscall

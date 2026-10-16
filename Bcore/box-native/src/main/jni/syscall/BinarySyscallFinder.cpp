@@ -220,8 +220,7 @@ bool search_memory_syscall(uintptr_t start, uintptr_t end, const char *path, boo
         uint32_t insn = *reinterpret_cast<const uint32_t *>(address);
         if (!is_svc_0(insn)) continue;
 
-        LOGW("found svc #0 at %p", (void *)address);
-        dump_instructions_around(address, start, end);
+        // dump_instructions_around(address, start, end);
 
         const uint32_t *svc = reinterpret_cast<const uint32_t *>(address);
         unsigned syscall_number = 0;
@@ -233,7 +232,6 @@ bool search_memory_syscall(uintptr_t start, uintptr_t end, const char *path, boo
                 continue;
             }
 
-            LOGW("decoded syscall at %p => %u", (void *)address, syscall_number);
             callback(path, (int)syscall_number, (void *)address);
         } else {
             /*
@@ -247,7 +245,6 @@ bool search_memory_syscall(uintptr_t start, uintptr_t end, const char *path, boo
              *
              * callback 必须允许这种 SVC 继续进入 runtime instrumentation。
              */
-            LOGW("unable to decode syscall number before svc at %p; runtime syscall candidate", (void *)address);
             callback(path, -1, (void *)address);
         }
     }
@@ -297,8 +294,6 @@ bool findSyscalls(const char *path, bool (*callback)(const char *, int, void *))
 
             if (strstr(mapped_path, path) == NULL) continue;
         }
-
-        LOGD("scanning executable mapping %lx-%lx for %s", start, end, path ? path : "(all)");
 
         search_memory_syscall((addr_t)start, (addr_t)end, path, callback);
     }

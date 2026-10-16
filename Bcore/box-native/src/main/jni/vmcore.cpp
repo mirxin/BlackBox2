@@ -8,7 +8,7 @@
 #include "io/io_hook.h"
 #include "io/redirect.h"
 #include "preload.h"
-#include "syscall/mprotect-hook.h"
+#include "syscall/syscall_hook.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
 

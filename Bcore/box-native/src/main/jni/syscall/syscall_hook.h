@@ -10,10 +10,7 @@
 // 目前主要用于验证 syscall hook 的可行性。
 //
 // 安装函数幂等，可重复调用。
-int install_mprotect_syscall_test_hook();
-
-// 已命中的 mprotect syscall 次数。
-uint64_t get_mprotect_syscall_hit_count();
+int install_raw_syscall_hook();
 
 namespace box::syscall {
 

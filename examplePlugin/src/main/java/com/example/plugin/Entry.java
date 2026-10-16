@@ -28,7 +28,7 @@ public final class Entry implements BlackBoxPlugin {
 
     @Override
     public void onEvent(PluginEvent event, Object... args) {
-        Log.i(TAG, "Plugin event: " + event);
+        // Log.i(TAG, "Plugin event: " + event);
         if (event == PluginEvent.ON_PREPARE_PROXY) {
             ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1]);
         }
