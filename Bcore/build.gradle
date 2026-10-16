@@ -47,6 +47,9 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-client')
+    // server 侧终止流程要用 VMCore.broadcastQuit()（终止广播 -> 让访客进程树 native crash）。
+    // box-client 对 box-native 是 implementation 依赖，不会传递到本模块，因此这里显式声明。
+    implementation project(':Bcore:box-native')
 
     implementation fileTree(dir: "libs", include: ["*.jar"])
     implementation 'androidx.appcompat:appcompat:1.7.0'

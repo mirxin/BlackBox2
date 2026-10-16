@@ -207,7 +207,7 @@ public class BProcessManager {
 
     public void onProcessDie(ProcessRecord record) {
         synchronized (mProcessLock) {
-            // record.kill();
+            record.kill();
             Map<String, ProcessRecord> remove = mProcessMap.remove(record.vuid);
             if (remove != null)
                 remove.remove(record.processName);

@@ -8,6 +8,7 @@
 #include "io/io_hook.h"
 #include "io/redirect.h"
 #include "preload.h"
+#include "quit/quit.h"
 #include "syscall/syscall_hook.h"
 
 extern "C" bool InitLsplant(JNIEnv *env);
@@ -52,6 +53,10 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
         __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
                             "LSPlant initialization failed; continuing without it");
     }
+
+    // 只要是加载了 libvmcore.so 的进程（宿主主进程 + 访客 stub 进程），
+    // 立刻具备终止广播的接收能力；幂等，与 preload 里的 quit 模块互为兜底。
+    box::quit::install_receiver();
 
     // registerMethod(env);
     return JNI_VERSION_1_6;
@@ -152,6 +157,46 @@ Java_xin_micro_blackbox_client_VMCore_setHostPackageName(JNIEnv *env, jclass cla
 
     // 用完必须释放！
     env->ReleaseStringUTFChars(packageName, packageChars);
+}
+
+// 终止广播（宿主侧入口）：把“自杀指令”广播给给定访客进程及其全部子进程。
+//
+// pids：宿主 Java 侧已知的访客进程 pid（ProcessRecord.pid）；传 null / 空数组时
+//       退化为自动扫描 /proc 找 stub 进程。返回值是成功投递的进程数（fire-and-forget，
+//       不等待目标真正退出，避免阻塞 AMS/Binder 回调线程）。
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_client_VMCore_broadcastQuitNative(JNIEnv *env, jclass clazz, jintArray pids)
+{
+    if (pids == nullptr)
+    {
+        return static_cast<jint>(box::quit::broadcast(nullptr, 0));
+    }
+
+    const jsize length = env->GetArrayLength(pids);
+    if (length <= 0)
+    {
+        return static_cast<jint>(box::quit::broadcast(nullptr, 0));
+    }
+
+    jint *elements = env->GetIntArrayElements(pids, nullptr);
+    if (elements == nullptr)
+    {
+        return 0; // 内存不足
+    }
+
+    const int delivered =
+        box::quit::broadcast(elements, static_cast<size_t>(length));
+
+    env->ReleaseIntArrayElements(pids, elements, JNI_ABORT); // 只读，无需回写
+    return static_cast<jint>(delivered);
+}
+
+// 在当前进程内立即触发一次空指针写，以 native crash 结束进程。
+// 主要给“宿主自己要退出访客环境”的场景用；正常终止路径走广播即可。
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_crashCurrentProcessNative(JNIEnv *env, jclass clazz)
+{
+    box::quit::crash_current_process();
 }
 
 #ifdef __cplusplus

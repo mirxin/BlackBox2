@@ -71,4 +71,21 @@ dependencies {
     implementation 'androidx.annotation:annotation:1.7.0'
     implementation 'com.fpliu.ndk.pkg.prefab.android.21:xz:5.2.5'  // xz
     implementation project(':Bcore:lib-lsplant')
+
+    // DexKit：静态 dex 分析/反混淆，用来在运行时定位被混淆的类、方法、字段。
+    // 它同时带来 Java 类（org.luckypray.dexkit.*）和原生库 jni/<abi>/libdexkit.so。
+    // box-native 是 box-client 的依赖，所以两者都会被打进宿主 APK。
+    //
+    // 这里必须是 api 而不是 implementation：插件模块（examplePlugin）用
+    // compileOnly project(':Bcore:box-native') 编译，需要在它自己的编译类路径上
+    // 看到 org.luckypray.dexkit.*，否则插件里没法 import DexKit 的类型。
+    api('org.luckypray:dexkit:2.2.0') {
+        // dev.rikka.ndk.thirdparty:cxx 是 DexKit 构建时用的静态 libc++（prefab 包名也叫
+        // cxx），会和 NDK 自带的 cxx prefab 包撞名；而 libdexkit.so 的 DT_NEEDED 里并没有
+        // libc++_shared.so（只有 libz/liblog/libm/libdl/libc），box-native 自己也已经用
+        // -DANDROID_STL=c++_shared，所以这个包不需要，排除掉更干净。
+        exclude group: 'dev.rikka.ndk.thirdparty', module: 'cxx'
+    }
+    // DexKit 是 Kotlin 写的，运行期需要 kotlin-stdlib（宿主其它模块已引入 2.1.0）。
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0'
 }

@@ -508,8 +508,11 @@ public class BClient extends IBClient.Stub {
             // NoClassDefFoundError: androidx.core.content.FileProvider 之类的崩溃。
             retryDeferredProviders(mInitialApplication);
 
-            // [已停用] AppLifecycleCallback - afterApplicationOnCreate
-            // BlackBoxCore.get().getAppLifecycleCallback().afterApplicationOnCreate(...)
+            // 把 guest 的 Application 一并交给插件：插件的 DexClassLoader 父加载器是宿主
+            // (box-client) 的加载器，看不到访客 APK 里的类；插件要想 Class.forName 访客的类
+            // (例如 com.tencent.mobileqq.*)，必须用这里传下去的 application.getClassLoader()。
+            PluginManager.dispatchEvent(PluginEvent.AFTER_APPLICATION_CREATE,
+                    packageName, processName, application);
 
             registerReceivers(mInitialApplication);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());

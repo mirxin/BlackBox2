@@ -57,6 +57,8 @@ android {
 dependencies {
     compileOnly project(':Bcore:box-client')
     compileOnly project(':Bcore:box-native')
+    
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.0" // 版本按项目实际
 }
 
 tasks.register('packagePlugin', Zip) {

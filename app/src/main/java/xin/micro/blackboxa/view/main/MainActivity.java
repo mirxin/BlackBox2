@@ -129,22 +129,22 @@ public class MainActivity extends BaseActivity {
             startActivity(new Intent(this, PluginManagerActivity.class));
         } else if (itemId == R.id.main_exit) {
             // 1. 通知所有子进程主动退出（:black / :vat 等）
-            Intent exitIntent = new Intent("xin.micro.blackbox.ACTION_EXIT");
-            exitIntent.setPackage(getPackageName());
-            sendBroadcast(exitIntent);
+            // Intent exitIntent = new Intent("xin.micro.blackbox.ACTION_EXIT");
+            // exitIntent.setPackage(getPackageName());
+            // sendBroadcast(exitIntent);
 
             // 2. 给子进程一点时间处理 stopSelf / stopForeground
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                // 3. 关闭当前 Activity 栈
-                finishAffinity();
+            // new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            //     // 3. 关闭当前 Activity 栈
+            //     finishAffinity();
 
-                // 4. 兜底：杀掉同 uid 的所有进程（含 :black、:vat）
+            //     // 4. 兜底：杀掉同 uid 的所有进程（含 :black、:vat）
                 killSameUidProcesses();
 
-                // 5. 杀掉自己 + 退出 JVM
-                android.os.Process.killProcess(android.os.Process.myPid());
-                System.exit(0);
-            }, 500);
+            //     // 5. 杀掉自己 + 退出 JVM
+            //     android.os.Process.killProcess(android.os.Process.myPid());
+            //     System.exit(0);
+            // }, 500);
         }
         return true;
     }
