@@ -49,7 +49,7 @@ public final class LSPlantHook {
     }
 
     @Keep
-    private static native Object nativeHookMethod(Method method, Object hooker, Method callback);
+    private static native Object nativeHookMethod(Method method, Object hooker, Method callback); // hooker = 上下文对象
 
     @Keep
     private static native boolean nativeUnhookMethod(Method method);

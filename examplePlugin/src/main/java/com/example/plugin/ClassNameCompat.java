@@ -95,20 +95,11 @@ public final class ClassNameCompat {
             LSPlantHook.hookMethod(method, new HookCallback() {
                 @Override
                 public Object onHooked(HookHandle handle, Object receiver, Object[] args) throws Throwable {
-                    Object thisObj = receiver;
-                    Object[] realArgs = args;
-                    if (!handle.isStaticMethod()) {
-                        if (args != null && args.length > 0) {
-                            thisObj = args[0];
-                            realArgs = Arrays.copyOfRange(args, 1, args.length);
-                        }
-                    }
-
-                    String spoofed = spoof(thisObj, kind);
+                    String spoofed = spoof(receiver, kind);
                     if (spoofed != null) {
                         return spoofed;
                     }
-                    return handle.invokeOriginal(thisObj, realArgs);
+                    return handle.invokeOriginal(receiver, args);
                 }
             });
             Log.i(TAG, "hooked Class." + methodName);
