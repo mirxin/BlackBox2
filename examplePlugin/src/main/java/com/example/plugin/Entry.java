@@ -41,6 +41,7 @@ public final class Entry implements BlackBoxPlugin {
             // Application 传下去。
             TencentCompat.install(application);
             QQCompat1.install(application);
+            QQCompat2.install(application);
         }
     }
 

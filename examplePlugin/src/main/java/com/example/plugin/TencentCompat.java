@@ -5,10 +5,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import org.luckypray.dexkit.query.FindMethod;
+import org.luckypray.dexkit.query.matchers.MethodMatcher;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import xin.micro.blackbox.lsplant.HookCallback;
@@ -40,6 +44,7 @@ public final class TencentCompat {
     // ===== 原有功能：ChannelManager.sendMessage 落盘 =====
     private static final String CHANNEL_CLASS = "com.tencent.mobileqq.channel.ChannelManager";
     private static final String CHANNEL_METHOD = "sendMessage";
+    private static final String CHANNEL_HINT_PACKAGE = "com.tencent.mobileqq.channel";
 
     /** 类当时还没出现在 guest 的 dex 路径上（加固壳/动态 dex）时的重试节奏。 */
     private static final int MAX_ATTEMPTS = 20;
@@ -510,7 +515,7 @@ public final class TencentCompat {
                 if (sInstalled.get()) {
                     return;
                 }
-                Method target = DexKitScanner.findChannelSendMessage(guestApplication);
+                Method target = findChannelSendMessage(guestApplication);
                 if (target == null) {
                     Log.w(TAG, "DexKit could not locate " + CHANNEL_METHOD
                             + "(String, byte[], long) in " + guestApplication.getPackageName());
@@ -519,6 +524,32 @@ public final class TencentCompat {
                 hookChannelSendMessage(target);
             }
         }, "TencentCompat-DexKit").start();
+    }
+
+    private static Method findChannelSendMessage(Application guestApplication) {
+        List<Method> candidates = DexKitScanner.findMethods(guestApplication,
+                FindMethod.create()
+                        .searchPackages("com.tencent.mobileqq")
+                        .matcher(MethodMatcher.create()
+                                .name(CHANNEL_METHOD)
+                                .paramTypes(String.class, byte[].class, long.class)
+                                .returnType("void")));
+
+        Log.i(TAG, "DexKit matched " + candidates.size() + " candidate(s) for "
+                + CHANNEL_METHOD + "(String, byte[], long)");
+
+        Method best = null;
+        for (Method candidate : candidates) {
+            String declaredClass = candidate.getDeclaringClass().getName();
+            Log.i(TAG, "candidate: " + candidate + " @ " + declaredClass);
+            if (best == null) {
+                best = candidate;
+            }
+            if (declaredClass.startsWith(CHANNEL_HINT_PACKAGE)) {
+                return candidate;
+            }
+        }
+        return best;
     }
 
     private static void scheduleRetry(final Application guestApplication) {

@@ -5,36 +5,25 @@ import android.util.Log;
 
 import org.luckypray.dexkit.DexKitBridge;
 import org.luckypray.dexkit.query.FindMethod;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
 import org.luckypray.dexkit.result.MethodData;
 import org.luckypray.dexkit.result.MethodDataList;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import xin.micro.blackbox.dexkit.DexKitCompat;
 
 /**
- * 用 box-native 里的 DexKit 在访客 APK 中定位目标方法。
+ * DexKit bridge 和查询结果解析的通用工具。
  *
- * <p>插件的 {@code Class.forName("com.tencent.mobileqq.channel.ChannelManager")} 只能按
- * “字面类名 + 字面方法名”查找。QQ 一旦把类名混淆掉（R8/加固壳），这条路永远失败，
- * 日志里就是 {@code ClassNotFoundException}。
- *
- * <p>DexKit 直接解析访客 APK 的 dex，按包名、方法名、参数类型、字符串常量等特征做匹配，
- * 因此即使类名被混淆，只要特征还在就能定位。这里用它兜底查找
- * {@code sendMessage(String, byte[], long)}。
+ * <p>此类负责缓存访客 APK 的 bridge、执行调用方提供的查询，并把结果解析为访客
+ * class loader 中的反射方法。具体目标和候选选择策略由对应功能类负责。
  */
 public final class DexKitScanner {
 
     private static final String TAG = "DexKitScanner";
-
-    /** 先限定在 QQ 自己的包里，避免匹配到无关的 sendMessage。 */
-    private static final String TARGET_PACKAGE = "com.tencent.mobileqq";
-
-    /** 已知的目标包名，用于在多个候选里优先选中。 */
-    private static final String HINT_PACKAGE = "com.tencent.mobileqq.channel";
-
-    private static final String TARGET_METHOD = "sendMessage";
 
     private static final Object BRIDGE_LOCK = new Object();
 
@@ -45,58 +34,37 @@ public final class DexKitScanner {
     private DexKitScanner() {
     }
 
-    /**
-     * 在访客 APK 里查找 {@code sendMessage(String, byte[], long)}。
-     *
-     * <p>会解析访客 APK 的 dex，属于耗时操作，请在后台线程调用。
-     *
-     * @param guestApplication 访客进程的 Application
-     * @return 找到的方法；DexKit 不可用、没匹配到，或调用方类加载器无法解析该签名时返回 null
-     */
-    public static Method findChannelSendMessage(Application guestApplication) {
-        if (guestApplication == null) {
-            return null;
+    /** 在访客 APK 中执行自定义方法查询，并解析访客类加载器中的候选方法。 */
+    public static List<Method> findMethods(Application guestApplication, FindMethod query) {
+        if (guestApplication == null || query == null) {
+            return Collections.emptyList();
         }
-        final ClassLoader guestClassLoader = guestApplication.getClassLoader();
-        try {
-            DexKitBridge bridge = bridge(guestApplication);
 
-            MethodDataList candidates = bridge.findMethod(FindMethod.create()
-                    .searchPackages(TARGET_PACKAGE)
-                    .matcher(MethodMatcher.create()
-                            .name(TARGET_METHOD)
-                            .paramTypes(String.class, byte[].class, long.class)
-                            .returnType("void")));
-
-            Log.i(TAG, "DexKit matched " + candidates.size() + " candidate(s) for "
-                    + TARGET_METHOD + "(String, byte[], long)");
-
-            MethodData best = null;
-            for (MethodData candidate : candidates) {
-                String declaredClass = candidate.getDeclaredClassName();
-                Log.i(TAG, "candidate: " + candidate.getMethodSign() + " @ " + declaredClass);
-                if (best == null) {
-                    best = candidate;
+        List<Method> methods = new ArrayList<>();
+        ClassLoader guestClassLoader = guestApplication.getClassLoader();
+        synchronized (BRIDGE_LOCK) {
+            try {
+                MethodDataList candidates = bridge(guestApplication).findMethod(query);
+                if (candidates == null || candidates.isEmpty()) {
+                    return methods;
                 }
-                // 已知包名的候选优先；包名也被混淆时退回第一个。
-                if (declaredClass != null && declaredClass.startsWith(HINT_PACKAGE)) {
-                    best = candidate;
-                    break;
+                for (MethodData candidate : candidates) {
+                    try {
+                        Method method = candidate.getMethodInstance(guestClassLoader);
+                        if (method != null) {
+                            methods.add(method);
+                            Log.i(TAG, "resolved by DexKit: " + method);
+                        }
+                    } catch (Throwable error) {
+                        Log.w(TAG, "resolve DexKit candidate failed: "
+                                + candidate.getMethodSign(), error);
+                    }
                 }
+            } catch (Throwable error) {
+                Log.w(TAG, "DexKit lookup failed", error);
             }
-            if (best == null) {
-                return null;
-            }
-
-            Method target = best.getMethodInstance(guestClassLoader);
-            Log.i(TAG, "resolved by DexKit: " + target);
-            return target;
-        } catch (Throwable error) {
-            // DexKit 不可用（libdexkit.so 没打进宿主、ABI 不匹配等）或壳的 dex 无法解析，
-            // 都不应该让插件崩溃，交给调用方走原有逻辑。
-            Log.w(TAG, "DexKit lookup failed", error);
-            return null;
         }
+        return methods;
     }
 
     /** 释放缓存的 bridge；访客进程结束或插件停用时调用。 */
