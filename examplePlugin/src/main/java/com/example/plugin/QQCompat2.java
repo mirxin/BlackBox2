@@ -171,6 +171,12 @@ public final class QQCompat2 {
                     } catch (Throwable t) {
                         Log.w(LOGTAG_PACKET, "log onMsfPush failed", t);
                     }
+                    StringBuilder sb = new StringBuilder();
+                    for (StackTraceElement element : Thread.currentThread().getStackTrace()) {
+                        sb.append("\tat ").append(element).append("\n");
+                    }
+                    Log.d(TAG, sb.toString());
+
                     return handle.invokeOriginal(receiver, args);
                 }
             });
