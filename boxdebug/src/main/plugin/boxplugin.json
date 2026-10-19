@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "boxdebug",
+  "name": "BoxDebug",
+  "description": "浮窗调试模块：音量+显示浮窗，音量-隐藏浮窗",
+  "versionCode": 1,
+  "dex": "classes.dex",
+  "mainClass": "com.boxdebug.Entry"
+}

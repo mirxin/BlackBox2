@@ -7,5 +7,6 @@ include ':Bcore:box-client'
 include ':Bcore:box-native'
 include ':app'
 include ':examplePlugin'
+include ':boxdebug'
 
 rootProject.name = "BlackBox"
