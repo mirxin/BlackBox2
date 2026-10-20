@@ -11,14 +11,16 @@ import xin.micro.blackbox.client.plugins.PluginEvent;
 /**
  * boxdebug 插件入口。
  *
- * <p>模块只做两件事：在访客进程里挂一个悬浮调试面板，并监听音量键。
- * 音量上键显示面板，音量下键隐藏面板。</p>
+ * <p>模块在访客进程里创建全屏调试浮窗，并监听音量键：音量上键显示，音量下键隐藏。</p>
  */
 public final class Entry implements BlackBoxPlugin {
     private static final String TAG = "BoxDebug";
 
+    private File pluginDir;
+
     @Override
     public boolean onLoad(File pluginDir) {
+        this.pluginDir = pluginDir;
         Log.i(TAG, "BoxDebug plugin loaded from " + pluginDir);
         return true;
     }
@@ -36,6 +38,6 @@ public final class Entry implements BlackBoxPlugin {
             Log.w(TAG, "AFTER_APPLICATION_CREATE without Application, skip");
             return;
         }
-        DebugSession.install(application);
+        DebugSession.install(application, pluginDir);
     }
 }

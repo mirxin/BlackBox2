@@ -1,0 +1,43 @@
+对悬浮窗进行的更新：
+浮窗全屏 (显示时触摸不穿透到下层)
+顶部是跳转界面栏包含：放大镜图标(搜索 主窗口) 星星图标(HookedMethod与关注的类) 文档图标(日志)  设置图标
+
+目录结构重构
+Entry.java
+floating/ 浮窗实现、音量监听显示浮窗等支持性组件
+layout/ 浮窗内的界面实现
+core/ 功能实现
+|Storage
+|ClassSearch
+|...
+
+搜索界面：
+包含
+```
+搜索框 搜索按钮 关注按钮
+分割线
+列表
+```
+输入 PackageName.ClassName 如com.example.abc 
+按下搜索按钮将com.example识别为包名 abc识别为类名 使用dexkit找到这个Class 如果没有 就显示没有找到
+如果找到 就在列表中显示[此类中的方法、字段]
+点击列表项目时显示一个面板 如果项目是
+字段->显示属于的类
+方法->详细信息(签名)、关注按钮、Hook按钮
+
+收藏界面：
+关注了的Class HookedMethod在此处显示 可以随时取消Hook 取消关注
+
+日志界面：
+(列表 eg: com.example.a:add(int,int)) // 其中每一个是一个Method 点击查看调用日志的列表
+->HH:SS Called 点击查看调用堆栈 传入参数(只显示例如int String这些基本类型 其余显示为"Object?")
+
+设置界面:
+显示文本：暂无设置项目
+
+core/中的一些建议
+dexkit搜索类时默认排除如com.android.* android.* kotlin.* 这些
+
+
+浮窗风格：GameGuardian 即黑-灰-白配色
+

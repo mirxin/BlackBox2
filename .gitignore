@@ -92,3 +92,4 @@ lint/tmp/
 
 # Custom
 logs/
+.tmp/
