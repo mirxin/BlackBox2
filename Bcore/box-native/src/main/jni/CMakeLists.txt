@@ -42,6 +42,7 @@ set(BOX_HIDE_SOURCES
 # syscall hook 模块：vApp SO 加载监听 + mprotect syscall 扫描（见 syscall/）。
 set(BOX_SYSCALL_SOURCES
         syscall/BinarySyscallFinder.cpp
+        syscall/syscall_scan.cpp
         syscall/syscall_hook.cpp
 )
 

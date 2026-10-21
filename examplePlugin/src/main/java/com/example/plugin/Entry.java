@@ -39,6 +39,7 @@ public final class Entry implements BlackBoxPlugin {
             // TencentCompat 除了用 application.getClassLoader() 直接查类名，还会在类名被
             // 混淆时通过 DexKit（box-native）解析访客 APK 兜底定位，所以这里把整个
             // Application 传下去。
+            if(args[0] == "com.tencent.mobileqq"){
             TencentCompat.install(application);
             QQCompat1.install(application);
             QQCompat2.install(application);
@@ -47,6 +48,7 @@ public final class Entry implements BlackBoxPlugin {
             QQCompat5.install(application);
             QQCompat6.install(application);
             QQCompat7.install(application);
+            }
         }
     }
 

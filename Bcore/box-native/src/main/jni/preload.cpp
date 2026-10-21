@@ -65,7 +65,7 @@ void register_builtin_modules() {
         // register_module("fatal", &box::fatal::preload_init, 50);
         register_module("hide", &box::hide::preload_init, 100); //会有严重问题
         register_module("io", &box::io::preload_init, 200);
-        // register_module("syscall", &box::syscall::preload_init, 300);
+        register_module("syscall", &box::syscall::preload_init, 300);
     });
 }
 

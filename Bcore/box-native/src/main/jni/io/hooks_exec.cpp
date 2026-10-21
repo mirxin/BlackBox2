@@ -1,6 +1,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -426,6 +427,14 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         }
         const RedirectConfig config = snapshot_redirect_config();
         env_storage.push_back("BOX_VM_PRELOAD=1");
+
+        // syscall hook 的全局开关随进程继承（其余 BOX_VM_ 变量由本函数统一下发）。
+        const char *exec_mem_syscall_hook = getenv("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK");
+        if (exec_mem_syscall_hook != nullptr && exec_mem_syscall_hook[0] != '\0') {
+            env_storage.push_back(std::string("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=") +
+                                  exec_mem_syscall_hook);
+        }
+
         env_storage.push_back("BOX_IO_INTERNAL_PREFIX=" + config.internal_prefix);
         env_storage.push_back("BOX_IO_EXTERNAL_PREFIX=" + config.external_prefix);
         env_storage.push_back("BOX_IO_USER_ID=" + std::to_string(config.user_id));
