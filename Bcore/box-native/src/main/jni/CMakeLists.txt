@@ -10,6 +10,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_subdirectory(../../../Dobby-latest dobby_build)
 
 
+# libc inline-hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩。
+# 只提供机制，不绑定具体业务符号；IO / hide / syscall 等模块复用它（见 hook/）。
+set(BOX_HOOK_SOURCES
+        hook/libc/libc_hook.cpp
+)
+
 # IO 路径重定向模块（按职责拆分，见 io/）。
 set(BOX_IO_SOURCES
         io/io_state.cpp
@@ -46,12 +52,6 @@ set(BOX_SYSCALL_SOURCES
         syscall/syscall_hook.cpp
 )
 
-# 致命信号诊断模块：绕过 libsigchain 在内核层面接管致命信号，打印
-# 信号/fault 地址/所属映射/回溯，并链回原处理者（见 fatal/）。
-set(BOX_FATAL_SOURCES
-        fatal/fatal_init.cpp
-)
-
 set(BOX_QUIT_SOURCES
         quit/quit.cpp
 )
@@ -71,10 +71,10 @@ set(BOX_PRELOAD_SOURCES
 # 注意：本库是 vmcore 的依赖，反向不成立（vmpreload 不依赖 vmcore/lsplant/xz），
 # 因此在 guest 进程里 LD_PRELOAD 它仍然是干净的最小依赖。
 add_library(vmpreload SHARED
+        ${BOX_HOOK_SOURCES}
         ${BOX_HIDE_SOURCES}
         ${BOX_SYSCALL_SOURCES}
         ${BOX_IO_SOURCES}
-        ${BOX_FATAL_SOURCES}
         ${BOX_QUIT_SOURCES}
         ${BOX_PRELOAD_SOURCES}
 )

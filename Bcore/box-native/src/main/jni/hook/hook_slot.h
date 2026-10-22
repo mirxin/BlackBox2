@@ -1,5 +1,5 @@
-#ifndef BOX_IO_HOOK_SLOT_H
-#define BOX_IO_HOOK_SLOT_H
+#ifndef BOX_HOOK_HOOK_SLOT_H
+#define BOX_HOOK_HOOK_SLOT_H
 
 #include <dlfcn.h>
 
@@ -10,7 +10,12 @@
 #include "dobby.h"
 #include "log.h"
 
-namespace box::io {
+// 通用 inline hook 基础设施。
+//
+// 这里只关心“一个函数被 Dobby 替换后，原始实现如何安全地暴露给业务线程”，
+// 不关心被 hook 的是 libc / libart / 其它库。与具体目标库相关的符号解析放在
+// hook/libc/ 下（见 hook/libc/libc_hook.h），业务模块只依赖本文件即可复用。
+namespace box::hook {
 
 // 保存某个被 Hook 函数的原始实现（Dobby trampoline）。
 //
@@ -83,47 +88,66 @@ inline bool has_room_for_patch(const void *target, size_t patch_size) {
     return last.dli_saddr == self.dli_saddr;
 }
 
-// 安装一个 inline Hook，并在成功时把 trampoline 发布到 slot。
+// 安装一个 inline Hook，并返回 trampoline（类型擦除版本）。
 //
 // 返回 false 的几种情形：
 //   1. 符号不存在 / DobbyHook 失败 —— hook 未生效，调用点走 syscall；
-//   2. 函数太短、补丁会覆盖邻居 —— 主动跳过，避免写坏其它 libc 函数；
+//   2. 函数太短、补丁会覆盖邻居 —— 主动跳过，避免写坏其它函数；
 //   3. hook 生效但没有拿到 trampoline —— 回滚补丁。
-template <typename Fn, typename HookedFn>
-bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
-                       const char *name) {
+inline bool install_hook_raw(void *target, dobby_dummy_func_t hooked,
+                             dobby_dummy_func_t *trampoline, const char *name) {
+    if (trampoline != nullptr) {
+        *trampoline = nullptr;
+    }
     if (target == nullptr) {
         LOGE("hook %s: symbol not found", name);
         return false;
     }
+    if (hooked == nullptr) {
+        LOGE("hook %s: null replacement", name);
+        return false;
+    }
 
     const size_t patch_size = trampoline_patch_size(
-        target, reinterpret_cast<const void *>(reinterpret_cast<dobby_dummy_func_t>(hooked)));
+        target, reinterpret_cast<const void *>(hooked));
     if (!has_room_for_patch(target, patch_size)) {
         LOGW("skip %s: function too small for a %zu-byte patch (would clobber neighbour)",
              name, patch_size);
         return false;
     }
 
-    dobby_dummy_func_t trampoline = nullptr;
-    const int ret =
-        DobbyHook(target, reinterpret_cast<dobby_dummy_func_t>(hooked), &trampoline);
+    dobby_dummy_func_t original = nullptr;
+    const int ret = DobbyHook(target, hooked, &original);
     if (ret != 0) {
         LOGE("hook %s failed: %d", name, ret);
         return false;
     }
-    if (trampoline == nullptr) {
+    if (original == nullptr) {
         // 没有 trampoline 就无法安全回退，撤销补丁，让函数恢复原状。
         LOGW("hook %s installed without trampoline; rolling back", name);
         DobbyDestroy(target);
         return false;
     }
 
-    slot.publish(reinterpret_cast<Fn>(trampoline));
-    // LOGI("hook %s ok", name);
+    if (trampoline != nullptr) {
+        *trampoline = original;
+    }
     return true;
 }
 
-}  // namespace box::io
+// 安装一个 inline Hook，并在成功时把 trampoline 发布到 slot。
+template <typename Fn, typename HookedFn>
+bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
+                       const char *name) {
+    dobby_dummy_func_t trampoline = nullptr;
+    if (!install_hook_raw(target, reinterpret_cast<dobby_dummy_func_t>(hooked),
+                          &trampoline, name)) {
+        return false;
+    }
+    slot.publish(reinterpret_cast<Fn>(trampoline));
+    return true;
+}
 
-#endif  // BOX_IO_HOOK_SLOT_H
+}  // namespace box::hook
+
+#endif  // BOX_HOOK_HOOK_SLOT_H

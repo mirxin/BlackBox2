@@ -11,6 +11,7 @@
 
 #include <dobby.h>
 
+#include "../hook/hook_slot.h"
 #include "../log.h"
 #include "BinarySyscallFinder.h"
 #include "syscall_hook.h"
@@ -259,12 +260,10 @@ bool install_symbol_hook(const char *symbol,
         return false;
     }
 
-    const int result = DobbyHook(target, replacement, original);
-
-    if (result != RT_SUCCESS || *original == nullptr) {
+    // 复用通用安装器：补丁空间检查、trampoline 校验与日志都在 hook/ 层。
+    if (!box::hook::install_hook_raw(target, replacement, original, symbol)) {
         hooked_targets.erase(target);
-        LOGW("syscall hook: unable to hook loader symbol %s at %p result=%d",
-             symbol, target, result);
+        LOGW("syscall hook: unable to hook loader symbol %s at %p", symbol, target);
         return false;
     }
 

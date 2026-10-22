@@ -6,7 +6,6 @@
 #include <mutex>
 #include <vector>
 
-#include "fatal/fatal_init.h"
 #include "hide/hide_init.h"
 #include "io/io_hook.h"
 #include "log.h"
@@ -62,7 +61,6 @@ void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
         register_module("quit", &box::quit::install_receiver, 5);
-        // register_module("fatal", &box::fatal::preload_init, 50);
         register_module("hide", &box::hide::preload_init, 100); //会有严重问题
         register_module("io", &box::io::preload_init, 200);
         register_module("syscall", &box::syscall::preload_init, 300);

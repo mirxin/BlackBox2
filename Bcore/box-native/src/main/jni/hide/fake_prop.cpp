@@ -1,6 +1,5 @@
 #include "fake_prop.h"
 
-#include <dlfcn.h>
 #include <string.h>
 #include <time.h>
 
@@ -10,8 +9,9 @@
 
 #include <sys/system_properties.h>
 
-#include "../io/hook_slot.h"
-#include "../log.h"
+#include "hook/hook_slot.h"
+#include "hook/libc/libc_hook.h"
+#include "log.h"
 
 namespace box::hide {
 namespace {
@@ -134,12 +134,12 @@ using ReadFn = int (*)(const prop_info *, char *, char *);
 using SerialFn = uint32_t (*)(const prop_info *);
 using WaitFn = bool (*)(const prop_info *, uint32_t, uint32_t *, const struct timespec *);
 
-box::io::HookSlot<GetFn> g_get;
-box::io::HookSlot<FindFn> g_find;
-box::io::HookSlot<ReadCallbackFn> g_read_callback;
-box::io::HookSlot<ReadFn> g_read;
-box::io::HookSlot<SerialFn> g_serial;
-box::io::HookSlot<WaitFn> g_wait;
+box::hook::HookSlot<GetFn> g_get;
+box::hook::HookSlot<FindFn> g_find;
+box::hook::HookSlot<ReadCallbackFn> g_read_callback;
+box::hook::HookSlot<ReadFn> g_read;
+box::hook::HookSlot<SerialFn> g_serial;
+box::hook::HookSlot<WaitFn> g_wait;
 
 // ---------------------------------------------------------------------------
 // Hook 实现
@@ -278,23 +278,6 @@ bool table_empty() {
     return true;
 }
 
-struct FakePropInstaller {
-    void *libc = nullptr;
-    int installed = 0;
-
-    template <typename Fn, typename HookedFn>
-    void hook(const char *name, HookedFn hooked, box::io::HookSlot<Fn> &slot) {
-        void *target = libc != nullptr ? dlsym(libc, name) : nullptr;
-        if (target == nullptr) {
-            LOGW("fake_prop: symbol %s not found", name);
-            return;
-        }
-        if (box::io::install_hook_slot(target, hooked, slot, name)) {
-            ++installed;
-        }
-    }
-};
-
 int do_install() {
     if (table_empty()) {
         for (const DefaultProp &prop : kDefaultFakeProps) {
@@ -302,24 +285,22 @@ int do_install() {
         }
     }
 
-    void *libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
-    if (libc == nullptr) {
-        LOGE("fake_prop: dlopen libc.so failed: %s", dlerror());
+    box::hook::libc::Installer installer("libc.so");
+    if (!installer.valid()) {
         return 0;
     }
 
-    FakePropInstaller installer;
-    installer.libc = libc;
     // 先接管 read_callback：hooked_find 依赖它已就绪才会把伪造 prop_info 交出去。
-    installer.hook("__system_property_read_callback", hooked_read_callback, g_read_callback);
+    installer.hook("__system_property_read_callback", hooked_read_callback,
+                   g_read_callback);
     installer.hook("__system_property_get", hooked_get, g_get);
     installer.hook("__system_property_read", hooked_read, g_read);
     installer.hook("__system_property_serial", hooked_serial, g_serial);
     installer.hook("__system_property_wait", hooked_wait, g_wait);
     installer.hook("__system_property_find", hooked_find, g_find);
 
-    LOGI("fake_prop: installed %d hook(s)", installer.installed);
-    return installer.installed;
+    LOGI("fake_prop: installed %zu hook(s)", installer.installed());
+    return static_cast<int>(installer.installed());
 }
 
 }  // namespace

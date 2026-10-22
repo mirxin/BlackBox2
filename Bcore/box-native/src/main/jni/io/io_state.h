@@ -1,12 +1,18 @@
 #ifndef BOX_IO_IO_STATE_H
 #define BOX_IO_IO_STATE_H
 
-#include "hook_slot.h"
+#include "hook/hook_slot.h"
 #include "io_types.h"
 
 // 全局 Hook 槽位：每个被 hook 的 libc 函数对应一个线程安全的 HookSlot。
 // 安装线程写（publish），业务线程读（get）。
+//
+// HookSlot 来自通用 hook 框架（hook/hook_slot.h），这里只是把它带入 box::io
+// 命名空间，业务代码可以继续使用 box::io::HookSlot；其它模块应直接使用
+// box::hook::HookSlot。
 namespace box::io {
+
+using box::hook::HookSlot;
 
 // ---- 打开/创建 ----
 extern HookSlot<OpenFunc> g_open;

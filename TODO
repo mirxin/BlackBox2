@@ -1,17 +1,7 @@
-见Bcore/box-native模块 下syscall/
-完成任务 修改逻辑为
-在preload时
-1. Hook dlopen与android_dlopen_ext 并对加载的so进行find syscall并hook
-2. 如果为直接启动的ELF 对这个elf进行find syscall并hook
-//如果为 Virtual Android Application 扫描其应用的so并进行find syscall&hook (不过理论preload时应该不能找到被加载了的so 这个代码不实现 只记录)
-3. Hook MProtect 在启用了 all_executive_mem_syscall_hook时 如果欲图对某个内存增加执行权限 那么就先对此内存进行find syscall 但不hook
-
-应用so定义 (排除例如/apex /system这些系统库所加载的so)
-
-增加一个文件 用于完成操作 一个标志 all_executive_mem_syscall_hook
-如果启用了
-那么
-on_syscall_instruction时
-如果为mprotect的syscall 且欲图对某个内存增加执行权限 那么就先对此内存进行find syscall 但不hook
+在Bcore/box-native/jni/crc下
+重新完成一个crc bypass
+不过我给出的实例代码普遍有严重问题 会直接导致应用崩溃
+ 所以你要重新先构建hook逻辑 选择性的使用代码片段
 
 
+ 可见/Bcore/ box-native jni/ io完成任务： 将libc的hook 写到hook/libc/下 然后逻辑保留 方便hooks复用

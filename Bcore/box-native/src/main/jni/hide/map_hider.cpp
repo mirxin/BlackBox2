@@ -14,15 +14,15 @@
 #include <mutex>
 #include <string>
 
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "../io/hook_slot.h"
-#include "../log.h"
+#include "hook/hook_slot.h"
+#include "hook/libc/libc_hook.h"
+#include "log.h"
 
 namespace box::hide {
 namespace {
@@ -112,9 +112,9 @@ std::atomic<bool> g_enabled{true};
 // fd 关闭后会被复用，若缓存不失效，复用到 maps 的 fd 会被漏掉。
 std::atomic<bool> g_cache_negative{false};
 
-box::io::HookSlot<ReadFn> g_read;
-box::io::HookSlot<CloseFn> g_close;
-box::io::HookSlot<LseekFn> g_lseek;
+box::hook::HookSlot<ReadFn> g_read;
+box::hook::HookSlot<CloseFn> g_close;
+box::hook::HookSlot<LseekFn> g_lseek;
 
 // maps / smaps 行过滤器：由其它模块（crc 影子 libc）注册，热路径上只读。
 std::atomic<MapsLineFilter> g_line_filter{nullptr};
@@ -691,42 +691,31 @@ int install_map_hider() {
         g_streams[i].store(nullptr, std::memory_order_relaxed);
     }
 
-    void *libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
-    if (libc == nullptr) {
-        LOGE("map hider: dlopen libc.so failed: %s", dlerror());
+    box::hook::libc::Installer installer("libc.so");
+    if (!installer.valid()) {
         return 0;
     }
-
-    int installed = 0;
 
     // read 是核心：装不上就整个功能失效。
-    if (!box::io::install_hook_slot<ReadFn>(dlsym(libc, "read"), hooked_read,
-                                            g_read, "read")) {
+    if (!installer.hook("read", hooked_read, g_read)) {
         LOGE("map hider: unable to hook read; maps merging disabled");
-        dlclose(libc);
         return 0;
     }
-    ++installed;
 
     // close/lseek 只是用来维护 fd 缓存，装不上不致命。
-    if (box::io::install_hook_slot<CloseFn>(dlsym(libc, "close"), hooked_close,
-                                            g_close, "close")) {
+    if (installer.hook("close", hooked_close, g_close)) {
         g_cache_negative.store(true, std::memory_order_release);
-        ++installed;
     } else {
         LOGW("map hider: close hook unavailable; every read will be classified");
     }
 
-    if (box::io::install_hook_slot<LseekFn>(dlsym(libc, "lseek"), hooked_lseek,
-                                            g_lseek, "lseek")) {
-        ++installed;
-    } else {
+    if (!installer.hook("lseek", hooked_lseek, g_lseek)) {
         LOGW("map hider: lseek hook unavailable; re-read after lseek may be stale");
     }
 
     g_installed.store(true, std::memory_order_release);
-    LOGI("map hider installed: %d hooks", installed);
-    return installed;
+    LOGI("map hider installed: %zu hooks", installer.installed());
+    return static_cast<int>(installer.installed());
 }
 
 void set_map_hider_enabled(bool enabled) {
