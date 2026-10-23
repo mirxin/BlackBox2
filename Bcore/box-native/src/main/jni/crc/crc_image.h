@@ -1,8 +1,9 @@
 #ifndef BOX_CRC_IMAGE_H
 #define BOX_CRC_IMAGE_H
 
-#include <cstddef>
-#include <cstdint>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
 
 // libc CRC 绕过模块的“磁盘镜像”层。
 //
@@ -18,7 +19,40 @@
 //     重定位），所以“磁盘字节”就是“未被 hook 时的内存字节”；
 //   - 可写段（rw-p，含 .got/.data）运行期本来就和磁盘不同，不参与替换，
 //     避免把合法的重定位结果改成错误值。
+//
+// 除了“内存 -> 磁盘”方向，本层还保留每个模块的标识（路径、dev/ino、整文件
+// 映射），供 crc_snapshot 反向生成“磁盘 -> 活内存”的镜像文件：
+//
+//   检测方如果绕过 /proc/self/mem，改用 raw svc 直接把磁盘上的 libc.so 读出来，
+//   再与自己地址空间里的内存比 CRC，上面那套“替换读到的内存”就失效了。此时
+//   把“对目标模块文件的只读打开”重定向到一份“按当前内存生成的文件”，磁盘侧
+//   的字节就与内存侧一致（见 crc_snapshot.cpp / crc_filehook.cpp）。
 namespace box::crc {
+
+// 目标模块与区间表的上限。两张表都在 prepare_images() 里填好，之后只读：
+// 热路径直接按下标访问，不加锁、不分配。
+constexpr size_t kMaxImageModules = 64;
+constexpr size_t kMaxImageRanges = 768;
+
+// 一个“可读且不可写”的 PT_LOAD 段。
+struct ImageRange {
+    uintptr_t begin = 0;        // 运行期虚拟地址
+    uintptr_t end = 0;          // begin + p_memsz
+    uintptr_t file_offset = 0;  // 该段在文件中的偏移（p_offset）
+    size_t file_size = 0;       // 该段在文件中实际存在的字节数（p_filesz）
+    size_t module = 0;          // 所属模块下标（g_modules）
+};
+
+// 一个被索引的目标模块。
+struct ImageModule {
+    char name[96] = {};         // basename，用于快速预筛
+    char path[PATH_MAX] = {};   // dlpi_name 里的真实路径
+    uintptr_t base = 0;         // load bias（ELF 头所在地址）
+    const uint8_t *file_base = nullptr;  // 整个磁盘文件的只读映射
+    size_t file_size = 0;       // 文件字节数
+    uint64_t dev = 0;           // 文件所在的设备号
+    uint64_t ino = 0;           // 文件的 inode
+};
 
 // 解析所有目标模块（BOX_CRC_MODULES，默认 libc.so,libart.so）的磁盘文件，
 // 为其中每个“可读且不可写”的 PT_LOAD 建立 虚拟地址 -> 文件偏移 的索引。
@@ -29,6 +63,23 @@ size_t prepare_images();
 
 // 已建立的区间数量；0 表示没有可替换的镜像（此时 sanitize 是空操作）。
 size_t image_range_count();
+
+// 已索引的模块数量。
+size_t image_module_count();
+
+// 按下标取模块；越界返回 nullptr。模块表在 prepare_images() 之后只读。
+const ImageModule *image_module_at(size_t index);
+
+// 取区间表（按 begin 升序）。count 可空；未建立时返回 nullptr。
+const ImageRange *image_ranges(size_t *count);
+
+// 按路径查找模块，自动忽略 maps 路径末尾的 " (deleted)"。
+// 返回模块下标；SIZE_MAX 表示不是目标模块。
+size_t find_image_module(const char *path);
+
+// 按 (dev, ino) 查找模块：/system/lib64/libc.so 与 /apex/.../libc.so 这类
+// 同一文件的不同路径写法（符号链接、bind mount）用路径字符串匹配不到。
+size_t find_image_module_by_identity(uint64_t dev, uint64_t ino);
 
 // [address, address+length) 是否与任一镜像区间相交。
 //

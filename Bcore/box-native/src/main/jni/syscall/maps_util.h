@@ -17,7 +17,7 @@
 //
 // 依赖约束：本文件与 maps_util.cpp 不允许依赖 syscall_scan / syscall_hook，
 // 避免扫描逻辑与加载监听互相引用。
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     // /proc/self/maps 中的一行（只保留本模块需要的字段）。

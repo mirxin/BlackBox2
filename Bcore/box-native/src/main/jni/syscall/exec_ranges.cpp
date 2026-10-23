@@ -16,7 +16,7 @@
 #include "../log.h"
 #include "maps_util.h"
 
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     bool ranges_overlap(uintptr_t a_start, uintptr_t a_end,

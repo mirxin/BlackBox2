@@ -22,7 +22,7 @@
 #include "exec_ranges.h"
 #include "maps_util.h"
 
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     std::atomic<bool> all_executive_mem_syscall_hook{false};
@@ -392,10 +392,10 @@ namespace box::syscall
 
 extern "C" void box_vm_set_all_executive_mem_syscall_hook(bool enabled)
 {
-    box::syscall::set_all_executive_mem_syscall_hook(enabled);
+    box::syscall_hook::set_all_executive_mem_syscall_hook(enabled);
 }
 
 extern "C" int box_vm_is_all_executive_mem_syscall_hook_enabled(void)
 {
-    return box::syscall::is_all_executive_mem_syscall_hook_enabled() ? 1 : 0;
+    return box::syscall_hook::is_all_executive_mem_syscall_hook_enabled() ? 1 : 0;
 }

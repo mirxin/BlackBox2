@@ -6,7 +6,16 @@
 2. 通过 `/proc/self/mem`（或 `process_vm_readv`、`ptrace`）把模块的只读段读出来；
 3. 与磁盘上的原始文件逐字节比较 / 算 CRC。
 
-检测方拿不到“真实内存”时，CRC 就永远不会命中被打过 hook 的字节。
+只用第 2 步时，检测方读到的就是真实内存，任何 hook 都藏不住。所以本模块做两个
+方向的事情：
+
+* **内存 → 磁盘**：拦住进程内自读，把读到的只读段还原成磁盘字节
+  （`crc_image.cpp` / `crc_memread.cpp`）；
+* **磁盘 → 内存**：拦住对目标模块文件的只读打开，把它重定向到一份“按当前活内存
+  生成的文件”，让检测方读到的磁盘内容与内存一致（`crc_snapshot.cpp` /
+  `crc_filehook.cpp`）。
+
+两个方向合起来，检测方无论从哪一侧取字节，看到的都是同一份内容。
 
 ## 与旧实现的区别
 
@@ -20,11 +29,12 @@
 | 复制 libc 代码段到影子映射 | 不映射、不执行影子代码 |
 | 改写 `r_debug` / `DT_DEBUG` / `link_map` | 不碰链接器状态 |
 | hook `dl_iterate_phdr` / `dladdr` / `getauxval` | 不 hook 这些符号 |
-| 改写 `/proc/self/maps` 的 libc 行 | 不改 maps 视图 |
-| 扫描并改写所有 `svc #0` 指令 | 不修改任何代码 |
-| 用 `openat` 的 x1 把 maps 换成假文件 | 不需要伪造文件 |
+| 改写 `/proc/self/maps` 的 libc 行 | 不改 maps 视图（`map_files` 校验才看不出） |
+| 扫描并改写所有 `svc #0` 指令 | 只给目标模块相关 `openat` 站点装 Dobby instrumentation |
+| 用 `openat` 的 x1 把 maps 换成假文件 | x1 换的是“活内存镜像文件”，不是假 maps |
+| 伪造一个 libc.so 文件 | 镜像内容 = 磁盘原样 + 只读段活内存，大小 / 布局一致 |
 
-## 原理
+## 原理（内存 → 磁盘）
 
 安装阶段把目标模块的**磁盘文件**以 `mmap(PROT_READ, MAP_PRIVATE)` 映射进来，
 为每个“可读且不可写”的 `PT_LOAD` 建立
@@ -42,6 +52,50 @@
 因为只是“把读到的内容还原”，进程里任何真实映射、权限、链接结构都没有被修改，
 不存在旧方案那类全局不一致导致的崩溃。
 
+## 原理（磁盘 → 内存）
+
+光还原内存不够：检测方可以完全不读自己的地址空间，而是用内联汇编 `svc #0`
+把磁盘上的 libc.so 读出来，再和自己内存里的字节逐段算 CRC32、比对函数入口的前
+16 字节。它读的是**内核里的文件**，libc 层的 open/read hook 拦不到，因为 raw svc
+根本不经过 libc。
+
+所以 `crc_snapshot.cpp` 为每个被索引的模块生成一个**活内存镜像文件**：
+
+1. 先整份写入磁盘文件（大小、ELF 头、程序头、节表都不变，检测方解析出的
+   `diskPhdrs` 与真实文件一致）；
+2. 再用当前进程内存覆盖所有只读 `PT_LOAD` 区间——Dobby 写在函数入口的跳转、
+   其它框架后加的补丁，都在这些区间里；
+3. 可写段保持磁盘内容：检测方对 `.data.rel.ro` 这类“可写段内被 RELRO 保护”
+   的区域本来就会按“重定位差异”处理，写进活内存反而会和它自己映射里的值不一致。
+
+镜像的承载与发布：
+
+* 首选 `memfd_create`：内容填好后用 `dup3` 原子替换到**固定 fd** 上，对外路径
+  恒为 `/proc/self/fd/<n>`。路径字符串在进程生命周期内不会变，读者要么看到旧
+  文件（完整内容）、要么看到新文件，不存在读到半截的可能；
+* 老内核（Android 6 / 3.10）没有 `memfd_create`：退回临时目录下的固定文件名
+  （`$TMPDIR` / `$TMP` / `/data/local/tmp` 等按可写性逐个尝试），先写
+  `<name>.tmp` 再 `renameat` 原子替换；
+* 每次命中都会重建内容，因此比 crc 更晚安装的 hook 也会被包含进镜像；
+* 启动时只建立容器（固定 fd / 固定路径 + 文件大小），内容留到第一次命中才填：
+  `libart.so` 这类模块可能有几十 MB，没必要为“没人读”的模块白复制一份。
+
+`crc_filehook.cpp` 负责把“对目标模块文件的只读打开”指向镜像，两条入口都覆盖：
+
+* **raw svc 层**：应用 so 里的 `svc #0`（检测方常用内联汇编绕过 libc）由 syscall
+  模块扫描、instrument；crc 注册 `__NR_openat` 观察者，在回调里把 `x1`（path
+  指针）换成镜像路径；
+* **libc 层**：`open` / `openat` / `open2` / `openat2` / `fopen` / `freopen` /
+  `creat` 经 `io` 模块的 `OpenPathFilter`，在虚拟路径重定向之后再改写一次。
+
+匹配规则：只处理“只读、不创建、不截断”的打开；先按完整路径精确比对，再按
+`basename` 预筛后用 `fstatat` 的 `st_dev` / `st_ino` 认文件（覆盖
+`/system/lib64/libc.so` 与 `/apex/.../libc.so` 互为符号链接的情况）。
+`/proc/` 下的路径一律保持真实内容，唯一例外是
+`/proc/<pid>/map_files/<start>-<end>`：它同样是“打开某个映射背后的文件”，
+按 `st_dev` / `st_ino` 认出目标模块后也会被换成镜像（否则检测方用 map_files
+读文件再和内存比 CRC 就能绕过本题）。
+
 ## 覆盖的读取入口
 
 | 入口 | 做法 |
@@ -58,29 +112,62 @@
 （含 `/proc/<pid>/task/<tid>/mem`）。分类结果按 fd 缓存，在 `close` 时失效，
 避免 fd 号复用导致误判；热路径上只有一次原子读，不做系统调用。
 
+## 覆盖的“读磁盘”入口
+
+| 入口 | 做法 |
+| --- | --- |
+| 应用 so 里的 raw `svc #0` openat | syscall 模块扫描 + Dobby instrumentation，crc 观察者改写 `x1` |
+| `open` / `openat` / `open2` / `openat2` | io 模块的 open 过滤器改写最终路径 |
+| `fopen` / `freopen` / `creat` | 同上（`fopen` 的 mode 换算成等价 open 标志） |
+| `openat` 的符号链接 / 同文件不同路径 | 按 `st_dev` + `st_ino` 识别后同样重定向 |
+| `/proc/<pid>/map_files/<a>-<b>` 的打开 | 同样是“打开某条映射背后的文件”，按 `st_dev` + `st_ino` 识别后重定向（其余 `/proc` 路径保持真实内容） |
+
 ## 环境变量
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
 | `BOX_CRC_DISABLE` | 未设置 | `1` 关闭整个模块 |
 | `BOX_CRC_MODULES` | `libc.so,libart.so` | 逗号分隔的模块 basename / 完整路径；`all` / `*` 表示所有已加载模块 |
+| `BOX_CRC_FILE_REDIRECT` | 未设置 | `0` 只关闭“磁盘侧”重定向，保留内存自读还原 |
 
 ## 已知不覆盖
 
 * 在 crc 安装**之前**就完成的读取（与其它 preload 模块相同的时序约束）；
-* 安装之后才 `dlopen` 进来的模块——`dlopen` / `android_dlopen_ext` 已经被 syscall
-  模块 hook，无法再挂监听，因此索引不会更新。默认白名单里的 libc/libart 都是
-  启动期就存在的，不受影响；需要覆盖时请用 `BOX_CRC_MODULES=all` 并在启动早期安装；
+* 安装之后才 `dlopen` 进来的模块不会进入镜像索引：`prepare_images()` 只在启动时
+  跑一次，之后的索引不会扩展，对它们的 `open` 仍然打开真实文件。默认白名单里的
+  libc/libart 是启动期就加载的，不受影响（`BOX_CRC_MODULES=all` 也只覆盖当时已
+  加载的模块）；
+* 检测方如果在 `JNI_OnLoad` / so 的 constructor 里**立刻**做检查，libc 层
+  （`open`/`openat`/`fopen`）已经被过滤器覆盖，但 raw svc 层可能还没准备好：
+  应用 so 的 `svc` 扫描发生在 `dlopen` 返回之后的 loader_watch 回调里，那一刻
+  刚加载的 so 里的 `openat` 站点尚未被 instrumentation。把检查放到
+  `System.loadLibrary` 返回之后（样例就是如此）不受影响；
 * `mmap(/proc/self/mem)` 之后直接读映射、`splice`、`io_uring` 等非常规读取路径；
 * 写入（`PTRACE_POKEDATA`、`process_vm_writev`、对 `/proc/self/mem` 的 `write`）
   不做处理：检测方写内存会真的写进去，本模块只负责“读出来看起来是原样”；
-* 直接读自己地址空间（`memcpy`）无法拦截——但这种方式读到的本来就是真实内存，
-  检测方无法据此区分“被 hook”与“未 hook”，不属于绕过范围。
+* 直接读自己地址空间（`memcpy`）无法拦截——所以磁盘侧也要一起改（见上），
+  两边内容一致后这种比较自然通过；
+* 镜像文件与真实文件的 `inode` / `st_dev` 不同：如果检测方 `fstat` 它打开的 fd
+  再和 maps 里的文件比对身份，会发现不一致。样例检测只比内容，不受影响；
+* 镜像有可观察的痕迹：memfd 模式会在进程 fd 表里留一个常开的
+  `/proc/self/fd/<n>`（`memfd:box-crc-image`），临时文件模式会在 TMPDIR 里留一个
+  `.box_crc_<pid>_<idx>.img`；枚举 fd / 扫临时目录的检测方能看到它们；
+* `openat2` 的 raw svc 版本不覆盖（只覆盖 libc `openat2`）；
+* 相对路径 + dirfd 的 raw `openat` 不覆盖（只处理绝对路径）；
+* libc `syscall(__NR_openat, ...)` 包装不覆盖（变参无法安全转发）；
+* 给应用 so 的 `svc` 站点装 instrumentation 会改变它自己的代码字节：如果检测方
+  对**自己所在的 so** 做代码 CRC，会看到自己的 `openat` 站点被改过。样例只校验
+  libc / libart，不受影响。
 
 ## 集成点
 
-* `CMakeLists.txt`：`BOX_CRC_SOURCES` 加入 `vmpreload`；
+* `CMakeLists.txt`：`BOX_CRC_SOURCES` 加入 `vmpreload`（`crc_image`、
+  `crc_snapshot`、`crc_filehook`、`crc_memread`、`crc_init`）；
 * `preload.cpp`：注册 `crc`，优先级 `400`（在 hide / io / syscall 之后）；
 * `hide/map_hider.h`：新增 `set_read_sink` / `set_fd_close_sink` /
   `has_map_read_hook` / `has_fd_close_hook`，让 crc 复用已有的 `read`、`close`
-  inline hook（Dobby 不允许同一地址装两次 hook）。
+  inline hook（Dobby 不允许同一地址装两次 hook）；
+* `io/open_filter.h`：新增 open 专用路径过滤器（`apply_redirect` 被 stat /
+  access / xattr 等共用，不能直接在里面加“换文件”逻辑）；
+* `syscall/syscall_hook.h`：新增 `register_svc_observer`，让 crc 复用 syscall
+  模块的 so 扫描与 `svc` instrumentation，不必自己再扫一遍。

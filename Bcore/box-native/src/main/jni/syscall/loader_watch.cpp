@@ -18,7 +18,7 @@
 #include "maps_util.h"
 #include "syscall_scan.h"
 
-namespace box::syscall
+namespace box::syscall_hook
 {
     namespace loader_watch
     {

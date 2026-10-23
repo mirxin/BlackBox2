@@ -13,7 +13,7 @@
 // 依赖方向（单向）：
 //   maps_util  ←  exec_ranges  ←  syscall_scan  ←  loader_watch / syscall_hook
 // maps_util 不依赖任何其它 syscall 文件，loader_watch 与 syscall_hook 互不依赖。
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     // 扫描到一条 svc #0 时的回调。

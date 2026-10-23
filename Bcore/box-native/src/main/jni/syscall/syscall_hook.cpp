@@ -4,6 +4,7 @@
 
 #include "syscall_hook.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -25,7 +26,7 @@
 #include "maps_util.h"
 #include "syscall_scan.h"
 
-namespace box::syscall
+namespace box::syscall_hook
 {
     namespace
     {
@@ -57,6 +58,54 @@ namespace box::syscall
         };
 
         // ---------------------------------------------------------------------------
+        // svc 观察者
+        // ---------------------------------------------------------------------------
+        //
+        // 除了 mprotect，本模块还允许其它模块（crc）在 raw svc 层拦截指定的
+        // syscall。观察者表很小（kMaxSvcObservers），注册发生在初始化阶段，
+        // 用“先写内容、再 release 递增计数”的方式发布，读侧只用 acquire 加载
+        // 计数即可无锁遍历。
+
+        struct SvcObserverEntry
+        {
+            int syscall_number = -1;
+            SvcObserver observer = nullptr;
+        };
+
+        SvcObserverEntry g_svc_observers[kMaxSvcObservers];
+        std::atomic<int> g_svc_observer_count{0};
+        std::mutex g_svc_observer_mutex;
+
+        // 静态号已知时判断是否值得 instrument（运行期号未知的站点一律 instrument）。
+        bool svc_observer_wanted(int syscall_number)
+        {
+            const int count = g_svc_observer_count.load(std::memory_order_acquire);
+            for (int i = 0; i < count; ++i)
+            {
+                if (g_svc_observers[i].syscall_number == syscall_number)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void dispatch_svc_observers(int syscall_number, void *site,
+                                    DobbyRegisterContext *context)
+        {
+            const int count = g_svc_observer_count.load(std::memory_order_acquire);
+            for (int i = 0; i < count; ++i)
+            {
+                const SvcObserverEntry &entry = g_svc_observers[i];
+                if (entry.syscall_number != syscall_number || entry.observer == nullptr)
+                {
+                    continue;
+                }
+                entry.observer(site, context);
+            }
+        }
+
+        // ---------------------------------------------------------------------------
         // syscall 扫描 visitor
         // ---------------------------------------------------------------------------
 
@@ -69,10 +118,12 @@ namespace box::syscall
                 return true;
             }
 
-            // 运行期回调只处理 mprotect。静态号已知且不是 mprotect 的指令永远不可能命中，
-            // 应用 so 里这类 svc 成百上千条，instrument 它们只会拖慢加载。
+            // 运行期回调默认只处理 mprotect；注册了观察者的 syscall 号同样要挂上。
+            // 静态号已知且既不是 mprotect、又没有观察者的指令永远不可能命中，应用 so
+            // 里这类 svc 成百上千条，instrument 它们只会拖慢加载。
             // -1 表示 syscall 号来自运行时寄存器，无法静态排除。
-            if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect))
+            if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect) &&
+                !svc_observer_wanted(syscall_number))
             {
                 return true;
             }
@@ -171,9 +222,10 @@ namespace box::syscall
             {
                 return;
             }
-            if (context->general.regs.x8 == static_cast<uint64_t>(__NR_mprotect))
-            {
 
+            const int syscall_number = static_cast<int>(context->general.regs.x8);
+            if (syscall_number == static_cast<int>(__NR_mprotect))
+            {
                 char origin[64] = {};
                 snprintf(origin, sizeof(origin), "mprotect@svc %p", address);
 
@@ -182,7 +234,9 @@ namespace box::syscall
                                        static_cast<uintptr_t>(context->general.regs.x1),
                                        static_cast<int>(context->general.regs.x2));
             }
-            return;
+
+            // 观察者只在 syscall 号匹配时才跑（通常只有 crc 的 openat 一个）。
+            dispatch_svc_observers(syscall_number, address, context);
         }
 
         int hooked_mprotect(void *address, size_t length, int prot)
@@ -212,6 +266,39 @@ namespace box::syscall
         };
 
     } // namespace
+
+    bool register_svc_observer(int syscall_number, SvcObserver observer)
+    {
+        if (observer == nullptr || syscall_number < 0)
+        {
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock(g_svc_observer_mutex);
+        const int count = g_svc_observer_count.load(std::memory_order_relaxed);
+        for (int i = 0; i < count; ++i)
+        {
+            if (g_svc_observers[i].syscall_number == syscall_number &&
+                g_svc_observers[i].observer == observer)
+            {
+                return true;
+            }
+        }
+        if (count >= kMaxSvcObservers)
+        {
+            LOGW("syscall hook: svc observer table full (%d), syscall #%d not registered",
+                 kMaxSvcObservers, syscall_number);
+            return false;
+        }
+
+        g_svc_observers[count].syscall_number = syscall_number;
+        g_svc_observers[count].observer = observer;
+        // release：读侧先 acquire 计数，计数可见时上面对应的表项一定已经写完。
+        g_svc_observer_count.store(count + 1, std::memory_order_release);
+        LOGI("syscall hook: svc observer #%d registered for syscall #%d", count + 1,
+             syscall_number);
+        return true;
+    }
 
     int install_raw_syscall_hook()
     {

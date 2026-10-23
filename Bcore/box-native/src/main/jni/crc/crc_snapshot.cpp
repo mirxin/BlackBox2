@@ -1,0 +1,308 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "crc_snapshot.h"
+
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+
+#include "crc_image.h"
+#include "log.h"
+
+// 老内核（Android 6 / 3.10）没有 memfd_create，需要退回临时文件。
+#ifndef __NR_memfd_create
+#define __NR_memfd_create 279
+#endif
+
+namespace box::crc {
+namespace {
+
+constexpr size_t kMaxSlots = kMaxImageModules;
+
+struct SnapshotSlot {
+    bool ready = false;
+    bool memfd = true;
+    bool warned = false;
+    int stable_fd = -1;
+    // 稳定路径：memfd 模式是 "/proc/self/fd/<stable_fd>"，临时文件模式是固定的
+    // 文件名。两种情况下的字符串都不会再被改写，可以安全地交给其它线程使用。
+    char path[PATH_MAX] = {};
+    char temp_path[PATH_MAX] = {};
+};
+
+SnapshotSlot g_slots[kMaxSlots];
+std::mutex g_slot_mutex;
+char g_tmp_dir[PATH_MAX] = {};
+size_t g_ready_count = 0;
+
+// 分段写：单次 pwrite64 可能只写一部分（memfd 一般不会，但临时文件在极端情况下会）。
+bool write_all_at(int fd, const void *data, size_t length, uint64_t offset) {
+    const auto *bytes = static_cast<const uint8_t *>(data);
+    while (length != 0) {
+        const long written = syscall(__NR_pwrite64, fd, bytes, length, static_cast<off_t>(offset));
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (written == 0) {
+            return false;
+        }
+        const size_t step = static_cast<size_t>(written);
+        bytes += step;
+        length -= step;
+        offset += step;
+    }
+    return true;
+}
+
+// 生成一个模块的镜像内容：磁盘文件原样，再让所有只读 PT_LOAD 区间被当前内存覆盖。
+//
+// 内存里的 hook 补丁（Dobby 在函数入口写的跳转）都落在可执行段，所以这些区间
+// 会被“活内存”覆盖；.got/.data 属于可写段，保持磁盘内容。
+bool fill_image_locked(size_t module_index, int fd) {
+    const ImageModule *module = image_module_at(module_index);
+    if (module == nullptr || module->file_base == nullptr || fd < 0) {
+        return false;
+    }
+    if (syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) != 0) {
+        return false;
+    }
+    if (module->file_size != 0 &&
+        !write_all_at(fd, module->file_base, module->file_size, 0)) {
+        return false;
+    }
+
+    size_t range_count = 0;
+    const ImageRange *ranges = image_ranges(&range_count);
+    if (ranges == nullptr) {
+        return true;
+    }
+    for (size_t i = 0; i < range_count; ++i) {
+        const ImageRange &range = ranges[i];
+        if (range.module != module_index) {
+            continue;
+        }
+        size_t length = static_cast<size_t>(range.end - range.begin);
+        if (length > range.file_size) {
+            // p_memsz 超出 p_filesz 的尾部（.bss）在文件里不存在，跳过。
+            length = range.file_size;
+        }
+        if (length == 0) {
+            continue;
+        }
+        if (!write_all_at(fd, reinterpret_cast<const void *>(range.begin), length,
+                          range.file_offset)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int create_memfd(const char *name) {
+    // 不设 MFD_CLOEXEC：检测方要能通过 /proc/self/fd/<n> 长时间反复打开它。
+    return static_cast<int>(syscall(__NR_memfd_create, name, 0u));
+}
+
+// 只建立容器（固定 fd + 路径 + 文件大小），内容留到第一次真正重定向时再填：
+// libart.so 这类模块可能有几十 MB，进程启动时就整份复制一遍太浪费。
+bool create_memfd_slot_locked(size_t index) {
+    SnapshotSlot &slot = g_slots[index];
+    const ImageModule *module = image_module_at(index);
+    if (module == nullptr) {
+        return false;
+    }
+    const int fd = create_memfd("box-crc-image");
+    if (fd < 0) {
+        return false;
+    }
+    if (syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) != 0) {
+        syscall(__NR_close, fd);
+        return false;
+    }
+    slot.memfd = true;
+    slot.stable_fd = fd;
+    snprintf(slot.path, sizeof(slot.path), "/proc/self/fd/%d", fd);
+    return true;
+}
+
+bool refresh_memfd_locked(size_t index) {
+    SnapshotSlot &slot = g_slots[index];
+    const int temp = create_memfd("box-crc-image");
+    if (temp < 0) {
+        return false;
+    }
+    if (!fill_image_locked(index, temp)) {
+        syscall(__NR_close, temp);
+        return false;
+    }
+    // 用 dup3 原子替换：stable_fd 这个 fd 号始终有效，路径 "/proc/self/fd/<n>"
+    // 不变；已经打开的读者继续读旧文件（完整内容），之后打开的读者读新内容。
+    if (syscall(__NR_dup3, temp, slot.stable_fd, 0) != 0) {
+        syscall(__NR_close, temp);
+        return false;
+    }
+    syscall(__NR_close, temp);
+    return true;
+}
+
+bool refresh_file_locked(size_t index) {
+    SnapshotSlot &slot = g_slots[index];
+    const int fd = static_cast<int>(syscall(__NR_openat, AT_FDCWD, slot.temp_path,
+                                            O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+    if (fd < 0) {
+        return false;
+    }
+    const bool filled = fill_image_locked(index, fd);
+    syscall(__NR_close, fd);
+    if (!filled) {
+        syscall(__NR_unlinkat, AT_FDCWD, slot.temp_path, 0);
+        return false;
+    }
+    // rename 是原子的：读者在这一刻打开固定路径，要么看到旧文件、要么看到新文件，
+    // 不会读到写了一半的内容。
+    if (syscall(__NR_renameat, AT_FDCWD, slot.temp_path, AT_FDCWD, slot.path) != 0) {
+        syscall(__NR_unlinkat, AT_FDCWD, slot.temp_path, 0);
+        return false;
+    }
+    return true;
+}
+
+// 老内核没有 memfd_create 时的退路：写在临时文件里，再 rename 到固定文件名。
+// 目录“存在”不代表“可写”（scoped storage 下的 /sdcard 就是如此），所以可用性
+// 只能在真正写一次之后才知道；成功后把目录记下来给后续模块复用。
+const char *const kTmpDirCandidates[] = {getenv("TMPDIR"), getenv("TMP"), getenv("TEMP"),
+                                         getenv("HOME"), getenv("EXTERNAL_STORAGE"),
+                                         "/data/local/tmp", "/sdcard", "/storage/emulated/0"};
+
+bool is_directory(const char *dir) {
+    struct stat st {};
+    return syscall(__NR_newfstatat, AT_FDCWD, dir, &st, 0) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool try_file_slot_locked(size_t index, const char *dir) {
+    SnapshotSlot &slot = g_slots[index];
+    const ImageModule *module = image_module_at(index);
+    if (module == nullptr) {
+        return false;
+    }
+    const int pid = static_cast<int>(syscall(__NR_getpid));
+    snprintf(slot.path, sizeof(slot.path), "%s/.box_crc_%d_%zu.img", dir, pid, index);
+    snprintf(slot.temp_path, sizeof(slot.temp_path), "%s/.box_crc_%d_%zu.tmp", dir, pid, index);
+
+    // 建空文件并设好大小，同时也验证了这个目录确实可写（目录存在不代表可写）。
+    const int fd = static_cast<int>(syscall(__NR_openat, AT_FDCWD, slot.path,
+                                            O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+    if (fd < 0) {
+        slot.path[0] = '\0';
+        slot.temp_path[0] = '\0';
+        return false;
+    }
+    const bool sized = syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) == 0;
+    syscall(__NR_close, fd);
+    if (!sized) {
+        syscall(__NR_unlinkat, AT_FDCWD, slot.path, 0);
+        slot.path[0] = '\0';
+        slot.temp_path[0] = '\0';
+        return false;
+    }
+    slot.memfd = false;
+    return true;
+}
+
+bool init_file_slot_locked(size_t index) {
+    if (g_tmp_dir[0] != '\0' && try_file_slot_locked(index, g_tmp_dir)) {
+        return true;
+    }
+    g_tmp_dir[0] = '\0';
+    for (const char *dir : kTmpDirCandidates) {
+        if (dir == nullptr || dir[0] != '/' || !is_directory(dir)) {
+            continue;
+        }
+        if (try_file_slot_locked(index, dir)) {
+            snprintf(g_tmp_dir, sizeof(g_tmp_dir), "%s", dir);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool init_slot_locked(size_t index) {
+    SnapshotSlot &slot = g_slots[index];
+    if (slot.ready) {
+        return true;
+    }
+
+    // 1) 首选 memfd：没有文件名冲突，替换是原子的，检测方读到的必须是完整内容。
+    if (create_memfd_slot_locked(index)) {
+        slot.ready = true;
+        ++g_ready_count;
+        LOGD("crc: image container for module %zu ready at %s (memfd)", index, slot.path);
+        return true;
+    }
+
+    // 2) 老内核没有 memfd_create：退回临时文件，固定文件名 + 写临时文件后 rename。
+    if (!init_file_slot_locked(index)) {
+        LOGW("crc: no writable temp dir, module %zu cannot be mirrored", index);
+        return false;
+    }
+    slot.ready = true;
+    ++g_ready_count;
+    LOGI("crc: image container for module %zu ready at %s (temp file)", index, slot.path);
+    return true;
+}
+
+}  // namespace
+
+const char *refresh_image_file(size_t module_index) {
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    if (module_index >= image_module_count()) {
+        return nullptr;
+    }
+    SnapshotSlot &slot = g_slots[module_index];
+    if (!slot.ready && !init_slot_locked(module_index)) {
+        return nullptr;
+    }
+    // 容器刚建好时里面还是空的（或全是零），所以这里必须真的填一次内容再交给
+    // 调用方；之后每次命中都重建，把最新安装的 hook 补丁一起带进去。
+    const bool refreshed = slot.memfd ? refresh_memfd_locked(module_index)
+                                      : refresh_file_locked(module_index);
+    if (!refreshed && !slot.warned) {
+        const int error = errno;
+        slot.warned = true;
+        LOGW("crc: refresh image for module %zu failed: %s (keeping previous content)",
+             module_index, strerror(error));
+    }
+    return slot.path;
+}
+
+size_t prepare_image_files() {
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    const size_t count = image_module_count();
+    for (size_t i = 0; i < count; ++i) {
+        init_slot_locked(i);
+    }
+    if (g_ready_count != 0) {
+        LOGI("crc: %zu/%zu module image container(s) created", g_ready_count, count);
+    }
+    return g_ready_count;
+}
+
+size_t ready_image_file_count() {
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    return g_ready_count;
+}
+
+}  // namespace box::crc

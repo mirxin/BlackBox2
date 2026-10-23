@@ -62,10 +62,13 @@ set(BOX_SYSCALL_SOURCES
         syscall/syscall_hook.cpp
 )
 
-# libc CRC 绕过模块：把进程内自读（/proc/<pid>/mem）还原成磁盘镜像（见 crc/）。
-# 不修改映射、link_map、DT_DEBUG，也不 hook dl_iterate_phdr/dladdr。
+# libc CRC 绕过模块：把进程内自读（/proc/<pid>/mem）还原成磁盘镜像（见 crc/），
+# 并把“读磁盘目标模块文件”重定向到按活内存生成的镜像文件（crc_snapshot /
+# crc_filehook）。不修改映射、link_map、DT_DEBUG，也不 hook dl_iterate_phdr/dladdr。
 set(BOX_CRC_SOURCES
         crc/crc_image.cpp
+        crc/crc_snapshot.cpp
+        crc/crc_filehook.cpp
         crc/crc_memread.cpp
         crc/crc_init.cpp
 )

@@ -15,7 +15,7 @@
 // 关键约束：调用方拿到的区间一定来自 maps，因此可以直接读取，不会因为
 // “文件里是代码、当前被 mprotect 成不可读”而触发 SIGSEGV。拿不到 maps 时
 // 本层选择不扫描，而不是退回到纯 ELF 段（旧实现的兜底会让扫描器读不可读页）。
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     struct ExecRange

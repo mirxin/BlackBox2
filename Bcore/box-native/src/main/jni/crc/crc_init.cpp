@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "crc_image.h"
+#include "crc_filehook.h"
 #include "crc_memread.h"
 #include "hook/hook_once.h"
 #include "log.h"
@@ -50,8 +51,15 @@ void preload_init() {
     // 2. 安装内存读取 hook：read(/proc/<pid>/mem)、pread*、process_vm_readv、ptrace。
     install_memory_hooks();
 
+    // 3. 安装“磁盘侧”重定向：把对目标模块文件的只读打开导向活内存镜像。
+    //    必须在 install_memory_hooks 之后：镜像内容取自当前内存，晚一点建才能
+    //    把前面装的 hook 补丁一起包含进去（之后的变化由每次命中时重建覆盖）。
+    install_file_hooks();
+
     g_once.finish();
-    LOGI("crc: init done (hooks=%s)", memory_hooks_installed() ? "on" : "off");
+    LOGI("crc: init done (memory hooks=%s, file redirect=%s)",
+         memory_hooks_installed() ? "on" : "off",
+         file_hooks_installed() ? "on" : "off");
 }
 
 }  // namespace box::crc

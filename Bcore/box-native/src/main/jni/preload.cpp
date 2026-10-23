@@ -64,7 +64,7 @@ void register_builtin_modules() {
         // register_module("quit", &box::quit::install_receiver, 5);
         register_module("hide", &box::hide::preload_init, 100); //会有严重问题
         register_module("io", &box::io::preload_init, 200);
-        register_module("syscall", &box::syscall::preload_init, 300);
+        register_module("syscall", &box::syscall_hook::preload_init, 300);
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook
         // 布局，必须排在它们之后。
         register_module("crc", &box::crc::preload_init, 400);

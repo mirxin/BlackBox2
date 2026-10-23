@@ -23,7 +23,7 @@
 // DobbyInstrument 只有入口回调，没有返回回调。入口回调里能读到调用者
 // `bl dlopen` 之后那条指令的地址，在它上面再装一个观察点：该指令执行时
 // dlopen 已经返回、x0 就是 handle，于是扫描时机与 inline hook 完全一致。
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     namespace loader_watch

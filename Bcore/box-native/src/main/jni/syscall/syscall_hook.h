@@ -23,11 +23,32 @@
 //
 // 本文件只保留“安装策略 + mprotect 监听”，加载入口/返回点的观察逻辑在
 // loader_watch，扫描与判定逻辑在 syscall_scan。
-namespace box::syscall
+//
+// 其它模块如果需要在 raw svc 层做事（例如 crc 模块要改写 openat 的路径），
+// 通过 register_svc_observer 注册观察者，不必自己再扫一遍 so。
+#include <dobby.h>
+
+namespace box::syscall_hook
 {
 
     // preload 阶段入口。幂等。
     void preload_init();
+
+    // 被 instrument 的 svc 指令在运行期 syscall 号等于 syscall_number 时回调。
+    //
+    // 必须在“之后加载的 so”出现之前注册才能覆盖它们；注册本身随时可以调用，
+    // 只是已经扫描过、并因为 syscall 号不匹配而被跳过的 so 不会被重新扫描
+    // （扫描结果按文件去重，见 syscall_scan.cpp）。
+    //
+    // 回调运行在 Dobby 的前置处理里：不要做阻塞操作，不要调用可能被本框架 hook
+    // 的 libc 函数；需要系统调用时用 syscall(2)。
+    using SvcObserver = void (*)(void *site, DobbyRegisterContext *context);
+
+    constexpr int kMaxSvcObservers = 8;
+
+    // 注册观察者。返回 false 表示参数非法或观察者表已满。
+    // 同一个 (syscall_number, observer) 重复注册是幂等的。
+    bool register_svc_observer(int syscall_number, SvcObserver observer);
 
     // 安装加载入口观察点（dlopen / android_dlopen_ext）与 mprotect 监听。
     //

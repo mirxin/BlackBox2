@@ -33,17 +33,6 @@ namespace {
 // 避免被一个畸形的 dlpi_name 指到超大文件时把地址空间吃光。
 constexpr uint64_t kMaxImageBytes = 256ull * 1024 * 1024;
 
-// 区间表是静态定长的：安装完成后它就是只读的，读热路径上不上锁、不分配。
-constexpr size_t kMaxRanges = 768;
-
-struct ImageRange {
-    uintptr_t begin = 0;        // 运行期虚拟地址
-    uintptr_t end = 0;          // begin + p_memsz
-    uintptr_t file_offset = 0;  // 该段在文件中的偏移（p_offset）
-    size_t file_size = 0;       // 该段在文件中实际存在的字节数（p_filesz）
-    const uint8_t *file_base = nullptr;  // 整个模块文件的只读映射
-};
-
 struct ModuleFilter {
     bool all = false;
     // 允许按 basename 或完整路径匹配。数量很小（默认两个），用 vector 即可，
@@ -51,13 +40,11 @@ struct ModuleFilter {
     std::vector<std::string> names;
 };
 
-ImageRange g_ranges[kMaxRanges];
+ImageRange g_ranges[kMaxImageRanges];
 std::atomic<size_t> g_range_count{0};
 
-// 保存文件映射的基址。映射故意不释放：区间表直接引用这些地址，进程生命周期内
-// 都需要有效。
-void *g_images[64] = {};
-size_t g_image_count = 0;
+ImageModule g_modules[kMaxImageModules];
+std::atomic<size_t> g_module_count{0};
 
 bool equals_ignore_case(const char *a, const char *b) {
     if (a == nullptr || b == nullptr) {
@@ -140,9 +127,21 @@ void raw_close(int fd) {
     syscall(__NR_close, fd);
 }
 
+// 路径是否等于模块路径（允许 maps 里的 " (deleted)" 后缀）。
+// 按模块路径长度做前缀比较，避免走 strlen 两次。
+bool path_equals_module(const char *path, const char *module_path) {
+    const size_t length = strlen(module_path);
+    if (length == 0 || strncmp(path, module_path, length) != 0) {
+        return false;
+    }
+    const char *rest = path + length;
+    return *rest == '\0' || strcmp(rest, " (deleted)") == 0;
+}
+
 struct ScanState {
     const ModuleFilter *filter = nullptr;
     size_t ranges = 0;
+    size_t modules = 0;
 };
 
 // 为单个模块建立索引。返回 0 继续遍历。
@@ -179,6 +178,21 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
         return 0;
     }
 
+    // dl_iterate_phdr 正常只会给出每个已加载对象一次；不同 namespace 里的同名
+    // 文件可能被给到多次，按路径去重，避免同一文件被索引两遍。
+    // 注意这里不能用 g_module_count：它要等遍历结束才发布，只能用本次遍历已
+    // 收集到的数量。
+    for (size_t i = 0; i < state->modules; ++i) {
+        if (strcmp(g_modules[i].path, path) == 0) {
+            return 0;
+        }
+    }
+
+    if (state->modules >= kMaxImageModules) {
+        LOGW("crc: module table full, %s skipped", path);
+        return 0;
+    }
+
     const int fd = raw_open_readonly(path);
     if (fd < 0) {
         LOGW("crc: open %s failed: %s", path, strerror(errno));
@@ -202,6 +216,7 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
         return 0;
     }
 
+    const size_t module_index = state->modules;
     size_t added = 0;
     for (size_t i = 0; i < info->dlpi_phnum; ++i) {
         const ElfW(Phdr) &ph = info->dlpi_phdr[i];
@@ -224,7 +239,7 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
             LOGW("crc: %s PT_LOAD beyond EOF, skipped", path);
             continue;
         }
-        if (state->ranges >= kMaxRanges) {
+        if (state->ranges >= kMaxImageRanges) {
             LOGW("crc: range table full, %s partially indexed", path);
             break;
         }
@@ -233,7 +248,7 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
         range.end = range.begin + static_cast<uintptr_t>(ph.p_memsz);
         range.file_offset = static_cast<uintptr_t>(ph.p_offset);
         range.file_size = static_cast<size_t>(ph.p_filesz);
-        range.file_base = static_cast<const uint8_t *>(base);
+        range.module = module_index;
         ++state->ranges;
         ++added;
     }
@@ -242,9 +257,17 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
         munmap(base, image_size);
         return 0;
     }
-    if (g_image_count < sizeof(g_images) / sizeof(g_images[0])) {
-        g_images[g_image_count++] = base;
-    }
+
+    ImageModule &module = g_modules[module_index];
+    snprintf(module.name, sizeof(module.name), "%s", path_basename(path));
+    snprintf(module.path, sizeof(module.path), "%s", path);
+    module.base = static_cast<uintptr_t>(info->dlpi_addr);
+    module.file_base = static_cast<const uint8_t *>(base);
+    module.file_size = image_size;
+    module.dev = static_cast<uint64_t>(st.st_dev);
+    module.ino = static_cast<uint64_t>(st.st_ino);
+    ++state->modules;
+
     LOGD("crc: indexed %zu read-only range(s) from %s", added, path);
     return 0;
 }
@@ -272,13 +295,60 @@ size_t prepare_images() {
         return a.begin < b.begin;
     });
 
+    // 先发布模块表，再发布区间表：读者以区间数量为“已就绪”的门闩。
+    g_module_count.store(state.modules, std::memory_order_release);
     g_range_count.store(state.ranges, std::memory_order_release);
-    LOGI("crc: %zu read-only range(s) prepared from disk images", state.ranges);
+    LOGI("crc: %zu read-only range(s) prepared from %zu module(s)", state.ranges, state.modules);
     return state.ranges;
 }
 
 size_t image_range_count() {
     return g_range_count.load(std::memory_order_acquire);
+}
+
+size_t image_module_count() {
+    return g_module_count.load(std::memory_order_acquire);
+}
+
+const ImageModule *image_module_at(size_t index) {
+    if (index >= g_module_count.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
+    return &g_modules[index];
+}
+
+const ImageRange *image_ranges(size_t *count) {
+    const size_t total = g_range_count.load(std::memory_order_acquire);
+    if (count != nullptr) {
+        *count = total;
+    }
+    return total != 0 ? g_ranges : nullptr;
+}
+
+size_t find_image_module(const char *path) {
+    if (path == nullptr || path[0] != '/') {
+        return SIZE_MAX;
+    }
+    const size_t count = g_module_count.load(std::memory_order_acquire);
+    for (size_t i = 0; i < count; ++i) {
+        if (path_equals_module(path, g_modules[i].path)) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+size_t find_image_module_by_identity(uint64_t dev, uint64_t ino) {
+    if (dev == 0 || ino == 0) {
+        return SIZE_MAX;
+    }
+    const size_t count = g_module_count.load(std::memory_order_acquire);
+    for (size_t i = 0; i < count; ++i) {
+        if (g_modules[i].dev == dev && g_modules[i].ino == ino) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
 }
 
 namespace {
@@ -342,6 +412,7 @@ void sanitize_memory(uintptr_t address, void *buffer, size_t length) {
         if (start >= stop) {
             continue;
         }
+        const ImageModule &module = g_modules[range.module];
         const uintptr_t delta = start - range.begin;
         size_t available = 0;
         if (delta < static_cast<uintptr_t>(range.file_size)) {
@@ -353,7 +424,7 @@ void sanitize_memory(uintptr_t address, void *buffer, size_t length) {
         }
         uint8_t *out = dst + (start - address);
         if (copy != 0) {
-            memcpy(out, range.file_base + range.file_offset + static_cast<size_t>(delta), copy);
+            memcpy(out, module.file_base + range.file_offset + static_cast<size_t>(delta), copy);
         }
         if (copy < static_cast<size_t>(stop - start)) {
             // p_memsz 比 p_filesz 大的部分（.bss 尾部）在磁盘上是零。

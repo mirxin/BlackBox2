@@ -11,7 +11,7 @@
 
 #include "../log.h"
 
-namespace box::syscall
+namespace box::syscall_hook
 {
 
     namespace

@@ -2,13 +2,34 @@
 #include <stdarg.h>
 #include <unistd.h>
 
+#include <atomic>
+
 #include "io_hooks.h"
 #include "io_state.h"
+#include "open_filter.h"
 #include "path_util.h"
 #include "redirect.h"
 #include "syscall_util.h"
 
 namespace box::io {
+namespace {
+
+std::atomic<OpenPathFilter> g_open_path_filter{nullptr};
+
+}  // namespace
+
+void set_open_path_filter(OpenPathFilter filter) {
+    g_open_path_filter.store(filter, std::memory_order_release);
+}
+
+const char *filter_open_path(const char *path, int flags) {
+    OpenPathFilter filter = g_open_path_filter.load(std::memory_order_acquire);
+    if (filter == nullptr || path == nullptr) {
+        return path;
+    }
+    const char *replaced = filter(path, flags);
+    return replaced != nullptr ? replaced : path;
+}
 
 int hooked_open(const char *pathname, int flags, ...) {
     va_list args;
@@ -18,6 +39,7 @@ int hooked_open(const char *pathname, int flags, ...) {
 
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
+    final_path = filter_open_path(final_path, flags);
 
     if (auto original = g_open.get()) {
         return original(final_path, flags, mode);
@@ -32,11 +54,12 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     va_end(args);
 
     const AtPath at = redirect_at_path(dirfd, pathname);
+    const char *final_path = filter_open_path(at.path(), flags);
 
     if (auto original = g_openat.get()) {
-        return original(at.dirfd, at.path(), flags, mode);
+        return original(at.dirfd, final_path, flags, mode);
     }
-    return sys_openat(at.dirfd, at.path(), flags, mode);
+    return sys_openat(at.dirfd, final_path, flags, mode);
 }
 
 // FORTIFY 版本：<bits/fortify/fcntl.h> 在两参数 open/openat 时改调这两个符号，
@@ -44,6 +67,7 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
 int hooked_open2(const char *pathname, int flags) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
+    final_path = filter_open_path(final_path, flags);
 
     if (auto original = g_open2.get()) {
         return original(final_path, flags);
@@ -53,16 +77,18 @@ int hooked_open2(const char *pathname, int flags) {
 
 int hooked_openat2(int dirfd, const char *pathname, int flags) {
     const AtPath at = redirect_at_path(dirfd, pathname);
+    const char *final_path = filter_open_path(at.path(), flags);
 
     if (auto original = g_openat2.get()) {
-        return original(at.dirfd, at.path(), flags);
+        return original(at.dirfd, final_path, flags);
     }
-    return sys_openat(at.dirfd, at.path(), flags, 0);
+    return sys_openat(at.dirfd, final_path, flags, 0);
 }
 
 FILE *hooked_fopen(const char *pathname, const char *mode) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
+    final_path = filter_open_path(final_path, open_flags_from_fopen_mode(mode));
 
     if (auto original = g_fopen.get()) {
         return original(final_path, mode);
@@ -91,6 +117,7 @@ FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream) {
 
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
+    final_path = filter_open_path(final_path, open_flags_from_fopen_mode(mode));
 
     if (auto original = g_freopen.get()) {
         return original(final_path, mode, stream);
@@ -101,6 +128,7 @@ FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream) {
 int hooked_creat(const char *pathname, mode_t mode) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
+    final_path = filter_open_path(final_path, O_CREAT | O_WRONLY | O_TRUNC);
 
     if (auto original = g_creat.get()) {
         return original(final_path, mode);
