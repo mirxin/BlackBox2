@@ -23,18 +23,19 @@
 //
 // 本文件只保留“安装策略 + mprotect 监听”，加载入口/返回点的观察逻辑在
 // loader_watch，扫描与判定逻辑在 syscall_scan。
-namespace box::syscall {
+namespace box::syscall
+{
 
-// preload 阶段入口。幂等。
-void preload_init();
+    // preload 阶段入口。幂等。
+    void preload_init();
 
-// 安装加载入口观察点（dlopen / android_dlopen_ext）与 mprotect 监听。
-//
-// 幂等：加载入口安装成功之后再次调用只返回已安装数量。
-// 加载入口全部安装失败时不会标记为完成，允许下次重试。
-// 返回成功安装的 hook 数量。
-int install_raw_syscall_hook();
+    // 安装加载入口观察点（dlopen / android_dlopen_ext）与 mprotect 监听。
+    //
+    // 幂等：加载入口安装成功之后再次调用只返回已安装数量。
+    // 加载入口全部安装失败时不会标记为完成，允许下次重试。
+    // 返回成功安装的 hook 数量。
+    int install_raw_syscall_hook();
 
-}  // namespace box::syscall
+} // namespace box::syscall
 
-#endif  // BOX_SYSCALL_HOOK_H
+#endif // BOX_SYSCALL_HOOK_H

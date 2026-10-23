@@ -23,27 +23,29 @@
 // DobbyInstrument 只有入口回调，没有返回回调。入口回调里能读到调用者
 // `bl dlopen` 之后那条指令的地址，在它上面再装一个观察点：该指令执行时
 // dlopen 已经返回、x0 就是 handle，于是扫描时机与 inline hook 完全一致。
-namespace box::syscall {
+namespace box::syscall
+{
 
-namespace loader_watch {
+    namespace loader_watch
+    {
 
-// 安装加载入口观察点。返回成功安装的入口观察点数量。
-//
-// visitor 用于处理“加载完成后扫描到的 svc #0”（通常是 syscall_hook 的
-// hook_syscall_site）。返回 0 表示完全不可用（例如 dlopen 已被其它框架 patch），
-// 调用方可以下次重试；返回 >0 表示加载监听已经生效，不应重复安装。
-int install(SyscallSiteVisitor visitor);
+        // 安装加载入口观察点。返回成功安装的入口观察点数量。
+        //
+        // visitor 用于处理“加载完成后扫描到的 svc #0”（通常是 syscall_hook 的
+        // hook_syscall_site）。返回 0 表示完全不可用（例如 dlopen 已被其它框架 patch），
+        // 调用方可以下次重试；返回 >0 表示加载监听已经生效，不应重复安装。
+        int install(SyscallSiteVisitor visitor);
 
-// 挂起 / 恢复加载事件处理。
-//
-// 安装 mprotect hook 时 Dobby 自己会改页属性、写代码，期间不应该响应加载事件。
-// 计数可嵌套：suspend()/resume() 必须成对调用。
-void suspend();
-void resume();
-bool suspended();
+        // 挂起 / 恢复加载事件处理。
+        //
+        // 安装 mprotect hook 时 Dobby 自己会改页属性、写代码，期间不应该响应加载事件。
+        // 计数可嵌套：suspend()/resume() 必须成对调用。
+        void suspend();
+        void resume();
+        bool suspended();
 
-}  // namespace loader_watch
+    } // namespace loader_watch
 
-}  // namespace box::syscall
+} // namespace box::syscall
 
-#endif  // BOX_SYSCALL_LOADER_WATCH_H
+#endif // BOX_SYSCALL_LOADER_WATCH_H

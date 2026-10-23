@@ -25,228 +25,260 @@
 #include "maps_util.h"
 #include "syscall_scan.h"
 
-namespace box::syscall {
-namespace {
-
-// ---------------------------------------------------------------------------
-// 状态
-// ---------------------------------------------------------------------------
-
-std::mutex g_hook_mutex;
-std::mutex g_install_mutex;
-
-std::unordered_map<void *, std::string> g_hooked_sites;
-
-bool g_hooks_installed = false;
-int g_hooks_count = 0;
-
-// 简单的 RAII 布尔标记：保证异常/提前返回时也能复位。
-class ScopedFlag {
-public:
-    explicit ScopedFlag(bool &flag) : flag_(flag) { flag_ = true; }
-    ~ScopedFlag() { flag_ = false; }
-
-    ScopedFlag(const ScopedFlag &) = delete;
-    ScopedFlag &operator=(const ScopedFlag &) = delete;
-
-private:
-    bool &flag_;
-};
-
-// ---------------------------------------------------------------------------
-// syscall 扫描 visitor
-// ---------------------------------------------------------------------------
-
-void on_syscall_instruction(void *address, DobbyRegisterContext *context);
-
-bool hook_syscall_site(const char *source, int syscall_number, void *site) {
-    if (site == nullptr) {
-        return true;
-    }
-
-    // 运行期回调只处理 mprotect。静态号已知且不是 mprotect 的指令永远不可能命中，
-    // 应用 so 里这类 svc 成百上千条，instrument 它们只会拖慢加载。
-    // -1 表示 syscall 号来自运行时寄存器，无法静态排除。
-    if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect)) {
-        return true;
-    }
-
+namespace box::syscall
+{
+    namespace
     {
-        std::lock_guard<std::mutex> lock(g_hook_mutex);
-        if (!g_hooked_sites.emplace(site, source != nullptr ? source : "").second) {
+
+        // ---------------------------------------------------------------------------
+        // 状态
+        // ---------------------------------------------------------------------------
+
+        std::mutex g_hook_mutex;
+        std::mutex g_install_mutex;
+
+        std::unordered_map<void *, std::string> g_hooked_sites;
+
+        bool g_hooks_installed = false;
+        int g_hooks_count = 0;
+
+        // 简单的 RAII 布尔标记：保证异常/提前返回时也能复位。
+        class ScopedFlag
+        {
+        public:
+            explicit ScopedFlag(bool &flag) : flag_(flag) { flag_ = true; }
+            ~ScopedFlag() { flag_ = false; }
+
+            ScopedFlag(const ScopedFlag &) = delete;
+            ScopedFlag &operator=(const ScopedFlag &) = delete;
+
+        private:
+            bool &flag_;
+        };
+
+        // ---------------------------------------------------------------------------
+        // syscall 扫描 visitor
+        // ---------------------------------------------------------------------------
+
+        void on_syscall_instruction(void *address, DobbyRegisterContext *context);
+
+        bool hook_syscall_site(const char *source, int syscall_number, void *site)
+        {
+            if (site == nullptr)
+            {
+                return true;
+            }
+
+            // 运行期回调只处理 mprotect。静态号已知且不是 mprotect 的指令永远不可能命中，
+            // 应用 so 里这类 svc 成百上千条，instrument 它们只会拖慢加载。
+            // -1 表示 syscall 号来自运行时寄存器，无法静态排除。
+            if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect))
+            {
+                return true;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(g_hook_mutex);
+                if (!g_hooked_sites.emplace(site, source != nullptr ? source : "").second)
+                {
+                    return true;
+                }
+            }
+
+            if (DobbyInstrument(site, on_syscall_instruction) != RT_SUCCESS)
+            {
+                std::lock_guard<std::mutex> lock(g_hook_mutex);
+                g_hooked_sites.erase(site);
+                LOGW("syscall hook: unable to instrument %s at %p (syscall #%d)",
+                     source != nullptr ? source : "?", site, syscall_number);
+                return true;
+            }
+
+            LOGD("syscall hook: instrumented %s at %p (static syscall #%d)",
+                 source != nullptr ? source : "?", site, syscall_number);
             return true;
         }
-    }
 
-    if (DobbyInstrument(site, on_syscall_instruction) != RT_SUCCESS) {
-        std::lock_guard<std::mutex> lock(g_hook_mutex);
-        g_hooked_sites.erase(site);
-        LOGW("syscall hook: unable to instrument %s at %p (syscall #%d)",
-             source != nullptr ? source : "?", site, syscall_number);
-        return true;
-    }
+        bool observe_syscall_site(const char *source, int syscall_number, void *site)
+        {
+            LOGW("syscall scan (mprotect, not hooked): %s at %p static_num=%d",
+                 source != nullptr ? source : "?", site, syscall_number);
+            return true;
+        }
 
-    LOGD("syscall hook: instrumented %s at %p (static syscall #%d)",
-         source != nullptr ? source : "?", site, syscall_number);
-    return true;
-}
+        // ---------------------------------------------------------------------------
+        // mprotect
+        // ---------------------------------------------------------------------------
 
-bool observe_syscall_site(const char *source, int syscall_number, void *site) {
-    LOGW("syscall scan (mprotect, not hooked): %s at %p static_num=%d",
-         source != nullptr ? source : "?", site, syscall_number);
-    return true;
-}
+        thread_local bool g_in_mprotect_scan = false;
 
-// ---------------------------------------------------------------------------
-// mprotect
-// ---------------------------------------------------------------------------
+        using MprotectFunction = int (*)(void *, size_t, int);
+        box::hook::HookSlot<MprotectFunction> g_mprotect;
 
-thread_local bool g_in_mprotect_scan = false;
+        void scan_before_exec_grant(const char *origin, uintptr_t target, size_t length, int prot)
+        {
+            if ((prot & PROT_EXEC) == 0)
+            {
+                return;
+            }
+            if (target == 0 || length == 0 || g_in_mprotect_scan)
+            {
+                return;
+            }
+            if (!is_all_executive_mem_syscall_hook_enabled())
+            {
+                return;
+            }
 
-using MprotectFunction = int (*)(void *, size_t, int);
-box::hook::HookSlot<MprotectFunction> g_mprotect;
+            MemoryRangeState state;
+            if (!query_memory_range(target, length, &state))
+            {
+                LOGW("syscall hook: %s: unable to query [%p, %p)", origin,
+                     reinterpret_cast<void *>(target),
+                     reinterpret_cast<void *>(target + length));
+                return;
+            }
 
-void scan_before_exec_grant(const char *origin, uintptr_t target, size_t length, int prot) {
-    if ((prot & PROT_EXEC) == 0) {
-        return;
-    }
-    if (target == 0 || length == 0 || g_in_mprotect_scan) {
-        return;
-    }
-    if (!is_all_executive_mem_syscall_hook_enabled()) {
-        return;
-    }
+            if (!state.fully_mapped || state.all_executable)
+            {
+                return;
+            }
 
-    MemoryRangeState state;
-    if (!query_memory_range(target, length, &state)) {
-        LOGW("syscall hook: %s: unable to query [%p, %p)", origin,
-             reinterpret_cast<void *>(target),
-             reinterpret_cast<void *>(target + length));
-        return;
-    }
+            if (!state.all_readable)
+            {
+                LOGW("syscall hook: %s: skip scan of unreadable range [%p, %p) +X", origin,
+                     reinterpret_cast<void *>(target),
+                     reinterpret_cast<void *>(target + length));
+                return;
+            }
 
-    if (!state.fully_mapped || state.all_executable) {
-        return;
-    }
+            ScopedFlag scan_guard(g_in_mprotect_scan);
+            const int found = scan_memory_range(origin, target, target + length,
+                                                observe_syscall_site);
 
-    if (!state.all_readable) {
-        LOGW("syscall hook: %s: skip scan of unreadable range [%p, %p) +X", origin,
-             reinterpret_cast<void *>(target),
-             reinterpret_cast<void *>(target + length));
-        return;
-    }
-
-    ScopedFlag scan_guard(g_in_mprotect_scan);
-    const int found = scan_memory_range(origin, target, target + length,
-                                        observe_syscall_site);
-
-    if (found > 0) {
-        LOGI("syscall hook: %s grants +X to [%p, %p): found %d syscall instruction(s) "
-             "(not hooked)", origin, reinterpret_cast<void *>(target),
-             reinterpret_cast<void *>(target + length), found);
-    }
-}
-
-void on_syscall_instruction(void *address, DobbyRegisterContext *context) {
-    if (context == nullptr) {
-        return;
-    }
-    if (context->general.regs.x8 != static_cast<uint64_t>(__NR_mprotect)) {
-        return;
-    }
-
-    char origin[64] = {};
-    snprintf(origin, sizeof(origin), "mprotect@svc %p", address);
-
-    scan_before_exec_grant(origin,
-                           static_cast<uintptr_t>(context->general.regs.x0),
-                           static_cast<uintptr_t>(context->general.regs.x1),
-                           static_cast<int>(context->general.regs.x2));
-}
-
-int hooked_mprotect(void *address, size_t length, int prot) {
-    MprotectFunction original = g_mprotect.get();
-    if (original == nullptr) {
-        // 拿不到 trampoline 就直接走 syscall，绝不让 mprotect 失败。
-        // return static_cast<int>(syscall(__NR_mprotect, address, length, prot));
-    }
-    scan_before_exec_grant("mprotect@libc", reinterpret_cast<uintptr_t>(address), length, prot);
-    return original(address, length, prot);
-}
-
-// ---------------------------------------------------------------------------
-// 安装
-// ---------------------------------------------------------------------------
-
-class SuspendGuard {
-public:
-    SuspendGuard() { loader_watch::suspend(); }
-    ~SuspendGuard() { loader_watch::resume(); }
-
-    SuspendGuard(const SuspendGuard &) = delete;
-    SuspendGuard &operator=(const SuspendGuard &) = delete;
-};
-
-}  // namespace
-
-int install_raw_syscall_hook() {
-    std::lock_guard<std::mutex> lock(g_install_mutex);
-
-    if (g_hooks_installed) {
-        LOGI("syscall hook: hooks already installed (%d)", g_hooks_count);
-        return g_hooks_count;
-    }
-
-    int installed = 0;
-
-    {
-        // 安装期间 Dobby 自己会改页属性、写代码，先挂起加载事件处理。
-        SuspendGuard suspend_guard;
-
-        // 1. 加载入口只装 DobbyInstrument 观察点，不改写 dlopen 本身。
-        //    这是它与 inline hook 的根本区别：bionic 的 caller_addr 不受影响。
-        const int watchers = loader_watch::install(hook_syscall_site);
-        installed += watchers;
-        g_hooks_installed = watchers > 0;
-
-        // 2. mprotect hook 最后装：安装它之前 Dobby 自己改页属性不应被我们拦到。
-        if (!g_mprotect.available()) {
-            void *target = dlsym(RTLD_DEFAULT, "mprotect");
-            if (target == nullptr) {
-                LOGW("syscall hook: unable to resolve mprotect: %s", dlerror());
-            } else if (box::hook::install_hook_slot<MprotectFunction>(
-                           target, hooked_mprotect, g_mprotect, "mprotect")) {
-                ++installed;
-                LOGI("syscall hook: installed hook for mprotect at %p", target);
+            if (found > 0)
+            {
+                LOGI("syscall hook: %s grants +X to [%p, %p): found %d syscall instruction(s) "
+                     "(not hooked)",
+                     origin, reinterpret_cast<void *>(target),
+                     reinterpret_cast<void *>(target + length), found);
             }
         }
+
+        void on_syscall_instruction(void *address, DobbyRegisterContext *context)
+        {
+            if (context == nullptr)
+            {
+                return;
+            }
+            if (context->general.regs.x8 == static_cast<uint64_t>(__NR_mprotect))
+            {
+
+                char origin[64] = {};
+                snprintf(origin, sizeof(origin), "mprotect@svc %p", address);
+
+                scan_before_exec_grant(origin,
+                                       static_cast<uintptr_t>(context->general.regs.x0),
+                                       static_cast<uintptr_t>(context->general.regs.x1),
+                                       static_cast<int>(context->general.regs.x2));
+            }
+            return;
+        }
+
+        int hooked_mprotect(void *address, size_t length, int prot)
+        {
+            MprotectFunction original = g_mprotect.get();
+            if (original == nullptr)
+            {
+                // 拿不到 trampoline 就直接走 syscall，绝不让 mprotect 失败。
+                // return static_cast<int>(syscall(__NR_mprotect, address, length, prot));
+            }
+            scan_before_exec_grant("mprotect@libc", reinterpret_cast<uintptr_t>(address), length, prot);
+            return original(address, length, prot);
+        }
+
+        // ---------------------------------------------------------------------------
+        // 安装
+        // ---------------------------------------------------------------------------
+
+        class SuspendGuard
+        {
+        public:
+            SuspendGuard() { loader_watch::suspend(); }
+            ~SuspendGuard() { loader_watch::resume(); }
+
+            SuspendGuard(const SuspendGuard &) = delete;
+            SuspendGuard &operator=(const SuspendGuard &) = delete;
+        };
+
+    } // namespace
+
+    int install_raw_syscall_hook()
+    {
+        std::lock_guard<std::mutex> lock(g_install_mutex);
+
+        if (g_hooks_installed)
+        {
+            LOGI("syscall hook: hooks already installed (%d)", g_hooks_count);
+            return g_hooks_count;
+        }
+
+        int installed = 0;
+
+        {
+            // 安装期间 Dobby 自己会改页属性、写代码，先挂起加载事件处理。
+            SuspendGuard suspend_guard;
+
+            // 1. 加载入口只装 DobbyInstrument 观察点，不改写 dlopen 本身。
+            //    这是它与 inline hook 的根本区别：bionic 的 caller_addr 不受影响。
+            const int watchers = loader_watch::install(hook_syscall_site);
+            installed += watchers;
+            g_hooks_installed = watchers > 0;
+
+            // 2. mprotect hook 最后装：安装它之前 Dobby 自己改页属性不应被我们拦到。
+            if (!g_mprotect.available())
+            {
+                void *target = dlsym(RTLD_DEFAULT, "mprotect");
+                if (target == nullptr)
+                {
+                    LOGW("syscall hook: unable to resolve mprotect: %s", dlerror());
+                }
+                else if (box::hook::install_hook_slot<MprotectFunction>(
+                             target, hooked_mprotect, g_mprotect, "mprotect"))
+                {
+                    ++installed;
+                    LOGI("syscall hook: installed hook for mprotect at %p", target);
+                }
+            }
+        }
+
+        g_hooks_count = installed;
+
+        // 只有加载入口观察点装上了才算“可用”：mprotect 装失败不影响应用 so 扫描，
+        // 而加载入口装失败时（例如被别的框架先 patch 了）允许下次再试。
+        LOGI("syscall hook: installed %d hook(s) (loader entry=%d mprotect=%d)",
+             installed, g_hooks_installed ? 1 : 0, g_mprotect.available() ? 1 : 0);
+
+        return installed;
     }
 
-    g_hooks_count = installed;
+    void preload_init()
+    {
+        load_all_executive_mem_syscall_hook_from_env();
 
-    // 只有加载入口观察点装上了才算“可用”：mprotect 装失败不影响应用 so 扫描，
-    // 而加载入口装失败时（例如被别的框架先 patch 了）允许下次再试。
-    LOGI("syscall hook: installed %d hook(s) (loader entry=%d mprotect=%d)",
-         installed, g_hooks_installed ? 1 : 0, g_mprotect.available() ? 1 : 0);
+        install_raw_syscall_hook();
 
-    return installed;
-}
+        if (is_android_java_process())
+        {
+            LOGI("syscall hook: current process is a Virtual Android Application; "
+                 "application SO scanning is recorded but not implemented");
+            record_virtual_application_libraries();
+            return;
+        }
 
-void preload_init() {
-    load_all_executive_mem_syscall_hook_from_env();
-
-    install_raw_syscall_hook();
-
-    if (is_android_java_process()) {
-        LOGI("syscall hook: current process is a Virtual Android Application; "
-             "application SO scanning is recorded but not implemented");
-        record_virtual_application_libraries();
-        return;
+        LOGI("syscall hook: current process is a directly started ELF; scanning main executable");
+        const int found = scan_main_executable(hook_syscall_site);
+        LOGI("syscall hook: main executable scan finished: %d syscall instruction(s)", found);
     }
 
-    LOGI("syscall hook: current process is a directly started ELF; scanning main executable");
-    const int found = scan_main_executable(hook_syscall_site);
-    LOGI("syscall hook: main executable scan finished: %d syscall instruction(s)", found);
-}
-
-}  // namespace box::syscall
+} // namespace box::syscall
