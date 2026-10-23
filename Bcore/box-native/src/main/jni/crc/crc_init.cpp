@@ -42,11 +42,11 @@ void preload_init() {
     //    这些调用还会经过我们自己（虽然用的是裸系统调用，顺序清楚一点更稳妥）。
     const size_t ranges = prepare_images();
     if (ranges == 0) {
-        LOGW("crc: no read-only ranges indexed, memory sanitizing stays disabled");
+        LOGW("crc: no PT_LOAD ranges indexed, memory sanitizing stays disabled");
         g_once.finish();
         return;
     }
-    LOGI("crc: %zu read-only range(s) ready", ranges);
+    LOGI("crc: %zu PT_LOAD range(s) ready", ranges);
 
     // 2. 安装内存读取 hook：read(/proc/<pid>/mem)、pread*、process_vm_readv、ptrace。
     install_memory_hooks();

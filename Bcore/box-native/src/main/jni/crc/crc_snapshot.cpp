@@ -68,21 +68,35 @@ bool write_all_at(int fd, const void *data, size_t length, uint64_t offset) {
     return true;
 }
 
-// 生成一个模块的镜像内容：磁盘文件原样，再让所有只读 PT_LOAD 区间被当前内存覆盖。
+// 生成一个模块的镜像内容：磁盘文件原样，再让所有 PT_LOAD 区间被当前内存覆盖。
 //
 // 内存里的 hook 补丁（Dobby 在函数入口写的跳转）都落在可执行段，所以这些区间
-// 会被“活内存”覆盖；.got/.data 属于可写段，保持磁盘内容。
+// 会被“活内存”覆盖；.got/.data 这类可写段也必须覆盖成活内存——检测方从镜像
+// 文件里读 GOT 时，看到的是已经重定位过的指针，而不是磁盘上的旧值。
 bool fill_image_locked(size_t module_index, int fd) {
     const ImageModule *module = image_module_at(module_index);
-    if (module == nullptr || module->file_base == nullptr || fd < 0) {
+    if (module == nullptr || module->file_fd < 0 || fd < 0) {
         return false;
     }
     if (syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) != 0) {
         return false;
     }
-    if (module->file_size != 0 &&
-        !write_all_at(fd, module->file_base, module->file_size, 0)) {
-        return false;
+
+    // 磁盘内容按块 pread + pwrite 搬运，不在进程里留下模块文件的映射。
+    uint8_t chunk[16384];
+    size_t copied = 0;
+    while (copied < module->file_size) {
+        size_t step = module->file_size - copied;
+        if (step > sizeof(chunk)) {
+            step = sizeof(chunk);
+        }
+        if (!read_image_bytes(module_index, static_cast<uint64_t>(copied), chunk, step)) {
+            return false;
+        }
+        if (!write_all_at(fd, chunk, step, static_cast<uint64_t>(copied))) {
+            return false;
+        }
+        copied += step;
     }
 
     size_t range_count = 0;
