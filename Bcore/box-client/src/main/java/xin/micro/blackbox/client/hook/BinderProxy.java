@@ -12,7 +12,8 @@ import java.io.FileDescriptor;
 /**
  * 一个“真” android.os.Binder 外壳，用来包住 BlackBox 生成的 IBinder 动态代理。
  *
- * <p>{@link BinderInvocationStub} 只是 {@code implements IBinder}，
+ * <p>
+ * {@link BinderInvocationStub} 只是 {@code implements IBinder}，
  * {@code BinderInvocationStubX#proxyBinder} 更是直接对 IBinder 做
  * {@code Proxy.newProxyInstance}。这两者都不是 {@code android.os.Binder} 的子类，
  * 没有 native binder 指针。一旦被 {@code Parcel.writeStrongBinder()} 写进 Parcel，
@@ -25,7 +26,8 @@ import java.io.FileDescriptor;
  *
  * 并把 binder 序列化成 null，导致跨进程传出去的服务代理直接丢失。
  *
- * <p>本类本身是本地 Binder，可以安全序列化；所有调用都转发给原始 binder，
+ * <p>
+ * 本类本身是本地 Binder，可以安全序列化；所有调用都转发给原始 binder，
  * 而 {@link #queryLocalInterface(String)} 仍然返回被 hook 过的 IInterface 代理，
  * 因此 {@code IInterface.Stub.asInterface()} 依旧会走到 BlackBox 的 hook 上。
  */
@@ -113,5 +115,16 @@ public class BinderProxy extends Binder {
         } catch (RemoteException e) {
             Log.w(TAG, "dumpAsync failed", e);
         }
+    }
+
+    @Override
+    public String toString() {
+        if (base != null) {
+            try {
+                return base.toString();
+            } catch (Throwable ignored) {
+            }
+        }
+        return super.toString();
     }
 }

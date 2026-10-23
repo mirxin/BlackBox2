@@ -76,7 +76,7 @@ public final class ClassNameCompat {
 
         // 塞进 ServiceManager.sCache / 直接暴露出去的 android.os.Binder 外壳，
         // 其运行时类名是 xin.micro.blackbox...BinderProxy，同样会露馅。
-        register(BinderProxy.class, "android.os.BinderProxy");
+        // register(BinderProxy.class, "android.os.BinderProxy");
 
         hookClassNameMethod("getName", Kind.NAME);
         hookClassNameMethod("getTypeName", Kind.TYPE_NAME);
