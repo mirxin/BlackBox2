@@ -19,6 +19,26 @@ using MapsLineFilter = bool (*)(std::string &line);
 // 注册 / 清空（filter=nullptr）行过滤器。线程安全，可在安装前后任意时刻调用。
 void set_maps_line_filter(MapsLineFilter filter);
 
+// 非 maps fd 的 read 完成后的回调（sink=nullptr 取消）。
+//
+//   - 仅在 read 真正透传给内核时调用，maps/smaps 的转换读取内部不会触发；
+//   - 回调发生在数据返回给调用方之前，可以改写 buf；
+//   - 处于 read 热路径，实现必须无锁、不可阻塞、不可回调 libc 的 read。
+//
+// crc 模块用它把 /proc/<pid>/mem 的读取还原成磁盘镜像。
+using ReadSink = void (*)(int fd, void *buf, size_t length);
+void set_read_sink(ReadSink sink);
+
+// fd 即将被 close 时的回调（在真正 close 之前，sink=nullptr 取消）。
+// 缓存过 fd 状态的模块应在这里失效缓存，避免 fd 号复用后判断错误。
+using FdCloseSink = void (*)(int fd);
+void set_fd_close_sink(FdCloseSink sink);
+
+// read / close 的 inline hook 是否已经装上。其它模块据此决定是复用本模块的
+// read hook（注册 sink），还是自己装一份。
+bool has_map_read_hook();
+bool has_fd_close_hook();
+
 // 通过 inline hook libc 的 read，对 /proc/self/maps（以及 /proc/<pid>/maps、
 // /proc/self/task/<tid>/maps）的读取结果做一次“合并”：
 // 把同一模块被拆分出来的、地址与文件偏移都连续的相邻 VMA 合并成一行。

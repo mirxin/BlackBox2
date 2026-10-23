@@ -9,25 +9,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <set>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
-#include <link.h>
-#include <limits.h>
 #include <strings.h>
 #include <unistd.h>
 
 #include "../log.h"
 #include "BinarySyscallFinder.h"
-
-// BinarySyscallFinder.h 里把 search_memory_syscall 的声明注释掉了（只保留了
-// findSyscalls），但 .cpp 仍然导出了它。这里直接声明，避免修改该文件的接口。
-extern "C" bool search_memory_syscall(
-        uintptr_t start,
-        uintptr_t end,
-        const char *path,
-        bool (*callback)(const char *, int, void *));
+#include "exec_ranges.h"
+#include "maps_util.h"
 
 namespace box::syscall {
 
@@ -36,126 +29,16 @@ std::atomic<bool> all_executive_mem_syscall_hook{false};
 namespace {
 
 // ---------------------------------------------------------------------------
-// maps 解析
-// ---------------------------------------------------------------------------
-
-struct MapsEntry {
-    uintptr_t start = 0;
-    uintptr_t end = 0;
-    uint64_t offset = 0;
-    char perm[8] = {};
-    char path[PATH_MAX] = {};
-};
-
-// 逐行遍历 /proc/self/maps。fn 返回 false 时提前结束遍历。
-// 返回 false 仅表示 maps 打不开。
-template <typename Fn>
-bool for_each_maps_entry(Fn &&fn) {
-    FILE *maps = fopen("/proc/self/maps", "r");
-    if (maps == nullptr) {
-        LOGE("syscall scan: unable to open /proc/self/maps");
-        return false;
-    }
-
-    char line[PATH_MAX + 128];
-
-    while (fgets(line, sizeof(line), maps) != nullptr) {
-        unsigned long start = 0;
-        unsigned long end = 0;
-        unsigned long offset = 0;
-        unsigned long inode = 0;
-        char perm[8] = {};
-        char dev[16] = {};
-        int path_offset = 0;
-
-        const int fields = sscanf(line, "%lx-%lx %7s %lx %15s %lu %n",
-                                  &start, &end, perm, &offset, dev, &inode,
-                                  &path_offset);
-
-        if (fields < 6 || end <= start) {
-            continue;
-        }
-
-        MapsEntry entry;
-        entry.start = static_cast<uintptr_t>(start);
-        entry.end = static_cast<uintptr_t>(end);
-        entry.offset = static_cast<uint64_t>(offset);
-        memcpy(entry.perm, perm, sizeof(entry.perm));
-
-        const char *path = (path_offset > 0 && static_cast<size_t>(path_offset) < sizeof(line))
-                               ? line + path_offset
-                               : "";
-
-        while (*path == ' ' || *path == '\t') {
-            ++path;
-        }
-
-        size_t path_length = strcspn(path, "\r\n");
-        if (path_length >= sizeof(entry.path)) {
-            path_length = sizeof(entry.path) - 1;
-        }
-        memcpy(entry.path, path, path_length);
-        entry.path[path_length] = '\0';
-
-        if (!fn(entry)) {
-            break;
-        }
-    }
-
-    fclose(maps);
-    return true;
-}
-
-const char *basename_of(const char *path) {
-    if (path == nullptr) {
-        return nullptr;
-    }
-    const char *name = strrchr(path, '/');
-    return name == nullptr ? path : name + 1;
-}
-
-bool ends_with(const char *value, const char *suffix) {
-    if (value == nullptr || suffix == nullptr) {
-        return false;
-    }
-    const size_t value_length = strlen(value);
-    const size_t suffix_length = strlen(suffix);
-    if (value_length < suffix_length) {
-        return false;
-    }
-    return strcmp(value + value_length - suffix_length, suffix) == 0;
-}
-
-// 本框架注入的 native 库：它们是我们的执行体，不属于应用 so。
-bool is_injected_library_name(const char *name) {
-    static const char *const kInjectedNames[] = {
-        "libvmcore.so",
-        "libvmpreload.so",
-        "libdobby.so",
-        "liblsplant.so",
-        "liblzma.so",
-    };
-
-    if (name == nullptr) {
-        return false;
-    }
-
-    for (const char *injected : kInjectedNames) {
-        if (strcmp(name, injected) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// ---------------------------------------------------------------------------
-// visitor 计数（findSyscalls / search_memory_syscall 的回调没有 userdata，
-// 只能用 thread_local 上下文把计数和真正的 visitor 传进去）
+// visitor 计数
+//
+// findSyscalls / search_memory_syscall 的回调没有 userdata，只能用 thread_local
+// 上下文把计数和真正的 visitor 传进去。
 // ---------------------------------------------------------------------------
 
 struct ScanContext {
     SyscallSiteVisitor visitor = nullptr;
     int count = 0;
+    bool aborted = false;
 };
 
 thread_local ScanContext *g_scan_context = nullptr;
@@ -163,14 +46,20 @@ thread_local ScanContext *g_scan_context = nullptr;
 bool scan_trampoline(const char *source, int syscall_number, void *site) {
     ScanContext *context = g_scan_context;
     if (context == nullptr) {
-        return true;
+        return false;
     }
 
     ++context->count;
 
-    return context->visitor != nullptr
-               ? context->visitor(source, syscall_number, site)
-               : true;
+    if (context->visitor == nullptr) {
+        return true;
+    }
+    if (context->visitor(source, syscall_number, site)) {
+        return true;
+    }
+
+    context->aborted = true;
+    return false;
 }
 
 class ScanScope {
@@ -191,112 +80,57 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 主 executable 定位
+// 已扫描文件去重
+//
+// 只有“成功解析出可执行区间”之后才把文件标记为已扫描：库刚 dlopen 返回时
+// 可能还没进 dl_iterate_phdr，此时标记会让这个库永远漏扫。
 // ---------------------------------------------------------------------------
 
-bool read_self_exe(char *out, size_t size) {
-    if (out == nullptr || size == 0) {
-        return false;
-    }
-    const ssize_t length = readlink("/proc/self/exe", out, size - 1);
-    if (length <= 0) {
-        out[0] = '\0';
-        return false;
-    }
-    out[length] = '\0';
-    return true;
+std::mutex g_scanned_mutex;
+std::unordered_set<std::string> g_scanned_files;
+
+bool claim_scan_target(const std::string &path) {
+    std::lock_guard<std::mutex> lock(g_scanned_mutex);
+    return g_scanned_files.insert(path).second;
 }
 
-// 找到包含 address、且 offset == 0 的 mapping 的路径。
-// 对于 "linker64 PROGRAM" 这种启动方式，/proc/self/exe 是 linker64，
-// 但 PROGRAM 会以 offset 0 映射，因此可以据此拿回真正的 main executable。
-bool resolve_path_for_address(uintptr_t address, char *out, size_t size) {
-    if (out == nullptr || size == 0) {
-        return false;
-    }
-
-    std::string found;
-
-    for_each_maps_entry([&](const MapsEntry &entry) {
-        if (address < entry.start || address >= entry.end) {
-            return true;
-        }
-        if (entry.offset != 0 || entry.path[0] == '\0') {
-            return true;
-        }
-        found = entry.path;
-        return false;
-    });
-
-    if (found.empty()) {
-        return false;
-    }
-
-    snprintf(out, size, "%s", found.c_str());
-    return true;
+void release_scan_target(const std::string &path) {
+    std::lock_guard<std::mutex> lock(g_scanned_mutex);
+    g_scanned_files.erase(path);
 }
 
-struct MainExecScanContext {
-    SyscallSiteVisitor visitor = nullptr;
-    int count = 0;
-};
-
-int scan_main_executable_phdr(struct dl_phdr_info *info, size_t, void *data) {
-    auto *context = static_cast<MainExecScanContext *>(data);
-    if (info == nullptr || context == nullptr) {
-        return 1;
+// 按“当前可执行区间”扫描一个已加载 SO。
+// found 写入是否成功解析出可执行区间（决定调用方要不要把文件标记为已扫描）。
+int scan_library_exec_ranges(const std::string &path, SyscallSiteVisitor visitor,
+                             bool *found) {
+    if (found != nullptr) {
+        *found = false;
+    }
+    if (visitor == nullptr) {
+        return 0;
     }
 
-    // 主程序在 dl_iterate_phdr 里是第一个条目，且 dlpi_name 为空。
-    if (info->dlpi_name != nullptr && info->dlpi_name[0] != '\0') {
-        return 0;  // 不是主程序，继续找
+    std::vector<ExecRange> ranges;
+    if (!collect_loaded_library_ranges(path, &ranges)) {
+        return 0;
     }
 
-    char executable[PATH_MAX] = {};
-    if (!resolve_path_for_address(info->dlpi_addr, executable, sizeof(executable))) {
-        read_self_exe(executable, sizeof(executable));
+    if (found != nullptr) {
+        *found = true;
     }
 
-    // 系统进程（例如 app_process）的 main executable 是 /system/bin/...
-    // 不是“直接启动的应用 ELF”，不扫描。
-    if (executable[0] != '\0' && is_system_library_path(executable)) {
-        LOGI("syscall scan: skip system main executable %s", executable);
-        return 1;
-    }
+    int total = 0;
+    bool aborted = false;
 
-    const char *source = executable[0] != '\0' ? executable : "main-executable";
-
-    for (int index = 0; index < info->dlpi_phnum; ++index) {
-        const ElfW(Phdr) &phdr = info->dlpi_phdr[index];
-
-        if (phdr.p_type != PT_LOAD) {
-            continue;
+    for (const ExecRange &range : ranges) {
+        total += scan_memory_range(path.c_str(), range.start, range.end,
+                                   visitor, &aborted);
+        if (aborted) {
+            break;
         }
-        if ((phdr.p_flags & PF_X) == 0 || phdr.p_memsz == 0) {
-            continue;
-        }
-
-        const uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
-        const uintptr_t end = start + phdr.p_memsz;
-
-        context->count += scan_memory_range(source, start, end, context->visitor);
     }
 
-    return 1;
-}
-
-// 同一个文件只扫描一次。
-std::mutex g_scanned_file_mutex;
-std::set<std::string> g_scanned_files;
-
-int scan_file_with_finder(const char *path, SyscallSiteVisitor visitor) {
-    ScanContext context;
-    context.visitor = visitor;
-
-    ScanScope scope(&context);
-    findSyscalls(path, scan_trampoline);
-
-    return context.count;
+    return total;
 }
 
 }  // namespace
@@ -329,95 +163,49 @@ void load_all_executive_mem_syscall_hook_from_env() {
 }
 
 // ---------------------------------------------------------------------------
-// 应用 so 判定
+// 区间扫描
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// maps 里被 unlink 的映射会带 " (deleted)" 后缀，去掉后才好做路径匹配。
-std::string strip_deleted_suffix(const char *path) {
-    if (path == nullptr) {
-        return {};
+int scan_memory_range(const char *source, uintptr_t start, uintptr_t end,
+                      SyscallSiteVisitor visitor, bool *aborted) {
+    if (aborted != nullptr) {
+        *aborted = false;
+    }
+    if (start >= end || visitor == nullptr) {
+        return 0;
     }
 
-    static const char kDeletedSuffix[] = " (deleted)";
-    const size_t deleted_length = sizeof(kDeletedSuffix) - 1;
-
-    std::string value(path);
-
-    if (value.size() > deleted_length &&
-        value.compare(value.size() - deleted_length, deleted_length, kDeletedSuffix) == 0) {
-        value.resize(value.size() - deleted_length);
+    // 读不可读页会直接 SIGSEGV，所以扫描前再做一次整段可读校验。
+    // maps 打不开时无法确认，按调用方给的信息继续（旧行为）。
+    MemoryRangeState state;
+    if (query_memory_range(start, end - start, &state) &&
+        (!state.fully_mapped || !state.all_readable)) {
+        LOGW("syscall scan: skip unreadable range [%p, %p) from %s",
+             reinterpret_cast<void *>(start), reinterpret_cast<void *>(end),
+             source != nullptr ? source : "?");
+        return 0;
     }
 
-    return value;
-}
+    ScanContext context;
+    context.visitor = visitor;
 
-}  // namespace
+    ScanScope scope(&context);
+    search_memory_syscall(start, end, source != nullptr ? source : "",
+                          scan_trampoline);
 
-bool is_system_library_path(const char *path) {
-    if (path == nullptr || path[0] != '/') {
-        return false;
+    if (aborted != nullptr) {
+        *aborted = context.aborted;
     }
 
-    static const char *const kSystemPrefixes[] = {
-        "/apex/",
-        "/system/",
-        "/system_ext/",
-        "/vendor/",
-        "/product/",
-        "/odm/",
-        "/oem/",
-        "/bionic/",
-        "/data/asan/",
-        "/data/nativetest/",
-        "/data/nativetest64/",
-        "/data/local/tmp/",
-        "/sbin/",
-        "/bin/",
-        "/lib/",
-        "/lib64/",
-        "/usr/lib/",
-        "/usr/lib64/",
-    };
-
-    for (const char *prefix : kSystemPrefixes) {
-        if (strncmp(path, prefix, strlen(prefix)) == 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool is_app_so_path(const char *path) {
-    if (path == nullptr || path[0] != '/') {
-        return false;  // 只有解析成绝对路径之后才能判断
-    }
-
-    const std::string normalized = strip_deleted_suffix(path);
-
-    if (normalized.empty()) {
-        return false;
-    }
-    if (!ends_with(normalized.c_str(), ".so")) {
-        return false;
-    }
-    if (is_system_library_path(normalized.c_str())) {
-        return false;
-    }
-    if (is_injected_library_name(basename_of(normalized.c_str()))) {
-        return false;
-    }
-    return true;
+    return context.count;
 }
 
 // ---------------------------------------------------------------------------
-// 加载监听 / 区间扫描
+// 加载监听
 // ---------------------------------------------------------------------------
 
 int scan_loaded_library(const char *requested_path, SyscallSiteVisitor visitor) {
-    if (requested_path == nullptr || requested_path[0] == '\0' || visitor == nullptr) {
+    if (visitor == nullptr || !is_worth_scanning(requested_path)) {
         return 0;
     }
 
@@ -434,58 +222,51 @@ int scan_loaded_library(const char *requested_path, SyscallSiteVisitor visitor) 
             return true;
         }
 
-        const std::string mapped_path = strip_deleted_suffix(entry.path);
+        std::string mapped_path = strip_deleted_suffix(entry.path);
         const char *mapped_name = basename_of(mapped_path.c_str());
         if (mapped_name == nullptr || strcmp(mapped_name, requested_name) != 0) {
             return true;
         }
 
-        if (std::find(candidates.begin(), candidates.end(), mapped_path) == candidates.end()) {
-            candidates.push_back(mapped_path);
+        if (std::find(candidates.begin(), candidates.end(), mapped_path) ==
+            candidates.end()) {
+            candidates.push_back(std::move(mapped_path));
         }
 
         return true;
     });
 
     if (candidates.empty() && requested_path[0] == '/' && is_app_so_path(requested_path)) {
-        candidates.emplace_back(requested_path);
+        candidates.push_back(strip_deleted_suffix(requested_path));
     }
 
     int scanned = 0;
 
     for (const std::string &path : candidates) {
-        {
-            std::lock_guard<std::mutex> lock(g_scanned_file_mutex);
-            if (!g_scanned_files.insert(path).second) {
-                LOGD("syscall scan: application SO already scanned: %s", path.c_str());
-                continue;
-            }
+        if (!claim_scan_target(path)) {
+            LOGD("syscall scan: application SO already scanned: %s", path.c_str());
+            continue;
         }
 
         LOGI("syscall scan: scanning loaded application SO %s", path.c_str());
 
-        const int found = scan_file_with_finder(path.c_str(), visitor);
+        bool found = false;
+        const int count = scan_library_exec_ranges(path, visitor, &found);
+
+        if (!found) {
+            // 库还没出现在 dl_iterate_phdr 里 / maps 里还看不到执行映射：
+            // 释放去重标记，等下一次 dlopen 同名库时重试。
+            LOGD("syscall scan: %s is not ready to scan; will retry on next load",
+                 path.c_str());
+            release_scan_target(path);
+            continue;
+        }
 
         ++scanned;
-        LOGI("syscall scan: %s has %d syscall instruction(s)", path.c_str(), found);
+        LOGI("syscall scan: %s has %d syscall instruction(s)", path.c_str(), count);
     }
 
     return scanned;
-}
-
-int scan_memory_range(const char *source, uintptr_t start, uintptr_t end,
-                      SyscallSiteVisitor visitor) {
-    if (start >= end || visitor == nullptr) {
-        return 0;
-    }
-
-    ScanContext context;
-    context.visitor = visitor;
-
-    ScanScope scope(&context);
-    search_memory_syscall(start, end, source != nullptr ? source : "", scan_trampoline);
-
-    return context.count;
 }
 
 int scan_main_executable(SyscallSiteVisitor visitor) {
@@ -493,12 +274,27 @@ int scan_main_executable(SyscallSiteVisitor visitor) {
         return 0;
     }
 
-    MainExecScanContext context;
-    context.visitor = visitor;
+    std::string path;
+    std::vector<ExecRange> ranges;
+    if (!collect_main_executable_ranges(&path, &ranges)) {
+        return 0;
+    }
 
-    dl_iterate_phdr(scan_main_executable_phdr, &context);
+    LOGI("syscall scan: main executable %s has %zu executable range(s)",
+         path.c_str(), ranges.size());
 
-    return context.count;
+    int total = 0;
+    bool aborted = false;
+
+    for (const ExecRange &range : ranges) {
+        total += scan_memory_range(path.c_str(), range.start, range.end,
+                                   visitor, &aborted);
+        if (aborted) {
+            break;
+        }
+    }
+
+    return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -526,7 +322,7 @@ bool is_android_java_process() {
 }
 
 void record_virtual_application_libraries() {
-    std::set<std::string> libraries;
+    std::unordered_set<std::string> libraries;
 
     for_each_maps_entry([&](const MapsEntry &entry) {
         if (entry.path[0] != '\0' && is_app_so_path(entry.path)) {
@@ -540,57 +336,13 @@ void record_virtual_application_libraries() {
          libraries.size());
 
     for (const std::string &path : libraries) {
-        LOGI("syscall scan: recorded application SO %s", path.c_str());
+        // 顺便统计每个 SO 当前的可执行区间数，便于排查；
+        // 真正预扫描时应按这些区间调用 scan_memory_range，而不是扫整文件。
+        std::vector<ExecRange> ranges;
+        collect_exec_maps_ranges(path, &ranges);
+        LOGI("syscall scan: recorded application SO %s (%zu exec range(s))",
+             path.c_str(), ranges.size());
     }
-}
-
-// ---------------------------------------------------------------------------
-// mprotect 目标区间状态
-// ---------------------------------------------------------------------------
-
-bool query_memory_range(uintptr_t address, size_t length, MemoryRangeState *state) {
-    if (state == nullptr || length == 0 || address == 0) {
-        return false;
-    }
-
-    const uintptr_t end = address + length;
-    if (end <= address) {
-        return false;  // 溢出
-    }
-
-    uintptr_t cursor = address;
-    bool all_executable = true;
-    bool all_readable = true;
-
-    const bool completed = for_each_maps_entry([&](const MapsEntry &entry) {
-        if (entry.end <= cursor) {
-            return true;
-        }
-        if (entry.start > cursor) {
-            return false;  // 中间有空洞，mprotect 会失败，不继续
-        }
-
-        if (strchr(entry.perm, 'x') == nullptr) {
-            all_executable = false;
-        }
-        if (strchr(entry.perm, 'r') == nullptr) {
-            all_readable = false;
-        }
-
-        cursor = entry.end < end ? entry.end : end;
-        return cursor < end;
-    });
-
-    if (!completed) {
-        return false;
-    }
-
-    *state = MemoryRangeState{};
-    state->fully_mapped = cursor >= end;
-    state->all_executable = state->fully_mapped && all_executable;
-    state->all_readable = state->fully_mapped && all_readable;
-
-    return true;
 }
 
 }  // namespace box::syscall

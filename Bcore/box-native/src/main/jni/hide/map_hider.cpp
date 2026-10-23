@@ -116,8 +116,15 @@ box::hook::HookSlot<ReadFn> g_read;
 box::hook::HookSlot<CloseFn> g_close;
 box::hook::HookSlot<LseekFn> g_lseek;
 
-// maps / smaps 行过滤器：由其它模块（crc 影子 libc）注册，热路径上只读。
+// maps / smaps 行过滤器：由其它模块（crc）注册，热路径上只读。
 std::atomic<MapsLineFilter> g_line_filter{nullptr};
+
+// 非 maps fd 的 read 完成后的观察者（crc 用它在数据返回给调用方之前，
+// 把 /proc/<pid>/mem 的读取还原成磁盘镜像）。
+std::atomic<ReadSink> g_read_sink{nullptr};
+
+// fd 即将被 close 时的观察者（crc 用来让 fd 分类缓存失效）。
+std::atomic<FdCloseSink> g_fd_close_sink{nullptr};
 
 // ---------------------------------------------------------------------------
 // 解析与合并
@@ -528,6 +535,21 @@ MapsStream *lookup_stream(int fd) {
 // Hook 本体
 // ---------------------------------------------------------------------------
 
+// 非 maps fd 的透传：先读内核，再交给观察者。只有这里会触发 read sink，
+// maps/smaps 的转换路径内部调用 real() 时不经过它。
+ssize_t passthrough_read(int fd, void *buf, size_t count) {
+    ReadFn real = g_read.get();
+    const ssize_t n = real != nullptr ? real(fd, buf, count)
+                                     : static_cast<ssize_t>(syscall(__NR_read, fd, buf, count));
+    if (n > 0) {
+        const ReadSink sink = g_read_sink.load(std::memory_order_acquire);
+        if (sink != nullptr) {
+            sink(fd, buf, static_cast<size_t>(n));
+        }
+    }
+    return n;
+}
+
 ssize_t hooked_read(int fd, void *buf, size_t count) {
     ReadFn real = g_read.get();
     if (real == nullptr) {
@@ -536,12 +558,12 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
 
     if (buf == nullptr || count == 0 ||
         !g_enabled.load(std::memory_order_relaxed)) {
-        return real(fd, buf, count);
+        return passthrough_read(fd, buf, count);
     }
 
     MapsStream *stream = lookup_stream(fd);
     if (stream == nullptr) {
-        return real(fd, buf, count);
+        return passthrough_read(fd, buf, count);
     }
 
     // lookup_stream() 返回的是裸指针，取到它之后、进入 g_mutex 之前，别的线程可能已经
@@ -569,7 +591,7 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
         g_streams[fd].compare_exchange_strong(expected, nullptr,
                                               std::memory_order_release,
                                               std::memory_order_acquire);
-        return real(fd, buf, count);
+        return passthrough_read(fd, buf, count);
     }
 
     char chunk[kReadChunk];
@@ -614,7 +636,7 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
         }
         if (recycled) {
             // 流已被 close()/release_stream() 回收：透传，且不能在锁内做这个 read。
-            return real(fd, buf, count);
+            return passthrough_read(fd, buf, count);
         }
 
         // ---- 锁外：向内核要数据 ----
@@ -648,6 +670,10 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
 
 int hooked_close(int fd) {
     CloseFn real = g_close.get();
+    const FdCloseSink sink = g_fd_close_sink.load(std::memory_order_acquire);
+    if (sink != nullptr) {
+        sink(fd);
+    }
     if (real == nullptr) {
         return static_cast<int>(syscall(__NR_close, fd));
     }
@@ -724,6 +750,22 @@ void set_map_hider_enabled(bool enabled) {
 
 void set_maps_line_filter(MapsLineFilter filter) {
     g_line_filter.store(filter, std::memory_order_release);
+}
+
+void set_read_sink(ReadSink sink) {
+    g_read_sink.store(sink, std::memory_order_release);
+}
+
+void set_fd_close_sink(FdCloseSink sink) {
+    g_fd_close_sink.store(sink, std::memory_order_release);
+}
+
+bool has_map_read_hook() {
+    return g_read.get() != nullptr;
+}
+
+bool has_fd_close_hook() {
+    return g_close.get() != nullptr;
 }
 
 }  // namespace box::hide
