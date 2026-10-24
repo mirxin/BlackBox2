@@ -115,6 +115,12 @@ public class NotificationManagerStub extends BinderInvocationStub {
         }
         addMethodHook(new ReplaceCallingPkgMethodHook("setInterruptionFilter"));
         addMethodHook(new ReplaceCallingPkgMethodHook("getPackageImportance"));
+        // Android 15+ (promoted notifications). NotificationManager#canPostPromotedNotifications
+        // sends the guest package name, but the real NotificationManagerService calls
+        // checkCallerIsSameApp(pkg), which compares it against the host UID's packages and throws
+        // "Package <guest> is not owned by uid <host>" (fatal in the guest process). Map the guest
+        // package to the host package like the other hooks so the query reaches the real service.
+        addMethodHook(new ReplaceCallingPkgMethodHook("canBePromoted"));
         addMethodHook(new GetAppActiveNotifications());
         addMethodHook(new CancelAllNotificationsHook());
         addMethodHook(new AreNotificationsEnabledForPackageHook());
