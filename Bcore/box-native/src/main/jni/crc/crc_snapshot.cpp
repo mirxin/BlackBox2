@@ -10,6 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +20,7 @@
 
 #include "crc_image.h"
 #include "log.h"
+#include "syscall/maps_util.h"
 
 // 老内核（Android 6 / 3.10）没有 memfd_create，需要退回临时文件。
 #ifndef __NR_memfd_create
@@ -29,9 +31,11 @@ namespace box::crc {
 namespace {
 
 constexpr size_t kMaxSlots = kMaxImageModules;
+constexpr size_t kMaxAppDirs = 6;
 
 struct SnapshotSlot {
     bool ready = false;
+    bool filled = false;  // 至少成功填过一次内容；没填过的空文件不能交出去
     bool memfd = true;
     bool warned = false;
     int stable_fd = -1;
@@ -122,12 +126,55 @@ bool fill_image_locked(size_t module_index, int fd) {
             return false;
         }
     }
+
+    // 抽查：镜像里每个区间的前 16 字节是否等于当前内存。前几次刷新才打，用来
+    // 区分“镜像没生成对”和“检测方读到的根本不是镜像”这两种情况。
+    static std::atomic<int> verify_logs{0};
+    if (verify_logs.fetch_add(1, std::memory_order_relaxed) < 3) {
+        size_t verified = 0;
+        size_t mismatched = 0;
+        for (size_t i = 0; i < range_count; ++i) {
+            const ImageRange &range = ranges[i];
+            if (range.module != module_index || range.file_size < 16) {
+                continue;
+            }
+            uint8_t in_file[16] = {};
+            if (syscall(__NR_pread64, fd, in_file, sizeof(in_file),
+                        static_cast<off_t>(range.file_offset)) !=
+                static_cast<long>(sizeof(in_file))) {
+                continue;
+            }
+            ++verified;
+            if (memcmp(in_file, reinterpret_cast<const void *>(range.begin),
+                       sizeof(in_file)) != 0) {
+                ++mismatched;
+                LOGW("crc: image mismatch for %s at file offset %lx" ,module->name, range.file_offset);
+            }
+        }
+        LOGI("crc: image verify for %s: %zu range(s) sampled, %zu mismatched",
+             module->name, verified, mismatched);
+    }
     return true;
 }
 
 int create_memfd(const char *name) {
     // 不设 MFD_CLOEXEC：检测方要能通过 /proc/self/fd/<n> 长时间反复打开它。
     return static_cast<int>(syscall(__NR_memfd_create, name, 0u));
+}
+
+// 用裸 openat 验证这个路径真的能被本进程以只读方式打开。
+//
+// 关键：SELinux 对 memfd 的标签是 appdomain_tmpfs，untrusted_app 通常**不允许**
+// 按路径 open 它（实测直接 EACCES，并伴随 avc denied），所以 memfd 创建成功不代表
+// 检测方（或任何按路径打开的代码）能读到它。必须在选路时真的试开一次。
+bool path_is_openable(const char *path) {
+    const int fd = static_cast<int>(
+        syscall(__NR_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0));
+    if (fd < 0) {
+        return false;
+    }
+    syscall(__NR_close, fd);
+    return true;
 }
 
 // 只建立容器（固定 fd + 路径 + 文件大小），内容留到第一次真正重定向时再填：
@@ -149,6 +196,13 @@ bool create_memfd_slot_locked(size_t index) {
     slot.memfd = true;
     slot.stable_fd = fd;
     snprintf(slot.path, sizeof(slot.path), "/proc/self/fd/%d", fd);
+    if (!path_is_openable(slot.path)) {
+        syscall(__NR_close, fd);
+        slot.stable_fd = -1;
+        slot.memfd = false;
+        slot.path[0] = '\0';
+        return false;
+    }
     return true;
 }
 
@@ -236,6 +290,64 @@ bool try_file_slot_locked(size_t index, const char *dir) {
     return true;
 }
 
+// 从 /proc/self/maps 里推出应用自己的私有目录。
+//
+// preload 的 constructor 比 ActivityThread 设置 TMPDIR 还早，这时环境变量往往
+// 还是空的；但 maps 里一定有本进程加载过的库（例如 guest apk 的 so），从
+// "/data/data/<pkg>/..." 或 "/data/user/0/<pkg>/..." 里就能取到 <pkg>，
+// 再用它的 cache/ 目录——那是本进程自己可写、SELinux 也允许打开的位置。
+void collect_app_dirs(char dirs[][PATH_MAX], size_t max, size_t *count) {
+    size_t used = *count;
+    box::syscall_hook::for_each_maps_entry(
+        [&](const box::syscall_hook::MapsEntry &entry) {
+            if (used >= max) {
+                return false;
+            }
+            const char *prefix = nullptr;
+            if (strncmp(entry.path, "/data/data/", 11) == 0) {
+                prefix = "/data/data/";
+            } else if (strncmp(entry.path, "/data/user/0/", 13) == 0) {
+                prefix = "/data/user/0/";
+            } else {
+                return true;
+            }
+            const char *rest = entry.path + strlen(prefix);
+            const char *slash = strchr(rest, '/');
+            if (slash == nullptr || slash == rest) {
+                return true;
+            }
+            const size_t package_length = static_cast<size_t>(slash - rest);
+            if (package_length + 1 >= PATH_MAX) {
+                return true;
+            }
+            char package[PATH_MAX];
+            memcpy(package, rest, package_length);
+            package[package_length] = '\0';
+
+            const char *const suffixes[] = {"/cache", "/files", "/code_cache"};
+            for (const char *suffix : suffixes) {
+                if (used >= max) {
+                    break;
+                }
+                char candidate[PATH_MAX];
+                snprintf(candidate, sizeof(candidate), "%s%s%s", prefix, package, suffix);
+                bool duplicate = false;
+                for (size_t i = 0; i < used; ++i) {
+                    if (strcmp(dirs[i], candidate) == 0) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    snprintf(dirs[used], PATH_MAX, "%s", candidate);
+                    ++used;
+                }
+            }
+            return used < max;
+        });
+    *count = used;
+}
+
 bool init_file_slot_locked(size_t index) {
     if (g_tmp_dir[0] != '\0' && try_file_slot_locked(index, g_tmp_dir)) {
         return true;
@@ -250,6 +362,19 @@ bool init_file_slot_locked(size_t index) {
             return true;
         }
     }
+
+    char app_dirs[kMaxAppDirs][PATH_MAX] = {};
+    size_t app_dir_count = 0;
+    collect_app_dirs(app_dirs, kMaxAppDirs, &app_dir_count);
+    for (size_t i = 0; i < app_dir_count; ++i) {
+        if (!is_directory(app_dirs[i])) {
+            continue;
+        }
+        if (try_file_slot_locked(index, app_dirs[i])) {
+            snprintf(g_tmp_dir, sizeof(g_tmp_dir), "%s", app_dirs[i]);
+            return true;
+        }
+    }
     return false;
 }
 
@@ -259,23 +384,34 @@ bool init_slot_locked(size_t index) {
         return true;
     }
 
-    // 1) 首选 memfd：没有文件名冲突，替换是原子的，检测方读到的必须是完整内容。
+    // 1) 首选应用私有目录下的真实文件：SELinux 下 untrusted_app 往往不允许按
+    //    路径打开 memfd（appdomain_tmpfs），而自己的数据目录里的普通文件可以。
+    if (init_file_slot_locked(index)) {
+        if (path_is_openable(slot.path)) {
+            slot.ready = true;
+            ++g_ready_count;
+            LOGI("crc: image container for module %zu ready at %s (temp file)", index,
+                 slot.path);
+            return true;
+        }
+        LOGW("crc: temp file %s cannot be opened, falling back to memfd", slot.path);
+        syscall(__NR_unlinkat, AT_FDCWD, slot.path, 0);
+        slot.path[0] = '\0';
+        slot.temp_path[0] = '\0';
+        g_tmp_dir[0] = '\0';
+    }
+
+    // 2) 退路 memfd：文件系统不可写时用，但必须确认 /proc/self/fd/<n> 真的能打开。
     if (create_memfd_slot_locked(index)) {
         slot.ready = true;
         ++g_ready_count;
-        LOGD("crc: image container for module %zu ready at %s (memfd)", index, slot.path);
+        LOGI("crc: image container for module %zu ready at %s (memfd)", index, slot.path);
         return true;
     }
 
-    // 2) 老内核没有 memfd_create：退回临时文件，固定文件名 + 写临时文件后 rename。
-    if (!init_file_slot_locked(index)) {
-        LOGW("crc: no writable temp dir, module %zu cannot be mirrored", index);
-        return false;
-    }
-    slot.ready = true;
-    ++g_ready_count;
-    LOGI("crc: image container for module %zu ready at %s (temp file)", index, slot.path);
-    return true;
+    LOGW("crc: no usable image container for module %zu (neither a writable app dir "
+         "nor an openable memfd)", index);
+    return false;
 }
 
 }  // namespace
@@ -293,12 +429,20 @@ const char *refresh_image_file(size_t module_index) {
     // 调用方；之后每次命中都重建，把最新安装的 hook 补丁一起带进去。
     const bool refreshed = slot.memfd ? refresh_memfd_locked(module_index)
                                       : refresh_file_locked(module_index);
-    if (!refreshed && !slot.warned) {
+    if (!refreshed) {
         const int error = errno;
-        slot.warned = true;
-        LOGW("crc: refresh image for module %zu failed: %s (keeping previous content)",
-             module_index, strerror(error));
+        if (!slot.warned) {
+            slot.warned = true;
+            LOGW("crc: refresh image for module %zu failed: %s (keeping previous content)",
+                 module_index, strerror(error));
+        }
+        if (!slot.filled) {
+            // 还没成功填过：把空文件/半成品交出去只会让检测方读到全零，不如不重定向。
+            return nullptr;
+        }
+        return slot.path;
     }
+    slot.filled = true;
     return slot.path;
 }
 

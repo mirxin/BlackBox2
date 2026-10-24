@@ -11,7 +11,9 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 
 #include "crc_image.h"
@@ -24,6 +26,19 @@ namespace box::crc {
 namespace {
 
 std::atomic<bool> g_installed{false};
+
+// 前几次命中用 LOGI 打出来：验证“观察者确实被触发、镜像路径确实可用”。
+// 之后退回 LOGD，避免刷日志。
+std::atomic<int> g_hit_logs{0};
+constexpr int kHitLogLimit = 8;
+
+void log_redirect(const char *source, const char *path, const char *image) {
+    if (g_hit_logs.fetch_add(1, std::memory_order_relaxed) < kHitLogLimit) {
+        LOGI("crc: %s(%s) -> %s", source, path, image);
+    } else {
+        LOGD("crc: %s(%s) -> %s", source, path, image);
+    }
+}
 
 // 只读、不改文件内容的打开才值得重定向：
 //   - O_WRONLY/O_RDWR（应用自己写文件）必须走真实路径；
@@ -121,7 +136,7 @@ void on_svc_openat(void *site, DobbyRegisterContext *context) {
     }
 
     context->general.regs.x1 = reinterpret_cast<uint64_t>(image);
-    LOGD("crc: raw openat(%s) -> %s", path, image);
+    log_redirect("raw openat", path, image);
 }
 
 // libc 层：open/openat/open2/openat2/fopen/freopen/creat 的最终路径。
@@ -132,7 +147,7 @@ const char *on_open_path(const char *path, int flags) {
     }
     const char *image = refresh_image_file(module);
     if (image != nullptr) {
-        LOGD("crc: open(%s) -> %s", path, image);
+        log_redirect("open", path, image);
     }
     return image;
 }
@@ -161,8 +176,9 @@ void install_file_hooks() {
     // 重建，避免为没人读的模块白复制一份。
     prepare_image_files();
     if (ready_image_file_count() == 0) {
-        LOGW("crc: unable to create any module image file, file redirect stays disabled");
-        return;
+        // 这里是 preload 早期，TMPDIR 往往还没被 ActivityThread 设上；不要因此
+        // 放弃安装。容器会在第一次真正命中时再建（refresh_image_file 里重试）。
+        LOGI("crc: image container not ready yet (early preload), will create it on first hit");
     }
 
     // 1. raw svc 层。观察者要在应用 so 被 dlopen 之前注册，loader_watch 之后
@@ -176,6 +192,38 @@ void install_file_hooks() {
     g_installed.store(true, std::memory_order_release);
     LOGI("crc: file redirect installed (%zu module image file(s), raw svc=%s)",
          ready_image_file_count(), svc_ready ? "on" : "off");
+    // 把被索引的模块路径打出来：观察者/hook 只认这些路径（或同 dev+ino 的别名），
+    // 日志里对不上时就能立刻看出是“路径不一致”还是“根本没触发”。
+    for (size_t i = 0; i < image_module_count(); ++i) {
+        const ImageModule *module = image_module_at(i);
+        if (module != nullptr) {
+            LOGI("crc: target module [%zu] %s", i, module->path);
+        }
+    }
+
+    // 自检：走 libc 的 open 打开目标模块，确认 open 过滤器真的把路径换成了镜像。
+    // 这里只能验证 libc 层；raw svc 层要看下面的 "crc: <source>(path) -> image" 日志。
+    {
+        const ImageModule *module = image_module_at(0);
+        if (module != nullptr) {
+            const int fd = open(module->path, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                char link_path[64];
+                char target[PATH_MAX];
+                snprintf(link_path, sizeof(link_path), "/proc/self/fd/%d", fd);
+                const ssize_t n = readlink(link_path, target, sizeof(target) - 1);
+                if (n > 0) {
+                    target[n] = '\0';
+                } else {
+                    target[0] = '\0';
+                }
+                LOGI("crc: self-test open(%s) -> fd=%d target=%s", module->path, fd, target);
+                close(fd);
+            } else {
+                LOGW("crc: self-test open(%s) failed: %s", module->path, strerror(errno));
+            }
+        }
+    }
 }
 
 bool file_hooks_installed() {

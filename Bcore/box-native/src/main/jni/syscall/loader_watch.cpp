@@ -8,9 +8,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <dlfcn.h>
 #include <mutex>
+#include <thread>
 #include <unordered_set>
+#include <unistd.h>
 
 #include <dobby.h>
 
@@ -151,6 +154,219 @@ namespace box::syscall_hook
                 g_in_scan = false;
             }
 
+            // 直接从 /proc/self/maps 里已有的可执行映射扫描，绕开 dl_iterate_phdr。
+            //
+            // scan_loaded_library() 内部会调 dl_iterate_phdr()，而它需要 linker 的锁：
+            // 加载线程还卡在 dlopen 里时，后台线程会被这把锁挡上几十毫秒，扫描往往
+            // 晚于应用自己的校验（实测 libvat_native.so 从“发现映射”到“开始扫描”
+            // 差了 90ms）。这里只读 maps + 直接解码内存，不碰 linker，所以目标 so 的
+            // 可执行段一出现就能立刻把 svc #0 instrument 好。
+            int scan_mapped_library_fast(const char *wanted_path)
+            {
+                if (wanted_path == nullptr || wanted_path[0] == '\0' || g_in_scan)
+                {
+                    return 0;
+                }
+                const SyscallSiteVisitor visitor = g_visitor.load(std::memory_order_acquire);
+                if (visitor == nullptr)
+                {
+                    return 0;
+                }
+
+                const std::string wanted = strip_deleted_suffix(wanted_path);
+                if (wanted.empty())
+                {
+                    return 0;
+                }
+                const char *wanted_name = basename_of(wanted.c_str());
+
+                int sites = 0;
+                g_in_scan = true;
+                for_each_maps_entry([&](const MapsEntry &entry)
+                                    {
+                    if (!is_app_so_path(entry.path) || strchr(entry.perm, 'x') == nullptr ||
+                        strchr(entry.perm, 'r') == nullptr) {
+                        return true;
+                    }
+                    const std::string mapped = strip_deleted_suffix(entry.path);
+                    if (mapped != wanted &&
+                        (wanted_name == nullptr ||
+                         strcmp(basename_of(mapped.c_str()), wanted_name) != 0)) {
+                        return true;
+                    }
+                    bool aborted = false;
+                    sites += scan_memory_range("loader-fast", entry.start, entry.end,
+                                               visitor, &aborted);
+                    return !aborted; });
+                g_in_scan = false;
+                return sites;
+            }
+
+            // 返回点装不上时的兜底队列。
+            //
+            // 正常情况下“加载函数返回、调用方还没恢复执行”的那个指令就是最佳扫描
+            // 时机（此时 so 已经完整映射、应用代码还没跑）。但返回点也可能装不上
+            // （例如所在页不可写、DobbyInstrument 失败）。这时先把路径记下来，
+            // 等下一次加载的入口回调再把它们扫掉——那时它们早就加载完成了。
+            constexpr int kMaxDeferredPaths = 4;
+
+            std::mutex g_deferred_mutex;
+            char g_deferred_paths[kMaxDeferredPaths][kPendingPathSize];
+            int g_deferred_count = 0;
+
+            void defer_scan(const char *filename)
+            {
+                if (filename == nullptr || filename[0] == '\0')
+                {
+                    return;
+                }
+                std::lock_guard<std::mutex> lock(g_deferred_mutex);
+                if (g_deferred_count >= kMaxDeferredPaths)
+                {
+                    memmove(&g_deferred_paths[0], &g_deferred_paths[1],
+                            sizeof(g_deferred_paths[0]) * (kMaxDeferredPaths - 1));
+                    --g_deferred_count;
+                }
+                const int length = snprintf(g_deferred_paths[g_deferred_count],
+                                            sizeof(g_deferred_paths[0]), "%s", filename);
+                if (length > 0 && length < static_cast<int>(sizeof(g_deferred_paths[0])))
+                {
+                    ++g_deferred_count;
+                }
+            }
+
+            void drain_deferred()
+            {
+                char paths[kMaxDeferredPaths][kPendingPathSize] = {};
+                int count = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_deferred_mutex);
+                    count = g_deferred_count;
+                    g_deferred_count = 0;
+                    if (count > 0)
+                    {
+                        memcpy(paths, g_deferred_paths, sizeof(paths[0]) * count);
+                    }
+                }
+                for (int i = 0; i < count; ++i)
+                {
+                    scan_after_load(paths[i]);
+                }
+            }
+
+            // 匿名可执行调用点（ART 的 JIT code cache、加载器跳板等）不能装返回点：
+            // 这些页不是编译器生成的常规函数，DobbyInstrument 会把 next-hop 算到页内
+            // 别处，实测直接把进程带崩（pc == x17，sp 落在未映射区）。
+            //
+            // 改为把“加载路径”放进队列，由一个后台线程盯着 /proc/self/maps：目标 so 的
+            // 可执行段一出现就扫描。映射发生在 dlopen 内部（早于重定位、早于
+            // JNI_OnLoad），所以通常能在加载返回前把 svc #0 全部 instrument 好。
+            constexpr int kScanQueueSize = 8;
+
+            std::mutex g_scan_queue_mutex;
+            char g_scan_queue[kScanQueueSize][kPendingPathSize];
+            int g_scan_queue_count = 0;
+            bool g_scan_worker_started = false;
+
+            bool module_exec_mapped(const char *path)
+            {
+                if (path == nullptr || path[0] == '\0')
+                {
+                    return false;
+                }
+                const char *wanted = basename_of(path);
+                bool found = false;
+                for_each_maps_entry([&](const MapsEntry &entry) {
+                    if (entry.path[0] != '/' || strchr(entry.perm, 'x') == nullptr)
+                    {
+                        return true;
+                    }
+                    if (strcmp(entry.path, path) == 0 ||
+                        strcmp(basename_of(entry.path), wanted) == 0)
+                    {
+                        found = true;
+                        return false;
+                    }
+                    return true;
+                });
+                return found;
+            }
+
+            void scan_worker_main()
+            {
+                for (;;)
+                {
+                    char path[kPendingPathSize] = {};
+                    {
+                        std::unique_lock<std::mutex> lock(g_scan_queue_mutex);
+                        if (g_scan_queue_count == 0)
+                        {
+                            lock.unlock();
+                            usleep(2000);
+                            continue;
+                        }
+                        memcpy(path, g_scan_queue[0], sizeof(path));
+                        if (g_scan_queue_count > 1)
+                        {
+                            memmove(&g_scan_queue[0], &g_scan_queue[1],
+                                    sizeof(g_scan_queue[0]) * (g_scan_queue_count - 1));
+                        }
+                        --g_scan_queue_count;
+                    }
+
+                    bool mapped = false;
+                    for (int i = 0; i < 5000; ++i)
+                    {
+                        if (module_exec_mapped(path))
+                        {
+                            mapped = true;
+                            break;
+                        }
+                        usleep(200);
+                    }
+                    if (mapped)
+                    {
+                        LOGI("syscall scan: %s is mapped, scanning it now", path);
+                        const int sites = scan_mapped_library_fast(path);
+                        LOGI("syscall scan: %s -> %d svc site(s) instrumented", path, sites);
+                    }
+                    else
+                    {
+                        LOGW("syscall scan: %s never appeared in /proc/self/maps", path);
+                    }
+                }
+            }
+
+            void enqueue_scan(const char *filename)
+            {
+                if (filename == nullptr || filename[0] == '\0')
+                {
+                    return;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(g_scan_queue_mutex);
+                    if (g_scan_queue_count >= kScanQueueSize)
+                    {
+                        // 满了说明一直在加载：丢掉最旧的一条，新的更可能是我们要的。
+                        memmove(&g_scan_queue[0], &g_scan_queue[1],
+                                sizeof(g_scan_queue[0]) * (kScanQueueSize - 1));
+                        --g_scan_queue_count;
+                    }
+                    const int length = snprintf(g_scan_queue[g_scan_queue_count],
+                                                sizeof(g_scan_queue[0]), "%s", filename);
+                    if (length > 0 && length < static_cast<int>(sizeof(g_scan_queue[0])))
+                    {
+                        ++g_scan_queue_count;
+                    }
+                    if (g_scan_worker_started)
+                    {
+                        return;
+                    }
+                    g_scan_worker_started = true;
+                }
+                std::thread(scan_worker_main).detach();
+            }
+
             void record_pending_load(const char *kind, const char *filename, uintptr_t caller)
             {
                 if (filename == nullptr || filename[0] == '\0')
@@ -161,6 +377,15 @@ namespace box::syscall_hook
                 // 只关心应用 so：系统库、注入库、明显不是 so 的加载直接忽略，
                 // 省掉返回点观察。
                 if (!is_worth_scanning(filename))
+                {
+                    return;
+                }
+
+                // 只看绝对路径：应用 so 由 android_dlopen_ext 用绝对路径加载；
+                // "libc.so" / "libstatssocket.so" 这类裸名字是 linker/框架内部的
+                // 加载，扫它们只会白跑一遍系统库的可执行段（还可能给 libc 的
+                // syscall() 本身装观察点）。
+                if (filename[0] != '/')
                 {
                     return;
                 }
@@ -182,17 +407,65 @@ namespace box::syscall_hook
                     return;
                 }
 
-                // 再确认它属于某个已加载的 so。真实的返回地址一定能被 dladdr 解析，
-                // 这样可以挡住“从 trampoline 栈槽里读到的其实是别的地址”这种意外。
-                // 这里在 dlopen 入口处调用是安全的：此时 linker 的 lock 还没拿到。
-                Dl_info info = {};
-                if (dladdr(reinterpret_cast<void *>(caller), &info) == 0 ||
-                    info.dli_fbase == nullptr)
+                // 这里只要求 caller 是一条真实可执行指令（上面的 query_memory_range
+                // 已经校验过 fully_mapped + all_executable）。返回点补丁会在
+                // “加载函数刚返回、调用方还没恢复执行”时触发，正好是扫描的时机。
+                //
+                // 但实测 libnativeloader/libart 里的调用点经常落在匿名可执行映射里
+                // （ART 的 JIT code cache、注入器的跳板页等）。这类页不是编译器生成的
+                // 常规函数，DobbyInstrument 会把 next-hop 算到页内别处，一执行就崩
+                // （pc == x17，sp 落在未映射区）。因此下面的规则是：
+                //   - 名字以 '/' 开头的模块内调用点 -> 照旧在返回点装补丁；
+                //   - 匿名页 / 其它特殊映射 -> 不装补丁，把路径交给后台扫描线程。
+                // 为了还能定位问题，前几次把 caller 所在的映射打出来。
+                bool mapped = false;
+                char caller_perm[8] = {};
+                char caller_path[PATH_MAX] = {};
+                for_each_maps_entry([&](const MapsEntry &entry) {
+                    if (caller < entry.start || caller >= entry.end) {
+                        return true;
+                    }
+                    mapped = true;
+                    memcpy(caller_perm, entry.perm, sizeof(caller_perm));
+                    const int length = snprintf(caller_path, sizeof(caller_path), "%s", entry.path);
+                    if (length < 0 || length >= static_cast<int>(sizeof(caller_path))) {
+                        caller_path[sizeof(caller_path) - 1] = '\0';
+                    }
+                    return false;
+                });
+                if (!mapped)
                 {
-                    LOGW("syscall hook: %s(%s): caller %p does not belong to a loaded module; "
+                    LOGW("syscall hook: %s(%s): caller %p is not inside any mapping; "
                          "the load result cannot be observed",
                          kind, filename,
                          reinterpret_cast<void *>(caller));
+                    return;
+                }
+
+                static std::atomic<int> caller_logs{0};
+                if (caller_logs.fetch_add(1) < 4)
+                {
+                    LOGI("syscall hook: %s(%s): caller %p perm=%s path=%s",
+                         kind, filename,
+                         reinterpret_cast<void *>(caller),
+                         caller_perm,
+                         caller_path[0] != '\0' ? caller_path : "<anonymous>");
+                }
+                if (caller_path[0] == '[')
+                {
+                    // [stack] / [heap] 这类特殊映射即使可执行也不能打补丁，
+                    // 否则等于往栈/堆数据上写分支指令。
+                    LOGW("syscall hook: %s(%s): caller %p is inside %s; refusing to patch it",
+                         kind, filename,
+                         reinterpret_cast<void *>(caller), caller_path);
+                    return;
+                }
+                if (caller_path[0] != '/')
+                {
+                    // 匿名可执行页：不装返回点（会崩，见上面 scan_worker_main 的注释），
+                    // 交给后台线程在 so 映射完成后扫描。
+                    LOGI("syscall hook: %s(%s): deferring the scan to the background worker", kind, filename);
+                    enqueue_scan(filename);
                     return;
                 }
 
@@ -218,6 +491,7 @@ namespace box::syscall_hook
                     remove_pending_at(g_pending_load_count - 1);
                     LOGW("syscall hook: %s(%s): the load result will not be scanned this time",
                          kind, filename);
+                    defer_scan(filename);
                 }
             }
 
@@ -228,6 +502,7 @@ namespace box::syscall_hook
                 {
                     return;
                 }
+                drain_deferred();
                 record_pending_load("dlopen", reinterpret_cast<const char *>(context->general.regs.x0),
                                     caller_address(context));
             }
@@ -239,6 +514,7 @@ namespace box::syscall_hook
                 {
                     return;
                 }
+                drain_deferred();
                 record_pending_load("android_dlopen_ext",
                                     reinterpret_cast<const char *>(context->general.regs.x0),
                                     caller_address(context));

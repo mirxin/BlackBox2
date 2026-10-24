@@ -72,12 +72,17 @@
 
 镜像的承载与发布：
 
-* 首选 `memfd_create`：内容填好后用 `dup3` 原子替换到**固定 fd** 上，对外路径
-  恒为 `/proc/self/fd/<n>`。路径字符串在进程生命周期内不会变，读者要么看到旧
-  文件（完整内容）、要么看到新文件，不存在读到半截的可能；
-* 老内核（Android 6 / 3.10）没有 `memfd_create`：退回临时目录下的固定文件名
-  （`$TMPDIR` / `$TMP` / `/data/local/tmp` 等按可写性逐个尝试），先写
-  `<name>.tmp` 再 `renameat` 原子替换；
+* 首选应用私有目录下的普通文件（`$TMPDIR` / `$TMP` / `$TEMP` / `$HOME` 等按
+  可写性逐个尝试；preload 早期环境变量还没被 `ActivityThread` 设上时，会从
+  `/proc/self/maps` 里推出 `/data/data/<pkg>/cache`、`/files`、`/code_cache`）：
+  先写 `<name>.tmp` 再 `renameat` 原子替换成固定文件名，路径字符串不变，读者
+  要么看到旧文件（完整内容）、要么看到新文件；
+* `memfd_create` 作为退路：内容填好后用 `dup3` 原子替换到**固定 fd** 上，对外
+  路径恒为 `/proc/self/fd/<n>`；
+* **为什么文件优先**：SELinux 给 memfd 的标签是 `appdomain_tmpfs`，`untrusted_app`
+  通常不允许按路径 open 它（实测 `EACCES` + `avc: denied { open }`），也就是说
+  memfd 建得出来、但检测方（以及任何按路径打开的代码）读不到。选路时会用裸
+  `openat` 真的试开一次，打不开就换下一个后端；
 * 每次命中都会重建内容，因此比 crc 更晚安装的 hook 也会被包含进镜像；
 * 启动时只建立容器（固定 fd / 固定路径 + 文件大小），内容留到第一次命中才填：
   `libart.so` 这类模块可能有几十 MB，没必要为“没人读”的模块白复制一份。
@@ -86,7 +91,14 @@
 
 * **raw svc 层**：应用 so 里的 `svc #0`（检测方常用内联汇编绕过 libc）由 syscall
   模块扫描、instrument；crc 注册 `__NR_openat` 观察者，在回调里把 `x1`（path
-  指针）换成镜像路径；
+  指针）换成镜像路径。这条链路依赖 `loader_watch` 能在 `dlopen` 返回时看到新
+  库：判断调用者是否可信既不能用 `dladdr`（bionic 的 `dladdr` 只看调用者所在
+  命名空间，`libnativeloader` / `libart` 里的 `android_dlopen_ext` 调用点常常解
+  析不到），也不能要求调用者属于“有名字的模块”（实测这些调用点会落在 ART 的
+  JIT code cache 等匿名可执行映射里）。现在的规则是：调用者必须是 `maps` 里真
+  实存在、可读且可执行的指令地址，然后在它上面装返回点观察；前几次会把 caller
+  的 `perm` / `path` 打印出来便于排查。返回点装不上时把路径放进兜底队列，等下
+  一次加载的入口回调再扫；
 * **libc 层**：`open` / `openat` / `open2` / `openat2` / `fopen` / `freopen` /
   `creat` 经 `io` 模块的 `OpenPathFilter`，在虚拟路径重定向之后再改写一次。
 
@@ -151,9 +163,10 @@
   两边内容一致后这种比较自然通过；
 * 镜像文件与真实文件的 `inode` / `st_dev` 不同：如果检测方 `fstat` 它打开的 fd
   再和 maps 里的文件比对身份，会发现不一致。样例检测只比内容，不受影响；
-* 镜像有可观察的痕迹：memfd 模式会在进程 fd 表里留一个常开的
-  `/proc/self/fd/<n>`（`memfd:box-crc-image`），临时文件模式会在 TMPDIR 里留一个
-  `.box_crc_<pid>_<idx>.img`；枚举 fd / 扫临时目录的检测方能看到它们；
+* 镜像有可观察的痕迹：临时文件模式会在应用私有目录里留一个
+  `.box_crc_<pid>_<idx>.img`（`$TMPDIR` 下）；退化成 memfd 时进程 fd 表里还会留
+  一个常开的 `/proc/self/fd/<n>`（`memfd:box-crc-image`）。扫目录 / 枚举 fd 的
+  检测方能看到它们；
 * `openat2` 的 raw svc 版本不覆盖（只覆盖 libc `openat2`）；
 * 相对路径 + dirfd 的 raw `openat` 不覆盖（只处理绝对路径）；
 * libc `syscall(__NR_openat, ...)` 包装不覆盖（变参无法安全转发）；
@@ -177,6 +190,34 @@ crc: module libc.so: maps entries=5, indexed ranges=4, maps base=0x734062f000, p
   文件映射进来的代码副本”，它里面的字节是磁盘原样，镜像无法同时匹配它和主副本。
 * `crc: module ...`：本模块索引到的区间数、maps 里的首地址与 `dl_iterate_phdr`
   报告的 load bias；两者不一致时检测方会报“基址与 maps 不一致”。
+
+安装与命中阶段还有几类日志，用来判断“检测方到底读到的是镜像还是真实文件”：
+
+```text
+crc: file redirect installed (2 module image file(s), raw svc=on)
+crc: self-test open(/apex/.../libc.so) -> fd=95 target=/data/.../.box_crc_13021_0.img
+crc: image verify for libc.so: 4 range(s) sampled, 0 mismatched
+crc: raw openat(/apex/.../libc.so) -> /data/.../.box_crc_13021_0.img
+```
+
+* `self-test open`：安装时用 libc 的 `open` 打开目标模块，看 `target` 是不是镜像
+  文件；不是就说明 libc 层过滤器没生效（或容器没建起来）；
+* `image verify`：刷新后抽查每个区间的前 16 字节是否等于当前内存，`mismatched`
+  应为 0；不为 0 说明镜像本身没填对；
+* `raw openat ... -> ...` / `open ... -> ...`：真正的重定向命中日志（各前 8 次）。
+  检测方做校验时这三条一条都没有，就说明它打开的是真实文件。
+
+如果命中日志一条都没有，先看 syscall 扫描这一侧：
+
+```text
+syscall hook: android_dlopen_ext(.../libvat_native.so): caller 0x... perm=r-xp path=<anonymous>
+syscall hook: instrumented loader return site 0x...
+```
+
+第一条把调用点的权限和路径打出来（前 4 次）。`path=<anonymous>` 说明调用点落在
+JIT code cache、注入器跳板这类匿名可执行页里，这是正常的——返回点补丁只要地址
+可执行就能装。第二条不出现则说明该加载没有被观察到，应用 so 的 `svc #0` 也就不会
+被 instrument，检测方一定会读到真实文件。
 
 ## 集成点
 
