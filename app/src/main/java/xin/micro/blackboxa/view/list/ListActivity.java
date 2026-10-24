@@ -13,8 +13,6 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 
-import com.ferfalk.simplesearchview.SimpleSearchView;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,6 +21,7 @@ import xin.micro.blackboxa.bean.AppInfo;
 import xin.micro.blackboxa.databinding.ActivityListBinding;
 import xin.micro.blackboxa.util.InjectionUtil;
 import xin.micro.blackboxa.view.base.BaseActivity;
+import xin.micro.blackboxa.widget.SearchView;
 
 public class ListActivity extends BaseActivity {
     private ActivityListBinding viewBinding;
@@ -56,7 +55,7 @@ public class ListActivity extends BaseActivity {
     }
 
     private void initSearchView() {
-        viewBinding.searchView.setOnQueryTextListener(new SimpleSearchView.OnQueryTextListener() {
+        viewBinding.searchView.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
             @Override
             public boolean onQueryTextChange(String newText) {
                 filterApp(newText);

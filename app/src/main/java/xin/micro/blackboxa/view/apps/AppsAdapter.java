@@ -1,7 +1,6 @@
 package xin.micro.blackboxa.view.apps;
 
 import android.view.LayoutInflater;
-import android.view.View;
 import android.view.ViewGroup;
 
 import xin.micro.blackboxa.bean.AppInfo;
@@ -18,6 +17,5 @@ public class AppsAdapter extends BaseAdapter<ItemAppBinding, AppInfo> {
     public void initView(ItemAppBinding binding, int position, AppInfo data) {
         binding.icon.setImageDrawable(data.getIcon());
         binding.name.setText(data.getName());
-        binding.cornerLabel.setVisibility(View.INVISIBLE);
     }
 }

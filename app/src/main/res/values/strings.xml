@@ -20,4 +20,8 @@
     <string name="hide_root">隐藏Root</string>
     <string name="save_log">保存日志到文件</string>
     <string name="save_log_summary">将虚拟应用日志保存到 /sdcard/blackbox/(name+pid).log</string>
+    <string name="add_app">添加应用</string>
+    <string name="search_hint">搜索应用</string>
+    <string name="search_back">退出搜索</string>
+    <string name="search_clear">清空搜索内容</string>
 </resources>
