@@ -141,6 +141,23 @@ bool map_external_alias(const std::string &raw, const std::string &ex_v, int use
     return false;
 }
 
+// /data/app/~~**/ 下必须按真实路径打开的安装包：base.apk，以及 App Bundle 的
+// split_*.apk（LoadedApk / ResourcesManager 会按 ApplicationInfo.splitSourceDirs
+// 里的真实路径预加载 split）。这类路径被重定向进虚拟树会让预加载失败，
+// createPackageContext 直接抛 NameNotFoundException，访客进程 bind 阶段就崩了。
+bool is_real_apk_name(const std::string &path) {
+    const size_t slash = path.rfind('/');
+    if (slash == std::string::npos) {
+        return false;
+    }
+    const std::string name = path.substr(slash + 1);
+    if (name == "base.apk") {
+        return true;
+    }
+    return name.size() > 10 && name.compare(0, 6, "split_") == 0 &&
+           name.compare(name.size() - 4, 4, ".apk") == 0;
+}
+
 }  // namespace
 
 void set_redirect_user_id(int user_id) {
@@ -233,12 +250,9 @@ bool map_redirect_path(const char *path, std::string &mapped) {
         return true;
     }
 
-    // 放行 /data/app/~~**/base.apk，不做重定向（宿主真实 APK 需要按原路径加载）。
-    if (raw.rfind("/data/app/~~", 0) == 0) {
-        const size_t baseApkPos = raw.rfind("/base.apk");
-        if (baseApkPos != kNoPos && baseApkPos + strlen("/base.apk") == raw.size()) {
-            return false;
-        }
+    // 放行 /data/app/~~**/{base.apk,split_*.apk}，不做重定向（真实 APK 需要按原路径加载）。
+    if (raw.rfind("/data/app/~~", 0) == 0 && is_real_apk_name(raw)) {
+        return false;
     }
 
     if (has_path_prefix(raw, "/data/app")) {

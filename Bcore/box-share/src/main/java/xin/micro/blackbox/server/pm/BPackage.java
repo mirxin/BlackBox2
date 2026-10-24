@@ -51,6 +51,18 @@ public class BPackage implements Parcelable {
     public ApplicationInfo applicationInfo;
     public String mVersionName;
     public String baseCodePath;
+    /**
+     * App Bundle 形式安装的应用，除 base.apk 之外的 split APK
+     * （split_config.xxhdpi.apk / split_config.arm64_v8a.apk 等）的绝对路径。
+     * <p>
+     * 这里故意不写进 writeToParcel，并声明成 transient 表示它只是纯内存缓存：配置文件的
+     * 读写顺序一旦变化，Settings 反序列化旧版本写下的文件就会错位，进而把整个包当成坏包
+     * 删掉。split 路径本身也不适合持久化，设备上的 /data/app/xxx 路径会随系统重装变化，
+     * 所以改成在需要的时候向真实 PackageManager 查询一次并缓存在这里，见 SplitApkCompat。
+     */
+    public transient String[] splitCodePaths;
+    /** splitCodePaths 是对哪个 base.apk 查询出来的，用于判断缓存是否失效。 */
+    public transient String splitCodePathsBase;
 
     public int mSharedUserLabel;
     // Applications hardware preferences

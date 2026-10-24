@@ -7,6 +7,7 @@ import java.io.IOException;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.pm.BPackageSettings;
+import xin.micro.blackbox.server.pm.SplitApkCompat;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.NativeUtils;
 
@@ -67,6 +68,17 @@ public class CopyExecutor implements Executor {
             }
         } else if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
             // 系统安装
+        }
+        // App Bundle（split APK）应用的 .so 只在 split_config.<abi>.apk 里，base.apk 里
+        // 一个都没有；不从这里补一份，访客进程 System.loadLibrary 会报 UnsatisfiedLinkError。
+        for (String splitCodePath : SplitApkCompat.resolve(ps.pkg, ps.pkg.baseCodePath)) {
+            try {
+                NativeUtils.copyNativeLib(new File(splitCodePath),
+                        BEnvironmentX.PrivateRoot.Data.App.Lib.getDir(ps.pkg.packageName));
+            } catch (Exception e) {
+                // split 里的 .so 抽不出来不应该让整个安装失败，纯 Java 的应用照常能跑。
+                e.printStackTrace();
+            }
         }
         return 0;
     }

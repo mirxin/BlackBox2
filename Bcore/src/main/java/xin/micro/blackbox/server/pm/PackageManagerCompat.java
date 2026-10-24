@@ -478,6 +478,10 @@ public class PackageManagerCompat {
         ai.sourceDir = sourceDir;
 //        ai.uid = p.mExtras.appId;
         ai.uid = baseApplication.uid;
+        // App Bundle 安装的应用，一部分资源和代码在 split APK 里。只给 base.apk 会让访客
+        // 进程的资源表缺条目（Resources$NotFoundException: Unable to find resource ID）。
+        // uid 等于宿主 uid，所以 LoadedApk 会直接用 splitSourceDirs 作为 split 资源路径。
+        SplitApkCompat.applyTo(ai, SplitApkCompat.resolve(p, sourceDir));
 
         if (BuildCompat.isL()) {
             ApplicationInfoL.primaryCpuAbi.set(ai, Build.CPU_ABI);

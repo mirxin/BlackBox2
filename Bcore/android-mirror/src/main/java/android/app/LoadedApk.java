@@ -43,6 +43,15 @@ public class LoadedApk {
 
     public static RefBoolean mSecurityViolation;
 
+    /**
+     * split APK（App Bundle）路径。LoadedApk 只在 setApplicationInfo() 里从
+     * ApplicationInfo 读一次，之后 getResources() 通过 getSplitPaths() 用的就是这两个
+     * 字段，所以替换 mApplicationInfo 时必须一起写，否则 split 里的资源永远进不了
+     * Resources 的 AssetManager。
+     */
+    public static RefObject<String[]> mSplitResDirs;
+    public static RefObject<String[]> mSplitAppDirs;
+
     public static class ReceiverDispatcher {
         public static Class Class = RefClass.load(ReceiverDispatcher.class, "android.app.LoadedApk$ReceiverDispatcher");
         public static RefMethod<IInterface> getIIntentReceiver;
