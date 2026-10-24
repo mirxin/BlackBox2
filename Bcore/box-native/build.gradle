@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = 'xin.micro.blackbox.dobby'
+    namespace = 'xin.micro.blackbox.nativ' // native
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
 

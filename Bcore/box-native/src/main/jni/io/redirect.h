@@ -2,6 +2,7 @@
 #define BOX_IO_REDIRECT_H
 
 #include <fcntl.h>
+#include <limits.h>
 
 #include <string>
 
@@ -64,6 +65,44 @@ AtPath redirect_at_path(int dirfd, const char *pathname);
 // /storage/emulated/<uid> 都会归一到同一族可再次重定向的路径，往返一致。
 // 不在虚拟根下时返回原 path；命中时返回 storage.c_str()。
 const char *reverse_redirect(const char *path, std::string &storage);
+
+// ---- 无分配 / 无锁版本：给 execve hook 用 ----
+//
+// execve 会在 bionic 的 vfork 子进程里被调用（Runtime.exec / posix_spawn /
+// ProcessBuilder 都是这条路）。该子进程与父进程的其它线程共享同一份地址空间与
+// 堆，直到 exec 成功为止；在这里做堆分配、取互斥锁、调 dladdr/LOGE，都会和
+// 仍在运行的其它线程抢 malloc / 锁，轻则死锁，重则写坏共享堆 —— 实测表现为
+// errno 被写成垃圾值（0x38358300），Java 侧于是报
+// `IOException: Cannot execute ... error=943031040, Exec failed`。
+//
+// 因此 exec 路径只允许：原子读取不可变快照 + 栈缓冲区 + 裸 syscall。
+// 下面这些函数不分配内存、不取锁、不打日志。
+struct RedirectSnapshot {
+    int user_id = 0;
+    char internal_prefix[PATH_MAX] = {};
+    char external_prefix[PATH_MAX] = {};
+    char host_package[256] = {};
+};
+
+// 返回当前快照（原子读）；从未发布过时返回 nullptr。
+const RedirectSnapshot *redirect_snapshot();
+
+// 用当前配置重新发布一份快照（允许分配）。在安装 hook 之前调用一次，
+// 保证 hook 上线后读到的是完整配置。
+void refresh_redirect_snapshot();
+
+// 无分配版本：命中重定向时把映射结果（已归一化）写入 out 并返回 true。
+bool map_redirect_path_into(const char *path, char *out, size_t capacity);
+
+// 无分配版本：命中时返回 out，未命中返回原 path。相对路径会先按“访客可见 cwd”
+// 解析成绝对路径再映射，与 apply_redirect 语义一致。
+const char *apply_redirect_into(const char *path, char *out, size_t capacity);
+
+// 无分配版本：路径是否已经位于虚拟根之下。
+bool is_virtual_path_fast(const char *path);
+
+// 无分配版本：把虚拟根下的路径还原成访客可见路径。
+const char *reverse_redirect_into(const char *path, char *out, size_t capacity);
 
 }  // namespace box::io
 

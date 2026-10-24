@@ -30,6 +30,27 @@ bool is_elf_file(const char *path);
 // 非 ELF、只读失败、或没有 RUNPATH/RPATH 时返回 false。
 bool read_elf_runpath(const char *path, std::vector<std::string> &runpaths);
 
+// ---- 无分配版本：给 execve hook 用 ----
+//
+// execve hook 运行在 bionic 的 vfork 子进程里，那里不能碰堆、不能取锁、不能
+// 打日志（见 io/redirect.h 的说明）。下面这些接口只用栈缓冲区 + pread，
+// 结果写进调用者的定长缓冲区，失败时给出确定的空值而不是抛异常。
+struct ExecFileInfo {
+    ExecFileKind kind = ExecFileKind::kOther;
+    char interpreter[256] = {};
+    char argument[256] = {};
+};
+
+// 只读文件首部完成分类；interpreter/argument 超长时截断。
+void inspect_exec_file(const char *path, ExecFileInfo &info);
+
+// 便捷判断：文件是否是 ELF（不分配内存）。
+bool is_elf_file_fast(const char *path);
+
+// 读取 DT_RUNPATH（优先）或 DT_RPATH 的原始字符串（':' 分隔，未拆分）。
+// 返回写入 out 的长度（不含 '\0'），没有时返回 0。
+size_t read_elf_runpath_into(const char *path, char *out, size_t capacity);
+
 }  // namespace box::io
 
 #endif  // BOX_IO_EXEC_UTIL_H

@@ -97,6 +97,9 @@ char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen);
 // 只 hook execve 一个符号：bionic 的 execv/execvp/execvpe/execl*/fexecve 以及
 // posix_spawn 最终都会调用它。
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
+// 安装 hook 之前调用一次：定位 shim、读环境变量、发布重定向快照。
+// execve hook 运行在 vfork 子进程里，不能分配内存/取锁，所以准备全部提前做。
+void prepare_exec_hook();
 
 // ---- hooks_xattr.cpp ----
 ssize_t hooked_getxattr(const char *pathname, const char *name, void *value,

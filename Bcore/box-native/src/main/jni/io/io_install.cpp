@@ -158,6 +158,9 @@ void init_file_redirect_hooks() {
     }
 
     LOGI("initializing file redirect hooks...");
+    // execve hook 需要的外部信息（shim 路径、继承的 syscall 开关、快照）先准备好，
+    // 之后 hook 本体只读这些常量，避免在 vfork 子进程里做危险操作。
+    prepare_exec_hook();
     install_all_hooks();
     g_install_once.finish();
     LOGI("file redirect hooks initialization complete");
