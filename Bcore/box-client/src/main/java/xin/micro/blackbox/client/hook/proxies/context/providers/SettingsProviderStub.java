@@ -2,6 +2,7 @@ package xin.micro.blackbox.client.hook.proxies.context.providers;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Process;
 
@@ -342,7 +343,11 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         // }
 
         if ("asBinder".equals(method.getName())) {
-            return method.invoke(mBase, args);
+            // 这个 wrapper 会随 ContentProviderHolder 一起被序列化进访客进程，
+            // 只能带一个真正的 Binder 过去；把 call 事务引回本对象，settings 的
+            // 虚拟读写才不会因为宿主没有 WRITE_SETTINGS 而失败。
+            IBinder raw = (IBinder) method.invoke(mBase, args);
+            return ProviderCallBridge.wrap(raw, this);
         }
 
         // settings 的读写优先在容器内部完成，避免宿主缺少 WRITE_SETTINGS 权限被系统拒绝

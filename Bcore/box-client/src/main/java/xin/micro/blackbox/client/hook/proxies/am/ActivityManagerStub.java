@@ -26,6 +26,7 @@ import mirror.android.util.Singleton;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
+import xin.micro.blackbox.client.hook.InvocationBridgeBinder;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.AutoResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
@@ -80,6 +81,44 @@ public class ActivityManagerStub extends ClassInvocationStub {
             iActivityManager = ActivityManagerNative.gDefault.get();
         }
         Singleton.mInstance.set(iActivityManager, proxy);
+    }
+
+    /**
+     * IActivityManager 会被访客的 native 库（JNI CallIntMethodV）直接调用，因此不能把
+     * {@link java.lang.reflect.Proxy} 塞进 Singleton：代理类的 ArtMethod 用的是
+     * java.lang.reflect.Proxy 的 dex cache，CheckJNI 取 shorty 时会索引到别的 dex 上
+     * 并直接 abort。这里改为把真实的 {@code IActivityManager$Stub$Proxy}（dex 定义）
+     * 暴露出去，所有 transaction 经 {@link InvocationBridgeBinder} 回到既有 Hook。
+     */
+    @Override
+    protected Object createProxyInvocation(Object base) {
+        try {
+            if (base instanceof IInterface) {
+                IBinder current = ((IInterface) base).asBinder();
+                if (current instanceof InvocationBridgeBinder) {
+                    // 重复注入：已经是我们自己的代理，直接复用，避免桥接套桥接。
+                    return base;
+                }
+            }
+            IBinder target = ((IInterface) base).asBinder();
+            InvocationBridgeBinder bridge = new InvocationBridgeBinder(target, this, base);
+            Class<?> stub = Class.forName("android.app.IActivityManager$Stub");
+            Method asInterface;
+            try {
+                asInterface = stub.getMethod("asInterface", IBinder.class);
+            } catch (NoSuchMethodException e) {
+                asInterface = stub.getDeclaredMethod("asInterface", IBinder.class);
+                asInterface.setAccessible(true);
+            }
+            Object proxy = asInterface.invoke(null, bridge);
+            if (proxy != null) {
+                Log.d(TAG, "install IActivityManager Stub$Proxy, descriptor=" + bridge.getDescriptor());
+                return proxy;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "createProxyInvocation failed", t);
+        }
+        return super.createProxyInvocation(base);
     }
 
     @Override

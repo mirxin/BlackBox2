@@ -42,6 +42,25 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         return mProxyInvocation;
     }
 
+    /**
+     * 创建暴露给系统 / native 的代理对象。
+     *
+     * <p>默认是 {@link Proxy}。需要被 native 代码跨 JNI 调用的服务（例如
+     * {@code IActivityManager}）必须覆盖本方法，返回 dex 定义的真实
+     * {@code Stub$Proxy}，否则 CheckJNI 会因为 reflect.Proxy 的 dex cache 错位而
+     * abort（详见 {@link InvocationBridgeBinder}）。</p>
+     */
+    protected Object createProxyInvocation(Object base) {
+        return Proxy.newProxyInstance(base.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(base.getClass()), this);
+    }
+
+    /**
+     * 供 {@link InvocationBridgeBinder} 按方法名查找 Hook。
+     */
+    protected MethodHook getMethodHookFor(String methodName) {
+        return mMethodHookMap.get(methodName);
+    }
+
     protected Object getBase() {
         return mBase;
     }
@@ -67,7 +86,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             Log.w(TAG, "getWho() returned null, skip injectHook: " + getClass().getName());
             return;
         }
-        mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
+        mProxyInvocation = createProxyInvocation(mBase);
         //插件可以处理Proxy 给予伪装等
         PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, mProxyInvocation.getClass(), mBase.getClass());
         if (!onlyProxy) {
