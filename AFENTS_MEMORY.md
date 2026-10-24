@@ -151,8 +151,21 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
   **`IActivityTaskManager`**，`ActivityManagerStub` 里这些 CommonStub Hook 是死代码。
 - `getContentProvider` 返回值会被 `ContentProviderHolder` 序列化：Java wrapper Proxy 在 Parcel 里只剩底层 binder，
   因此新增 `ProviderCallBridge`（`proxies/context/providers/ProviderCallBridge.java`）只接管
-  `IContentProvider$Stub.TRANSACTION_call`，把 settings 的 `call` 回到 `SettingsProviderStub` 的虚拟读写；
+  `IContentProvider.call` 事务，把 settings 的 `call` 回到 `SettingsProviderStub` 的虚拟读写；
   `SettingsProviderStub.invoke` 的 `asBinder` 分支已改为 `ProviderCallBridge.wrap(mBase.asBinder(), this)`。
+  **Android 16 的 framework 已没有 `android.content.IContentProvider$Stub`**（`Class.forName` 抛
+  `ClassNotFoundException`，旧实现因此永远退化为 raw binder）；事务号改读接口自己的
+  `IContentProvider.CALL_TRANSACTION`（=21，即 `IBinder.FIRST_CALL_TRANSACTION + 20`），取不到时用该值兜底。
+  `call` 真正走 binder 的签名首参是 `AttributionSource`（5 参：AttributionSource, method, arg,
+  packageName, Bundle），首参为 String 的 4 参重载不是事务编码。Android 16 的
+  `ContentProviderProxy.call` 对 AttributionSource 直接 `writeToParcel`、对 Bundle 直接 `writeBundle`
+  （均无 presence 位），返回值也按 `writeBundle` 写；旧版本若用 writeTypedObject 则带 presence 位，
+  桥接里两种编码都试且必须恰好读完（`dataSize`）才接管。
+  **坑**：同进程桥接是本地 Binder，`Binder.transact()` 直接回调 `onTransact()` 不置
+  `sIsHandlingBinderTransaction`，所以 `AttributionSource$1.createFromParcel` 必然抛
+  `SecurityException: AttributionSource should be unparceled during a binder transaction for proper verification.`。
+  正确解法是读 `AttributionSourceState`（public AIDL 类，其 `CREATOR` 无该校验）再走
+  `public AttributionSource(AttributionSourceState)` 构造；uid/包名随后由 `replaceAttributionSource` 改写。
   其它 provider 的包名/attribution 由 `ContextFixer.fixAttributionSource`（Context 侧）负责，`ContentProviderStub` 的改写视为冗余。
 - `ContentProviderDelegate.injectHook()` 目前被注释掉（`// contentProviderDelegate.injectHook();`）。
 
@@ -219,3 +232,28 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 - 结果：上述 5 个文件已随 `1222b8b 0.7.84` 提交。当前 `git status` 仅剩他人后续改动
   `M .../hook/proxies/notification/NotificationManagerStub.java` 与本文件 `?? PROJECT_AI.md`。
 - 尚未看到开发者回归日志；若仍出现 abort，按 §6 排查，重点确认是否变成 `IActivityTaskManager` 的方法（见 §9.1）。
+
+### 2026-10-24 修复 Android 16 启动崩溃 + `IContentProvider$Stub` 缺失（工作区改动，待构建回归）
+
+日志：`com.eltavine.duckdetector` 启动即崩 `SecurityException: Package com.eltavine.duckdetector
+is not owned by uid 10205`（`INotificationManager.canBePromoted` → `checkCallerIsSameApp`），
+同时伴随 `VA-ProviderCallBridge: ClassNotFoundException: android.content.IContentProvider$Stub`。
+
+- `hook/proxies/notification/NotificationManagerStub.java`：`onBindMethod()` 增加
+  `addMethodHook(new ReplaceCallingPkgMethodHook("canBePromoted"))`，把访客包名换成宿主包名
+  （`ReplaceCallingPkgMethodHook` → `MethodParameterUtils.replaceFirstAppPkg`）后再调系统服务。
+  该文件已在提交 `a131ded 0.7.85` 中提交。
+- `hook/proxies/context/providers/ProviderCallBridge.java`：不再依赖 `IContentProvider$Stub`；
+  事务号优先读 `IContentProvider.CALL_TRANSACTION`，退化到旧 `$Stub.TRANSACTION_call`，最后兜底
+  `IBinder.FIRST_CALL_TRANSACTION + 20`。`callMethod()` 改为优先选首参非 String 的 5 参
+  `call(AttributionSource, String, String, String, Bundle)`。`onTransact()` 把「Parcelable 是否
+  带 presence 位」和「Bundle 是否带 presence 位」当作两个独立的 bit，四种组合各解析一次，
+  只有恰好读完（`dataPosition()==dataSize()`）才接管；返回按 Bundle 的风格
+  `writeBundle`/presence+`writeToParcel`；否则整体退回 raw binder 转发。Parcelable 一律通过
+  公开的 `Parcelable.Creator` 接口反射 `createFromParcel`（匿名 Creator 实现类不可访问）。
+- 验证依据（本机 adb 设备 3b06d9d6，Android 16/API 36）：`android.jar` 无 `IContentProvider`；
+  设备 `framework.jar`（`.tmp/fw16.jar`，5 个 classes*.dex）里只有 `Landroid/content/IContentProvider;`，
+  没有 `$Stub`；`dexdump` 显示 `CALL_TRANSACTION=21`，`ContentProviderProxy.call` 事务写
+  AttributionSource 直写 + 三个 String + `writeBundle`，返回 `readBundle()`。
+- 本改动同样**未编译验证**。
+
