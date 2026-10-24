@@ -23,6 +23,7 @@ import android.os.RemoteException;
 import android.util.Log;
 
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -60,8 +61,18 @@ public class ActivityStack {
      * the record back without passing its Binder across processes.
      */
     private final Map<String, ActivityRecord> mLaunchingActivities = new HashMap<>();
+    /**
+     * Components whose last launch never reported back through
+     * {@link #onActivityCreated(ProcessRecord, int, IBinder, ActivityRecord)}. Repeating the very
+     * same source task launch for them is pointless - the stub activity is never created - so the
+     * next attempt deliberately falls back to a standalone task launch instead of doing nothing.
+     */
+    private final Map<ComponentName, Long> mUnconfirmedLaunches = new HashMap<>();
 
     public static final int LAUNCH_TIME_OUT = 0;
+    private static final long LAUNCH_TIME_OUT_DELAY = 5000L;
+    private static final long LAUNCH_RECORD_MAX_AGE = 5 * 60 * 1000L;
+    private static final long UNCONFIRMED_LAUNCH_MAX_AGE = 60 * 1000L;
     private final Handler mHandler = new Handler(Looper.getMainLooper()) {
         @Override
         public void handleMessage(Message msg) {
@@ -69,8 +80,13 @@ public class ActivityStack {
                 case LAUNCH_TIME_OUT:
                     ActivityRecord record = (ActivityRecord) msg.obj;
                     if (record != null) {
-                        synchronized (mLaunchingActivities) {
-                            mLaunchingActivities.remove(record.id);
+                        // Do not drop the record here: a cold starting client can report the
+                        // creation later, and removing it would make the server believe the
+                        // activity never existed while it is actually on screen.
+                        record.launchTimedOut = true;
+                        Log.w(TAG, "launch timed out, no onActivityCreated for " + record.component);
+                        synchronized (mUnconfirmedLaunches) {
+                            mUnconfirmedLaunches.put(record.component, System.currentTimeMillis());
                         }
                     }
                     break;
@@ -108,6 +124,50 @@ public class ActivityStack {
         synchronized (mTasks) {
             synchronizeTasks();
         }
+        purgeStaleLaunchRecords();
+    }
+
+    /**
+     * Drops launch bookkeeping that was never confirmed by the client long ago, and forgets stale
+     * "unconfirmed component" hints so a component can not stay stuck in the fallback path.
+     */
+    private void purgeStaleLaunchRecords() {
+        long now = System.currentTimeMillis();
+        synchronized (mLaunchingActivities) {
+            Iterator<Map.Entry<String, ActivityRecord>> iterator = mLaunchingActivities.entrySet().iterator();
+            while (iterator.hasNext()) {
+                ActivityRecord record = iterator.next().getValue();
+                if (record.token == null && now - record.createTime > LAUNCH_RECORD_MAX_AGE) {
+                    Log.w(TAG, "drop never confirmed launch record of " + record.component);
+                    iterator.remove();
+                }
+            }
+        }
+        synchronized (mUnconfirmedLaunches) {
+            Iterator<Map.Entry<ComponentName, Long>> iterator = mUnconfirmedLaunches.entrySet().iterator();
+            while (iterator.hasNext()) {
+                if (now - iterator.next().getValue() > UNCONFIRMED_LAUNCH_MAX_AGE) {
+                    iterator.remove();
+                }
+            }
+        }
+    }
+
+    private boolean isLaunchUnconfirmed(ComponentName component) {
+        if (component == null) {
+            return false;
+        }
+        synchronized (mUnconfirmedLaunches) {
+            Long time = mUnconfirmedLaunches.get(component);
+            if (time == null) {
+                return false;
+            }
+            if (System.currentTimeMillis() - time > UNCONFIRMED_LAUNCH_MAX_AGE) {
+                mUnconfirmedLaunches.remove(component);
+                return false;
+            }
+            return true;
+        }
     }
 
     public int startActivityLocked(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {
@@ -115,13 +175,18 @@ public class ActivityStack {
 
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveActivity(intent, GET_ACTIVITIES, resolvedType, userId);
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
+            Log.w(TAG, "startActivityLocked: unable to resolve " + intent);
             return 0;
         }
         Log.d(TAG, "startActivityLocked : " + intent.getComponent().toString());
         ActivityInfo activityInfo = resolveInfo.activityInfo;
+        ComponentName targetComponent = ComponentUtils.toComponentName(activityInfo);
 
         ActivityRecord sourceRecord = findActivityRecordByToken(userId, resultTo);
         if (sourceRecord == null) {
+            if (resultTo != null) {
+                Log.d(TAG, "startActivityLocked: unknown caller token, drop resultTo");
+            }
             resultTo = null;
         }
         TaskRecord sourceTask = null;
@@ -157,25 +222,43 @@ public class ActivityStack {
 
         // 如果还没有task则新启动一个task
         if (taskRecord == null || taskRecord.needNewTask()) {
+            Log.d(TAG, "startActivityLocked: no reusable task for " + targetComponent + ", start in new task");
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
+        }
+        // The previous launch of this component never reached onActivityCreated. Walking the same
+        // source task path again would silently fail again, so use the standalone task path.
+        if (isLaunchUnconfirmed(targetComponent)) {
+            Log.w(TAG, "startActivityLocked: previous launch of " + targetComponent + " was not confirmed, start in new task");
             return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
         }
         // 移至前台
         mAms.moveTaskToFront(taskRecord.id, 0);
+
+        ActivityRecord topActivityRecord = taskRecord.getTopActivityRecord();
 
         boolean notStartToFront = false;
         if (clearTop || singleTop || clearTask) {
             notStartToFront = true;
         }
 
+        // Only a task level launch (FLAG_ACTIVITY_NEW_TASK) may be answered by just bringing the
+        // task forward. A plain startActivity from inside a task must always place a new activity
+        // on top, otherwise re-opening the same page after the previous instance was closed ends
+        // up being swallowed here - the click would appear to do nothing.
         boolean startTaskToFront = !notStartToFront
+                && newTask
+                && topActivityRecord != null
+                && !topActivityRecord.finished
+                && topActivityRecord.token != null
                 && ComponentUtils.intentFilterEquals(taskRecord.rootIntent, intent)
                 && taskRecord.rootIntent.getFlags() == intent.getFlags();
 
-        if (startTaskToFront)
+        if (startTaskToFront) {
+            Log.d(TAG, "startActivityLocked: task " + taskRecord.id + " already in front, skip");
             return 0;
+        }
 
-        ActivityRecord topActivityRecord = taskRecord.getTopActivityRecord();
-        ActivityRecord targetActivityRecord = findActivityRecordByComponentName(userId, ComponentUtils.toComponentName(activityInfo));
+        ActivityRecord targetActivityRecord = findActivityRecordByComponentName(userId, targetComponent);
         ActivityRecord newIntentRecord = null;
         boolean ignore = false;
 
@@ -202,14 +285,20 @@ public class ActivityStack {
             }
         }
 
-        if (singleTop && !clearTop) {
+        if (singleTop && !clearTop && topActivityRecord != null) {
             if (ComponentUtils.intentFilterEquals(topActivityRecord.intent, intent)) {
                 newIntentRecord = topActivityRecord;
             } else {
                 synchronized (mLaunchingActivities) {
                     for (ActivityRecord launchingActivity : mLaunchingActivities.values()) {
-                        if (!launchingActivity.finished && launchingActivity.component.equals(intent.getComponent())) {
+                        if (launchingActivity.launchTimedOut) {
+                            // A launch that was never confirmed is stale bookkeeping, not a
+                            // duplicate tap; ignoring here would swallow the user's click.
+                            continue;
+                        }
+                        if (!launchingActivity.finished && targetComponent.equals(launchingActivity.component)) {
                             // todo update onNewIntent from intent
+                            Log.d(TAG, "startActivityLocked: launch of " + targetComponent + " already pending");
                             ignore = true;
                         }
                     }
@@ -217,11 +306,11 @@ public class ActivityStack {
             }
         }
 
-        if (activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK && !clearTop) {
+        if (activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK && !clearTop && topActivityRecord != null) {
             if (ComponentUtils.intentFilterEquals(topActivityRecord.intent, intent)) {
                 newIntentRecord = topActivityRecord;
             } else {
-                ActivityRecord record = findActivityRecordByComponentName(userId, ComponentUtils.toComponentName(activityInfo));
+                ActivityRecord record = findActivityRecordByComponentName(userId, targetComponent);
                 if (record != null) {
                     // 需要调用目标onNewIntent
                     newIntentRecord = record;
@@ -255,32 +344,52 @@ public class ActivityStack {
 
         if (newIntentRecord != null) {
             // 通知onNewIntent
-            deliverNewIntentLocked(newIntentRecord, intent);
-            return 0;
+            Log.d(TAG, "startActivityLocked: deliver new intent to " + newIntentRecord.component);
+            if (!newIntentRecord.finished && deliverNewIntentLocked(newIntentRecord, intent)) {
+                return 0;
+            }
+            // The record could not take the intent (already gone, or the client never confirmed
+            // it). Fall through and start a fresh instance instead of dropping the click.
+            Log.w(TAG, "startActivityLocked: unable to deliver new intent to "
+                    + newIntentRecord.component + ", start a new instance");
         } else if (ignore) {
             return 0;
         }
 
+        // Never replace a caller supplied token with a stack top token: that top record can belong
+        // to an activity that is already gone, and the system AMS discards a launch whose resultTo
+        // points at a dead record - which looks exactly like "the click did nothing".
         if (resultTo == null) {
             ActivityRecord top = taskRecord.getTopActivityRecord();
-            if (top != null) {
-                resultTo = top.token;
-            }
-        } else if (sourceTask != null) {
-            ActivityRecord top = sourceTask.getTopActivityRecord();
-            if (top != null) {
+            if (top != null && top.token != null && !top.finished) {
                 resultTo = top.token;
             }
         }
         return startActivityInSourceTask(intent,
-                resolvedType, resultTo, resultWho, requestCode, flags, options, userId, topActivityRecord, activityInfo, launchModeFlags);
+                resolvedType, resultTo, resultWho, requestCode, flags, options, userId,
+                sourceRecord != null ? sourceRecord : topActivityRecord, activityInfo, launchModeFlags);
     }
 
-    private void deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
+    private boolean deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
+        if (activityRecord.processRecord == null || activityRecord.token == null) {
+            Log.w(TAG, "deliverNewIntentLocked: record of " + activityRecord.component + " is not ready");
+            return false;
+        }
         try {
-            activityRecord.processRecord.client.handleNewIntent(activityRecord.token, intent);
+            boolean delivered = activityRecord.processRecord.client.handleNewIntent(activityRecord.token, intent);
+            if (!delivered) {
+                // The client no longer owns that activity: it was destroyed without us being told.
+                // Mark the record dead so the caller starts a new instance instead of doing nothing.
+                Log.w(TAG, "deliverNewIntentLocked: " + activityRecord.component
+                        + " is already gone, drop the stale record");
+                activityRecord.finished = true;
+                return false;
+            }
+            return true;
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Log.w(TAG, "deliverNewIntentLocked: failed for " + activityRecord.component, e);
+            activityRecord.finished = true;
+            return false;
         }
     }
 
@@ -295,14 +404,20 @@ public class ActivityStack {
 
     private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo activityInfo, IBinder resultTo, int launchMode) {
         ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, userId);
-        Intent shadow = startActivityProcess(userId, intent, activityInfo, record, Process.myUid());
+        try {
+            Intent shadow = startActivityProcess(userId, intent, activityInfo, record, Process.myUid());
 
-        shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
-        shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        shadow.addFlags(launchMode);
+            shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
+            shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            shadow.addFlags(launchMode);
 
-        ProcessCore.getInstance().getContext().startActivity(shadow);
+            ProcessCore.getInstance().getContext().startActivity(shadow);
+            Log.d(TAG, "startActivityInNewTaskLocked: " + activityInfo.name);
+        } catch (Throwable e) {
+            discardLaunchRecord(record);
+            Log.w(TAG, "startActivityInNewTaskLocked: failed to start " + activityInfo.name, e);
+        }
         return 0;
     }
 
@@ -311,18 +426,50 @@ public class ActivityStack {
                                           Bundle options,
                                           int userId, ActivityRecord sourceRecord, ActivityInfo activityInfo, int launchMode) {
         ActivityRecord selfRecord = newActivityRecord(intent, activityInfo, resultTo, userId);
-        Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord, Process.myUid());
-        shadow.setAction(UUID.randomUUID().toString());
-        shadow.addFlags(launchMode);
-        if (resultTo == null) {
-            shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord, Process.myUid());
+            shadow.setAction(UUID.randomUUID().toString());
+            shadow.addFlags(launchMode);
+            if (resultTo == null) {
+                shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            IInterface appThread = null;
+            if (sourceRecord != null && sourceRecord.processRecord != null) {
+                appThread = sourceRecord.processRecord.appThread;
+            }
+            if (appThread == null) {
+                ActivityRecord top = getTopActivityRecord();
+                if (top != null && top.processRecord != null) {
+                    appThread = top.processRecord.appThread;
+                }
+            }
+            if (appThread == null) {
+                Log.w(TAG, "startActivityInSourceTask: no client app thread for " + activityInfo.name
+                        + ", start in new task");
+                discardLaunchRecord(selfRecord);
+                return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchMode);
+            }
+            int result = realStartActivityLocked(appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options);
+            if (result < 0) {
+                // The system refused the start (dead resultTo, stale caller, ...). Do not swallow
+                // it: fall back to the standalone task path so the click still opens the page.
+                Log.w(TAG, "startActivityInSourceTask: system refused " + activityInfo.name
+                        + " (result=" + result + "), start in new task");
+                discardLaunchRecord(selfRecord);
+                return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchMode);
+            }
+            return result;
+        } catch (Throwable e) {
+            Log.w(TAG, "startActivityInSourceTask: failed to start " + activityInfo.name + ", start in new task", e);
+            discardLaunchRecord(selfRecord);
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchMode);
         }
-        return realStartActivityLocked(sourceRecord.processRecord.appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options);
     }
 
     private int realStartActivityLocked(IInterface appThread, Intent intent, String resolvedType,
                                         IBinder resultTo, String resultWho, int requestCode, int flags,
                                         Bundle options) {
+        int result = 0; // ActivityManager.START_SUCCESS
         try {
             flags &= ~0x00000002; // START_FLAG_DEBUG
             flags &= ~0x00000004; // START_FLAG_NATIVE_DEBUGGING
@@ -343,11 +490,19 @@ public class ActivityStack {
             args[index++] = null;
             args[index++] = options;
 
-            IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(), args);
+            Object ret = IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(), args);
+            if (ret instanceof Integer) {
+                result = (Integer) ret;
+            }
+            if (result != 0) {
+                Log.w(TAG, "realStartActivityLocked: " + intent.getComponent()
+                        + " finished with result " + result);
+            }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.w(TAG, "realStartActivityLocked: start " + intent.getComponent() + " threw", e);
+            result = -1;
         }
-        return 0;
+        return result;
     }
 
     private ActivityRecord getTopActivityRecord() {
@@ -438,14 +593,23 @@ public class ActivityStack {
 
     private void finishAllActivity(int userId) {
         for (TaskRecord task : mTasks.values()) {
-            for (ActivityRecord activity : task.activities) {
-                if (activity.userId == userId) {
-                    if (activity.finished) {
-                        try {
-                            activity.processRecord.client.finishActivity(activity.token);
-                        } catch (RemoteException e) {
-                            e.printStackTrace();
-                        }
+            synchronized (task.activities) {
+                Iterator<ActivityRecord> iterator = task.activities.iterator();
+                while (iterator.hasNext()) {
+                    ActivityRecord activity = iterator.next();
+                    if (activity.userId != userId || !activity.finished) {
+                        continue;
+                    }
+                    // Drop it from the stack: keeping finished records around makes later launches
+                    // reuse their dead tokens as resultTo, which the system AMS silently rejects.
+                    iterator.remove();
+                    if (activity.token == null || activity.processRecord == null) {
+                        continue;
+                    }
+                    try {
+                        activity.processRecord.client.finishActivity(activity.token);
+                    } catch (RemoteException e) {
+                        Log.w(TAG, "finishAllActivity: failed for " + activity.component, e);
                     }
                 }
             }
@@ -469,9 +633,19 @@ public class ActivityStack {
         synchronized (mLaunchingActivities) {
             mLaunchingActivities.put(targetRecord.id, targetRecord);
             Message obtain = Message.obtain(mHandler, LAUNCH_TIME_OUT, targetRecord);
-            mHandler.sendMessageDelayed(obtain, 2000);
+            mHandler.sendMessageDelayed(obtain, LAUNCH_TIME_OUT_DELAY);
         }
         return targetRecord;
+    }
+
+    private void discardLaunchRecord(ActivityRecord record) {
+        if (record == null) {
+            return;
+        }
+        synchronized (mLaunchingActivities) {
+            mLaunchingActivities.remove(record.id);
+            mHandler.removeMessages(LAUNCH_TIME_OUT, record);
+        }
     }
 
     /**
@@ -488,7 +662,9 @@ public class ActivityStack {
         for (TaskRecord next : mTasks.values()) {
             if (userId == next.userId) {
                 for (ActivityRecord activity : next.activities) {
-                    if (activity.component.equals(componentName)) {
+                    // A destroyed activity must never be reused as the target of clearTop /
+                    // SINGLE_TASK, its token can not be resumed any more.
+                    if (!activity.finished && activity.component.equals(componentName)) {
                         record = activity;
                         break;
                     }
@@ -545,6 +721,9 @@ public class ActivityStack {
             mLaunchingActivities.remove(record.id);
             mHandler.removeMessages(LAUNCH_TIME_OUT, record);
         }
+        synchronized (mUnconfirmedLaunches) {
+            mUnconfirmedLaunches.remove(record.component);
+        }
         synchronized (mTasks) {
             synchronizeTasks();
             TaskRecord taskRecord = mTasks.get(taskId);
@@ -557,7 +736,8 @@ public class ActivityStack {
             record.processRecord = processRecord;
             record.task = taskRecord;
             taskRecord.addTopActivity(record);
-            Log.d(TAG, "onActivityCreated : " + record.component.toString());
+            Log.d(TAG, "onActivityCreated : " + record.component.toString()
+                    + (record.launchTimedOut ? " (late report)" : ""));
         }
     }
 
@@ -566,6 +746,7 @@ public class ActivityStack {
             synchronizeTasks();
             ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
             if (activityRecord == null) {
+                Log.d(TAG, "onActivityResumed: unknown token, stack is out of sync");
                 return;
             }
             Log.d(TAG, "onActivityResumed : " + activityRecord.component.toString());
@@ -579,6 +760,7 @@ public class ActivityStack {
             synchronizeTasks();
             ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
             if (activityRecord == null) {
+                Log.d(TAG, "onActivityDestroyed: unknown token, stack is out of sync");
                 return;
             }
             activityRecord.finished = true;
@@ -592,6 +774,7 @@ public class ActivityStack {
             synchronizeTasks();
             ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
             if (activityRecord == null) {
+                Log.d(TAG, "onFinishActivity: unknown token, stack is out of sync");
                 return;
             }
             activityRecord.finished = true;
@@ -670,17 +853,42 @@ public class ActivityStack {
     }
 
     private void synchronizeTasks() {
-        List<ActivityManager.RecentTaskInfo> recentTasks = mAms.getRecentTasks(100, 0);
-        Map<Integer, TaskRecord> newTasks = new LinkedHashMap<>();
+        List<ActivityManager.RecentTaskInfo> recentTasks;
+        try {
+            recentTasks = mAms.getRecentTasks(100, 0);
+        } catch (Throwable e) {
+            // Never let a (permission / vendor) failure of getRecentTasks wipe the whole stack.
+            Log.w(TAG, "synchronizeTasks: getRecentTasks failed, keep current tasks", e);
+            return;
+        }
+        if (recentTasks == null) {
+            return;
+        }
+        Map<Integer, TaskRecord> aliveTasks = new LinkedHashMap<>();
         for (int i = recentTasks.size() - 1; i >= 0; i--) {
             ActivityManager.RecentTaskInfo next = recentTasks.get(i);
             TaskRecord taskRecord = mTasks.get(next.id);
             if (taskRecord == null) {
                 continue;
             }
-            newTasks.put(next.id, taskRecord);
+            aliveTasks.put(next.id, taskRecord);
+        }
+        // A task the system stopped listing must not be dropped while it still holds an activity
+        // that was never reported as destroyed: losing it also loses the caller token, and the
+        // following launches then silently take the wrong path.
+        for (Map.Entry<Integer, TaskRecord> entry : mTasks.entrySet()) {
+            if (aliveTasks.containsKey(entry.getKey())) {
+                continue;
+            }
+            if (entry.getValue().getTopActivityRecord() != null) {
+                Log.d(TAG, "synchronizeTasks: keep task " + entry.getKey() + " with live activities");
+                aliveTasks.put(entry.getKey(), entry.getValue());
+            }
+        }
+        if (aliveTasks.size() != mTasks.size()) {
+            Log.d(TAG, "synchronizeTasks: " + mTasks.keySet() + " -> " + aliveTasks.keySet());
         }
         mTasks.clear();
-        mTasks.putAll(newTasks);
+        mTasks.putAll(aliveTasks);
     }
 }

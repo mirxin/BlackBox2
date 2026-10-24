@@ -19,6 +19,8 @@ interface IBClient {
 
     IBinder peekService(in Intent intent);
     void finishActivity(IBinder token);
-    void handleNewIntent(IBinder token, in Intent intent);
+    // Returns false when no live activity exists for the token, the server then starts a
+    // new instance instead of dropping the launch.
+    boolean handleNewIntent(IBinder token, in Intent intent);
     void scheduleReceiver(in ReceiverData data);
 }

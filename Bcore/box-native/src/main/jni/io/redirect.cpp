@@ -497,9 +497,13 @@ bool map_redirect_path(const char *path, std::string &mapped) {
         return true;
     }
 
-    // 外部存储的各种别名统一映射到 ex_v/storage/emulated/<uid>。
-    if (map_external_alias(raw, ex_v, user_id, mapped)) {
-        return true;
+    if (raw.rfind("/data/app/", 0) == 0) {
+        return false;
+    }
+
+    // 放行
+    if (has_path_prefix(raw, "/data/resource-cache")) {
+        return false;
     }
 
     if (raw == "/storage/emulated" && !ex_v.empty()) {

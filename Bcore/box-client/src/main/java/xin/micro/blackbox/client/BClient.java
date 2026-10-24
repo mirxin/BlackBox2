@@ -947,7 +947,15 @@ public class BClient extends IBClient.Stub {
     }
 
     @Override
-    public void handleNewIntent(final IBinder token, final Intent intent) {
+    public boolean handleNewIntent(final IBinder token, final Intent intent) {
+        // The server asks us to hand the intent to an existing activity. If that activity is gone
+        // (destroyed without the server noticing), posting here would silently swallow the launch
+        // and the caller's click would do nothing at all. Tell the server instead so it can start
+        // a fresh instance.
+        if (token == null || !isActivityAlive(token)) {
+            Log.w(TAG, "handleNewIntent: no live activity for the token, let the server start again");
+            return false;
+        }
         mH.post(new Runnable() {
             @Override
             public void run() {
@@ -974,6 +982,28 @@ public class BClient extends IBClient.Stub {
                 }
             }
         });
+        return true;
+    }
+
+    /**
+     * Checks ActivityThread's own record table for the token. A record is removed once the activity
+     * is destroyed, which is exactly the state that used to make the server deliver intents into
+     * the void.
+     */
+    private static boolean isActivityAlive(IBinder token) {
+        try {
+            Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
+            if (activities == null) {
+                // Unknown environment: keep the previous behaviour instead of breaking launches.
+                return true;
+            }
+            synchronized (activities) {
+                return activities.containsKey(token);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "isActivityAlive: unable to inspect ActivityThread records", e);
+            return true;
+        }
     }
 
     // =============================

@@ -207,7 +207,7 @@ public class BActivityManager {
 
     public void onActivityCreated(int taskId, IBinder token, String activityRecordId) {
         try {
-            getService().onActivityCreated(taskId, token, activityRecordId);
+            getService().onActivityCreated(BClient.getUserId(), taskId, token, activityRecordId);
         } catch (RemoteException e) {
             onRemoteException(e);
         }
@@ -215,7 +215,7 @@ public class BActivityManager {
 
     public void onActivityResumed(IBinder token) {
         try {
-            getService().onActivityResumed(token);
+            getService().onActivityResumed(BClient.getUserId(), token);
         } catch (RemoteException e) {
             onRemoteException(e);
         }
@@ -223,7 +223,7 @@ public class BActivityManager {
 
     public void onActivityDestroyed(IBinder token) {
         try {
-            getService().onActivityDestroyed(token);
+            getService().onActivityDestroyed(BClient.getUserId(), token);
         } catch (RemoteException e) {
             onRemoteException(e);
         }
@@ -231,7 +231,7 @@ public class BActivityManager {
 
     public void onFinishActivity(IBinder token) {
         try {
-            getService().onFinishActivity(token);
+            getService().onFinishActivity(BClient.getUserId(), token);
         } catch (RemoteException e) {
             onRemoteException(e);
         }

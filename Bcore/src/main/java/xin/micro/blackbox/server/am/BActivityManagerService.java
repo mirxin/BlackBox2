@@ -169,49 +169,45 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
-    public void onActivityCreated(int taskId, IBinder token, String activityRecordId) throws RemoteException {
+    public void onActivityCreated(int userId, int taskId, IBinder token, String activityRecordId) throws RemoteException {
         if (activityRecordId == null) {
+            Slog.w(TAG, "onActivityCreated: null activity record id");
             return;
         }
-        ProcessRecord process = findProcessByCallingPid();
-        if (process == null) {
-            return;
-        }
-        runWithStackLocked(process.userId, stack -> {
+        runWithStackLocked(userId, stack -> {
             ActivityRecord record = stack.findLaunchingActivity(activityRecordId);
             if (record == null) {
-                Slog.d(TAG, "onActivityCreated: unknown record " + activityRecordId);
+                Slog.w(TAG, "onActivityCreated: unknown record " + activityRecordId);
                 return;
+            }
+            // The caller pid lookup is only best effort: it used to be mandatory, so one failed
+            // lookup dropped the report and left the stack pointing at a record that no longer
+            // existed on the client side.
+            ProcessRecord process = findProcessByCallingPid();
+            if (process == null) {
+                process = BProcessManager.get().findProcessRecord(
+                        record.info.packageName, record.info.processName, userId);
+            }
+            if (process == null) {
+                Slog.w(TAG, "onActivityCreated: no process record for " + record.info.name);
             }
             stack.onActivityCreated(process, taskId, token, record);
         });
     }
 
     @Override
-    public void onActivityResumed(IBinder token) throws RemoteException {
-        ProcessRecord process = findProcessByCallingPid();
-        if (process == null) {
-            return;
-        }
-        runWithStackLocked(process.userId, stack -> stack.onActivityResumed(process.userId, token));
+    public void onActivityResumed(int userId, IBinder token) throws RemoteException {
+        runWithStackLocked(userId, stack -> stack.onActivityResumed(userId, token));
     }
 
     @Override
-    public void onActivityDestroyed(IBinder token) throws RemoteException {
-        ProcessRecord process = findProcessByCallingPid();
-        if (process == null) {
-            return;
-        }
-        runWithStackLocked(process.userId, stack -> stack.onActivityDestroyed(process.userId, token));
+    public void onActivityDestroyed(int userId, IBinder token) throws RemoteException {
+        runWithStackLocked(userId, stack -> stack.onActivityDestroyed(userId, token));
     }
 
     @Override
-    public void onFinishActivity(IBinder token) throws RemoteException {
-        ProcessRecord process = findProcessByCallingPid();
-        if (process == null) {
-            return;
-        }
-        runWithStackLocked(process.userId, stack -> stack.onFinishActivity(process.userId, token));
+    public void onFinishActivity(int userId, IBinder token) throws RemoteException {
+        runWithStackLocked(userId, stack -> stack.onFinishActivity(userId, token));
     }
 
     @Override

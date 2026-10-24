@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Message;
 import android.os.RemoteException;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 
@@ -80,6 +81,11 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return true;
                         }
+                        // The lifecycle binder calls (activityResumed / activityDestroyed) are not
+                        // always routed through our service proxy, so report from here as well:
+                        // without it the server keeps believing a closed activity is still alive
+                        // and later launches silently target a dead token.
+                        reportLifecycle(msg.obj);
                     }
                 } else {
                     if (msg.what == ActivityThread.H.LAUNCH_ACTIVITY.get()) {
@@ -128,6 +134,51 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             }
         }
         return null;
+    }
+
+    private static final String ITEM_RESUME = "android.app.servertransaction.ResumeActivityItem";
+    private static final String ITEM_DESTROY = "android.app.servertransaction.DestroyActivityItem";
+
+    /**
+     * Reports resume / destroy to the server from the transaction itself. Doing it here does not
+     * depend on the guest reaching the activity task manager proxy, and it runs before the state
+     * actually changes, so the server never keeps a closed activity as the current top.
+     */
+    private void reportLifecycle(Object clientTransaction) {
+        if (clientTransaction == null) {
+            return;
+        }
+        try {
+            IBinder token = ClientTransaction.mActivityToken.get(clientTransaction);
+            if (token == null) {
+                return;
+            }
+            List<Object> callbacks = ClientTransaction.mActivityCallbacks.get(clientTransaction);
+            if (callbacks == null || callbacks.isEmpty()) {
+                return;
+            }
+            boolean resumed = false;
+            boolean destroyed = false;
+            for (Object item : callbacks) {
+                if (item == null) {
+                    continue;
+                }
+                String name = item.getClass().getName();
+                if (ITEM_RESUME.equals(name)) {
+                    resumed = true;
+                } else if (ITEM_DESTROY.equals(name)) {
+                    destroyed = true;
+                }
+            }
+            if (resumed) {
+                BActivityManager.get().onActivityResumed(token);
+            }
+            if (destroyed) {
+                BActivityManager.get().onActivityDestroyed(token);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "reportLifecycle failed", e);
+        }
     }
 
     private boolean handleLaunchActivity(Object client) {

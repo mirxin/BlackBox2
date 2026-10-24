@@ -42,10 +42,12 @@ interface IBActivityManagerService {
     Intent sendBroadcast(in Intent intent, String resolvedType, int userId);
     IBinder peekService(in Intent intent, String resolvedType, int userId);
 
-    void onActivityCreated(int taskId, IBinder token, String activityRecordId);
-    void onActivityResumed(IBinder token);
-    void onActivityDestroyed(IBinder token);
-    void onFinishActivity(IBinder token);
+    // userId is passed explicitly: the server must not depend on resolving the caller pid, a
+    // single failed lookup used to drop every lifecycle report silently.
+    void onActivityCreated(int userId, int taskId, IBinder token, String activityRecordId);
+    void onActivityResumed(int userId, IBinder token);
+    void onActivityDestroyed(int userId, IBinder token);
+    void onFinishActivity(int userId, IBinder token);
 
     RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId);
     RunningServiceInfo getRunningServices(String callerPackage, int userId);

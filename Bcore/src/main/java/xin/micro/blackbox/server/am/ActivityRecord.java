@@ -36,6 +36,16 @@ public class ActivityRecord extends Binder {
     public int userId;
     public boolean finished;
     public ProcessRecord processRecord;
+    /**
+     * Creation timestamp, used to expire launch bookkeeping that the client never confirmed.
+     */
+    public long createTime = System.currentTimeMillis();
+    /**
+     * Set when the client did not report the creation back within the launch timeout. The record is
+     * kept so a late report still resolves, and the component is remembered as unconfirmed so the
+     * next launch can use another start path instead of silently failing again.
+     */
+    public boolean launchTimedOut;
 
     public static ActivityRecord create(Intent intent, ActivityInfo info, IBinder resultTo, int userId) {
         if (info == null) {
