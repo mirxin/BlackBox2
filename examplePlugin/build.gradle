@@ -3,18 +3,18 @@ plugins {
 }
 
 android {
-    compileSdkVersion rootProject.ext.compileSdkVersion
-    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
     namespace = 'com.example.plugin'
 
     defaultConfig {
         applicationId 'com.example.plugin'
-        minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
+        minSdk = rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
         versionCode 1
         versionName '1.0'
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters = ['arm64-v8a']
         }
         externalNativeBuild {
             cmake {
@@ -49,7 +49,7 @@ android {
     externalNativeBuild {
         cmake {
             path file('src/main/cpp/CMakeLists.txt')
-            version rootProject.ext.cmakeVersion
+            version = rootProject.ext.cmakeVersion
         }
     }
 }
@@ -58,7 +58,7 @@ dependencies {
     compileOnly project(':Bcore:box-client')
     compileOnly project(':Bcore:box-native')
     
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.0" // 版本按项目实际
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:$rootProject.ext.kotlinVersion" // 版本按项目实际
 }
 
 apply from: rootProject.file('gradle/package-plugin.gradle')

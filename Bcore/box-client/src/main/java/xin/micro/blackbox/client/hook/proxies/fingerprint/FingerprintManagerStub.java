@@ -13,22 +13,24 @@ import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
  *
  * <p>Fingerprint service. Rewrites the calling package for detection/enrollment/authentication
  * calls.</p>
+ * WARN: Context.FINGERPRINT_SERVICE has removed, I use "fingerprint" instead.
  */
 public class FingerprintManagerStub extends BinderInvocationStub {
 
+    private static final String FINGERPRINT_SERVICE = "fingerprint";
     public FingerprintManagerStub() {
-        super(ServiceManager.getService.call(Context.FINGERPRINT_SERVICE));
+        super(ServiceManager.getService.call());
     }
 
     @Override
     protected Object getWho() {
         return IFingerprintService.Stub.asInterface.call(
-                ServiceManager.getService.call(Context.FINGERPRINT_SERVICE));
+                ServiceManager.getService.call(FINGERPRINT_SERVICE));
     }
 
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.FINGERPRINT_SERVICE);
+        replaceSystemService(FINGERPRINT_SERVICE);
     }
 
     @Override

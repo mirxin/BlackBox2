@@ -4,7 +4,8 @@ plugins {
 
 android {
     namespace = 'xin.micro.blackbox.dobby'
-    compileSdkVersion = rootProject.ext.compileSdkVersion
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
 
     defaultConfig {
         minSdkVersion = rootProject.ext.minSdkVersion
@@ -87,5 +88,5 @@ dependencies {
         exclude group: 'dev.rikka.ndk.thirdparty', module: 'cxx'
     }
     // DexKit 是 Kotlin 写的，运行期需要 kotlin-stdlib（宿主其它模块已引入 2.1.0）。
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0'
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:$rootProject.ext.kotlinVersion"
 }

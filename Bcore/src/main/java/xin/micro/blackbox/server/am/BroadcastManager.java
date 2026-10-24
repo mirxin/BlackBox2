@@ -111,7 +111,9 @@ public class BroadcastManager implements PackageMonitor {
   @SuppressLint("NewApi")
   private void registerPackage(BPackage bPackage) {
     synchronized (mReceivers) {
-      Slog.d(TAG, "register: " + bPackage.packageName + ", size: " + bPackage.receivers.size());
+      
+      // Slog.d(TAG, "register: " + bPackage.packageName + ", size: " + bPackage.receivers.size());
+
       for (BPackage.Activity receiver : bPackage.receivers) {
         List<BPackage.ActivityIntentInfo> intents = receiver.intents;
         for (BPackage.ActivityIntentInfo intent : intents) {

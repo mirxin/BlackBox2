@@ -3,16 +3,19 @@ plugins {
 }
 
 android {
-    compileSdkVersion rootProject.ext.compileSdkVersion
-    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
     namespace = "xin.micro.android_mirror"
 
-    aidlPackageWhiteList "android/app/IServiceConnection.aidl"
-    aidlPackageWhiteList "android/accounts/IAccountManagerResponse.aidl"
+    // AGP 9 新 DSL 中 aidlPackageWhiteList(String...) 已移除，改用 aidlPackagedList 属性
+    aidlPackagedList = [
+            "android/app/IServiceConnection.aidl",
+            "android/accounts/IAccountManagerResponse.aidl"
+    ]
 
     defaultConfig {
-        minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
+        minSdk = rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
         consumerProguardFiles "consumer-rules.pro"
     }
 

@@ -204,7 +204,9 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
                     BPackageUserState.create(), 0);
             bPackageSettings.save();
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
-            Slog.d(TAG, "loaded Package: " + packageName);
+            
+            // Slog.d(TAG, "loaded Package: " + packageName);
+
         } catch (Throwable e) {
             e.printStackTrace();
             // bad package
