@@ -20,14 +20,17 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.Process;
 import android.os.RemoteException;
+import android.text.TextUtils;
 import android.util.Log;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
@@ -68,6 +71,16 @@ public class ActivityStack {
      * next attempt deliberately falls back to a standalone task launch instead of doing nothing.
      */
     private final Map<ComponentName, Long> mUnconfirmedLaunches = new HashMap<>();
+    /**
+     * Task ids the system currently reports through {@link ActivityManager#getRecentTasks}. A
+     * {@link TaskRecord} outside this snapshot may describe a task that no longer exists.
+     */
+    private final Set<Integer> mSystemTaskIds = new HashSet<>();
+    /**
+     * False when the last {@link #synchronizeTasks()} could not ask the system (permission /
+     * vendor failure). {@link #mSystemTaskIds} is meaningless then.
+     */
+    private boolean mSystemTaskIdsValid;
 
     public static final int LAUNCH_TIME_OUT = 0;
     private static final long LAUNCH_TIME_OUT_DELAY = 5000L;
@@ -218,6 +231,22 @@ public class ActivityStack {
             case ActivityInfo.LAUNCH_SINGLE_INSTANCE:
                 taskRecord = findTaskRecordByTaskAffinityLocked(userId, taskAffinity);
                 break;
+        }
+
+        // 记录里的 task 可能早已不存在：访客进程被系统杀死时收不到任何 destroy 回调，或者用户
+        // 在最近任务里把这个 task 划掉。继续复用这种记录会让下面的 "already in front" 判断把
+        // 这次点击直接吞掉——界面毫无反应。这里直接丢弃该记录并新建 task。
+        if (taskRecord != null && !isTaskStillPresentLocked(taskRecord)) {
+            Log.w(TAG, "startActivityLocked: task " + taskRecord.id + " no longer exists"
+                    + " (system tasks: " + mSystemTaskIds + ", reliable: " + mSystemTaskIdsValid
+                    + "), discard it and start a new task");
+            discardTaskLocked(taskRecord);
+            if (sourceTask == taskRecord) {
+                sourceTask = null;
+                sourceRecord = null;
+                resultTo = null;
+            }
+            taskRecord = null;
         }
 
         // 如果还没有task则新启动一个task
@@ -852,6 +881,120 @@ public class ActivityStack {
         }
     }
 
+    /**
+     * Tells whether the task a record points at still exists in the system. {@link #mTasks} is only
+     * a cache: it outlives the real task when the guest process is killed without any destroy
+     * callback, or when the task is swiped away from recents. Reusing such a record makes launches
+     * look like "already in front" while nothing is on screen.
+     */
+    private boolean isTaskStillPresentLocked(TaskRecord taskRecord) {
+        if (taskRecord == null) {
+            return false;
+        }
+        ActivityRecord top = taskRecord.getTopActivityRecord();
+        if (top != null && top.processRecord != null
+                && !BProcessManager.get().isProcessAlive(top.processRecord)) {
+            Log.w(TAG, "isTaskStillPresentLocked: process of " + top.component + " is dead");
+            return false;
+        }
+        if (mSystemTaskIdsValid && !mSystemTaskIds.isEmpty()) {
+            return mSystemTaskIds.contains(taskRecord.id);
+        }
+        // The system could not be asked, or answered with an empty list (some vendors only report
+        // their own tasks): trust the record while its process is still alive and it has an activity.
+        return top != null;
+    }
+
+    private void discardTaskLocked(TaskRecord taskRecord) {
+        if (taskRecord == null) {
+            return;
+        }
+        synchronized (taskRecord.activities) {
+            for (ActivityRecord activity : taskRecord.activities) {
+                // The record is dropped together with the task: never let a later lookup resurrect
+                // it as the target of a clearTop / singleTop launch.
+                activity.finished = true;
+            }
+        }
+        synchronized (mTasks) {
+            mTasks.remove(taskRecord.id);
+        }
+        Log.w(TAG, "discardTaskLocked: task " + taskRecord.id + " dropped, "
+                + taskRecord.activities.size() + " activity record(s) released");
+    }
+
+    /**
+     * The client process died. The framework sends no lifecycle callback for the activities that go
+     * down with their process, so their records would stay "alive" forever and the next launch would
+     * believe the app is already in the foreground. Called from
+     * {@link BProcessManager#onProcessDie(ProcessRecord)}.
+     */
+    public void onProcessDied(ProcessRecord processRecord) {
+        if (processRecord == null) {
+            return;
+        }
+        int droppedActivities = 0;
+        synchronized (mTasks) {
+            Iterator<Map.Entry<Integer, TaskRecord>> taskIterator = mTasks.entrySet().iterator();
+            while (taskIterator.hasNext()) {
+                TaskRecord task = taskIterator.next().getValue();
+                synchronized (task.activities) {
+                    Iterator<ActivityRecord> iterator = task.activities.iterator();
+                    while (iterator.hasNext()) {
+                        ActivityRecord activity = iterator.next();
+                        // Identity comparison on purpose: a restarted process owns a brand new
+                        // ProcessRecord, and the records of the previous instance must not be
+                        // resurrected by it.
+                        if (activity.processRecord != processRecord) {
+                            continue;
+                        }
+                        Log.w(TAG, "onProcessDied: drop " + activity.component
+                                + " of dead process " + processRecord.processName);
+                        activity.finished = true;
+                        iterator.remove();
+                        droppedActivities++;
+                    }
+                }
+                if (task.getTopActivityRecord() == null) {
+                    Log.w(TAG, "onProcessDied: drop empty task " + task.id);
+                    taskIterator.remove();
+                }
+            }
+        }
+        int droppedLaunches = 0;
+        synchronized (mLaunchingActivities) {
+            for (ActivityRecord record : mLaunchingActivities.values()) {
+                if (!belongsTo(record, processRecord)) {
+                    continue;
+                }
+                // Keep the record: the framework may still restore the task later and the client
+                // then reports it back with this id. Only make sure it can not swallow a launch in
+                // the meantime (see the singleTop handling above).
+                if (!record.launchTimedOut) {
+                    record.launchTimedOut = true;
+                    droppedLaunches++;
+                }
+            }
+        }
+        Log.d(TAG, "onProcessDied: " + processRecord.processName + ", activities=" + droppedActivities
+                + ", pendingLaunches=" + droppedLaunches);
+    }
+
+    private boolean belongsTo(ActivityRecord record, ProcessRecord processRecord) {
+        if (record.processRecord == processRecord) {
+            return true;
+        }
+        // A launch that was never confirmed has neither a token nor a process record yet: match it
+        // by the component it was created for.
+        return record.processRecord == null
+                && record.token == null
+                && record.userId == processRecord.userId
+                && record.info != null
+                && processRecord.info != null
+                && TextUtils.equals(record.info.packageName, processRecord.info.packageName)
+                && TextUtils.equals(record.info.processName, processRecord.processName);
+    }
+
     private void synchronizeTasks() {
         List<ActivityManager.RecentTaskInfo> recentTasks;
         try {
@@ -859,14 +1002,18 @@ public class ActivityStack {
         } catch (Throwable e) {
             // Never let a (permission / vendor) failure of getRecentTasks wipe the whole stack.
             Log.w(TAG, "synchronizeTasks: getRecentTasks failed, keep current tasks", e);
+            mSystemTaskIdsValid = false;
             return;
         }
         if (recentTasks == null) {
+            mSystemTaskIdsValid = false;
             return;
         }
+        Set<Integer> systemTaskIds = new HashSet<>();
         Map<Integer, TaskRecord> aliveTasks = new LinkedHashMap<>();
         for (int i = recentTasks.size() - 1; i >= 0; i--) {
             ActivityManager.RecentTaskInfo next = recentTasks.get(i);
+            systemTaskIds.add(next.id);
             TaskRecord taskRecord = mTasks.get(next.id);
             if (taskRecord == null) {
                 continue;
@@ -875,20 +1022,34 @@ public class ActivityStack {
         }
         // A task the system stopped listing must not be dropped while it still holds an activity
         // that was never reported as destroyed: losing it also loses the caller token, and the
-        // following launches then silently take the wrong path.
+        // following launches then silently take the wrong path. It is only trusted as long as the
+        // process behind its top activity is still alive, though - a record of a dead process keeps
+        // reporting "task already in front" while nothing is on screen.
         for (Map.Entry<Integer, TaskRecord> entry : mTasks.entrySet()) {
             if (aliveTasks.containsKey(entry.getKey())) {
                 continue;
             }
-            if (entry.getValue().getTopActivityRecord() != null) {
-                Log.d(TAG, "synchronizeTasks: keep task " + entry.getKey() + " with live activities");
-                aliveTasks.put(entry.getKey(), entry.getValue());
+            ActivityRecord top = entry.getValue().getTopActivityRecord();
+            if (top == null) {
+                continue;
             }
+            if (top.processRecord != null && !BProcessManager.get().isProcessAlive(top.processRecord)) {
+                Log.d(TAG, "synchronizeTasks: drop task " + entry.getKey() + ", its process is dead");
+                continue;
+            }
+            Log.d(TAG, "synchronizeTasks: keep task " + entry.getKey() + " with live activities");
+            aliveTasks.put(entry.getKey(), entry.getValue());
         }
         if (aliveTasks.size() != mTasks.size()) {
             Log.d(TAG, "synchronizeTasks: " + mTasks.keySet() + " -> " + aliveTasks.keySet());
         }
+        if (!systemTaskIds.equals(mSystemTaskIds)) {
+            Log.d(TAG, "synchronizeTasks: system tasks " + mSystemTaskIds + " -> " + systemTaskIds);
+        }
         mTasks.clear();
         mTasks.putAll(aliveTasks);
+        mSystemTaskIds.clear();
+        mSystemTaskIds.addAll(systemTaskIds);
+        mSystemTaskIdsValid = true;
     }
 }

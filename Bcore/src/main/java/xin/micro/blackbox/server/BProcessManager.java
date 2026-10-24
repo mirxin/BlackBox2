@@ -9,6 +9,7 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Log;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import xin.micro.blackbox.client.IBClient;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserHandle;
@@ -214,6 +216,35 @@ public class BProcessManager {
             mPidsSelfLocked.remove(record);
             BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
         }
+        // 进程死亡时框架不会给 ActivityStack 发任何 destroy 回调，留下的 ActivityRecord 会一直
+        // 被当成"还活着"，下一次点击图标就会命中 "already in front, skip" 而毫无反应。
+        // 注意必须在 mProcessLock 之外调用：ActivityStack 会反过来查询进程存活状态。
+        try {
+            BActivityManagerService.get().onProcessDied(record);
+        } catch (Throwable e) {
+            Log.w(TAG, "onProcessDie: failed to clean activity stack of " + record.processName, e);
+        }
+    }
+
+    /**
+     * Tells whether the given record is still the live process this manager tracks. Identity based:
+     * a restarted process always owns a new {@link ProcessRecord}.
+     */
+    public boolean isProcessAlive(ProcessRecord record) {
+        if (record == null) {
+            return false;
+        }
+        synchronized (mPidsSelfLocked) {
+            for (ProcessRecord processRecord : mPidsSelfLocked) {
+                if (processRecord == record) {
+                    return true;
+                }
+            }
+        }
+        // The list is rebuilt wholesale in a few places (it is cleared and refilled while holding
+        // mPidsSelfLocked), so a missing entry does not prove the process is gone. The kernel is the
+        // only authority left: a vanished /proc entry means the pid was reaped.
+        return record.pid > 0 && new File("/proc/" + record.pid).exists();
     }
 
     public ProcessRecord findProcessRecord(String packageName, String processName, int userId) {

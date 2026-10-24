@@ -210,6 +210,24 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         runWithStackLocked(userId, stack -> stack.onFinishActivity(userId, token));
     }
 
+    /**
+     * A guest process died. Its activities went down with it, without the framework sending any
+     * destroy callback, so the stack has to forget them here.
+     */
+    public void onProcessDied(ProcessRecord record) {
+        if (record == null) {
+            return;
+        }
+        UserSpace userSpace = mUserSpaceMap.get(record.userId);
+        if (userSpace == null) {
+            // Nothing was ever launched for this user: no stack, nothing to clean.
+            return;
+        }
+        synchronized (userSpace.mStack) {
+            userSpace.mStack.onProcessDied(record);
+        }
+    }
+
     @Override
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
         ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext()
