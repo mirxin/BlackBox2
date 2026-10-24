@@ -55,6 +55,8 @@ public class CommonStub {
             if (intentIndex < 0 || intentIndex >= args.length) {
                 return method.invoke(who, args);
             }
+            // 转发给系统 AMS 前先把 callingPackage 换成宿主包名，见方法注释
+            replaceGuestCallingPackage(method, args);
             Object arg = args[intentIndex];
             if (arg instanceof Intent) {
                 Intent intent = (Intent) arg;
@@ -119,6 +121,7 @@ public class CommonStub {
             if (intentsIndex < 0 || intentsIndex >= args.length) {
                 return method.invoke(who, args);
             }
+            replaceGuestCallingPackage(method, args);
             Intent[] intents = (Intent[]) args[intentsIndex];
             String[] resolvedTypes = args.length > intentsIndex + 1 && args[intentsIndex + 1] instanceof String[]
                     ? (String[]) args[intentsIndex + 1] : null;
@@ -148,6 +151,33 @@ public class CommonStub {
                 }
             }
             return -1;
+        }
+    }
+
+    /**
+     * 把系统调用参数里的虚拟包名替换成宿主包名。
+     * <p>
+     * startActivity/startActivities 解析不到虚拟 Activity 时会把调用原样转发给系统 AMS。
+     * Android 16 的 ActivityTaskManagerService#assertPackageMatchesCallingUid 会校验
+     * callingPackage 是否属于当前 uid，而虚拟应用 Context 可能仍上报虚拟包名，导致
+     * "Permission Denial: package=xxx does not belong to uid=yyy"。
+     * 这里只替换与当前虚拟包名完全相等的 String 参数，不会误改 callingFeatureId 等参数。
+     */
+    private static void replaceGuestCallingPackage(Method method, Object[] args) {
+        if (args == null || args.length == 0) {
+            return;
+        }
+        String guestPackageName = BClient.getVPackageName();
+        String hostPackageName = ProcessCore.getInstance().getHostPackageName();
+        if (guestPackageName == null || hostPackageName == null
+                || guestPackageName.equals(hostPackageName)) {
+            return;
+        }
+        Class<?>[] parameterTypes = method.getParameterTypes();
+        for (int i = 0; i < parameterTypes.length && i < args.length; i++) {
+            if (parameterTypes[i] == String.class && guestPackageName.equals(args[i])) {
+                args[i] = hostPackageName;
+            }
         }
     }
 

@@ -19,7 +19,7 @@ public class FingerprintManagerStub extends BinderInvocationStub {
 
     private static final String FINGERPRINT_SERVICE = "fingerprint";
     public FingerprintManagerStub() {
-        super(ServiceManager.getService.call());
+        super(ServiceManager.getService.call(FINGERPRINT_SERVICE));
     }
 
     @Override

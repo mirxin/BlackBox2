@@ -20,6 +20,8 @@ public class ContextImpl {
     public static RefObject<Resources> mResources;
     public static RefObject<PackageManager> mPackageManager;
     public static RefObject<ContentResolver> mContentResolver;
+    /** Android 12+：ContextImpl#getOpPackageName()/getAttributionSource() 的数据来源。 */
+    public static RefObject<Object> mAttributionSource;
     public static RefStaticMethod<Object> createAppContext;
 
     public static RefMethod<Context> getReceiverRestrictedContext;
