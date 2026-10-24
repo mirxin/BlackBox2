@@ -18,7 +18,7 @@ public class ClientMain {
     }
 
     public void init() {
-        Log.i("CoreApp", "EVENT: ClientMain");
+        Log.i("[CoreApp]", "EVENT: ClientMain");
 
         // 映射隐藏（map hider / memory hider）已迁移到 native 的 hide 模块，
         // 由 preload 框架统一初始化：宿主通过 VMCore 入口，访客通过 vmpreload.so。

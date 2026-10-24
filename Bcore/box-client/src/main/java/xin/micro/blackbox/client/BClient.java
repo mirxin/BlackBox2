@@ -296,7 +296,7 @@ public class BClient extends IBClient.Stub {
     }
 
     public synchronized void handleBindApplication(String packageName, String processName) {
-        Log.i("CoreApp", "EVENT: handleBindApplication");
+        Log.i("[CoreApp]", "EVENT: handleBindApplication");
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {

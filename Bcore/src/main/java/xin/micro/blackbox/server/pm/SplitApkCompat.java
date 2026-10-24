@@ -69,8 +69,8 @@ public final class SplitApkCompat {
         } finally {
             RESOLVING.remove();
         }
-        Slog.i(TAG, "split apks of " + pkg.packageName + " (base " + baseCodePath + "): "
-                + Arrays.toString(splitPaths));
+        // Slog.i(TAG, "split apks of " + pkg.packageName + " (base " + baseCodePath + "): "
+        //         + Arrays.toString(splitPaths));
         pkg.splitCodePaths = splitPaths;
         pkg.splitCodePathsBase = baseCodePath;
         return splitPaths;

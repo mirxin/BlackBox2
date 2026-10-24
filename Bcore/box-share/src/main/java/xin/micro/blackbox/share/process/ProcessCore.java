@@ -31,7 +31,7 @@ public class ProcessCore {
         } else {
             type = ProcessType.BAppClient;//虚拟APP
         }
-        Slog.i("CoreApp", "Process "+Process.myPid()+" T:"+this.type);
+        Slog.i("[CoreApp]", "Process "+Process.myPid()+" T:"+this.type);
     }
 
     public static ProcessCore getInstance() {
