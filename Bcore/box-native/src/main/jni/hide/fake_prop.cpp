@@ -44,8 +44,10 @@ struct FakeProp {
 FakeProp g_fake_props[kMaxFakeProps];
 
 std::mutex &table_mutex() {
-    static std::mutex mutex;
-    return mutex;
+    // 永不析构：本库会被 LD_PRELOAD 进访客进程，退出时跑析构器会撞上 bionic 的
+    // "pthread_mutex_destroy called on a destroyed mutex"（详见 preload.cpp）。
+    static std::mutex *mutex = new std::mutex();
+    return *mutex;
 }
 
 struct PropSnapshot {

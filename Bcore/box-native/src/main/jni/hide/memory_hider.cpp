@@ -75,8 +75,17 @@ std::vector<MemoryRegion> find_module_regions(const char *module_absolute_path)
 
 bool replace_region(const MemoryRegion &region)
 {
+    // 必须是 MAP_PRIVATE：这段匿名映射会连 .data/.bss 一起覆盖掉（里面是
+    // libc++ 的静态 std::mutex 等对象）。用 MAP_SHARED 时 fork 出来的子进程
+    // 和父进程共享同一份物理页，子进程退出执行 __cxa_finalize 销毁静态 mutex
+    // 会把“已销毁”写进共享页，父进程再销毁同一个 mutex 就触发 bionic FORTIFY：
+    //   FORTIFY: pthread_mutex_destroy called on a destroyed mutex
+    //   Fatal signal 6 (SIGABRT) ... __cxa_finalize <- exit
+    // 访客 bash 每次命令替换（$(id -u)）都会 fork，于是每个 bash 退出都会
+    // SIGABRT（exit 134）。MAP_PRIVATE 的语义是 COW，隐藏路径的效果不变
+    // （maps 里同样看不到原来的文件路径）。
     void *replacement = mmap(nullptr, region.length, region.protection | PROT_WRITE,
-                             MAP_ANONYMOUS | MAP_SHARED, -1, 0);
+                             MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     if (replacement == MAP_FAILED) {
         return false;
     }

@@ -46,8 +46,10 @@ public class ProcessRecord extends Binder implements Parcelable {
 
     @Override
     public boolean equals(Object o) {
-        if (this == o) return true;
-        if (o == null || getClass() != o.getClass()) return false;
+        if (this == o)
+            return true;
+        if (o == null || getClass() != o.getClass())
+            return false;
         ProcessRecord that = (ProcessRecord) o;
         return pid == that.pid &&
                 vuid == that.vuid &&
@@ -60,7 +62,7 @@ public class ProcessRecord extends Binder implements Parcelable {
 
     @Override
     public int hashCode() {
-        return Arrays.hashCode(new Object[]{processName, pid, vuid, vpid, uid, pid, userId});
+        return Arrays.hashCode(new Object[] { processName, pid, vuid, vpid, uid, pid, userId });
     }
 
     public String getProviderAuthority() {
@@ -82,39 +84,11 @@ public class ProcessRecord extends Binder implements Parcelable {
 
     public void kill() {
         if (pid > 0) {
-//            VActivityManagerService.get().beforeProcessKilled(this);
-            // 先广播“自杀指令”：让本进程及其全部子进程在进程内触发空指针写 ->
-            // native crash（SIGSEGV）。对普通 Process.killProcess() 打不死的顽固进程、
-            // 以及 ACE 之类框架自己拉起的守护子进程同样有效，因为这些进程内部都已经
-            // 被注入 libvmpreload.so，收到信号后是自己杀自己，不受 kill 白名单影响。
-            // native 侧随后还会做一次延迟 SIGKILL 兜底，没崩掉的进程同样会被收走。
-            final int delivered = broadcastQuitCrash();
-            // 广播完全没投出去（vmcore 未加载 / 找不到目标）时，退化为常规 kill。
-            // 投递成功时**不**立刻 killProcess：立刻 SIGKILL 会抢在实时信号处理者之前，
-            // 进程就不是以崩溃收场了，拿不到 tombstone / ApplicationExitInfo 的崩溃死因。
-            if (delivered <= 0) {
-                try {
-                    Process.killProcess(pid);
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
+            try {
+                Process.killProcess(pid);
+            } catch (Throwable e) {
+                e.printStackTrace();
             }
-        }
-    }
-
-    /**
-     * 通过 libvmpreload.so 的终止广播通道，把“立即自杀”（触发空指针 -> native crash）的
-     * 指令投递给当前进程及其全部后代进程；fire-and-forget，不阻塞、不抛异常。
-     *
-     * @return 成功投递的进程数；0 表示广播不可用（例如当前进程没有加载 vmcore）
-     */
-    private int broadcastQuitCrash() {
-        try {
-            return VMCore.broadcastQuit(pid);
-        } catch (Throwable e) {
-            // 广播只是“更好的终止方式”，失败不应该影响调用方原有的终止流程。
-            e.printStackTrace();
-            return 0;
         }
     }
 

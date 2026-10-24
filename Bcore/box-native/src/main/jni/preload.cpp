@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -11,7 +12,6 @@
 #include "io/io_hook.h"
 #include "log.h"
 #include "preload.h"
-#include "quit/quit.h"
 #include "syscall/syscall_hook.h"
 
 // 通用 preload 入口（只编译进 libvmpreload.so）。
@@ -36,14 +36,20 @@ struct ModuleEntry {
     int priority;
 };
 
+// 这几个容器必须“永不析构”。本库会被 LD_PRELOAD 进访客进程（bash 等），访客进程
+// 退出时 __cxa_finalize 会依次调用本库注册的析构器；一旦这些析构器在 fork 出来的
+// 父子进程里各跑一遍（或同一进程里被跑两遍），bionic 的 FORTIFY 会直接
+// "pthread_mutex_destroy called on a destroyed mutex" 并 SIGABRT，访客进程退出码
+// 就变成 134，Termux 的 bootstrap 第二阶段因此判失败。泄漏一个 mutex/vector 的
+// 代价可以忽略，所以这里把对象放在堆上，且静态指针本身不参与析构。
 std::mutex &registry_mutex() {
-    static std::mutex mutex;
-    return mutex;
+    static std::mutex *mutex = new std::mutex();
+    return *mutex;
 }
 
 std::vector<ModuleEntry> &registry() {
-    static std::vector<ModuleEntry> modules;
-    return modules;
+    static std::vector<ModuleEntry> *modules = new std::vector<ModuleEntry>();
+    return *modules;
 }
 
 bool &has_run() {
@@ -61,7 +67,6 @@ bool &has_run() {
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
-        // register_module("quit", &box::quit::install_receiver, 5);
         register_module("hide", &box::hide::preload_init, 100); //会有严重问题
         register_module("io", &box::io::preload_init, 200);
         register_module("syscall", &box::syscall_hook::preload_init, 300);
@@ -100,7 +105,12 @@ int run() {
                          return lhs.priority < rhs.priority;
                      });
 
-    LOGI("preload: running %zu module(s) in pid %d", modules.size(), getpid());
+    // 打印 registry 两个静态对象的地址：访客进程退出时若仍出现
+    // "pthread_mutex_destroy called on a destroyed mutex"，把 tombstone 里的互斥锁
+    // 地址与这里的地址对照，就能判断被重复析构的到底是不是本库的对象。
+    LOGI("preload: running %zu module(s) in pid %d (mutex=%p registry=%p)",
+         modules.size(), getpid(), static_cast<void *>(&registry_mutex()),
+         static_cast<void *>(&registry()));
     for (const ModuleEntry &module : modules) {
         LOGI("preload: initializing module %s (priority=%d)", module.name, module.priority);
         module.callback();
@@ -128,9 +138,19 @@ bool is_enabled() {
 // 宿主进程同样会执行到这里（它也是被 System.loadLibrary 加载的），无需区分：
 // install_receiver() 内部会自行判定自己该当控制通道的服务端还是客户端。
 extern "C" __attribute__((constructor)) void vm_preload_init() {
-    box::quit::install_receiver();
     if (!box::preload::is_enabled()) {
         return;
     }
     box::preload::run();
+}
+
+// 诊断用：记录本库 fini 被调用的次数。访客进程退出时的
+// "pthread_mutex_destroy called on a destroyed mutex" 有两种可能：
+//   1. 父/子进程共享了同一份可写映射（hide 模块替换映射时用了 MAP_SHARED）；
+//   2. 同一进程里 __cxa_finalize 被跑了两遍，析构器重复执行。
+// 如果同一个 pid 打出两次及以上本日志，就是第 2 种；只打一次而进程仍然 abort，
+// 则说明互斥锁属于别的 DSO（该地址可与上面 run() 打印的 mutex= 对照）。
+extern "C" __attribute__((destructor)) void vm_preload_fini() {
+    static std::atomic<int> count{0};
+    LOGI("preload: shim fini pid=%d count=%d", getpid(), count.fetch_add(1) + 1);
 }

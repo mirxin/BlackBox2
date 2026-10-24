@@ -1,7 +1,0 @@
-在Bcore/box-native/jni/crc下
-重新完成一个crc bypass
-不过我给出的实例代码普遍有严重问题 会直接导致应用崩溃
- 所以你要重新先构建hook逻辑 选择性的使用代码片段
-
-
- 可见/Bcore/ box-native jni/ io完成任务： 将libc的hook 写到hook/libc/下 然后逻辑保留 方便hooks复用
