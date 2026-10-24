@@ -13,6 +13,7 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
+import androidx.lifecycle.ViewModelProvider;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -34,6 +35,7 @@ public class MainActivity extends BaseActivity {
     private ActivityMainBinding viewBinding;
     private final List<AppsFragment> fragmentList = new ArrayList<>();
     private ViewPagerAdapter mViewPagerAdapter;
+    private MainViewModel mainViewModel;
 
     private final ActivityResultLauncher<Intent> apkPathResult = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -41,16 +43,28 @@ public class MainActivity extends BaseActivity {
                     int userId = result.getData().getIntExtra("userId", 0);
                     String source = result.getData().getStringExtra("source");
                     if (source != null) {
-                        fragmentList.get(userId).installApk(source);
+                        installApk(userId, source);
                     }
                 }
             });
+
+    private void installApk(int userId, String source) {
+        if (userId < 0 || userId >= fragmentList.size()) {
+            return;
+        }
+        // 先切到目标页，让 ViewPager2 按需创建/恢复对应 Fragment
+        viewBinding.viewPager.setCurrentItem(userId, false);
+        // 不直接调用 Fragment 实例方法：它在 ViewPager2 回收或 Activity 重建后可能未 attach，
+        // 通过 Activity 作用域的 ViewModel 把请求交给真正 attach 且 userID 匹配的 Fragment
+        mainViewModel.requestInstall(userId, source);
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         viewBinding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(viewBinding.getRoot());
+        mainViewModel = new ViewModelProvider(this).get(MainViewModel.class);
         RequestPermissions.requestIfNeeded(this, true, granted -> {
             if (!granted) {
                 Toast.makeText(this, "未授予必要权限，应用将退出", Toast.LENGTH_SHORT).show();
