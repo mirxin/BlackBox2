@@ -267,6 +267,8 @@ namespace box::syscall_hook
             return false;
         }
 
+        out->clear();
+
         const std::string wanted = strip_deleted_suffix(path.c_str());
         if (wanted.empty())
         {
@@ -325,6 +327,27 @@ namespace box::syscall_hook
         }
 
         return !out->empty();
+    }
+
+    bool is_library_linked(const std::string &path)
+    {
+        const std::string wanted = strip_deleted_suffix(path.c_str());
+        if (wanted.empty())
+        {
+            return false;
+        }
+
+        LibraryLookup lookup;
+        lookup.wanted = &wanted;
+        lookup.wanted_name = basename_of(wanted.c_str());
+        if (lookup.wanted_name == nullptr)
+        {
+            return false;
+        }
+
+        // 只做一次 phdr 遍历，不碰 maps、不解析 ELF 段，轮询时没有副作用。
+        dl_iterate_phdr(library_phdr_callback, &lookup);
+        return lookup.exact || lookup.basename_found;
     }
 
     bool collect_main_executable_ranges(std::string *path,

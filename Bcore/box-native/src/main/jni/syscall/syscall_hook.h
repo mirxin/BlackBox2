@@ -21,8 +21,16 @@
 // 运行期：当 all_executive_mem_syscall_hook 打开时，mprotect 增加 PROT_EXEC 前
 // 先扫描目标内存里的 svc #0，但只记录、不 hook（避免对 JIT/动态代码产生副作用）。
 //
+// 安装策略：
+//   - 静态号为 __NR_mprotect 的站点一定装（mprotect 监听）；
+//   - 其它静态号，只有本模块或别的模块通过 register_svc_observer 注册过才装；
+//   - 静态号无法确定的站点（-1，运行期看 x8）一律装：应用常把 syscall 内联封装，
+//     号要到运行期才知道，这正是需要覆盖的部分。
+// 由于会真的改写应用 so 的代码页，补丁必须等库加载完成（linker 可见）之后再做，
+// 见 loader_watch.cpp 里的就绪判据；Dobby 安装本身用 patch_lock.h 串行化。
+//
 // 本文件只保留“安装策略 + mprotect 监听”，加载入口/返回点的观察逻辑在
-// loader_watch，扫描与判定逻辑在 syscall_scan。
+// loader_watch，扫描与判定逻辑在 syscall_scan，Dobby 安装锁在 patch_lock.h。
 //
 // 其它模块如果需要在 raw svc 层做事（例如 crc 模块要改写 openat 的路径），
 // 通过 register_svc_observer 注册观察者，不必自己再扫一遍 so。

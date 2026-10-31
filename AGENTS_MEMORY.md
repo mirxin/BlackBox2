@@ -179,6 +179,17 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
    需要该库符号/tombstone 才能定位。
 4. 本次改动**未编译验证**（AGENTS.md 约束），提交前由开发者构建。
 5. `MethodHook.getMethodName()` 默认 `null`，带 name 的 hook 必须走 `addMethodHook(String, MethodHook)` 或覆写，否则永远命中不到。
+6. `syscall` 模块的 hook 安装策略（见 §13 2026-10-31，两轮调整后的最终版）：静态号只有
+   `__NR_mprotect` 或已注册的 `SvcObserver` 才装；**运行期号未知（-1）的站点一律装**——应用常把
+   syscall 内联封装，号要到运行期看 x8 才知道，跳过它们会漏覆盖。因此应用 so 里被 patch 的站点可能
+   上百处（实测某游戏两个 so 共 164 处），补丁时机必须严格等到库“linker 可见”（`is_library_linked`），
+   且 Dobby 安装走 `patch_lock.h` 串行化。crc 模块注册恢复时，要确认注册发生在应用 so 加载之前。
+7. 若 libanort.so 那次 SIGSEGV 仍复现，下一步取 tombstone 里的 `/proc/self/maps`，与 `libanort.so`
+   的 ELF 段表对照，确认 `0x7623xxxxxx` 那段匿名 r-xp 是否就是该库的自解密区（`/proc/self/maps`
+   里没有对应文件的那段代码）。
+8. 插件 so（`/virtual/cache/<plugin>/…`）现在按**目录**排除，不再被 syscall 扫描。若将来新增框架自有
+   库目录（例如新的插件缓存路径），要同步加进 `syscall/maps_util.cpp::is_framework_owned_directory`，
+   否则会重复出现 "has no readable executable mapping, skip" 刷屏。
 
 ## 10. 无害日志噪音（别当 bug 查）
 
@@ -274,4 +285,55 @@ is not owned by uid 10205`（`INotificationManager.canBePromoted` → `checkCall
   不再空指针调用。
 - 未改 `PathRedirect.java`（映射语义未变）。**未编译验证**；若仍复现，需 tombstone/logcat，
   重点看 `Scudo`、`libvmpreload.so` 的 `hooked_close`/`hooked_mprotect` 帧。
+
+### 2026-10-31 优化 syscall 模块：libanort.so 加载期 SIGSEGV（工作区改动，待回归）
+
+日志：`xin.micro.blackboxa64:p0`（guest `com.ChillyRoom.DungeonShooter`）启动约 0.3s 后 SIGSEGV：
+`fault addr 0x7623830600 (write)`、`esr 0x9200004f`（DFSC=0b001111，permission fault：页已映射但不可写）；
+栈为 `art::jni::SmallLrtAllocator::Allocate + LocalReferenceTable::Initialize + art::Thread::Init +
+Runtime::AttachCurrentThread` ← `CheckJII::AttachCurrentThread` ← `libanort.so`（#08~#20），
+即 libanort 自建线程在 Attach JNI 时写 LocalReferenceTable 失败。
+
+时序：`android_dlopen_ext(libanogs.so / libanort.so)` 的调用者落在**匿名可执行映射**
+（`caller 0x762382fb68 perm=r-xp path=<anonymous>`，与崩溃地址同属 0x7623 段）→ 旧逻辑把扫描交给
+后台 worker → worker 每 2ms 轮询 maps，**执行段一出现就立刻 patch**（libanogs 55 处、libanort 109 处
+svc 站点）→ 0.2s 后崩溃。
+
+判定（未 100% 证实，但三条都是确定性缺陷）：
+1. 默认配置下（crc 模块注册在 `preload.cpp:75` 被注释），应用 so 里那 164 处静态号未知（-1）的站点
+   在当前没有任何消费者，单看收益为零。
+2. 在 dlopen 尚未返回、段还在被 linker 写的时候就 `DobbyInstrument`（非原子的 16 字节改写），
+   等于和加载器并发改同一页；so 若自带完整性校验/自解密（调用者在匿名可执行页本身就是迹象），
+   补丁会让它解密或校验出错误内容。
+3. `for_each_maps_entry` 走 `fopen/fgets/fclose`，会踩 hide 的 maps 流表（见上一条记录）。
+
+改动（`Bcore/box-native/src/main/jni/syscall/`），最终形态：
+- 新增 `patch_lock.h`：`patch_mutex()` / `PatchGuard`，把所有 `DobbyInstrument` 串行化
+  （`syscall_hook.cpp::hook_syscall_site`、`loader_watch.cpp::instrument_return_site` / `instrument_entry`）。
+  Dobby 共用全局执行内存池与页表改写，加载线程和后台线程并发调用会撕裂内部状态。
+- `syscall_hook.cpp::hook_syscall_site`：静态号 >= 0 时只有 `__NR_mprotect` 或已注册观察者才装；
+  **`-1` 一律装**（初版曾按“无消费者”跳过，已回退：应用会把 syscall 内联封装，号要到运行期看 x8
+  才知道，跳过就漏覆盖了）。代价是默认配置下应用 so 仍会有上百处补丁，所以时机判据必须更严。
+- `loader_watch.cpp`：删除 `scan_mapped_library_fast`（“映射一出现就 patch”）与 `module_exec_mapped`；
+  新增 `scan_library_when_linked()`，就绪判据为 `exec_ranges.cpp::is_library_linked()`（一次
+  `dl_iterate_phdr`，需要 linker 锁，返回即加载已结束），最多轮询 2500×2ms，超时才 `LOGW`；
+  `suspended()` 期间不重试。后台 worker 从“每 2ms 空转轮询队列”改成 `std::condition_variable`
+  等待（`g_scan_queue_cv`），队列空时不再唤醒；线程创建失败会回滚 `g_scan_worker_started`。
+- `exec_ranges.{h,cpp}`：新增 `bool is_library_linked(const std::string &path)`（不读 maps、不打日志，
+  可每 2ms 轮询）；`collect_loaded_library_ranges` 保持 2 参数签名与原 basename/ maps 兜底逻辑。
+- `maps_util.cpp`：`for_each_maps_entry` 改 raw `SYS_openat/SYS_read/SYS_close` + 跨 read 边界半行累积
+  （4KB chunk、`PATH_MAX+128` 行缓冲、超长行整行丢弃、EINTR 重试），不再碰 stdio；顺带修掉上一条记录里
+  maps_util 这处遗留的 `fopen` 用法。
+- `maps_util.cpp`：新增 `is_framework_owned_directory()`，按目录排除 `/virtual/cache/`（插件：
+  kirito / boxdebug）、`/virtual/system/`、`/files/.shim/`，在 `is_app_so_path` 与 `is_worth_scanning`
+  各调用一次。修复“插件 so 被当成访客 so 扫描”的刷屏：
+  `syscall scan: .../virtual/cache/kirito/lib/arm64-v8a/libexample.so has no readable executable mapping, skip`。
+  按目录而不是文件名排除——插件名由用户自定，可能与访客 so 重名。
+- `BinarySyscallFinder.cpp` 改名为 `BinarySyscallFinder.c`（`CMakeLists.txt` 的 `BOX_SYSCALL_SOURCES`
+  同步改成 `.c`）。svc 解码本身就是纯 C（`static inline` 位运算 + 裸内存读），用 C 编译更贴近硬件语义；
+  C++ 的 `reinterpret_cast` 改 C 强转，`dump_instructions_enabled()` 里的函数内 static lambda 改成
+  `static _Atomic int` 缓存（C 没有线程安全的函数内静态初始化）。头文件已带 `extern "C"` 保护，
+  C++ 调用方（`syscall_scan.cpp`）不受影响。**今后 syscall 模块新增纯位运算/裸内存代码优先用 .c。**
+- 以上**未编译验证**，等开发者构建后复现回归。
+
 

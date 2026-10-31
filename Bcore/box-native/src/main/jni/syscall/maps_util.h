@@ -11,7 +11,7 @@
 // /proc/self/maps 解析与路径判定。
 //
 // 这一层只处理“当前进程的映射长什么样”，不涉及 syscall 指令扫描：
-//   - maps 逐行遍历（唯一一处 fopen("/proc/self/maps") 的实现）；
+//   - maps 逐行遍历（本模块路径判定与区间查询唯一的 maps 读入口，raw syscall）；
 //   - 系统库 / 应用 so 的路径判定；
 //   - 区间权限查询（mprotect 前后判断目标是否可读可执行）。
 //
@@ -52,14 +52,16 @@ namespace box::syscall_hook
     // 应用 so 判定：
     //   - 绝对路径，且文件名是共享库；
     //   - 不在系统库目录下；
+    //   - 不在本框架自己的目录里（插件缓存 / shim / 虚拟系统镜像，
+    //     例如 /virtual/cache/kirito/... 下的插件 so）；
     //   - 不是本框架注入的库（libvmpreload.so 等）。
     bool is_app_so_path(const char *path);
 
     // dlopen 请求路径的快速过滤。
     //
-    // 进程里绝大多数 dlopen 都是系统库或本框架自己注入的库，先按请求路径挡掉，
-    // 可以避免每次加载都解析 /proc/self/maps。真正的“应用 so”判定仍以 maps 里的
-    // 映射路径为准（见 is_app_so_path）。
+    // 进程里绝大多数 dlopen 都是系统库、本框架注入的库或自己加载的插件，先按请求
+    // 路径挡掉，可以避免每次加载都解析 /proc/self/maps。真正的“应用 so”判定仍以
+    // maps 里的映射路径为准（见 is_app_so_path）。
     bool is_worth_scanning(const char *requested_path);
 
     // 一段内存当前的映射状态。

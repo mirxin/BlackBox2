@@ -48,6 +48,13 @@ namespace box::syscall_hook
     bool collect_loaded_library_ranges(const std::string &path,
                                        std::vector<ExecRange> *out);
 
+    // 只问“这个库是否已经被 linker 收编”，不解析段、不读 maps、不打日志。
+    //
+    // dl_iterate_phdr 需要 linker 锁：加载线程还卡在 dlopen 里时这里会被挡住，
+    // 返回时这次加载已经结束（映射、重定位、构造器都已完成）。因此它既能当
+    // “库已就绪”的判据，也天然是一个安全点——可以每 2ms 轮询一次，不会刷日志。
+    bool is_library_linked(const std::string &path);
+
     // 定位当前进程的 main executable 并返回其可执行区间。
     // 返回 false 表示 main executable 是系统程序（app_process / linker64 等），
     // 不属于“直接启动的应用 ELF”，不应扫描。

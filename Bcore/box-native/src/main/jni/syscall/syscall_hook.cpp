@@ -25,6 +25,7 @@
 #include "BinarySyscallFinder.h"
 #include "loader_watch.h"
 #include "maps_util.h"
+#include "patch_lock.h"
 #include "syscall_scan.h"
 
 namespace box::syscall_hook
@@ -119,10 +120,14 @@ namespace box::syscall_hook
                 return true;
             }
 
-            // 运行期回调默认只处理 mprotect；注册了观察者的 syscall 号同样要挂上。
-            // 静态号已知且既不是 mprotect、又没有观察者的指令永远不可能命中，应用 so
-            // 里这类 svc 成百上千条，instrument 它们只会拖慢加载。
-            // -1 表示 syscall 号来自运行时寄存器，无法静态排除。
+            // 静态号已知（>= 0）时，运行期只会处理 mprotect 和注册过观察者的号，
+            // 其余站点永远不会命中，直接跳过。
+            //
+            // 静态号未知（-1）时不能跳过：应用经常把 syscall 封装成内联汇编、或者用
+            // 自定义的调用约定绕开 libc，x8 要到运行期才确定；这类站点恰恰是唯一
+            // 需要覆盖的（scanner 解不出号，正是因为它不属于那几种 movz/movk 写法）。
+            // 代价是应用 so 里这类站点会全部打上补丁（实测某游戏两个 so 共 164 处），
+            // 所以补丁必须等库真正加载完成之后再做，见 loader_watch.cpp 的就绪判据。
             if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect) &&
                 !svc_observer_wanted(syscall_number))
             {
@@ -137,7 +142,14 @@ namespace box::syscall_hook
                 }
             }
 
-            if (DobbyInstrument(site, on_syscall_instruction) != RT_SUCCESS)
+            // DobbyInstrument 会改写目标页的页表项并共用 Dobby 内部的执行内存池，
+            // 不是线程安全的：加载线程和后台扫描线程可能同时走到这里（见 patch_lock.h）。
+            int result = RT_FAILED;
+            {
+                PatchGuard guard;
+                result = DobbyInstrument(site, on_syscall_instruction);
+            }
+            if (result != RT_SUCCESS)
             {
                 std::lock_guard<std::mutex> lock(g_hook_mutex);
                 g_hooked_sites.erase(site);

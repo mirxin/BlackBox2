@@ -5,6 +5,7 @@
 #include "loader_watch.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,7 +19,9 @@
 #include <dobby.h>
 
 #include "../log.h"
+#include "exec_ranges.h"
 #include "maps_util.h"
+#include "patch_lock.h"
 #include "syscall_scan.h"
 
 namespace box::syscall_hook
@@ -126,7 +129,15 @@ namespace box::syscall_hook
                     }
                 }
 
-                if (DobbyInstrument(site, on_load_return) != RT_SUCCESS)
+                // DobbyInstrument 会改写目标页的页表项并共用 Dobby 内部的执行内存池，
+                // 不是线程安全的。这一步可能在应用线程（加载返回点）和后台扫描线程
+                // 上并发发生，必须串行化（见 patch_lock.h）。
+                int result = RT_FAILED;
+                {
+                    PatchGuard guard;
+                    result = DobbyInstrument(site, on_load_return);
+                }
+                if (result != RT_SUCCESS)
                 {
                     std::lock_guard<std::mutex> lock(g_return_site_mutex);
                     g_return_sites.erase(site);
@@ -152,54 +163,6 @@ namespace box::syscall_hook
                 g_in_scan = true;
                 scan_loaded_library(filename, visitor);
                 g_in_scan = false;
-            }
-
-            // 直接从 /proc/self/maps 里已有的可执行映射扫描，绕开 dl_iterate_phdr。
-            //
-            // scan_loaded_library() 内部会调 dl_iterate_phdr()，而它需要 linker 的锁：
-            // 加载线程还卡在 dlopen 里时，后台线程会被这把锁挡上几十毫秒，扫描往往
-            // 晚于应用自己的校验（实测 libvat_native.so 从“发现映射”到“开始扫描”
-            // 差了 90ms）。这里只读 maps + 直接解码内存，不碰 linker，所以目标 so 的
-            // 可执行段一出现就能立刻把 svc #0 instrument 好。
-            int scan_mapped_library_fast(const char *wanted_path)
-            {
-                if (wanted_path == nullptr || wanted_path[0] == '\0' || g_in_scan)
-                {
-                    return 0;
-                }
-                const SyscallSiteVisitor visitor = g_visitor.load(std::memory_order_acquire);
-                if (visitor == nullptr)
-                {
-                    return 0;
-                }
-
-                const std::string wanted = strip_deleted_suffix(wanted_path);
-                if (wanted.empty())
-                {
-                    return 0;
-                }
-                const char *wanted_name = basename_of(wanted.c_str());
-
-                int sites = 0;
-                g_in_scan = true;
-                for_each_maps_entry([&](const MapsEntry &entry)
-                                    {
-                    if (!is_app_so_path(entry.path) || strchr(entry.perm, 'x') == nullptr ||
-                        strchr(entry.perm, 'r') == nullptr) {
-                        return true;
-                    }
-                    const std::string mapped = strip_deleted_suffix(entry.path);
-                    if (mapped != wanted &&
-                        (wanted_name == nullptr ||
-                         strcmp(basename_of(mapped.c_str()), wanted_name) != 0)) {
-                        return true;
-                    }
-                    bool aborted = false;
-                    sites += scan_memory_range("loader-fast", entry.start, entry.end,
-                                               visitor, &aborted);
-                    return !aborted; });
-                g_in_scan = false;
-                return sites;
             }
 
             // 返回点装不上时的兜底队列。
@@ -258,38 +221,58 @@ namespace box::syscall_hook
             // 这些页不是编译器生成的常规函数，DobbyInstrument 会把 next-hop 算到页内
             // 别处，实测直接把进程带崩（pc == x17，sp 落在未映射区）。
             //
-            // 改为把“加载路径”放进队列，由一个后台线程盯着 /proc/self/maps：目标 so 的
-            // 可执行段一出现就扫描。映射发生在 dlopen 内部（早于重定位、早于
-            // JNI_OnLoad），所以通常能在加载返回前把 svc #0 全部 instrument 好。
+            // 改为把“加载路径”放进队列，交给后台线程等这个库真正加载完成后再扫描。
+            //
+            // 注意：早期的实现是“maps 里一出现可执行段就立刻 patch”。这条路径看起来
+            // 最快，实际上是在和加载器抢同一份代码页：
+            //   - dlopen 内部先把段 mmap 进来，然后重定位、跑构造器，最后才把 so 挂进
+            //     linker 的 link_map；在这期间代码段随时可能被再次写入；
+            //   - DobbyInstrument 不是原子操作（先改写页权限、再写入 16 字节分支、再恢复
+            //     权限），和加载器并发改写同一页会留下撕裂的指令；
+            //   - so 如果自带完整性校验 / 自解密，提前打补丁会让它解密或校验出错误内容。
+            // 实测某射击游戏的 libanort.so 就是在这条路径上，把创建出来的 JNI 线程
+            // 写 LocalReferenceTable 时打到了只读页（SIGSEGV, DFSC=permission fault）。
+            //
+            // 现在的就绪判据是“能在 dl_iterate_phdr 里找到这个库”：该调用需要 linker
+            // 锁，加载线程还卡在 dlopen 里时它会阻塞，返回即说明加载已经结束。
             constexpr int kScanQueueSize = 8;
 
+            // 轮询参数：2ms × 2500 ≈ 5 秒。超过这个时间还没出现在 linker 里，
+            // 基本可以判定这次 dlopen 失败或库名匹配不上，放弃并打日志。
+            constexpr int kScanPollIntervalUs = 2000;
+            constexpr int kScanPollAttempts = 2500;
+
             std::mutex g_scan_queue_mutex;
+            std::condition_variable g_scan_queue_cv;
             char g_scan_queue[kScanQueueSize][kPendingPathSize];
             int g_scan_queue_count = 0;
             bool g_scan_worker_started = false;
 
-            bool module_exec_mapped(const char *path)
+            // 库已经加载完成（linker 可见）时扫描；还没就绪返回 -1，调用方稍后重试。
+            int scan_library_when_linked(const char *wanted_path)
             {
-                if (path == nullptr || path[0] == '\0')
+                if (wanted_path == nullptr || wanted_path[0] == '\0')
                 {
-                    return false;
+                    return 0;
                 }
-                const char *wanted = basename_of(path);
-                bool found = false;
-                for_each_maps_entry([&](const MapsEntry &entry) {
-                    if (entry.path[0] != '/' || strchr(entry.perm, 'x') == nullptr)
-                    {
-                        return true;
-                    }
-                    if (strcmp(entry.path, path) == 0 ||
-                        strcmp(basename_of(entry.path), wanted) == 0)
-                    {
-                        found = true;
-                        return false;
-                    }
-                    return true;
-                });
-                return found;
+                const SyscallSiteVisitor visitor = g_visitor.load(std::memory_order_acquire);
+                if (visitor == nullptr)
+                {
+                    return 0;
+                }
+
+                // 只问 linker，不读 maps：maps 里的 r+x 段在重定位还没结束时就可能已经
+                // 出现，看着“可扫描”其实代码还在被写。is_library_linked 内部就是一次
+                // dl_iterate_phdr（需要 linker 锁），加载线程还卡在 dlopen 里时它会阻塞，
+                // 返回即说明加载已经结束。
+                if (!is_library_linked(wanted_path))
+                {
+                    return -1;
+                }
+
+                // 就绪后复用 scan_loaded_library：它内部会按 maps 找出同名库的真实路径、
+                // 做“已扫描”去重，并对每个可执行段调用 visitor。
+                return scan_loaded_library(wanted_path, visitor);
             }
 
             void scan_worker_main()
@@ -299,12 +282,9 @@ namespace box::syscall_hook
                     char path[kPendingPathSize] = {};
                     {
                         std::unique_lock<std::mutex> lock(g_scan_queue_mutex);
-                        if (g_scan_queue_count == 0)
-                        {
-                            lock.unlock();
-                            usleep(2000);
-                            continue;
-                        }
+                        // 队列空时挂起，而不是每 2ms 醒一次：这个线程会活到进程结束，
+                        // 空转在 Doze / 后台进程里是纯耗电。
+                        g_scan_queue_cv.wait(lock, [] { return g_scan_queue_count > 0; });
                         memcpy(path, g_scan_queue[0], sizeof(path));
                         if (g_scan_queue_count > 1)
                         {
@@ -314,25 +294,35 @@ namespace box::syscall_hook
                         --g_scan_queue_count;
                     }
 
-                    bool mapped = false;
-                    for (int i = 0; i < 5000; ++i)
+                    int scanned = -1;
+                    for (int i = 0; i < kScanPollAttempts; ++i)
                     {
-                        if (module_exec_mapped(path))
+                        if (suspended())
                         {
-                            mapped = true;
+                            // 宿主正在 fork / 注入暂停窗口：不碰 linker、不 patch 代码段。
+                            usleep(kScanPollIntervalUs);
+                            continue;
+                        }
+                        scanned = scan_library_when_linked(path);
+                        if (scanned >= 0)
+                        {
                             break;
                         }
-                        usleep(200);
+                        usleep(kScanPollIntervalUs);
                     }
-                    if (mapped)
+
+                    if (scanned < 0)
                     {
-                        LOGI("syscall scan: %s is mapped, scanning it now", path);
-                        const int sites = scan_mapped_library_fast(path);
-                        LOGI("syscall scan: %s -> %d svc site(s) instrumented", path, sites);
+                        LOGW("syscall scan: %s never appeared in dl_iterate_phdr; scan skipped", path);
+                    }
+                    else if (scanned == 0)
+                    {
+                        LOGI("syscall scan: %s finished loading, but there was nothing new to scan", path);
                     }
                     else
                     {
-                        LOGW("syscall scan: %s never appeared in /proc/self/maps", path);
+                        LOGI("syscall scan: %s finished loading (linker visible); %d library(ies) scanned",
+                             path, scanned);
                     }
                 }
             }
@@ -360,11 +350,24 @@ namespace box::syscall_hook
                     }
                     if (g_scan_worker_started)
                     {
+                        // 已经在等的线程直接唤醒即可；锁还持有，等它重新检查谓词时
+                        // 计数已经加过了，不会丢唤醒。
+                        g_scan_queue_cv.notify_one();
                         return;
                     }
                     g_scan_worker_started = true;
                 }
-                std::thread(scan_worker_main).detach();
+                try
+                {
+                    std::thread(scan_worker_main).detach();
+                }
+                catch (...)
+                {
+                    // 线程创建失败（极少见）：把标志放回去，下次 dlopen 再试。
+                    std::lock_guard<std::mutex> lock(g_scan_queue_mutex);
+                    g_scan_worker_started = false;
+                    LOGW("syscall scan: unable to start the background scan worker");
+                }
             }
 
             void record_pending_load(const char *kind, const char *filename, uintptr_t caller)
@@ -462,8 +465,8 @@ namespace box::syscall_hook
                 }
                 if (caller_path[0] != '/')
                 {
-                    // 匿名可执行页：不装返回点（会崩，见上面 scan_worker_main 的注释），
-                    // 交给后台线程在 so 映射完成后扫描。
+                    // 匿名可执行页：不装返回点（会崩，见上面后台队列的注释），
+                    // 交给后台线程等 so 加载完成后再扫描。
                     LOGI("syscall hook: %s(%s): deferring the scan to the background worker", kind, filename);
                     enqueue_scan(filename);
                     return;
@@ -590,7 +593,13 @@ namespace box::syscall_hook
                     return false;
                 }
 
-                if (DobbyInstrument(target, handler) != RT_SUCCESS)
+                // 与返回点、svc 站点共用同一把 Dobby 安装锁（见 patch_lock.h）。
+                int result = RT_FAILED;
+                {
+                    PatchGuard guard;
+                    result = DobbyInstrument(target, handler);
+                }
+                if (result != RT_SUCCESS)
                 {
                     used_targets.erase(target);
                     LOGW("syscall hook: unable to instrument %s at %p", symbol, target);

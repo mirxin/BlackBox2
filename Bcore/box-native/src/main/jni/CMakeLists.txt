@@ -54,7 +54,7 @@ set(BOX_HIDE_SOURCES
 #   loader_watch    dlopen / android_dlopen_ext 入口 + 返回点观察
 #   syscall_hook    安装策略 + mprotect 监听 + preload 入口
 set(BOX_SYSCALL_SOURCES
-        syscall/BinarySyscallFinder.cpp
+        syscall/BinarySyscallFinder.c
         syscall/maps_util.cpp
         syscall/exec_ranges.cpp
         syscall/syscall_scan.cpp

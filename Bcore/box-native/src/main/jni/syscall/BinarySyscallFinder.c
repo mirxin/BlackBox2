@@ -1,6 +1,7 @@
 #include "BinarySyscallFinder.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,8 +14,6 @@
 #if !defined(__aarch64__)
 #error "BinarySyscallFinder only supports ARM64 / AArch64"
 #endif
-
-typedef uintptr_t addr_t;
 
 // Linux AArch64 上只有 svc #0 进入 syscall；其他 immediate 未定义/保留。
 #define AARCH64_SVC_0 0xD4000001u
@@ -173,12 +172,12 @@ static inline bool may_write_x8(uint32_t insn)
     return (insn & 0x1Fu) == 8u || ((insn >> 10) & 0x1Fu) == 8u;
 }
 
-struct MovKPart
+typedef struct MovKPart
 {
     uint32_t imm;
     unsigned shift;
     bool is_w;
-};
+} MovKPart;
 
 // 从 svc 往前回溯，尝试静态解码 x8（syscall number）。
 // 支持：movz/movn/movk 组合。
@@ -278,16 +277,19 @@ static bool decode_syscall_number(const uint32_t *svc, const uint32_t *begin,
     return true;
 }
 
-static bool dump_instructions_enabled()
+static bool dump_instructions_enabled(void)
 {
-    // 函数内 static 的初始化在 C++11 起是线程安全的，避免原先的
-    // “static int cached” 数据竞争。
-    static const bool enabled = []
+    // 用 C11 原子代替 C++ 的“函数内 static 线程安全初始化”：扫描时每个站点都会问一次，
+    // 缓存结果即可，不重复 getenv。
+    static _Atomic int cached = -1;
+    int state = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (state < 0)
     {
         const char *value = getenv("BOX_VM_SYSCALL_DUMP");
-        return value != NULL && value[0] == '1';
-    }();
-    return enabled;
+        state = (value != NULL && value[0] == '1') ? 1 : 0;
+        atomic_store_explicit(&cached, state, memory_order_relaxed);
+    }
+    return state == 1;
 }
 
 static void dump_instructions_around(uintptr_t svc, uintptr_t begin, uintptr_t end)
@@ -303,7 +305,7 @@ static void dump_instructions_around(uintptr_t svc, uintptr_t begin, uintptr_t e
         if (address < begin || end - address < sizeof(uint32_t))
             continue;
 
-        const uint32_t insn = *reinterpret_cast<const uint32_t *>(address);
+        const uint32_t insn = *(const uint32_t *)(uintptr_t)address;
         LOGW("[%2d] %p : 0x%08x", i, (void *)address, insn);
     }
 
@@ -332,11 +334,11 @@ extern "C"
         if (begin >= end)
             return true;
 
-        const uint32_t *base = reinterpret_cast<const uint32_t *>(begin);
+        const uint32_t *base = (const uint32_t *)(uintptr_t)begin;
 
         for (addr_t address = begin; address < end; address += sizeof(uint32_t))
         {
-            const uint32_t insn = *reinterpret_cast<const uint32_t *>(address);
+            const uint32_t insn = *(const uint32_t *)(uintptr_t)address;
             if (!is_svc_0(insn))
                 continue;
 
@@ -355,7 +357,7 @@ extern "C"
              */
             int reported_number = -1;
             unsigned decoded_number = 0;
-            if (decode_syscall_number(reinterpret_cast<const uint32_t *>(address), base,
+            if (decode_syscall_number((const uint32_t *)(uintptr_t)address, base,
                                       &decoded_number))
             {
                 reported_number = (int)decoded_number;
