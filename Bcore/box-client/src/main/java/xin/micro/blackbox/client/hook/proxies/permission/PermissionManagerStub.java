@@ -31,11 +31,6 @@ public class PermissionManagerStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceCallingPkgMethodHook("checkDeviceIdentifierAccess"));

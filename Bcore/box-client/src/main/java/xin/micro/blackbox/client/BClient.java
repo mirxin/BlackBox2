@@ -71,6 +71,7 @@ import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.plugins.PluginEvent;
 import xin.micro.blackbox.client.plugins.PluginManager;
+import xin.micro.blackbox.client.stub.ClientServiceManager;
 import xin.micro.blackbox.client.utils.AppCompatCompat;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;

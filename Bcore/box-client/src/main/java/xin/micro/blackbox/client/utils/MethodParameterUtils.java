@@ -2,6 +2,7 @@ package xin.micro.blackbox.client.utils;
 
 import android.os.Process;
 
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashSet;
 
@@ -140,6 +141,56 @@ public class MethodParameterUtils {
             }
         }
         return -1;
+    }
+
+    /**
+     * 把参数中「恰好等于当前 guest 包名」的值换成宿主包名。
+     *
+     * <p>Android 用 (Binder.getCallingUid(), callingPackage) 共同标识调用方。黑盒里 uid 是宿主的，
+     * 但 guest 传进来的包名是它自己的，AMS/ConnectivityService 等会直接抛
+     * {@code SecurityException: Package xxx does not belong to uid yyy}。
+     * 这正是 Android 16 {@code assertPackageMatchesCallingUid} 会拦的路径。</p>
+     *
+     * <p>刻意比 {@link #replaceLastAppPkg} 严格：只替换值完全等于 guest 包名的项，不会误改
+     * callingAttributionTag / callingFeatureId 这类同类型但语义不同的 String 参数。</p>
+     *
+     * @return 被替换掉的原始 guest 包名，未发生替换时返回 null
+     */
+    public static String replaceGuestCallingPackage(Object[] args) {
+        return replaceGuestCallingPackage(null, args);
+    }
+
+    /**
+     * 同上，但只处理 {@code method} 签名里声明为 {@code String} 的位置，
+     * 避免把 Bundle/其它容器里的同名字符串误当作包名。
+     *
+     * @param method 真实方法签名，可为 null（此时退化为全量扫描）
+     */
+    public static String replaceGuestCallingPackage(Method method, Object[] args) {
+        if (args == null || args.length == 0) {
+            return null;
+        }
+        String guestPackageName = BClient.getVPackageName();
+        if (guestPackageName == null) {
+            return null;
+        }
+        String hostPackageName = ProcessCore.getInstance().getHostPackageName();
+        if (hostPackageName == null || guestPackageName.equals(hostPackageName)) {
+            return null;
+        }
+        Class<?>[] parameterTypes = method == null ? null : method.getParameterTypes();
+        String replaced = null;
+        for (int i = 0; i < args.length; i++) {
+            if (parameterTypes != null && (i >= parameterTypes.length
+                    || parameterTypes[i] != String.class)) {
+                continue;
+            }
+            if (guestPackageName.equals(args[i])) {
+                args[i] = hostPackageName;
+                replaced = guestPackageName;
+            }
+        }
+        return replaced;
     }
 
     public static Class<?>[] getAllInterface(Class clazz) {

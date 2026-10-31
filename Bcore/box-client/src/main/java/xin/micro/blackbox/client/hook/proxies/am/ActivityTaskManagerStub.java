@@ -42,9 +42,4 @@ public class ActivityTaskManagerStub extends BinderInvocationStub {
         addMethodHook(new CommonStub.SetTaskDescription());
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
 }

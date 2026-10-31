@@ -69,11 +69,6 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
 
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     /**
      * 判断字符串是否是 SettingsProvider 的 call 命令。
      * 命令形如 GET_system / PUT_system / DELETE_secure / SET_ALL_config 等。

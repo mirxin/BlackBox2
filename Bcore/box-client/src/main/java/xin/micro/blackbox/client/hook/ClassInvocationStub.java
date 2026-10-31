@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook;
 
-import android.text.TextUtils;
 import android.util.Log;
 
 import java.lang.reflect.InvocationHandler;
@@ -28,7 +27,6 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     private final Map<String, MethodHook> mMethodHookMap = new HashMap<>();
     private Object mBase;
     private Object mProxyInvocation;
-    private boolean onlyProxy;
 
     protected abstract Object getWho();
 
@@ -65,11 +63,6 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         return mBase;
     }
 
-    //没用
-    protected void onlyProxy(boolean o) {
-        onlyProxy = o;
-    }
-
     @Override
     public void injectHook() {
         try {
@@ -89,48 +82,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         mProxyInvocation = createProxyInvocation(mBase);
         //插件可以处理Proxy 给予伪装等
         PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, mProxyInvocation.getClass(), mBase.getClass());
-        if (!onlyProxy) {
-            inject(mBase, mProxyInvocation);
-        }
-
+        inject(mBase, mProxyInvocation);
         onBindMethod();
-        Class<?>[] declaredClasses = this.getClass().getDeclaredClasses();
-        for (Class<?> declaredClass : declaredClasses) {
-            initAnnotation(declaredClass);
-        }
-        ScanClass scanClass = this.getClass().getAnnotation(ScanClass.class);
-        if (scanClass != null) {
-            for (Class<?> aClass : scanClass.value()) {
-                for (Class<?> declaredClass : aClass.getDeclaredClasses()) {
-                    initAnnotation(declaredClass);
-                }
-            }
-        }
-    }
-
-    protected void initAnnotation(Class<?> clazz) {
-        ProxyMethod proxyMethod = clazz.getAnnotation(ProxyMethod.class);
-        if (proxyMethod != null) {
-            final String name = proxyMethod.value();
-            if (!TextUtils.isEmpty(name)) {
-                try {
-                    addMethodHook(name, (MethodHook) clazz.getDeclaredConstructor().newInstance());
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-        }
-        ProxyMethods proxyMethods = clazz.getAnnotation(ProxyMethods.class);
-        if (proxyMethods != null) {
-            String[] value = proxyMethods.value();
-            for (String name : value) {
-                try {
-                    addMethodHook(name, (MethodHook) clazz.getDeclaredConstructor().newInstance());
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-        }
     }
 
     protected void addMethodHook(MethodHook methodHook) {

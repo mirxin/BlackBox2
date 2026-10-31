@@ -288,11 +288,11 @@ public class HookManager {
     void injectAll() {
         for (IInjectHook value : mInjectors.values()) {
             try {
-                if (!value.isBadEnv()) {
-                    value.injectHook();
-                } else {
-                    value.injectHook();
-                    Log.e(TAG, "checkEnv: " + value.getClass().getSimpleName() + " is bad env");
+                // isBadEnv() 只用于打日志：环境不佳时也要注入一次，各 Stub 拿不到服务会在
+                // getWho() 处安全退化（见 ClassInvocationStub#injectHook），不会中断整轮注入。
+                value.injectHook();
+                if (value.isBadEnv()) {
+                    Log.e(TAG, "injectAll: " + value.getClass().getSimpleName() + " is bad env");
                 }
             } catch (Throwable t) {
                 // One broken stub must not prevent the remaining services from being hooked.

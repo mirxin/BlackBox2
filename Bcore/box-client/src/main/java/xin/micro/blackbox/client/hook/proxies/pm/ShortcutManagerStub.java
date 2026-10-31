@@ -8,7 +8,7 @@ import java.lang.reflect.Method;
 import mirror.android.content.pm.IShortcutService;
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.ResultStaticMethodProxy;
+import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
@@ -37,17 +37,12 @@ public class ShortcutManagerStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
-        addMethodHook(new ResultStaticMethodProxy("requestPinShortcut", true));
-        addMethodHook(new ResultStaticMethodProxy("setDynamicShortcuts", true));
-        addMethodHook(new ResultStaticMethodProxy("addDynamicShortcuts", true));
-        addMethodHook(new ResultStaticMethodProxy("createShortcutResultIntent", new Intent()));
+        addMethodHook(new ResultStaticMethodHook("requestPinShortcut", true));
+        addMethodHook(new ResultStaticMethodHook("setDynamicShortcuts", true));
+        addMethodHook(new ResultStaticMethodHook("addDynamicShortcuts", true));
+        addMethodHook(new ResultStaticMethodHook("createShortcutResultIntent", new Intent()));
     }
 
     @Override

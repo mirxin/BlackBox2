@@ -34,11 +34,6 @@ public class ContextHubServiceStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ResultStaticMethodHook("registerCallback", 0));

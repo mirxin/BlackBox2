@@ -34,11 +34,6 @@ public class LockSettingsStub extends BinderInvocationStub {
         }
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     static class EmptyLockSettings extends ILockSettings.Stub {
         @Override
         public void setRecoverySecretTypes(int[] secretTypes) {

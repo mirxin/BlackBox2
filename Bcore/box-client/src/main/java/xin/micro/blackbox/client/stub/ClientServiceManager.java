@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client;
+package xin.micro.blackbox.client.stub;
 
 import static android.app.Service.START_NOT_STICKY;
 
@@ -13,6 +13,7 @@ import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
 
+import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.record.service.ServiceRecord;
 import xin.micro.blackbox.client.stub.record.StubServiceRecord;
@@ -27,13 +28,13 @@ import xin.micro.blackbox.entity.UnbindRecord;
  * しーＪ
  * 此处无Bug
  */
-//原位于server目录 后micro迁移
+//原位于client根目录 后迁回stub目录（与 StubService 同包）
 public class ClientServiceManager {
     public static final String TAG = "ClientServiceManager";
 
-    private static ClientServiceManager sServiceManager = new ClientServiceManager();
+    private static final ClientServiceManager sServiceManager = new ClientServiceManager();
 
-    private Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
+    private final Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
 
     public static ClientServiceManager get() {
         return sServiceManager;
@@ -46,8 +47,6 @@ public class ClientServiceManager {
 
         if (intent == null || serviceInfo == null)
             return null;
-
-//        Log.d(TAG, "onBind: " + component.toString());
 
         Service service = getOrCreateService(intent, serviceInfo);
         intent.setExtrasClassLoader(service.getClassLoader());
@@ -78,7 +77,6 @@ public class ClientServiceManager {
             return START_NOT_STICKY;
         }
 
-//        Log.d(TAG, "onStartCommand: " + component.toString());
         Service service = getOrCreateService(stubRecord.mServiceIntent, stubRecord.mServiceInfo);
         stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
         ServiceRecord record = findRecord(stubRecord.mServiceIntent);
@@ -93,56 +91,63 @@ public class ClientServiceManager {
         return START_NOT_STICKY;
     }
 
-    public void onDestroy() {
-        if (mService.size() > 0) {
-            for (ServiceRecord record : mService.values()) {
-                try {
-                    record.getService().onDestroy();
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
-            }
-        }
-        mService.clear();
-//        Log.d(TAG, "onDestroy: ");
+    /**
+     * 把 Service 生命周期回调广播给当前进程内所有虚拟 Service。
+     * 单个虚拟 Service 抛异常不能影响其它 Service，因此逐条 try/catch。
+     */
+    private interface ServiceAction {
+        void apply(Service service);
     }
 
-    public void onConfigurationChanged(Configuration newConfig) {
-        if (mService.size() > 0) {
-            for (ServiceRecord record : mService.values()) {
-                try {
-                    record.getService().onConfigurationChanged(newConfig);
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
+    private void forEachService(ServiceAction action) {
+        for (ServiceRecord record : mService.values()) {
+            Service service = record.getService();
+            if (service == null) {
+                continue;
+            }
+            try {
+                action.apply(service);
+            } catch (Throwable e) {
+                e.printStackTrace();
             }
         }
-//        Log.d(TAG, "onConfigurationChanged");
+    }
+
+    public void onDestroy() {
+        forEachService(new ServiceAction() {
+            @Override
+            public void apply(Service service) {
+                service.onDestroy();
+            }
+        });
+        mService.clear();
+    }
+
+    public void onConfigurationChanged(final Configuration newConfig) {
+        forEachService(new ServiceAction() {
+            @Override
+            public void apply(Service service) {
+                service.onConfigurationChanged(newConfig);
+            }
+        });
     }
 
     public void onLowMemory() {
-        if (mService.size() > 0) {
-            for (ServiceRecord record : mService.values()) {
-                try {
-                    record.getService().onLowMemory();
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
+        forEachService(new ServiceAction() {
+            @Override
+            public void apply(Service service) {
+                service.onLowMemory();
             }
-        }
-//        Log.d(TAG, "onLowMemory");
+        });
     }
 
-    public void onTrimMemory(int level) {
-        if (mService.size() > 0) {
-            for (ServiceRecord record : mService.values()) {
-                try {
-                    record.getService().onTrimMemory(level);
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
+    public void onTrimMemory(final int level) {
+        forEachService(new ServiceAction() {
+            @Override
+            public void apply(Service service) {
+                service.onTrimMemory(level);
             }
-        }
+        });
         Log.d(TAG, "onTrimMemory");
     }
 
@@ -172,7 +177,6 @@ public class ClientServiceManager {
                     mService.remove(new Intent.FilterComparison(intent));
                 }
                 record.setRebind(true);
-//                Log.d(TAG, "onUnbind：" + stubRecord.mServiceIntent.getComponent().toString());
             }
         } catch (Throwable e) {
             e.printStackTrace();

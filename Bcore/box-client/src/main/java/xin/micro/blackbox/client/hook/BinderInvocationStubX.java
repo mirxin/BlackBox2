@@ -431,11 +431,6 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         services.put(name, binder);
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     // 添加method Hook
     protected void addMethodHook(String methodName, BinderMethodHook hook) {
         methodHookMap.put(methodName, hook);

@@ -125,10 +125,6 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             e.printStackTrace();
         }
     }
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
 
     /** Returns a fixed result without touching the original PM (VirtualBox ResultStaticMethodProxy). */
     static class ConstantBinderHook extends BinderMethodHook {

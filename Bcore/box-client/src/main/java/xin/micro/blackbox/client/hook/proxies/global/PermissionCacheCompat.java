@@ -26,11 +26,6 @@ public class PermissionCacheCompat implements IInjectHook {
         install();
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     public static void install() {
         if (sInstalled) {
             return;

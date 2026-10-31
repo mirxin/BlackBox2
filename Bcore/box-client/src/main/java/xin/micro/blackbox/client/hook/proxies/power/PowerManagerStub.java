@@ -38,11 +38,6 @@ public class PowerManagerStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceLastPkgMethodHook("wakeUp"));

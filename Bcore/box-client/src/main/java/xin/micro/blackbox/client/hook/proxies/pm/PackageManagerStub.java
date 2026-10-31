@@ -95,11 +95,6 @@ public class PackageManagerStub extends BinderInvocationStub {
         addMethodHook(new GetPackageUid());
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     static class ResolveIntent extends MethodHook {
 
         @Override
@@ -235,7 +230,6 @@ public class PackageManagerStub extends BinderInvocationStub {
             return null;
         }
     }
-
 
     static class GetServiceInfo extends MethodHook {
 

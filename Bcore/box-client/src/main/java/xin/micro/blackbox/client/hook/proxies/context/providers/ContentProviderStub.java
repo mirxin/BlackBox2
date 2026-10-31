@@ -73,10 +73,6 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
         }
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
     
     /**
      * 替换 AttributionSource 中的包名和 UID 为宿主应用的值

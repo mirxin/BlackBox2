@@ -202,11 +202,6 @@ public class ActivityManagerStub extends ClassInvocationStub {
         addMethodHook(new GetHistoricalProcessExitReasons());
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     static class GetContentProvider extends MethodHook {
         @Override
         protected String getMethodName() {
@@ -234,7 +229,6 @@ public class ActivityManagerStub extends ClassInvocationStub {
                     return content;
                 } else {
                     Log.d(TAG, "hook getContentProvider: " + auth);
-
 
                     ProviderInfo providerInfo = BPackageManager.get().resolveContentProvider((String) auth, GET_META_DATA, BClient.getUserId());
                     if (providerInfo == null || !providerInfo.packageName.equals(BClient.getVPackageName())) {

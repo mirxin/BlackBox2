@@ -47,11 +47,6 @@ public class BatteryStatsHub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         // android.permission.BATTERY_STATS needs a system app

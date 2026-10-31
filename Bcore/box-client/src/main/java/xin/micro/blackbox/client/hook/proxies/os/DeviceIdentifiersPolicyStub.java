@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook.proxies.os;
 
-
 import java.lang.reflect.Method;
 
 import mirror.android.os.IDeviceIdentifiersPolicyService;
@@ -52,8 +51,4 @@ public class DeviceIdentifiersPolicyStub extends BinderInvocationStub {
         });
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
 }

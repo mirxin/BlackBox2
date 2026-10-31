@@ -63,11 +63,6 @@ public class GmsServiceStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new StaticMethodHook("getService") {

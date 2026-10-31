@@ -44,11 +44,6 @@ public class WindowSessionStub extends BinderInvocationStub {
         // The session is patched in place by WindowManagerGlobal; nothing to replace.
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     /**
      * Public accessor kept for {@code WindowManagerStub.OpenSession}, which needs the proxied
      * session interface.

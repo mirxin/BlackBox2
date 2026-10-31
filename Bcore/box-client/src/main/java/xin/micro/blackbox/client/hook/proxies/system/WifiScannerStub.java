@@ -41,11 +41,6 @@ public class WifiScannerStub extends BinderInvocationStub {
         }
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     static class EmptyWifiScannerImpl extends IWifiScanner.Stub {
 
         private final Handler mHandler = new Handler(Looper.getMainLooper());

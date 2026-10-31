@@ -52,11 +52,6 @@ public class AppOpsManagerStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceUidAndPackageMethodHook("checkAudioOperation", 3));

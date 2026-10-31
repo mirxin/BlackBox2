@@ -270,6 +270,71 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 
 ## 13. 变更记录
 
+### 2026-10-31 box-client 结构整理（未编译，改动已在工作区）
+
+范围：`Bcore/box-client/src/main/java/xin/micro/blackbox/client`。目标只是去样板/去死代码，
+**没有改动任何 hook 语义**。82 个文件，+255 / −664 行。
+
+死代码清理：
+- 删除 `hook/ProxyMethod.java`、`hook/ProxyMethods.java`、`hook/ScanClass.java`、
+  `hook/ResultStaticMethodProxy.java`。注解式 hook 机制全仓库零使用（grep 只命中定义自身）。
+- `hook/ClassInvocationStub.java` 由 167 → 120 行：删 `initAnnotation(Class)`、`injectHook()`
+  里遍历 `getDeclaredClasses()`/`@ScanClass` 的两段块、`private boolean onlyProxy` 与
+  `void onlyProxy(boolean)`（注释写着“没用”），并清掉 `android.text.TextUtils` import。
+  现在 `injectHook()` 就是 `inject(mBase, mProxyInvocation); onBindMethod();`。
+- `AppWidgetManagerStub`（24 处）与 `ShortcutManagerStub`（4 处）
+  `new ResultStaticMethodProxy(...)` → `new ResultStaticMethodHook(...)`（`hook/base` 里的等价类）。
+
+`isBadEnv` 收敛：
+- `hook/IInjectHook.java` 的 `boolean isBadEnv();` 改为 `default boolean isBadEnv() { return false; }`。
+  安全性依据：`HookManager.injectAll()` 两条分支都调 `injectHook()`，isBadEnv 只影响日志。
+- 批量删除 67 个文件里的 `public boolean isBadEnv() { return false; }` 覆写（含 `@Override`）。
+  保留 5 个有真逻辑的：`hook/delegate/AppInstrumentation.java`、`hook/proxies/app/HCallbackStub.java`、
+  `hook/proxies/display/DisplayManagerStub.java`、`hook/proxies/libcore/OsStub.java`、
+  `hook/proxies/vibrator/VibratorStub.java`。
+- `hook/HookManager.injectAll()` 去掉重复的双分支，改为先 `injectHook()` 再按 `isBadEnv()` 打日志。
+
+binder 基础设施：
+- `hook/BinderInvocationStub.replaceSystemService(String)` 改为委托
+  `replaceSystemService(String, IBinder)`（原来两处各自 `ServiceManager.sCache.get().put(...)`），
+  顺手删掉不再需要的 `java.util.Map` import。proxies/ 下 60+ 处调用点无需改动。
+
+IPC 管理器：
+- `managers/BJobManager.java` 改为 `extends BlackManager<IBJobManagerService>`，删掉自写的
+  `private IBJobManagerService getService()` 字段/方法（原来只判 `isBinderAlive()`，没有
+  `pingBinder()`、没有 `linkToDeath` 清缓存、无法配合 `ServicesMain.invalidate`）。每个方法
+  先取 `service`，为 null 直接返回默认值，避免 NPE。
+- `stub/ClientServiceManager.java` **包声明从 `xin.micro.blackbox.client` 改为
+  `xin.micro.blackbox.client.stub`**（与文件所在目录、与 `stub/StubService.java` 对齐）；
+  `onDestroy/onConfigurationChanged/onLowMemory/onTrimMemory` 四个同模板方法收敛到私有
+  `interface ServiceAction` + `forEachService(action)`（不用 `java.util.function.*`，
+  遵循 §13 2026-10-31 那条 desugaring 约束），单条异常仍只 `printStackTrace()` 不影响其它服务。
+  字段补 `final`；`stopService` 的空实现保留（整段注释逻辑没删，避免丢历史意图）。
+- `stub/ClientJobServiceManager.java` **包声明从 `xin.micro.blackbox.server` 改为
+  `xin.micro.blackbox.client.stub`**；`onConfigurationChanged/onLowMemory/onTrimMemory` 收敛到
+  `interface JobServiceAction` + `forEachJobService(action)`（原来裸调、没有 try/catch，
+  一个 JobService 抛异常会中断整轮）。`onDestroy()` 原来整段被注释，现在写成带注释说明的空实现。
+  `getJobService()` 补 `record == null` 判空（服务端 job 已被取消时 `queryJobRecord` 返回 null，
+  原代码下一行 `record.mJobService` 直接 NPE）；`onStartJob/onStopJob` 也补了 `jobService == null` 保护。
+- 连带改 import：`stub/StubService.java`（删旧 import，同包不需 import）、
+  `stub/StubJobService.java`（删 `xin.micro.blackbox.server.ClientJobServiceManager`）、
+  `BClient.java:74` 新增 `import xin.micro.blackbox.client.stub.ClientServiceManager;`。
+
+参数工具：
+- `utils/MethodParameterUtils` 新增两个重载：
+  `String replaceGuestCallingPackage(Object[] args)` 与
+  `String replaceGuestCallingPackage(Method method, Object[] args)`（method 非 null 时只处理签名里
+  声明为 `String` 的位置）。用于替换掉原先的两份私有实现：
+  `hook/proxies/am/CommonStub.java`（带 Method 版本）与
+  `hook/proxies/net/ConnectivityManagerStub.java`（不带 Method 版本）。
+  `CommonStub` 两处调用点、`ConnectivityManagerStub.invoke` 改为调工具类；`ConnectivityManagerStub`
+  顺带删掉不再使用的 `BClient` import。
+
+校验：改动文件去注释/去字符串后 `{}`/`()` 全平衡，无新增未引用 import
+（唯一报出的 `FingerprintManagerStub` 的 `android.content.Context` 是 HEAD 既有问题，与本次无关）。
+**没有编译过**，回归请开发者本地构建；重点观察 `StubService`/`StubJobService` 生命周期回调与
+`BJobManager` 的 binder 死亡重连。
+
 ### 2026-10-24 修复 `getLaunchedFromUid` JNI abort（已提交 `1222b8b` 0.7.84 feat ProviderCallBridge）
 
 - 新增 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/InvocationBridgeBinder.java`

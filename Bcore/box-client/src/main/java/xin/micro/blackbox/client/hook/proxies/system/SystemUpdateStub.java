@@ -34,11 +34,6 @@ public class SystemUpdateStub extends BinderInvocationStub {
         }
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     static class EmptySystemUpdateManagerImpl extends ISystemUpdateManager.Stub {
         @Override
         public Bundle retrieveSystemUpdateInfo() {

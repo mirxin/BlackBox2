@@ -30,11 +30,6 @@ public class MmsStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceSpecPkgMethodHook("sendMessage", 1));

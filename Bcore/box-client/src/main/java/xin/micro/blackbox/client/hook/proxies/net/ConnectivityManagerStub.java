@@ -8,10 +8,10 @@ import java.lang.reflect.Method;
 
 import mirror.android.net.IConnectivityManager;
 import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
 import xin.micro.blackbox.client.hook.MethodHook;
 import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
+import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
@@ -53,11 +53,6 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ListenForNetwork());
@@ -84,31 +79,8 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
      */
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        replaceGuestCallingPackage(args);
+        MethodParameterUtils.replaceGuestCallingPackage(args);
         return super.invoke(proxy, method, args);
-    }
-
-    /**
-     * 把参数中“恰好等于当前 guest 包名”的项换成宿主包名。
-     *
-     * <p>刻意比 {@code MethodParameterUtils#replaceLastAppPkg} 更严格：后者无条件替换最后一个
-     * String 参数，而在较新的 AIDL 签名里最后一个 String 往往是 callingAttributionTag
-     * 而不是 callingPackage，会被改坏。</p>
-     */
-    private static void replaceGuestCallingPackage(Object[] args) {
-        if (args == null || args.length == 0) {
-            return;
-        }
-        String guestPackage = BClient.getVPackageName();
-        if (guestPackage == null) {
-            return;
-        }
-        String hostPackage = ProcessCore.getInstance().getHostPackageName();
-        for (int i = 0; i < args.length; i++) {
-            if (guestPackage.equals(args[i])) {
-                args[i] = hostPackage;
-            }
-        }
     }
 
     /**

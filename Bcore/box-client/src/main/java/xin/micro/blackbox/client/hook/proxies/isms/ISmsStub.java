@@ -33,11 +33,6 @@ public class ISmsStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

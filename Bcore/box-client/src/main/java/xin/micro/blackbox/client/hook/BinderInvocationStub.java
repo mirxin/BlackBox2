@@ -10,7 +10,6 @@ import androidx.annotation.Nullable;
 
 import java.io.FileDescriptor;
 import java.lang.reflect.Method;
-import java.util.Map;
 
 import mirror.android.os.ServiceManager;
 
@@ -108,12 +107,12 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     }
 
 
+    /** 用被 hook 的代理替换 {@code ServiceManager} 缓存里的同名系统服务。 */
     protected void replaceSystemService(String name) {
-        Map<String, IBinder> services = ServiceManager.sCache.get();
-        services.put(name, getMarshallingBinder());
+        replaceSystemService(name, getMarshallingBinder());
     }
-    protected void replaceSystemService(String name,IBinder binder) {
-        Map<String, IBinder> services = ServiceManager.sCache.get();
-        services.put(name, binder);
+
+    protected void replaceSystemService(String name, IBinder binder) {
+        ServiceManager.sCache.get().put(name, binder);
     }
 }

@@ -127,11 +127,6 @@ public class NotificationManagerStub extends BinderInvocationStub {
         addMethodHook(new SetNotificationsEnabledForPackageHook());
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
     // -----------------------------------------------------------------------------------------
     // helpers
     // -----------------------------------------------------------------------------------------

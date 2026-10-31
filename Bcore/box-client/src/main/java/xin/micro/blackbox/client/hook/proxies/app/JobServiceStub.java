@@ -168,8 +168,4 @@ public class JobServiceStub extends BinderInvocationStub {
         });
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
-    }
 }

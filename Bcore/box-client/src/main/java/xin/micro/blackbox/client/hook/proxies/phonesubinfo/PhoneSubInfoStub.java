@@ -37,11 +37,6 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
     }
 
     @Override
-    public boolean isBadEnv() {
-        return false;
-    }
-
-    @Override
     protected void onBindMethod() {
         super.onBindMethod();
         // Ported from VirtualBox phonesubinfo/MethodProxies (which fakes these from VDeviceConfig).
