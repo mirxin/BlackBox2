@@ -17,10 +17,11 @@ flowchart TD
     A[preload_init] --> B[读 BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK]
     B --> C[install_raw_syscall_hook]
     C --> D[hooks::install_hooks<br/>登记 mprotect、按需装 libc hook、注册 open 观察者]
-    D --> E[挂起加载事件 SuspendGuard]
+    D --> D2[登记扫描回调 g_visitor]
+    D2 --> E[挂起加载事件 SuspendGuard]
     E --> F[在 dlopen / android_dlopen_ext 入口装观察点]
     F --> G{当前是 Java 进程?}
-    G -- 是 --> H[只记录已加载的应用 SO，不扫描]
+    G -- 是 --> H[扫描已加载且 linker 可见的应用 SO]
     G -- 否 --> I[扫描 main executable 的 svc 站点]
 ```
 

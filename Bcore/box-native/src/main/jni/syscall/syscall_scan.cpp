@@ -772,10 +772,14 @@ namespace box::syscall_hook
 
             std::vector<ExecRange> ranges;
             if (!collect_loaded_library_ranges(path, &ranges))
+            {
+                LOGW("syscall scan: %s: no readable executable range resolved "
+                     "(not linker-visible and no r+x mapping in /proc/self/maps)",
+                     path.c_str());
                 return 0;
+            }
             if (found != nullptr)
                 *found = true;
-
             return scan_ranges(path.c_str(), ranges, visitor);
         }
 
@@ -1028,6 +1032,14 @@ namespace box::syscall_hook
         if (candidates.empty() && requested_path[0] == '/' && is_app_so_path(requested_path))
             candidates.push_back(strip_deleted_suffix(requested_path));
 
+        if (candidates.empty())
+        {
+            LOGW("syscall scan: request %s: no matching application SO in /proc/self/maps "
+                 "(basename mismatch, already unloaded, or filtered as a system/framework path)",
+                 requested_path);
+            return 0;
+        }
+
         int scanned = 0;
         for (const std::string &path : candidates)
         {
@@ -1088,8 +1100,11 @@ namespace box::syscall_hook
         return found;
     }
 
-    void record_virtual_application_libraries()
+    int record_virtual_application_libraries(SyscallSiteVisitor visitor)
     {
+        if (visitor == nullptr)
+            return 0;
+
         std::unordered_set<std::string> libraries;
         for_each_maps_entry([&](const MapsEntry &entry)
                             {
@@ -1098,17 +1113,22 @@ namespace box::syscall_hook
         }
         return true; });
 
-        LOGI("syscall scan: virtual android application has %zu loaded application SO(s) "
-             "recorded; scanning them at preload is not implemented",
+        LOGI("syscall scan: virtual android application has %zu loaded application SO(s)",
              libraries.size());
 
+        int scanned = 0;
         for (const std::string &path : libraries)
         {
-            std::vector<ExecRange> ranges;
-            collect_exec_maps_ranges(path, &ranges);
-            LOGI("syscall scan: recorded application SO %s (%zu exec range(s))",
-                 path.c_str(), ranges.size());
+            if (!is_library_linked(path))
+            {
+                LOGD("syscall scan: %s is not linker-visible yet; waiting for its load callback",
+                     path.c_str());
+                continue;
+            }
+            scanned += scan_loaded_library(path.c_str(), visitor);
         }
+        LOGI("syscall scan: scanned %d already-loaded application SO(s)", scanned);
+        return scanned;
     }
 
 } // namespace box::syscall_hook

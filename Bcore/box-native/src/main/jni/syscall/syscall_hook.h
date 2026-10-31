@@ -8,7 +8,12 @@
 //      绝不 inline hook dlopen：bionic 用 __builtin_return_address(0) 算 caller_addr，
 //      linker 再据此选 namespace；改写返回地址会让 vendor namespace 的库找不到。
 //   2. 直接启动的 ELF：扫描它的 executable PT_LOAD。
-//   3. Virtual Android Application：只记录已加载的应用 SO，不扫描。
+//   3. Virtual Android Application：扫描已经在 maps 里、且 linker 可见的应用 SO；
+//      之后加载的库仍由 dlopen 返回点触发扫描。
+//
+// 需要强调的边界：本模块只插桩**应用 SO**，libc.so 等系统库不扫。应用调用
+// openat()/read() 这类 libc 封装时，svc 在 libc.so 里，不会命中本模块的回调；
+// 只有应用自己在 so 里内联（或自带 syscall 封装）的 svc #0 才会被看到。
 //
 // 安装策略是**全量插桩**：应用 SO 里每个 svc 站点都装 DobbyInstrument，不按号过滤
 // （静态解不出号的 -1 站点也装）。要不要为某个号做事推迟到运行期：先查 512 位消费者

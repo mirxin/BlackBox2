@@ -227,13 +227,15 @@ namespace box::syscall_hook
             if (site == nullptr)
                 return true;
 
+            const char *origin = source != nullptr ? source : "?";
+
             // 安装阶段不做号过滤：应用常把 syscall 封装成内联汇编或自定义调用约定，
             // 号要么只能运行期从 x8 读（-1），要么虽然可解但当前没人登记。现在漏装
             // 之后也补不回来（扫描按文件去重），所以统一装上，运行期再查位图。
             if (syscall_number < 0 && skip_unknown_sites_enabled())
             {
                 LOGD("syscall hook: skip %s at %p (unknown static syscall number, diagnostic mode)",
-                     source != nullptr ? source : "?", site);
+                     origin, site);
                 return true;
             }
 
@@ -241,8 +243,8 @@ namespace box::syscall_hook
             // 首指令仍是 svc #0 才值得 patch。
             if (!is_syscall_instruction(reinterpret_cast<uintptr_t>(site)))
             {
-                LOGD("syscall hook: skip %s at %p (instruction is no longer svc #0)",
-                     source != nullptr ? source : "?", site);
+                LOGD("syscall hook: skip %s at %p (instruction is no longer svc #0)", origin,
+                     site);
                 return true;
             }
 
@@ -421,7 +423,12 @@ namespace box::syscall_hook
                 return 0;
             const SyscallSiteVisitor visitor = g_visitor.load(std::memory_order_acquire);
             if (visitor == nullptr)
+            {
+                // install_raw_syscall_hook() 会先登记 visitor 再装入口观察点，正常不会走到
+                // 这里；真出现了说明安装顺序被打乱，返回 0 会被上层当成“已扫过”。
+                LOGW("syscall hook: %s: no scan visitor registered; scan skipped", wanted_path);
                 return 0;
+            }
 
             if (!is_library_linked(wanted_path))
                 return -1;
@@ -466,13 +473,11 @@ namespace box::syscall_hook
 
                 if (scanned < 0)
                 {
-                    LOGW("syscall scan: %s never appeared in dl_iterate_phdr; scan skipped", path);
+                    LOGW("syscall scan: %s never appeared in dl_iterate_phdr within %d ms; scan "
+                         "skipped (dlopen failed or the name does not match)",
+                         path, (kScanPollAttempts * kScanPollIntervalUs) / 1000);
                 }
-                else if (scanned == 0)
-                {
-                    LOGI("syscall scan: %s finished loading, but there was nothing new to scan", path);
-                }
-                else
+                else if (scanned > 0)
                 {
                     LOGI("syscall scan: %s finished loading (linker visible); %d library(ies) scanned",
                          path, scanned);
@@ -819,6 +824,11 @@ namespace box::syscall_hook
     {
         std::lock_guard<std::mutex> lock(g_install_mutex);
 
+        // 先登记扫描回调，再装加载入口观察点：dlopen 返回点随时可能触发
+        // scan_after_load() / 后台线程，它们只从 g_visitor 取回调，取不到就整条路径
+        // 静默跳过（表现为“钩子装上了，却一个 svc 站点都没扫过”）。
+        g_visitor.store(hook_syscall_site, std::memory_order_release);
+
         // 登记 mprotect 位、登记其按需安装入口、按需装 libc hook、装 open 打印 ——
         // 具体语义都在 syscall/hooks/ 里，这里只调用装配点（幂等）。
         hooks::install_hooks();
@@ -863,8 +873,9 @@ namespace box::syscall_hook
         if (is_android_java_process())
         {
             LOGI("syscall hook: current process is a Virtual Android Application; "
-                 "application SO scanning is recorded but not implemented");
-            record_virtual_application_libraries();
+                 "scanning already-loaded application SOs");
+            reset_patch_page_cache();
+            record_virtual_application_libraries(hook_syscall_site);
             return;
         }
 

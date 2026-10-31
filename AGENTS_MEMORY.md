@@ -185,7 +185,8 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
    立刻返回、relay 继续执行原指令。登记来源只有 `register_svc_observer()` 与
    `__NR_mprotect`（安装时无条件登记）。因此**不要**在 `hook_syscall_site` 里重新加号过滤：
    已扫描过的 so 不会重新扫描（按文件去重），漏装等于永久漏覆盖。补丁时机仍必须等库“linker
-   可见”（`is_library_linked`），Dobby 安装仍走 `patch_lock.h` 串行化。
+    可见”（`is_library_linked`），Dobby 安装仍走 `patch_lock.h` 串行化。Virtual Android preload
+    现在也会枚举并扫描已加载且 linker 可见的应用 so；后续加载仍由 dlopen 返回点处理。
 7. 若 libanort.so 那次 SIGSEGV 仍复现，下一步取 tombstone 里的 `/proc/self/maps`，与 `libanort.so`
    的 ELF 段表对照，确认 `0x7623xxxxxx` 那段匿名 r-xp 是否就是该库的自解密区（`/proc/self/maps`
    里没有对应文件的那段代码）；同时用 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B（见风险 10）。
@@ -214,6 +215,8 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
    因此最终失败的打开也会打一行。不要改成 hook libc `open`：那会影响 bionic 的命名空间解析，
    并且与 io 模块的路径重定向打架。路径用 `process_vm_readv` 自读，非法指针只会 `EFAULT`，
    不会把进程带崩。
+14. Virtual Android preload 期间，已映射但尚未进入 `dl_iterate_phdr` 的应用 so 会被启动枚举跳过，
+  依赖后续 loader 返回回调扫描；保持 `is_library_linked()` 判据，不要直接按 maps 的可执行段 patch。
 
 ## 10. 无害日志噪音（别当 bug 查）
 
@@ -554,3 +557,75 @@ svc 站点）→ 0.2s 后崩溃。
 - 剩余固有风险（已尽力收敛，无法完全消除）：准备与 `DobbyInstrument` 之间是微秒级窗口，
   期间目标页若被别的线程 `mprotect(PROT_NONE)` / `dlclose`，仍可能崩；彻底解决需要
   stop-the-world 或 seccomp 级协调，不在本次范围。
+
+### 2026-10-31 syscall 模块第八轮：扫描 Virtual Android preload 时已加载的应用 so（工作区改动，待构建回归）
+
+现象：`on_syscall_instruction` 没有命中日志。根因是 Virtual Android 分支只记录已加载应用 so，
+源码还明确标记 preload 扫描未实现；只有监听安装后的 dlopen 返回点会触发扫描，初始化前已加载的库漏装。
+
+改动：
+- `record_virtual_application_libraries()` 接收 `SyscallSiteVisitor`，先枚举 maps 中的应用 so，逐个确认
+  `is_library_linked()` 后复用 `scan_loaded_library()` 扫描并插桩；保留后续 dlopen 扫描路径。
+- `preload_init()` 在 Virtual Android 分支重置 patch 页缓存后调用该扫描；未 linker 可见的映射跳过，
+  不因单看 maps 就和 linker 并发 patch。
+- 未编译、未运行、未测试（按 AGENTS.md 约定）；编辑器诊断与声明/调用点静态检查通过，待开发者构建回归。
+
+### 2026-10-31 syscall 模块第九轮：四段式诊断日志（工作区改动，待构建回归）
+
+目的：`on_syscall_instruction` 里的 `LOGW("syscall hook: call at %p ", address)` 从未出现，
+需要在不改逻辑的前提下把“扫到库 → 扫到 svc 站点 → 站点装上 Dobby → 运行期命中”四段
+分别打出来。**只加日志，行为不变。**
+
+- `syscall_hook.cpp`：新增 `diag_enabled()`（`BOX_VM_SYSCALL_DIAG=1` 时逐条打）与
+  `g_sites_seen/installed/skipped/svc_hits` 计数，`log_scan_totals(reason)` 汇总一行；
+  站点级前 64 条、命中级前 32 条常开，其余只在 diag 下打。
+- `scan_after_load` / `scan_worker_main` / `preload_init` 三处入口都打“扫前扫后站点数差”：
+  库扫到了但新增站点为 0 会明确告警 `scanned but found NO svc #0 site`。
+- `syscall_scan.cpp`：`scan_loaded_library` 打候选数量与前 8 个候选；`collect_loaded_library_ranges`
+  打解析来源（linker PT_LOAD / maps 兜底）与可执行段数；`scan_library_exec_ranges` 打前 4 段地址；
+  `scan_memory_range` 打每段 chunk 数 / 成功读取块数 / 读到的字节数 / 命中的站点数。
+- 排查提示：扫描层日志前缀是 `syscall scan:`，不要只用 `grep "syscall hook"` 过滤，
+  用 `adb logcat -s VmCore | grep -E 'syscall (hook|scan)'`。
+- **本模块只插桩应用 SO**：`libc.so` 等系统库被 `is_system_library_path()` 排除，
+  应用调用 `openat()/read()` 走的是 libc 内部的 `svc`，永远不会命中；只有应用 so 里
+  自己内联的 `svc #0` 才会触发。这条已在 `install_raw_syscall_hook` 启动日志里写明。
+- 未编译、未运行、未测试（按 AGENTS.md 约定），待开发者构建回归。
+
+### 2026-10-31 syscall 模块第十轮：根因 —— `g_visitor` 从未被赋值（工作区改动，待构建回归）
+
+第八/九轮之后拿到真机日志，`svc sites seen=0` 且 worker 在 `became linker-visible after 2 ms`
+之后直接汇总。代码检索确认：`syscall_hook.cpp` 里 `std::atomic<SyscallSiteVisitor> g_visitor{nullptr}`
+**全仓库没有任何地方 store 过**（`git log -S "g_visitor.store"` 为空，历史一直如此）。
+后果：`scan_after_load()` 与 `scan_library_when_linked()` 两条 dlopen 扫描路径都取到 nullptr
+并静默 `return`，所以只有 `preload_init` 里显式传 `hook_syscall_site` 的那一次会扫，
+而且“扫描成功但 0 站点”和“根本没扫”在日志上无法区分。
+
+改动：
+- `install_raw_syscall_hook()` 在安装锁内、装加载入口观察点**之前**执行
+  `g_visitor.store(hook_syscall_site, std::memory_order_release)`，并打
+  `[diag] scan visitor registered; dlopen-triggered scans are enabled`。必须先登记再装钩子，
+  否则 dlopen 返回点可能在登记前就触发。
+- `scan_library_when_linked()` 的 nullptr 分支由静默 `return 0` 改为 LOGW
+  （返回 0 会被上层误判为“库已扫过”）。
+- `scan_loaded_library()` 拆开 `visitor == nullptr` 与 `!is_worth_scanning()` 两个静默分支，
+  后者打 LOGD `filtered out (not an application SO)`。
+- `scan_worker_main()` 扫描前记 `sites_before`，扫到库但站点数没涨时 LOGW
+  `scanned but found NO svc #0 site`（与 `scan_after_load` 一致）。
+- 未编译、未运行、未测试（按 AGENTS.md 约定）。
+
+### 2026-10-31 syscall 模块第十一轮：清理诊断日志（工作区改动，待构建回归）
+
+真机回归通过（`call at` 已出现，1 个站点装上并命中 nr=215/222/226）。按“收束”要求清理：
+
+- 删除第九轮加入的全部 `[diag]` 日志与计数（`g_sites_seen/installed/skipped/svc_hits`、
+  `log_scan_totals()`、`diag_enabled()`、`kSite*LogLimit`），`on_syscall_instruction` 恢复为
+  原来的快路径（**不再每命中一条 syscall 打一行 LOGW**，那条 `call at` 是排障用的临时日志）。
+- 删除 `scan_after_load` / `scan_worker_main` / `preload_init` 里的站点数对比与逐段进度日志；
+  worker 只在超时（库一直没进 dl_iterate_phdr）和真正扫到库时各打一行。
+- `syscall_scan.cpp` 的 `scan_memory_range`、`scan_loaded_library`、`collect_loaded_library_ranges`
+  恢复原样；只保留两处失败路径告警（“请求没有匹配到应用 SO”“没有可读可执行区间”）。
+- **保留的功能修复**：`install_raw_syscall_hook()` 开头的
+  `g_visitor.store(hook_syscall_site, std::memory_order_release)`（必须在装加载入口观察点之前），
+  以及 `scan_library_when_linked()` 的 visitor 为空告警。
+- 同步更新 `syscall_hook.h` 顶部注释与 `logic.md` 流程图（Java 进程分支现在会扫描已加载 so）。
+- 未编译、未运行、未测试（按 AGENTS.md 约定）。

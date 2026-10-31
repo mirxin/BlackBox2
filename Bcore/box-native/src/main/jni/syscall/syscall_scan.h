@@ -182,8 +182,8 @@ namespace box::syscall_hook
     // maps 里存在 libart.so / libandroid_runtime.so 即为 Android Java 进程。
     bool is_android_java_process();
 
-    // Virtual Android Application 分支：只记录已加载的应用 so，不扫描、不 hook。
-    void record_virtual_application_libraries();
+    // Virtual Android Application 分支：扫描已加载且 linker 可见的应用 so。
+    int record_virtual_application_libraries(SyscallSiteVisitor visitor);
 
 } // namespace box::syscall_hook
 
