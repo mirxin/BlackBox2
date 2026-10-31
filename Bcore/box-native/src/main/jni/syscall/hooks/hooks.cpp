@@ -6,7 +6,7 @@
 
 #include <sys/syscall.h>
 
-#include "../svc_dispatch.h"
+#include "../syscall_hook.h"
 #include "../syscall_scan.h"
 
 // hooks/ 目录的装配点：只负责“装什么、按什么顺序装”，不含任何 syscall 语义。

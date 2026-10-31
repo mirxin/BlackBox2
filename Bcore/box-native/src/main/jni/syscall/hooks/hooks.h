@@ -4,7 +4,7 @@
 // syscall 模块的“具体 hook 实现”目录。
 //
 // syscall/ 根目录只做四件事：监听 dlopen、扫描 so 里的 svc #0 站点、全量插桩、
-// 运行期按号分派（见 svc_dispatch.h）。**每个具体 syscall 要干什么，放在这个目录下
+// 运行期按号分派（见 syscall_hook.h）。**每个具体 syscall 要干什么，放在这个目录下
 // 单独一个文件里**，根目录不出现任何 syscall 语义：
 //
 //   hooks/mprotect.cpp  转 r-xp 监听：libc mprotect inline hook + svc #226 观察，

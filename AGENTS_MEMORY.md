@@ -483,3 +483,39 @@ svc 站点）→ 0.2s 后崩溃。
 - 以上**未编译验证**。回归时关注：①默认日志 `installed N hook(s) (loader entry=1 mprotect=deferred)`
   且出现 `open: file open logging enabled (limit=200...)`；②`open: openat ...` 行是否可读、是否
   在 200 行后停止；③`BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1` 时 mprotect 是否仍按需装。
+
+### 2026-10-31 syscall 模块第六轮：注释清理 + 扁平化合并（19 → 10 个文件）（工作区改动，待构建回归）
+
+目标：清理注释、同逻辑扁平化、精简代码、减少文件，**保留** `BinarySyscallFinder.*` 与
+`hooks/*` 的注册式解耦模式；新增 `syscall/logic.md`（mermaid 四张最简流程图）。
+
+新结构（`Bcore/box-native/src/main/jni/syscall/`，10 个文件）：
+- `BinarySyscallFinder.cpp/.h`：原 `.c` 迁 C++（C11 atomics → `std::atomic`）。回调签名加了
+  `void *userdata`（`SvcCallback`），删掉旧的 `findSyscalls`/`has_code`/`_Thread_local` 中转。
+- `syscall_scan.cpp/.h`：**合并** `maps_util` + `exec_ranges` + `syscall_scan` + `patch_lock`。
+  机制层：maps 解析、路径判定、`ExecRange`、svc 扫描、`PatchGuard`、exec-mem 监听开关。
+  `crc/crc_image.cpp`、`crc/crc_snapshot.cpp` 的 include 已从 `syscall/maps_util.h` 改为
+  `syscall/syscall_scan.h`（符号名未变：`for_each_maps_entry`/`MapsEntry`/`basename_of`/
+  `strip_deleted_suffix`）。
+- `syscall_hook.cpp/.h`：**合并** `svc_dispatch` + `loader_watch` + `syscall_hook`。策略层：
+  512 位消费者位图、观察者表、svc 站点全量插桩、dlopen/android_dlopen_ext 入口 + 返回点监听、
+  后台扫描线程、preload 入口。`register_svc_observer` 对外仍是 `bool`（表满返回 false）。
+  内部 `suspended()` 已下沉到匿名 namespace（不再对外暴露）。
+- `hooks/hooks.{h,cpp}`、`hooks/mprotect.cpp`、`hooks/open.cpp` 结构不变，只改 include：
+  `../svc_dispatch.h` → `../syscall_hook.h`，`mprotect.cpp` 去掉 `../maps_util.h` / `../patch_lock.h`。
+- `syscall/logic.md`：启动安装 / 一次 dlopen / 一次 svc 命中 / mprotect 转 +X 四张流程图。
+- `CMakeLists.txt` 的 `BOX_SYSCALL_SOURCES` 改为 6 个 `.cpp`（原 10 个源文件 → 6 个）。
+- 删除：`BinarySyscallFinder.c`、`maps_util.{h,cpp}`、`exec_ranges.{h,cpp}`、`loader_watch.{h,cpp}`、
+  `svc_dispatch.{h,cpp}`、`patch_lock.h`。
+- 遗留引用清理：`crc/crc_filehook.cpp` 注释、`crc/README.md` 两处 `loader_watch` 提法。
+
+注意：
+- 以上**未编译验证**（按协作约定由开发者手动编译）。已用 host clang 对 6 个 `.cpp` 做过
+  `-fsyntax-only`（stub `android/log.h` + `-DTARGET_ARCH_ARM64 -D__aarch64__`）全部通过，
+  但**不能替代真机编译**。
+- 行为等价点：扫描去重（`g_scanned_files` 只在成功解析出可执行区间后标记）、返回点补丁失败
+  转 deferred/后台队列、匿名可执行 caller 走后台队列、`kInstrumentPatchSize=16` 跨页校验等
+  全部保持原样。
+- 回归关注：①`syscall hook: instrumented dlopen at ...` 与 `installed N hook(s) (loader entry=1 ...)`；
+  ②应用 so 加载后 `syscall scan: <path> has N syscall instruction(s)`；③open 打印行；
+  ④crc 模块 raw svc 层（`openat` 观察者）仍能命中。

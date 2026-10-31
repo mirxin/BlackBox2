@@ -181,8 +181,8 @@ void install_file_hooks() {
         LOGI("crc: image container not ready yet (early preload), will create it on first hit");
     }
 
-    // 1. raw svc 层。观察者要在应用 so 被 dlopen 之前注册，loader_watch 之后
-    //    扫描到它们时才会把 openat 站点 instrument 起来。
+    // 1. raw svc 层。观察者要在应用 so 被 dlopen 之前注册，等加载监听扫描到它们
+    //    时才会把 openat 站点 instrument 起来。
     const bool svc_ready =
         box::syscall_hook::register_svc_observer(static_cast<int>(__NR_openat), &on_svc_openat);
 

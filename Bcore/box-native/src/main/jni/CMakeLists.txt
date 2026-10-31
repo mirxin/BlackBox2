@@ -48,20 +48,15 @@ set(BOX_HIDE_SOURCES
 # syscall hook 模块：vApp SO 加载监听 + 全量 svc 插桩 + 运行期分派（见 syscall/）。
 #
 # 分层（只允许单向依赖）：
-#   maps_util       /proc/self/maps 解析、路径判定、区间权限查询
-#   exec_ranges     ELF PT_LOAD|PF_X ∩ maps r+x 的“当前可执行区间”
-#   syscall_scan    svc #0 扫描编排、应用 so / main executable 判定
-#   loader_watch    dlopen / android_dlopen_ext 入口 + 返回点观察
-#   svc_dispatch    运行期“要不要处理这个号”的消费者位图 + 观察者分发
-#   hooks/          具体 syscall 的语义（mprotect 转 r-xp 扫描、open 打印）
-#   syscall_hook    安装策略（全量插桩）+ preload 入口
+#   BinarySyscallFinder  AArch64 机器码里的 svc #0 识别（独立 C API）
+#   syscall_scan         机制层：maps 解析、路径判定、当前可执行区间、扫描编排、
+#                        Dobby 补丁串行化（PatchGuard）
+#   hooks/               具体 syscall 的语义（mprotect 转 r-xp 扫描、open 打印）
+#   syscall_hook         策略层：消费者位图 / 观察者分发、加载监听、全量插桩、
+#                        preload 入口
 set(BOX_SYSCALL_SOURCES
-        syscall/BinarySyscallFinder.c
-        syscall/maps_util.cpp
-        syscall/exec_ranges.cpp
+        syscall/BinarySyscallFinder.cpp
         syscall/syscall_scan.cpp
-        syscall/loader_watch.cpp
-        syscall/svc_dispatch.cpp
         syscall/hooks/hooks.cpp
         syscall/hooks/mprotect.cpp
         syscall/hooks/open.cpp

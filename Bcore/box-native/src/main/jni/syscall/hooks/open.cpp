@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 #include "../../log.h"
-#include "../svc_dispatch.h"
+#include "../syscall_hook.h"
 
 // 打印进程打开的文件。
 //

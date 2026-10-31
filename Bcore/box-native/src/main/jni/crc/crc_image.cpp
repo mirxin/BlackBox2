@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "log.h"
-#include "syscall/maps_util.h"
+#include "syscall/syscall_scan.h"
 
 namespace box::crc {
 namespace {

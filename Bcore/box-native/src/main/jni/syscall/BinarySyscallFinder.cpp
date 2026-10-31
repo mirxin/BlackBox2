@@ -1,0 +1,230 @@
+#include "BinarySyscallFinder.h"
+
+#include <atomic>
+#include <climits>
+#include <cstdlib>
+
+#include "../log.h"
+
+#if !defined(__aarch64__)
+#error "BinarySyscallFinder only supports ARM64 / AArch64"
+#endif
+
+// ARM64 的 syscall 站点识别与 syscall number 静态解码。
+//
+// 只做一件事：在已确认可读的指令区间里找 `svc #0`，并尽量从紧邻的前序指令回溯出
+// x8 的值。解不出来就报 -1，由运行期从 x8 读（应用内联 syscall / 间接调用）。
+namespace
+{
+
+    constexpr uint32_t kSvc0 = 0xD4000001u; // AArch64 上只有 svc #0 进入内核
+    constexpr int kLookback = 16;           // 正常 number 序列 ≤ 5 条指令
+
+    enum : int
+    {
+        kMovZ = 1,
+        kMovK = 2,
+        kMovN = 3,
+    };
+
+    // movz / movk / movn 写 x8 或 w8 的编码。mask 覆盖到 hw 位，忽略 imm16 / Rd。
+    struct MovForm
+    {
+        uint32_t mask;
+        uint32_t value;
+        int kind;
+        bool wide; // x 寄存器
+    };
+
+    constexpr MovForm kMovForms[] = {
+        {0xFFE0001Fu, 0xD2800008u, kMovZ, true},
+        {0xFFE0001Fu, 0xF2800008u, kMovK, true},
+        {0xFFE0001Fu, 0x92800008u, kMovN, true},
+        {0xFFE0001Fu, 0x52800008u, kMovZ, false},
+        {0xFFE0001Fu, 0x72800008u, kMovK, false},
+        {0xFFE0001Fu, 0x12800008u, kMovN, false},
+    };
+
+    struct MovInsn
+    {
+        int kind = 0;
+        uint32_t imm = 0;
+        unsigned shift = 0;
+        bool wide = true;
+    };
+
+    bool decode_mov(uint32_t insn, MovInsn *out)
+    {
+        for (const MovForm &form : kMovForms)
+        {
+            if ((insn & form.mask) != form.value)
+                continue;
+            const unsigned hw = (insn >> 21) & 3u;
+            if (!form.wide && hw > 1u)
+                return false; // w 寄存器没有 32/48 位移编码
+            out->kind = form.kind;
+            out->imm = (insn >> 5) & 0xFFFFu;
+            out->shift = hw * 16u;
+            out->wide = form.wide;
+            return true;
+        }
+        return false;
+    }
+
+    constexpr struct
+    {
+        uint32_t mask;
+        uint32_t value;
+    } kControlFlow[] = {
+        {0xFFFFFC1Fu, 0xD65F0000u}, // ret
+        {0xFFFFFC1Fu, 0xD61F0000u}, // br
+        {0xFFFFFC1Fu, 0xD63F0000u}, // blr
+        {0x7C000000u, 0x14000000u}, // b / bl
+        {0xFF000010u, 0x54000000u}, // b.cond
+        {0x7F000000u, 0x34000000u}, // cbz / cbnz
+        {0x7F000000u, 0x36000000u}, // tbz / tbnz
+    };
+
+    // 遇到控制流就停止回溯：跨分支后无法确认 x8 仍由线性 MOV 设置。
+    bool is_control_flow(uint32_t insn)
+    {
+        for (const auto &pattern : kControlFlow)
+        {
+            if ((insn & pattern.mask) == pattern.value)
+                return true;
+        }
+        return false;
+    }
+
+    // 未知指令是否可能写 x8/w8（Rd，或 LDP/STP 的 Rt）。写 x8 就停止回溯，
+    // 否则会把更早的 movz 误当成 syscall 号。
+    bool may_write_x8(uint32_t insn)
+    {
+        return (insn & 0x1Fu) == 8u || ((insn >> 10) & 0x1Fu) == 8u;
+    }
+
+    // 从 svc 往前线性回溯 movz/movn/movk 组合。ldr/add 等间接形式返回 false。
+    bool decode_syscall_number(const uint32_t *svc, const uint32_t *begin, unsigned *out)
+    {
+        uint64_t value = 0;
+        bool initialized = false;
+        bool value_is_w = false;
+        MovInsn movk[4];
+        int movk_count = 0;
+
+        for (int i = 0; i < kLookback && svc > begin; ++i)
+        {
+            const uint32_t insn = *--svc;
+            if (insn == kSvc0 || is_control_flow(insn))
+                break;
+
+            MovInsn mov;
+            if (!decode_mov(insn, &mov))
+            {
+                if (may_write_x8(insn))
+                    break;
+                continue;
+            }
+            if (mov.kind == kMovK)
+            {
+                // 先收集（近 → 远），最后统一回填。
+                if (movk_count < 4)
+                    movk[movk_count++] = mov;
+                continue;
+            }
+            value = mov.kind == kMovZ ? (uint64_t)mov.imm << mov.shift
+                                      : ~((uint64_t)mov.imm << mov.shift);
+            value_is_w = !mov.wide;
+            initialized = true;
+            break;
+        }
+
+        if (!initialized)
+            return false;
+
+        for (int i = movk_count - 1; i >= 0; --i)
+        {
+            const uint64_t mask = 0xFFFFULL << movk[i].shift;
+            value = (value & ~mask) | ((uint64_t)movk[i].imm << movk[i].shift);
+            if (!movk[i].wide)
+                value &= 0xFFFFFFFFULL; // 写 w 寄存器清零高 32 位
+            value_is_w = !movk[i].wide;
+        }
+        if (value_is_w)
+            value &= 0xFFFFFFFFULL;
+        if (value > (uint64_t)INT_MAX)
+            return false;
+
+        *out = (unsigned)value;
+        return true;
+    }
+
+    bool dump_enabled()
+    {
+        // 每个站点都会问一次，缓存 getenv 结果。
+        static std::atomic<int> cached{-1};
+        int state = cached.load(std::memory_order_relaxed);
+        if (state < 0)
+        {
+            const char *value = getenv("BOX_VM_SYSCALL_DUMP");
+            state = (value != nullptr && value[0] == '1') ? 1 : 0;
+            cached.store(state, std::memory_order_relaxed);
+        }
+        return state == 1;
+    }
+
+    void dump_around(uintptr_t svc, uintptr_t begin, uintptr_t end)
+    {
+        LOGW("========== SVC DUMP %p ==========", (void *)svc);
+        for (int i = 16; i >= 0; --i)
+        {
+            const uintptr_t offset = (uintptr_t)i * sizeof(uint32_t);
+            if (svc < begin || svc - begin < offset)
+                continue;
+            const uintptr_t address = svc - offset;
+            if (address < begin || end - address < sizeof(uint32_t))
+                continue;
+            LOGW("[%2d] %p : 0x%08x", i, (void *)address, *(const uint32_t *)address);
+        }
+        LOGW("========== END SVC DUMP ==========");
+    }
+
+} // namespace
+
+extern "C" bool search_memory_syscall(addr_t begin, addr_t end, const char *path,
+                                      SvcCallback callback, void *userdata)
+{
+    if (callback == nullptr)
+        return false;
+    if (begin >= end)
+        return true;
+
+    // 只扫 4 字节对齐的指令，区间两端向内取整。
+    if (begin > (addr_t)-4)
+        return true; // 地址回绕
+    begin = (begin + 3u) & ~(addr_t)3u;
+    end &= ~(addr_t)3u;
+    if (begin >= end)
+        return true;
+
+    const bool dump = dump_enabled();
+
+    for (addr_t address = begin; address < end; address += sizeof(uint32_t))
+    {
+        if (*(const uint32_t *)address != kSvc0)
+            continue;
+
+        if (dump)
+            dump_around(address, begin, end);
+
+        unsigned decoded = 0;
+        const int number = decode_syscall_number((const uint32_t *)address,
+                                                 (const uint32_t *)begin, &decoded)
+                               ? (int)decoded
+                               : -1;
+        if (!callback(path, number, (void *)address, userdata))
+            return false;
+    }
+
+    return true;
+}

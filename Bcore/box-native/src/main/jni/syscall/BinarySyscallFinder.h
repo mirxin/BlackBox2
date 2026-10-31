@@ -12,63 +12,23 @@ extern "C"
         typedef uintptr_t addr_t;
 
         /*
-         * 扫描一段内存中的 ARM64 syscall（svc #0）。
-         *
-         * 调用方必须保证 [begin, end) 落在可读内存里（通常来自 /proc/self/maps 的
-         * 单条 r-x 映射，或 ELF PT_LOAD|PF_X ∩ maps 的交集）：本函数直接读内存，
-         * 区间跨越不可读页会触发 SIGSEGV。高层封装见 syscall_scan.h 的
-         * scan_memory_range()，它会在扫描前做可读性校验。
+         * 扫描 [begin, end) 里的 svc #0，逐条回调。调用方必须保证区间可读：
+         * 本函数直接读内存，跨到不可读页会 SIGSEGV（区间来自 maps 时满足该前提）。
          *
          * callback:
-         *
-         *     path
-         *         来源路径（仅用于日志）
-         *
-         *     syscall_number
-         *         静态解码出的 syscall number；-1 表示静态无法确定（运行时看 x8）
-         *
-         *     instruction
-         *         SVC #0 指令地址
-         *
+         *     path            来源，仅用于日志
+         *     syscall_number  静态解出的号；-1 表示只能运行期看 x8
+         *     instruction     svc #0 指令地址
+         *     userdata        调用方上下文
          *     返回 false 表示中止扫描。
          *
-         * 返回 false 表示参数非法或被 callback 中止；返回 true 表示扫描完成。
+         * 返回 false 表示参数非法或被回调中止。
          */
-        bool search_memory_syscall(
-            addr_t begin,
-            addr_t end,
-            const char *path,
-            bool (*callback)(
-                const char *,
-                int,
-                void *));
+        typedef bool (*SvcCallback)(const char *path, int syscall_number,
+                                    void *instruction, void *userdata);
 
-        /*
-         * 判断 mapping 是否可作为扫描目标：必须同时可读、可执行。
-         */
-        bool has_code(
-            const char *perm);
-
-        /*
-         * 扫描当前进程 /proc/self/maps 中所有可读可执行的 mapping。
-         *
-         * path:
-         *
-         *     NULL / ""
-         *         扫描所有可执行 mappings
-         *
-         *     非空
-         *         只扫描路径精确匹配的 mapping：含 '/' 时比较完整路径，
-         *         不含 '/' 时比较 basename（" (deleted)" 后缀会被忽略）
-         *
-         * 返回 false 表示 /proc/self/maps 打不开或被 callback 中止。
-         */
-        bool findSyscalls(
-            const char *path,
-            bool (*callback)(
-                const char *,
-                int,
-                void *));
+        bool search_memory_syscall(addr_t begin, addr_t end, const char *path,
+                                   SvcCallback callback, void *userdata);
 
 #ifdef __cplusplus
 }

@@ -91,7 +91,7 @@
 
 * **raw svc 层**：应用 so 里的 `svc #0`（检测方常用内联汇编绕过 libc）由 syscall
   模块扫描、instrument；crc 注册 `__NR_openat` 观察者，在回调里把 `x1`（path
-  指针）换成镜像路径。这条链路依赖 `loader_watch` 能在 `dlopen` 返回时看到新
+  指针）换成镜像路径。这条链路依赖 syscall 模块的加载监听能在 `dlopen` 返回时看到新
   库：判断调用者是否可信既不能用 `dladdr`（bionic 的 `dladdr` 只看调用者所在
   命名空间，`libnativeloader` / `libart` 里的 `android_dlopen_ext` 调用点常常解
   析不到），也不能要求调用者属于“有名字的模块”（实测这些调用点会落在 ART 的
@@ -153,7 +153,7 @@
   加载的模块）；
 * 检测方如果在 `JNI_OnLoad` / so 的 constructor 里**立刻**做检查，libc 层
   （`open`/`openat`/`fopen`）已经被过滤器覆盖，但 raw svc 层可能还没准备好：
-  应用 so 的 `svc` 扫描发生在 `dlopen` 返回之后的 loader_watch 回调里，那一刻
+  应用 so 的 `svc` 扫描发生在 `dlopen` 返回之后的加载监听回调里，那一刻
   刚加载的 so 里的 `openat` 站点尚未被 instrumentation。把检查放到
   `System.loadLibrary` 返回之后（样例就是如此）不受影响；
 * `mmap(/proc/self/mem)` 之后直接读映射、`splice`、`io_uring` 等非常规读取路径；

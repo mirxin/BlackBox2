@@ -20,7 +20,7 @@
 
 #include "crc_image.h"
 #include "log.h"
-#include "syscall/maps_util.h"
+#include "syscall/syscall_scan.h"
 
 // 老内核（Android 6 / 3.10）没有 memfd_create，需要退回临时文件。
 #ifndef __NR_memfd_create

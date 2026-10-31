@@ -15,8 +15,6 @@
 
 #include "../../hook/hook_slot.h"
 #include "../../log.h"
-#include "../maps_util.h"
-#include "../patch_lock.h"
 #include "../syscall_scan.h"
 
 // “内存从 r*-p 转成 r-xp”这条语义只出现在这里。
@@ -54,8 +52,8 @@ namespace box::syscall_hook::hooks
         };
 
         // 扫描只记录，不在 mprotect 返回前插桩：此时页属性还在变，写代码等于在
-        // 一个即将被重新映射/回收的窗口里打补丁。真正的插桩由 loader_watch 在
-        // 库加载完成后统一做。
+        // 一个即将被重新映射/回收的窗口里打补丁。真正的插桩由策略层在库加载完成
+        // 后统一做。
         bool observe_syscall_site(const char *source, int syscall_number, void *site)
         {
             LOGW("syscall scan (mprotect, not hooked): %s at %p static_num=%d",
