@@ -742,9 +742,12 @@ Java 侧栈顶是 `com.eltavine.duckdetector.features.tee.data.native.TeeNativeB
   `__loader_dl_iterate_phdr`，再失败从 libc 入口的 `b` 解目标），对**外部回调**隐藏
   本库目录与 `/virtual/cache|system`、`/files/.shim/` 下的模块；框架自己的回调
   （`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so；
-- `syscall/syscall_scan.cpp`：`/virtual/cache/` 开例外（`BOX_VM_SCAN_GUEST_LIBS=0` 关），
-  让访客进程里的检测 so 能被装 svc 观察点；`syscall_hook.h` 的 `kMaxSvcObservers`
-  8 → 16（open 日志占 3 + crc 占 5）。
+- `syscall/syscall_hook.h` 的 `kMaxSvcObservers` 8 → 16（open 日志占 3 + crc 占 7）。
+- 曾给 `syscall/syscall_scan.cpp` 的 `is_app_so_path` / `is_worth_scanning` 加过
+  `/virtual/cache/` 例外（`BOX_VM_SCAN_GUEST_LIBS`），**后来按要求整段撤掉了**：
+  框架目录不扫描是既定行为，不为对抗单个检测器去动它。副作用要记住：检测 so 若
+  落在框架虚拟化目录里就不会被插桩，`crc_svcbridge` 的跳板改写链路（依赖检测 so
+  自己的 `mprotect` 站点被插桩）也就不成立。
 
 坑：检测方的匿名跳板把 syscall 号放在 x6，而 `stub(a0..a5,nr)` 的第 7 个参数按 AAPCS
 在栈上；它能工作说明编译后 x6 恰好等于 nr（或跳板 mprotect 失败走了内联退路）——

@@ -7,6 +7,7 @@
 #include "fake_prop.h"
 #include "log.h"
 #include "map_hider.h"
+#include "phdr_hider.h"
 #include "memory_hider.h"
 
 // 原 ClientMain.hideArtMappings / hideNativeLibraryMappings 的 native 实现。
@@ -60,6 +61,12 @@ void preload_init() {
     LOGI("hide preload: installed fake property hooks with %d hooks", prop_hooks);
 
     const std::string directory = own_library_dir();
+
+    // dl_iterate_phdr 过滤：外部枚举者（检测方）不应该看到框架自己的模块。
+    // 必须排在 syscall 模块的访客 so 扫描之前（hide 优先级更高），且在访客 so
+    // 被 dlopen 之前完成安装。
+    install_phdr_hider(directory.c_str());
+
     if (directory.empty()) {
         LOGW("hide preload: unable to resolve own library directory; skip memory hiding");
         return;

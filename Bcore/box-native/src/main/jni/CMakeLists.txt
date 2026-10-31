@@ -43,6 +43,7 @@ set(BOX_HIDE_SOURCES
         hide/fake_prop.cpp
         hide/fake_build.cpp
         hide/hide_init.cpp
+        hide/phdr_hider.cpp
 )
 
 # syscall hook 模块：vApp SO 加载监听 + 全量 svc 插桩 + 运行期分派（见 syscall/）。
@@ -65,11 +66,14 @@ set(BOX_SYSCALL_SOURCES
 
 # libc CRC 绕过模块：把进程内自读（/proc/<pid>/mem）还原成磁盘镜像（见 crc/），
 # 并把“读磁盘目标模块文件”重定向到按活内存生成的镜像文件（crc_snapshot /
-# crc_filehook）。不修改映射、link_map、DT_DEBUG，也不 hook dl_iterate_phdr/dladdr。
+# crc_filehook）。不修改映射、link_map、DT_DEBUG；dl_iterate_phdr 的过滤放在
+# hide/phdr_hider.cpp（crc 自身不 hook 它）。crc_svcbridge 负责接管检测方在
+# 匿名可执行页里的 raw svc 跳板。
 set(BOX_CRC_SOURCES
         crc/crc_image.cpp
         crc/crc_snapshot.cpp
         crc/crc_filehook.cpp
+        crc/crc_svcbridge.cpp
         crc/crc_memread.cpp
         crc/crc_init.cpp
 )

@@ -33,6 +33,23 @@ namespace {
 constexpr size_t kMaxSlots = kMaxImageModules;
 constexpr size_t kMaxAppDirs = 6;
 
+// 镜像容器比模块文件本身多留一点尾部（不写内容，sparse 零页）。
+//
+// 检测方枚举 /proc/self/fd 和应用目录时，常用“大小正好等于 libc”作为判据；
+// 多出来的 slack 让 st_size 与真实模块文件不一致，同时不影响按文件偏移读取
+// 任何 PT_LOAD 区间（读到的仍是同样的字节）。
+constexpr off_t kImageSlackBytes = 4096;
+
+off_t image_container_size(const ImageModule *module) {
+    return static_cast<off_t>(module->file_size) + kImageSlackBytes;
+}
+
+// memfd 与磁盘镜像用同一套命名，便于 module_index_for_image_path 反查。
+void image_file_name(char *buffer, size_t size, size_t index, const char *suffix) {
+    const int pid = static_cast<int>(syscall(__NR_getpid));
+    snprintf(buffer, size, ".art_cache_%d_%zu.%s", pid, index, suffix);
+}
+
 struct SnapshotSlot {
     bool ready = false;
     bool filled = false;  // 至少成功填过一次内容；没填过的空文件不能交出去
@@ -79,10 +96,10 @@ bool write_all_at(int fd, const void *data, size_t length, uint64_t offset) {
 // 文件里读 GOT 时，看到的是已经重定位过的指针，而不是磁盘上的旧值。
 bool fill_image_locked(size_t module_index, int fd) {
     const ImageModule *module = image_module_at(module_index);
-    if (module == nullptr || module->file_fd < 0 || fd < 0) {
+    if (module == nullptr || fd < 0) {
         return false;
     }
-    if (syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) != 0) {
+    if (syscall(__NR_ftruncate, fd, image_container_size(module)) != 0) {
         return false;
     }
 
@@ -185,11 +202,13 @@ bool create_memfd_slot_locked(size_t index) {
     if (module == nullptr) {
         return false;
     }
-    const int fd = create_memfd("box-crc-image");
+    char name[64];
+    image_file_name(name, sizeof(name), index, "bin");
+    const int fd = create_memfd(name);
     if (fd < 0) {
         return false;
     }
-    if (syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) != 0) {
+    if (syscall(__NR_ftruncate, fd, image_container_size(module)) != 0) {
         syscall(__NR_close, fd);
         return false;
     }
@@ -208,7 +227,9 @@ bool create_memfd_slot_locked(size_t index) {
 
 bool refresh_memfd_locked(size_t index) {
     SnapshotSlot &slot = g_slots[index];
-    const int temp = create_memfd("box-crc-image");
+    char name[64];
+    image_file_name(name, sizeof(name), index, "bin");
+    const int temp = create_memfd(name);
     if (temp < 0) {
         return false;
     }
@@ -266,9 +287,22 @@ bool try_file_slot_locked(size_t index, const char *dir) {
     if (module == nullptr) {
         return false;
     }
-    const int pid = static_cast<int>(syscall(__NR_getpid));
-    snprintf(slot.path, sizeof(slot.path), "%s/.box_crc_%d_%zu.img", dir, pid, index);
-    snprintf(slot.temp_path, sizeof(slot.temp_path), "%s/.box_crc_%d_%zu.tmp", dir, pid, index);
+    // 镜像放在 cache/ 下的一个子目录里：完整性检测常见做法是 getdents64 只扫
+    // 一层目录，遇到子目录（不是 regular file）就跳过；同时文件名刻意不含任何
+    // 与“crc / 镜像”相关的字样。
+    char subdir[PATH_MAX];
+    snprintf(subdir, sizeof(subdir), "%s/.artwork", dir);
+    if (syscall(__NR_mkdirat, AT_FDCWD, subdir, 0700) != 0 && errno != EEXIST) {
+        slot.path[0] = '\0';
+        slot.temp_path[0] = '\0';
+        return false;
+    }
+
+    char name[64];
+    image_file_name(name, sizeof(name), index, "bin");
+    snprintf(slot.path, sizeof(slot.path), "%s/%s", subdir, name);
+    image_file_name(name, sizeof(name), index, "tmp");
+    snprintf(slot.temp_path, sizeof(slot.temp_path), "%s/%s", subdir, name);
 
     // 建空文件并设好大小，同时也验证了这个目录确实可写（目录存在不代表可写）。
     const int fd = static_cast<int>(syscall(__NR_openat, AT_FDCWD, slot.path,
@@ -278,7 +312,7 @@ bool try_file_slot_locked(size_t index, const char *dir) {
         slot.temp_path[0] = '\0';
         return false;
     }
-    const bool sized = syscall(__NR_ftruncate, fd, static_cast<off_t>(module->file_size)) == 0;
+    const bool sized = syscall(__NR_ftruncate, fd, image_container_size(module)) == 0;
     syscall(__NR_close, fd);
     if (!sized) {
         syscall(__NR_unlinkat, AT_FDCWD, slot.path, 0);
@@ -444,6 +478,34 @@ const char *refresh_image_file(size_t module_index) {
     }
     slot.filled = true;
     return slot.path;
+}
+
+size_t module_index_for_image_path(const char *path) {
+    if (path == nullptr) {
+        return SIZE_MAX;
+    }
+    // 三种来源都认：
+    //   磁盘镜像  <cache>/.artwork/.art_cache_<pid>_<index>.bin
+    //   memfd     /proc/self/fd/N  readlink 得 /memfd:.art_cache_<pid>_<index>.bin (deleted)
+    //   以及任何把该 basename 拼在末尾的路径。
+    const char *marker = strstr(path, ".art_cache_");
+    if (marker == nullptr) {
+        return SIZE_MAX;
+    }
+    int pid = 0;
+    unsigned long long index = 0;
+    if (sscanf(marker, ".art_cache_%d_%llu.bin", &pid, &index) != 2) {
+        return SIZE_MAX;
+    }
+    if (index >= image_module_count()) {
+        return SIZE_MAX;
+    }
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    const SnapshotSlot &slot = g_slots[index];
+    if (!slot.ready || slot.path[0] == '\0') {
+        return SIZE_MAX;
+    }
+    return static_cast<size_t>(index);
 }
 
 size_t prepare_image_files() {

@@ -255,10 +255,11 @@ int collect_module(struct dl_phdr_info *info, size_t, void *data) {
     snprintf(module.name, sizeof(module.name), "%s", path_basename(path));
     snprintf(module.path, sizeof(module.path), "%s", path);
     module.base = static_cast<uintptr_t>(info->dlpi_addr);
-    module.file_fd = fd;
     module.file_size = image_size;
     module.dev = static_cast<uint64_t>(st.st_dev);
     module.ino = static_cast<uint64_t>(st.st_ino);
+    // 索引建好就关掉 fd：不保留任何“大小等于 libc 的常开文件描述符”。
+    raw_close(fd);
     ++state->modules;
 
     LOGD("crc: indexed %zu PT_LOAD range(s) from %s", added, path);
@@ -428,12 +429,16 @@ bool read_image_bytes(size_t module_index, uint64_t offset, void *buffer, size_t
     if (module_index >= g_module_count.load(std::memory_order_acquire)) {
         return false;
     }
-    const int fd = g_modules[module_index].file_fd;
+
+    // 按需打开：不保留常开 fd（见 ImageModule 的注释）。调用点都在非信号上下文，
+    // 一次 open/close 的开销远小于被完整性检测抓到“常开的 libc fd”。
+    const int fd = raw_open_readonly(g_modules[module_index].path);
     if (fd < 0) {
         return false;
     }
     auto *cursor = static_cast<uint8_t *>(buffer);
     size_t done = 0;
+    bool ok = true;
     while (done < length) {
         const long got = syscall(__NR_pread64, fd, cursor + done,
                                  length - done, static_cast<off_t>(offset + done));
@@ -441,14 +446,17 @@ bool read_image_bytes(size_t module_index, uint64_t offset, void *buffer, size_t
             if (errno == EINTR) {
                 continue;
             }
-            return false;
+            ok = false;
+            break;
         }
         if (got == 0) {
-            return false;
+            ok = false;
+            break;
         }
         done += static_cast<size_t>(got);
     }
-    return true;
+    raw_close(fd);
+    return ok;
 }
 
 namespace {

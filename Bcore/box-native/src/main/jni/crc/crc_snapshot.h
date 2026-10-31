@@ -33,6 +33,13 @@ size_t prepare_image_files();
 // 已经成功建立镜像容器的模块数量。
 size_t ready_image_file_count();
 
+// 把 /proc/self/fd/N 反查到的路径映射回模块下标。
+//
+// 镜像文件名里编码了模块下标（.art_cache_<pid>_<idx>.bin），所以调用方即使完全
+// 绕过 gate（自己内联 svc、fd 也没被跟踪），也能凭这个路径认出“这是我生成的
+// 镜像”，从而给出与真实模块文件一致的 stat。返回 SIZE_MAX 表示不是镜像文件。
+size_t module_index_for_image_path(const char *path);
+
 }  // namespace box::crc
 
 #endif  // BOX_CRC_SNAPSHOT_H

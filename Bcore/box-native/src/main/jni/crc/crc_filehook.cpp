@@ -5,6 +5,7 @@
 #include "crc_filehook.h"
 
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -18,6 +19,7 @@
 
 #include "crc_image.h"
 #include "crc_snapshot.h"
+#include "crc_svcbridge.h"
 #include "io/open_filter.h"
 #include "log.h"
 #include "syscall/syscall_hook.h"
@@ -72,10 +74,69 @@ bool is_proc_map_files_path(const char *path) {
     return tail != nullptr && tail[11] != '\0';
 }
 
+// openat(dirfd, "libc.so", O_RDONLY) 这种相对路径：先按 dirfd 反查目录，
+// 再拼成绝对路径后走同一套判定。
+//
+// 检测方目前传的是绝对路径，但 dirfd 形式是 openat 的原生用法，随手就能写出来；
+// 这里用 raw syscall 读链接，避免再被自己的 readlink hook 绕一圈。
+const char *resolve_relative_path(int dirfd, const char *path, char *buffer, size_t size) {
+    if (dirfd == AT_FDCWD || buffer == nullptr || size < 2) {
+        return nullptr;
+    }
+
+    char link[64];
+    const int length = snprintf(link, sizeof(link), "/proc/self/fd/%d", dirfd);
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(link)) {
+        return nullptr;
+    }
+
+    const long count = ::syscall(__NR_readlinkat, AT_FDCWD, link, buffer,
+                                 static_cast<long>(size - 1));
+    if (count <= 0) {
+        return nullptr;
+    }
+    buffer[count] = '\0';
+
+    // 已删除的目录会带上 " (deleted)" 后缀。
+    const char *deleted = strstr(buffer, " (deleted)");
+    if (deleted != nullptr) {
+        buffer[deleted - buffer] = '\0';
+    }
+
+    const size_t base = strlen(buffer);
+    if (base == 0 || buffer[0] != '/') {
+        return nullptr;
+    }
+
+    // 目录可能已经以 '/' 结尾。
+    if (buffer[base - 1] == '/') {
+        if (base + strlen(path) + 1 > size) {
+            return nullptr;
+        }
+        snprintf(buffer + base, size - base, "%s", path);
+    } else {
+        if (base + 1 + strlen(path) + 1 > size) {
+            return nullptr;
+        }
+        snprintf(buffer + base, size - base, "/%s", path);
+    }
+    return buffer;
+}
+
 // 返回命中的模块下标；SIZE_MAX 表示不是目标模块。
-size_t match_module(const char *path, int flags) {
-    if (path == nullptr || path[0] != '/' || !is_plain_read(flags)) {
+size_t match_module(int dirfd, const char *path, int flags) {
+    if (path == nullptr || path[0] == '\0' || !is_plain_read(flags)) {
         return SIZE_MAX;
+    }
+
+    char resolved[PATH_MAX];
+    if (path[0] != '/') {
+        const char *absolute =
+            resolve_relative_path(dirfd, path, resolved, sizeof(resolved));
+        if (absolute == nullptr) {
+            return SIZE_MAX;
+        }
+        path = absolute;
     }
 
     const bool via_map_files = strncmp(path, "/proc/", 6) == 0 && is_proc_map_files_path(path);
@@ -123,9 +184,10 @@ void on_svc_openat(void *site, DobbyRegisterContext *context) {
         return;
     }
 
+    const int dirfd = static_cast<int>(context->general.regs.x0);
     const auto *path = reinterpret_cast<const char *>(context->general.regs.x1);
     const int flags = static_cast<int>(context->general.regs.x2);
-    const size_t module = match_module(path, flags);
+    const size_t module = match_module(dirfd, path, flags);
     if (module == SIZE_MAX) {
         return;
     }
@@ -141,7 +203,7 @@ void on_svc_openat(void *site, DobbyRegisterContext *context) {
 
 // libc 层：open/openat/open2/openat2/fopen/freopen/creat 的最终路径。
 const char *on_open_path(const char *path, int flags) {
-    const size_t module = match_module(path, flags);
+    const size_t module = match_module(AT_FDCWD, path, flags);
     if (module == SIZE_MAX) {
         return nullptr;
     }
@@ -153,6 +215,10 @@ const char *on_open_path(const char *path, int flags) {
 }
 
 }  // namespace
+
+size_t find_redirect_module(int dirfd, const char *path, int flags) {
+    return match_module(dirfd, path, flags);
+}
 
 bool file_redirect_enabled() {
     const char *value = getenv("BOX_CRC_FILE_REDIRECT");
@@ -185,6 +251,11 @@ void install_file_hooks() {
     //    时才会把 openat 站点 instrument 起来。
     const bool svc_ready =
         box::syscall_hook::register_svc_observer(static_cast<int>(__NR_openat), &on_svc_openat);
+
+    // 1b. 匿名 svc 跳板 + 直连 openat2：检测方可以自己 mmap 一页匿名内存执行
+    //     svc，从而绕过上面这个“so 文本段”观察者。svc bridge 会在它把跳板页
+    //     mprotect 成 r-x 时把跳板改接到 gate（见 crc_svcbridge.cpp）。
+    install_svc_bridge();
 
     // 2. libc 层。
     box::io::set_open_path_filter(&on_open_path);

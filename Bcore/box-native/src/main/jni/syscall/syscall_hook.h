@@ -31,7 +31,7 @@ namespace box::syscall_hook
     /// svc 站点观察者：在目标 syscall 的 svc 指令执行前被调用。
     using SvcObserver = void (*)(void *site, DobbyRegisterContext *context);
 
-    constexpr int kMaxSvcObservers = 8;   // 观察者表容量
+    constexpr int kMaxSvcObservers = 16;  // 观察者表容量（open 日志 3 + crc 7 + 余量）
     constexpr int kSyscallMaskBits = 512; // 拦截位图覆盖的 syscall 号
 
     /// 标记某个 syscall 号需要被 svc 站点观察。必须在 svc 站点安装前调用。

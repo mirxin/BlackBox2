@@ -20,7 +20,7 @@
 //   - 可写段（rw-p，含 .got/.data）运行期本来就和磁盘不同，不参与替换，
 //     避免把合法的重定位结果改成错误值。
 //
-// 除了“内存 -> 磁盘”方向，本层还保留每个模块的标识（路径、dev/ino、打开的 fd），
+// 除了“内存 -> 磁盘”方向，本层还保留每个模块的标识（路径、dev/ino），
 // 供 crc_snapshot 反向生成“磁盘 -> 活内存”的镜像文件：
 //
 //   检测方如果绕过 /proc/self/mem，改用 raw svc 直接把磁盘上的 libc.so 读出来，
@@ -56,7 +56,9 @@ struct ImageModule {
     char name[96] = {};         // basename，用于快速预筛
     char path[PATH_MAX] = {};   // dlpi_name 里的真实路径
     uintptr_t base = 0;         // load bias（ELF 头所在地址）
-    int file_fd = -1;           // 磁盘文件的只读 fd（常开，绝不 mmap）
+    // 刻意不保存常开 fd：检测方会遍历 /proc/self/fd，只要有一个“大小等于 libc、
+    // 且以 ELF 头开头”的常开 fd，就会判成“libc 活内存镜像”。磁盘字节按需
+    // open/read/close（见 read_image_bytes）。
     size_t file_size = 0;       // 文件字节数
     uint64_t dev = 0;           // 文件所在的设备号
     uint64_t ino = 0;           // 文件的 inode

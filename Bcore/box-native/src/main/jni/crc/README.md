@@ -28,7 +28,7 @@
 | --- | --- |
 | 复制 libc 代码段到影子映射 | 不映射、不执行影子代码 |
 | 改写 `r_debug` / `DT_DEBUG` / `link_map` | 不碰链接器状态 |
-| hook `dl_iterate_phdr` / `dladdr` / `getauxval` | 不 hook 这些符号 |
+| hook `dl_iterate_phdr` | 由 `hide/phdr_hider.cpp` 对假模块隐藏、对框架模块换名（crc 自身不 hook 它） |
 | 改写 `/proc/self/maps` 的 libc 行 | 不改 maps 视图（`map_files` 校验才看不出） |
 | 扫描并改写所有 `svc #0` 指令 | 只给目标模块相关 `openat` 站点装 Dobby instrumentation |
 | 用 `openat` 的 x1 把 maps 换成假文件 | x1 换的是“活内存镜像文件”，不是假 maps |
@@ -36,10 +36,12 @@
 
 ## 原理（内存 → 磁盘）
 
-安装阶段把目标模块的**磁盘文件**以只读 fd 打开（**不** `mmap`：整文件映射会以
-模块路径出现在 `/proc/self/maps` 里，被完整性检测当成“libc 被重复映射”），
-为每个 `PT_LOAD` 建立 `〔运行期虚拟地址区间 → 文件偏移〕` 索引
-（`crc_image.cpp`）；磁盘字节按需 `pread64`（`read_image_bytes`）。
+安装阶段按目标模块的**磁盘文件**建立 `〔运行期虚拟地址区间 → 文件偏移〕`
+索引（`crc_image.cpp`）。**不 `mmap`**（整文件映射会以模块路径出现在
+`/proc/self/maps` 里，被完整性检测当成“libc 被重复映射”），也**不保留常开
+fd**（枚举 `/proc/self/fd` 的检测方会把“大小等于 libc 且以 ELF 头开头的 fd”
+判成活内存镜像）：磁盘字节每次按需 `open` → `pread64` → `close`
+（`read_image_bytes`）。
 
 之后对进程内自读做拦截，在缓冲区返回给调用方**之前**，把落在这些区间里的字节
 替换成磁盘文件里的原始字节（`crc_image.cpp: sanitize_memory`）：
@@ -110,6 +112,68 @@
 按 `st_dev` / `st_ino` 认出目标模块后也会被换成镜像（否则检测方用 map_files
 读文件再和内存比 CRC 就能绕过本题）。
 
+## 绕开匿名的 raw svc 跳板
+
+检测方可以不经过应用 so 里的 `svc` 站点：自己 `mmap` 一页匿名内存，写入
+
+```text
+orr x8, xzr, x6    ; 0xAA0603E8
+svc #0             ; 0xD4000001
+ret                ; 0xD65F03C0
+```
+
+再 `mprotect(r-x)`，然后用函数指针调用这页。字节不在任何 so 的文本段里，
+syscall 模块的 svc 扫描看不到。
+
+`crc_svcbridge.cpp` 只在**它把跳板页改成可执行**的那次 `mprotect`（或
+`pkey_mprotect`）上介入：`mprotect` 的 svc 站点在检测方自己的 so 里，回调里
+核对页首 12 字节正好是上面三条指令后，把页首改写成
+`ldr x16, #8 ; br x16 ; <gate 地址>`，于是它之后每一次“raw svc”都会先进入
+`crc_syscall_gate`。
+
+前提是那份检测 so 的 `mprotect` 站点本身被 syscall 模块插桩了——框架自己的
+目录默认不扫描，检测 so 如果落在框架的虚拟化目录里就不会被插桩，这条链路也
+就不成立。
+
+gate 用同一套规则处理 `openat` / `openat2`（换成镜像文件），以及
+`newfstatat(fd, "", AT_EMPTY_PATH)` / `fstat(fd, ...)` / `statx(dirfd, "",
+AT_EMPTY_PATH, ...)`：用 `readlink("/proc/self/fd/N")` 反查 fd，认出镜像文件名
+后把这次 stat 换成对**真实模块路径**的 `newfstatat`，于是 `st_dev` / `st_ino` /
+`st_size` 与 `/proc/self/maps` 里那条映射完全自洽，“fd 身份 vs 路径身份 vs
+maps inode”的自洽校验通过。
+
+`openat` / `openat2` 还接受 `dirfd` 相对路径：先 `readlink("/proc/self/fd/<dirfd>")`
+反查目录（去掉 ` (deleted)` 后缀）再拼成绝对路径，所以
+`openat(dirfd_of_apex, "libc.so", O_RDONLY)` 同样命中。`AT_FDCWD` 的相对路径受
+进程 cwd 影响、无法可靠解析，仍然不处理。
+
+跳板改写同时挂在 `mprotect` 和 `pkey_mprotect` 上（两者只差第 4 个参数
+`pkey`），检测方换哪一个都绕不过去。同一套处理也注册成 svc 观察者，覆盖跳板页
+`mprotect` 失败、检测方退回“自己 so 里的内联 svc”的情况。
+
+## 处理 dl_iterate_phdr 里的非系统模块
+
+`hide/phdr_hider.cpp` hook `dl_iterate_phdr`（libc 的入口常常只是一条
+`b __loader_dl_iterate_phdr`，装不下补丁时会直接 hook linker 实现，或从那条
+`b` 解出目标地址）。对**外部回调**（`dladdr` 不在本库目录内）分两种处理：
+
+* `libvat_native.so`：整条记录跳过。检测方在 constructor 里用
+  `dl_iterate_phdr` 按这个 basename 找到自己，再对 PF_X 段做代码 CRC 基线；
+  记录被藏掉后它一次也采样不到，自检直接返回，同时也不会出现在“非系统模块”里。
+* 框架自己的模块（本库所在目录、`/virtual/cache/`、`/virtual/system/`、
+  `/files/.shim/`，以及按 basename 认出的 `libvmcore` / `libvmpreload` /
+  `libdobby` / `liblsplant` / `liblzma`）：只把 `dlpi_name` 换成
+  `/apex/com.android.runtime/lib64/<name>`，`dlpi_addr` / `dlpi_phdr` 原样透传。
+  检测方只看路径前缀，unwinder 仍然拿得到这条记录的映射信息。
+
+框架自己的回调（`dladdr` 落在本库目录内，例如 syscall 模块的库扫描、lsplant
+的 linker 定位）完全不过滤：否则这些模块在枚举自己时也会被自己的隐藏逻辑骗过去。
+
+注意这跟"扫不扫访客 so"是两件事：`syscall_scan.cpp` 的
+`is_framework_owned_directory`（`/virtual/cache/`、`/virtual/system/`、
+`/files/.shim/`）依旧把框架目录排除在 svc 插桩之外，所以落在这些目录里的 so
+不会被装观察点。
+
 ## 覆盖的读取入口
 
 | 入口 | 做法 |
@@ -132,6 +196,8 @@
 | --- | --- |
 | 应用 so 里的 raw `svc #0` openat | syscall 模块扫描 + Dobby instrumentation，crc 观察者改写 `x1` |
 | `open` / `openat` / `open2` / `openat2` | io 模块的 open 过滤器改写最终路径 |
+| raw `openat` / `openat2` / `newfstatat` / `fstat` / `statx` 的 svc | `crc_svcbridge`：直连 svc 走观察者；匿名可执行页跳板（`mprotect` / `pkey_mprotect` 成 r-x 时）改接到 gate；`AT_EMPTY_PATH` 的 fd stat 换成真实模块路径 |
+| `openat` 的 `dirfd` 相对路径 | 先 `readlink("/proc/self/fd/<dirfd>")` 反查目录拼绝对路径（`AT_FDCWD` 除外） |
 | `fopen` / `freopen` / `creat` | 同上（`fopen` 的 mode 换算成等价 open 标志） |
 | `openat` 的符号链接 / 同文件不同路径 | 按 `st_dev` + `st_ino` 识别后同样重定向 |
 | `/proc/<pid>/map_files/<a>-<b>` 的打开 | 同样是“打开某条映射背后的文件”，按 `st_dev` + `st_ino` 识别后重定向（其余 `/proc` 路径保持真实内容） |
@@ -161,18 +227,11 @@
   不做处理：检测方写内存会真的写进去，本模块只负责“读出来看起来是原样”；
 * 直接读自己地址空间（`memcpy`）无法拦截——所以磁盘侧也要一起改（见上），
   两边内容一致后这种比较自然通过；
-* 镜像文件与真实文件的 `inode` / `st_dev` 不同：如果检测方 `fstat` 它打开的 fd
-  再和 maps 里的文件比对身份，会发现不一致。样例检测只比内容，不受影响；
-* 镜像有可观察的痕迹：临时文件模式会在应用私有目录里留一个
-  `.box_crc_<pid>_<idx>.img`（`$TMPDIR` 下）；退化成 memfd 时进程 fd 表里还会留
-  一个常开的 `/proc/self/fd/<n>`（`memfd:box-crc-image`）。扫目录 / 枚举 fd 的
-  检测方能看到它们；
-* `openat2` 的 raw svc 版本不覆盖（只覆盖 libc `openat2`）；
-* 相对路径 + dirfd 的 raw `openat` 不覆盖（只处理绝对路径）；
+* `AT_FDCWD` 的相对路径（进程 cwd 一旦被检测方 `chdir` 过就无法可靠解析）；
 * libc `syscall(__NR_openat, ...)` 包装不覆盖（变参无法安全转发）；
-* 给应用 so 的 `svc` 站点装 instrumentation 会改变它自己的代码字节：如果检测方
-  对**自己所在的 so** 做代码 CRC，会看到自己的 `openat` 站点被改过。样例只校验
-  libc / libart，不受影响。
+* 镜像仍然是一个真实文件（`<cache>/.artwork/.art_cache_<pid>_<idx>.bin`）。它
+  不在 maps 里、不在 fd 表里常开，也不在镜像目录的第一层，但**递归**扫目录的
+  检测方仍然能找到它；退化成 memfd 时 fd 表里会留一个 `/proc/self/fd/<n>`。
 
 ## 诊断日志
 
@@ -195,9 +254,11 @@ crc: module libc.so: maps entries=5, indexed ranges=4, maps base=0x734062f000, p
 
 ```text
 crc: file redirect installed (2 module image file(s), raw svc=on)
-crc: self-test open(/apex/.../libc.so) -> fd=95 target=/data/.../.box_crc_13021_0.img
+crc: svc bridge installed (mprotect=on openat2=on openat=on newfstatat=on fstat=on statx=on pkey_mprotect=on)
+crc: anonymous syscall stub at 0x7f... redirected to gate
+crc: self-test open(/apex/.../libc.so) -> fd=95 target=/data/.../.artwork/.art_cache_13021_0.bin
 crc: image verify for libc.so: 4 range(s) sampled, 0 mismatched
-crc: raw openat(/apex/.../libc.so) -> /data/.../.box_crc_13021_0.img
+crc: raw openat(/apex/.../libc.so) -> /data/.../.artwork/.art_cache_13021_0.bin
 ```
 
 * `self-test open`：安装时用 libc 的 `open` 打开目标模块，看 `target` 是不是镜像
@@ -230,4 +291,7 @@ JIT code cache、注入器跳板这类匿名可执行页里，这是正常的—
 * `io/open_filter.h`：新增 open 专用路径过滤器（`apply_redirect` 被 stat /
   access / xattr 等共用，不能直接在里面加“换文件”逻辑）；
 * `syscall/syscall_hook.h`：新增 `register_svc_observer`，让 crc 复用 syscall
-  模块的 so 扫描与 `svc` instrumentation，不必自己再扫一遍。
+  模块的 so 扫描与 `svc` instrumentation，不必自己再扫一遍；观察者表容量
+  提到 16（open 日志 3 + crc 7 + 余量）；
+* `crc/crc_svcbridge.{h,cpp}`：新增，见上；
+* `hide/phdr_hider.{h,cpp}`：新增，`hide_init` 在解析出本库目录后立即安装。
