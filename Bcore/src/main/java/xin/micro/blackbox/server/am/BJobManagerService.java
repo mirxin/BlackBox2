@@ -17,6 +17,7 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -35,10 +36,19 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>记录表有两个索引（{@link #mJobRecords} 与 {@link #mOriginalServices}），必须一起增删，
+ * 所以共用一把 {@link #mJobLock}；原实现两个 HashMap 都是裸访问，Binder 线程并发时会得到
+ * "有 JobRecord 但查不到原始 Service" 的半更新状态。{@code schedule}/{@code enqueue} 里
+ * "解析 ServiceInfo → 拉起进程 → 改写成宿主 stub → 交给 JobScheduler" 的模板也收敛到了
+ * {@link #scheduleInternal(JobInfo, ServiceInfo, ProcessRecord)} / {@link #resolveServiceInfo(JobInfo, int)}。</p>
  */
 public class BJobManagerService extends IBJobManagerService.Stub implements ISystemService {
+    private static final String TAG = "BJobManagerService";
+
     private static final BJobManagerService sService = new BJobManagerService();
 
+    private final Object mJobLock = new Object();
     // process_jobId
     private final Map<String, JobRecord> mJobRecords = new HashMap<>();
     // Original (vapp) service component, since the stored JobInfo's service is
@@ -52,27 +62,38 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
         if (info == null) {
-            Log.i("BJobManagerService", "schedule: null jobInfo, userId=" + userId);
+            Log.i(TAG, "schedule: null jobInfo, userId=" + userId);
             return null;
         }
         ComponentName componentName = info.getService();
         if (componentName == null) {
-            Log.i("BJobManagerService", "schedule: null service in jobId=" + info.getId() + ", userId=" + userId);
+            Log.i(TAG, "schedule: null service in jobId=" + info.getId() + ", userId=" + userId);
             return null;
         }
-        Intent intent = new Intent();
-        intent.setComponent(componentName);
-        ResolveInfo resolveInfo = BPackageManagerService.get().resolveService(intent, PackageManager.GET_META_DATA, null, userId);
-        if (resolveInfo == null || resolveInfo.serviceInfo == null) {
-            Log.i("BJobManagerService", "schedule: service not found for " + componentName + ", userId=" + userId);
+        ServiceInfo serviceInfo = resolveServiceInfo(info, userId);
+        if (serviceInfo == null) {
+            Log.i(TAG, "schedule: service not found for " + componentName + ", userId=" + userId);
             return info;
         }
-        ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = ensureProcessRecord(serviceInfo, userId);
-        JobInfo scheduled = scheduleJob(processRecord, info, serviceInfo);
-        Log.i("BJobManagerService", "schedule: processName=" + processRecord.processName
+        JobInfo scheduled = scheduleInternal(info, serviceInfo, processRecord);
+        Log.i(TAG, "schedule: processName=" + processRecord.processName
                 + ", jobId=" + info.getId() + ", scheduled=" + (scheduled != null));
         return scheduled;
+    }
+
+    /**
+     * 解析 JobInfo 里声明的服务；服务不存在时返回 null。
+     */
+    private ServiceInfo resolveServiceInfo(JobInfo info, int userId) {
+        Intent intent = new Intent();
+        intent.setComponent(info.getService());
+        ResolveInfo resolveInfo = BPackageManagerService.get()
+                .resolveService(intent, PackageManager.GET_META_DATA, null, userId);
+        if (resolveInfo == null || resolveInfo.serviceInfo == null) {
+            return null;
+        }
+        return resolveInfo.serviceInfo;
     }
 
     private ProcessRecord ensureProcessRecord(ServiceInfo serviceInfo, int userId) {
@@ -95,10 +116,21 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobRecord queryJobRecord(String processName, int jobId, int userId) throws RemoteException {
-        return mJobRecords.get(formatKey(processName, jobId));
+        synchronized (mJobLock) {
+            return mJobRecords.get(formatKey(processName, jobId));
+        }
     }
 
     public JobInfo scheduleJob(ProcessRecord processRecord, JobInfo info, ServiceInfo serviceInfo) {
+        return scheduleInternal(info, serviceInfo, processRecord);
+    }
+
+    /**
+     * 登记记录、把 JobInfo 的 service 改写成宿主 stub 并交给系统 JobScheduler。
+     *
+     * @return 调度成功时返回（已被改写的）{@code info}，失败返回 null
+     */
+    private JobInfo scheduleInternal(JobInfo info, ServiceInfo serviceInfo, ProcessRecord processRecord) {
         if (info == null) {
             return null;
         }
@@ -107,25 +139,26 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         jobRecord.mServiceInfo = serviceInfo;
 
         String key = formatKey(processRecord.processName, info.getId());
-        mOriginalServices.put(key, info.getService());
-        mJobRecords.put(key, jobRecord);
-        ComponentName stubService = new ComponentName(
-                ProcessCore.getInstance().getHostPackageName(),
-                StubManifest.getStubJobService(processRecord.vpid));
+        ComponentName stubService = toStubService(processRecord);
+        synchronized (mJobLock) {
+            mOriginalServices.put(key, info.getService());
+            mJobRecords.put(key, jobRecord);
+        }
         mirror.android.app.job.JobInfo.service.set(info, stubService);
 
-        JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
-                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        JobScheduler scheduler = getJobScheduler();
         if (scheduler == null) {
-            Log.i("BJobManagerService", "scheduleJob: job scheduler is null for " + stubService);
+            Log.i(TAG, "scheduleJob: job scheduler is null for " + stubService);
             return null;
         }
         int result = scheduler.schedule(info);
-        Log.i("BJobManagerService", "scheduleJob: jobId=" + info.getId() + ", result=" + result
+        Log.i(TAG, "scheduleJob: jobId=" + info.getId() + ", result=" + result
                 + ", stubService=" + stubService);
         if (result == JobScheduler.RESULT_FAILURE) {
-            mJobRecords.remove(key);
-            mOriginalServices.remove(key);
+            synchronized (mJobLock) {
+                mJobRecords.remove(key);
+                mOriginalServices.remove(key);
+            }
             return null;
         }
         return info;
@@ -134,7 +167,9 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     @Override
     public JobInfo getPendingJob(String processName, int jobId, int userId) throws RemoteException {
         String key = formatKey(processName, jobId);
-        return withOriginalService(key, mJobRecords.get(key));
+        synchronized (mJobLock) {
+            return withOriginalService(key, mJobRecords.get(key));
+        }
     }
 
     @Override
@@ -143,8 +178,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         if (TextUtils.isEmpty(processName)) {
             return jobs;
         }
-        for (Map.Entry<String, JobRecord> entry : mJobRecords.entrySet()) {
-            if (entry.getKey().startsWith(processName + "_")) {
+        synchronized (mJobLock) {
+            for (Map.Entry<String, JobRecord> entry : mJobRecords.entrySet()) {
+                if (!matchesProcess(entry.getKey(), processName)) {
+                    continue;
+                }
                 JobInfo info = withOriginalService(entry.getKey(), entry.getValue());
                 if (info != null) {
                     jobs.add(info);
@@ -163,33 +201,44 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         if (componentName == null) {
             return -1;
         }
-        Intent intent = new Intent();
-        intent.setComponent(componentName);
-        ResolveInfo resolveInfo = BPackageManagerService.get()
-                .resolveService(intent, PackageManager.GET_META_DATA, null, userId);
-        if (resolveInfo == null || resolveInfo.serviceInfo == null) {
+        ServiceInfo serviceInfo = resolveServiceInfo(info, userId);
+        if (serviceInfo == null) {
             return -1;
         }
-        ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = ensureProcessRecord(serviceInfo, userId);
+
         JobRecord jobRecord = new JobRecord();
         jobRecord.mJobInfo = info;
         jobRecord.mServiceInfo = serviceInfo;
         String key = formatKey(processRecord.processName, info.getId());
-        mOriginalServices.put(key, componentName);
-        mJobRecords.put(key, jobRecord);
+        ComponentName stubService = toStubService(processRecord);
+        synchronized (mJobLock) {
+            mOriginalServices.put(key, componentName);
+            mJobRecords.put(key, jobRecord);
+        }
+        mirror.android.app.job.JobInfo.service.set(info, stubService);
 
-        mirror.android.app.job.JobInfo.service.set(info, new ComponentName(
-                ProcessCore.getInstance().getHostPackageName(),
-                StubManifest.getStubJobService(processRecord.vpid)));
-        JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
-                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        JobScheduler scheduler = getJobScheduler();
         if (scheduler == null) {
             return -1;
         }
         return scheduler.enqueue(info, workItem);
     }
 
+    private static ComponentName toStubService(ProcessRecord processRecord) {
+        return new ComponentName(
+                ProcessCore.getInstance().getHostPackageName(),
+                StubManifest.getStubJobService(processRecord.vpid));
+    }
+
+    private static JobScheduler getJobScheduler() {
+        return (JobScheduler) ProcessCore.getInstance().getContext()
+                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+    }
+
+    /**
+     * 把记录里被改写成 host stub 的 service 还原成 vapp 的原始组件。调用方需持有 {@link #mJobLock}。
+     */
     private JobInfo withOriginalService(String key, JobRecord record) {
         if (record == null || record.mJobInfo == null) {
             return null;
@@ -203,27 +252,31 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public void cancelAll(String processName, int userId) throws RemoteException {
-        if (TextUtils.isEmpty(processName)) return;
-        Log.i("BJobManagerService", "cancelAll: processName=" + processName + ", userId=" + userId);
-        JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
-                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        List<String> keysToRemove = new ArrayList<>();
-        for (String key : mJobRecords.keySet()) {
-            if (key.startsWith(processName + "_")) {
-                JobRecord jobRecord = mJobRecords.get(key);
+        if (TextUtils.isEmpty(processName)) {
+            return;
+        }
+        Log.i(TAG, "cancelAll: processName=" + processName + ", userId=" + userId);
+        JobScheduler scheduler = getJobScheduler();
+        // 用迭代器边遍历边删，省掉原来"先收集 keysToRemove 再逐个 remove"的两趟。
+        synchronized (mJobLock) {
+            Iterator<Map.Entry<String, JobRecord>> iterator = mJobRecords.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<String, JobRecord> entry = iterator.next();
+                String key = entry.getKey();
+                if (!matchesProcess(key, processName)) {
+                    continue;
+                }
+                JobRecord jobRecord = entry.getValue();
                 if (jobRecord != null && jobRecord.mJobInfo != null) {
-                    Log.i("BJobManagerService", "cancelAll: cancel jobId=" + jobRecord.mJobInfo.getId()
+                    Log.i(TAG, "cancelAll: cancel jobId=" + jobRecord.mJobInfo.getId()
                             + ", key=" + key);
                     if (scheduler != null) {
                         scheduler.cancel(jobRecord.mJobInfo.getId());
                     }
                 }
-                keysToRemove.add(key);
+                iterator.remove();
+                mOriginalServices.remove(key);
             }
-        }
-        for (String key : keysToRemove) {
-            mJobRecords.remove(key);
-            mOriginalServices.remove(key);
         }
     }
 
@@ -232,24 +285,30 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         if (TextUtils.isEmpty(processName)) {
             return jobId;
         }
-        Log.i("BJobManagerService", "cancel: processName=" + processName + ", jobId=" + jobId
+        Log.i(TAG, "cancel: processName=" + processName + ", jobId=" + jobId
                 + ", userId=" + userId);
         String key = formatKey(processName, jobId);
-        JobRecord jobRecord = mJobRecords.remove(key);
-        if (jobRecord != null) {
+        JobRecord jobRecord;
+        synchronized (mJobLock) {
+            jobRecord = mJobRecords.remove(key);
             mOriginalServices.remove(key);
-            JobScheduler scheduler = (JobScheduler) ProcessCore.getInstance().getContext()
-                    .getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            if (scheduler != null && jobRecord.mJobInfo != null) {
-                Log.i("BJobManagerService", "cancel: cancel jobId=" + jobRecord.mJobInfo.getId());
+        }
+        if (jobRecord != null && jobRecord.mJobInfo != null) {
+            JobScheduler scheduler = getJobScheduler();
+            if (scheduler != null) {
+                Log.i(TAG, "cancel: cancel jobId=" + jobRecord.mJobInfo.getId());
                 scheduler.cancel(jobRecord.mJobInfo.getId());
             }
         }
         return jobId;
     }
 
-    private String formatKey(String processName, int jobId) {
+    private static String formatKey(String processName, int jobId) {
         return processName + "_" + jobId;
+    }
+
+    private static boolean matchesProcess(String key, String processName) {
+        return key.startsWith(processName + "_");
     }
 
     @Override

@@ -3,19 +3,17 @@ package xin.micro.blackbox.server.pm;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
-import android.os.Parcel;
 import android.os.Process;
 import android.util.ArrayMap;
-import android.util.AtomicFile;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
+import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.FileUtils;
@@ -38,9 +36,8 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
     private int mCurrUid = 0;
 
     public Settings() {
-        synchronized (mPackages) {
-            loadUidLP();
-        }
+        // loadUidLP() 自己只碰 mCurrUid/mAppIds，由它内部同步；这里不需要再套 mPackages 的锁。
+        loadUidLP();
     }
 
     BPackageSettings getPackageLPw(String name, PackageParser.Package aPackage) {
@@ -98,42 +95,25 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
     }
 
     private void saveUidLP() {
-        Parcel parcel = Parcel.obtain();
-        FileOutputStream fileOutputStream = null;
-        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUidConf());
-        try {
+        ParcelFileUtils.writeAtomically(BEnvironmentX.PrivateRoot.System.Config.getUidConf(), parcel -> {
             parcel.writeInt(mCurrUid);
             parcel.writeMap(mAppIds);
-
-            fileOutputStream = atomicFile.startWrite();
-            FileUtils.writeParcelToOutput(parcel, fileOutputStream);
-            atomicFile.finishWrite(fileOutputStream);
-        } catch (Exception e) {
-            e.printStackTrace();
-            atomicFile.failWrite(fileOutputStream);
-        } finally {
-            parcel.recycle();
-        }
+        });
     }
 
     private void loadUidLP() {
-        Parcel parcel = Parcel.obtain();
-        try {
-            byte[] uidBytes = FileUtils.toByteArray(BEnvironmentX.PrivateRoot.System.Config.getUidConf());
-            parcel.unmarshall(uidBytes, 0, uidBytes.length);
-            parcel.setDataPosition(0);
-
+        // 读不到或读坏时保持初始状态（mCurrUid == 0、空 mAppIds），下次 saveUidLP() 重新生成，
+        // 与旧实现里被注释掉的 e.printStackTrace() 行为一致。
+        ParcelFileUtils.read(BEnvironmentX.PrivateRoot.System.Config.getUidConf(), parcel -> {
             mCurrUid = parcel.readInt();
             HashMap hashMap = parcel.readHashMap(HashMap.class.getClassLoader());
             synchronized (mAppIds) {
                 mAppIds.clear();
-                mAppIds.putAll(hashMap);
+                if (hashMap != null) {
+                    mAppIds.putAll(hashMap);
+                }
             }
-        } catch (Exception e) {
-            // e.printStackTrace();
-        } finally {
-            parcel.recycle();
-        }
+        });
     }
 
     public void scanPackage() {
@@ -141,6 +121,9 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             File appRootDir = BEnvironmentX.PrivateRoot.Data.App.getDir();
             FileUtils.mkdirs(appRootDir);
             File[] apps = appRootDir.listFiles();
+            if (apps == null) {
+                return;
+            }
             for (File app : apps) {
                 if (!app.isDirectory()) {
                     continue;
@@ -152,59 +135,22 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
     private void updatePackageLP(File app) {
         String packageName = app.getName();
-        Parcel packageSettingsIn = Parcel.obtain();
         File packageConf = BEnvironmentX.PrivateRoot.System.Config.getPackageConf(packageName);
         try {
-            byte[] bPackageSettingsBytes = FileUtils.toByteArray(packageConf);
-
-            packageSettingsIn.unmarshall(bPackageSettingsBytes, 0, bPackageSettingsBytes.length);
-            packageSettingsIn.setDataPosition(0);
-
-            BPackageSettings bPackageSettings = new BPackageSettings(packageSettingsIn);
-            if (bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
-                        PackageManager.GET_META_DATA);
-                String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
-                boolean hasPackageMetadata = bPackageSettings.pkg != null
-                        && bPackageSettings.pkg.baseCodePath != null;
-                boolean sourcePathChanged = !hasPackageMetadata
-                        || !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
-                // Older builds persisted packages without their certificates (collectCertificates
-                // used to fail on some ROMs). Without them every signature lookup for the virtual
-                // app returns a null array, which makes Tinker/RFix abort with
-                // "ShareSecurityCheck init public key fail". Re-parse such packages so the
-                // signatures are restored and persisted again.
-                boolean signaturesMissing = !hasSignatures(bPackageSettings.pkg);
-                // Only (re)parse when the APK location changed (install/update/relocate), the
-                // stored metadata is unusable or signatures are missing. Parsing unconditionally
-                // on every startup scan made the framework PackageParser emit "Unknown element
-                // under <manifest>/<application>/<activity>" warnings for each virtual package,
-                // which is pure log noise.
-                if (sourcePathChanged || signaturesMissing) {
-                    PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
-                    if (parsedPackage != null) {
-                        if (hasPackageMetadata && sourcePathChanged) {
-                            BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
-                        }
-                        BPackage refreshedPackage = new BPackage(parsedPackage);
-                        refreshedPackage.baseCodePath = currPackageSourcePath;
-                        refreshedPackage.mExtras = bPackageSettings;
-                        bPackageSettings.pkg = refreshedPackage;
-                        // Refresh path-dependent package files when the APK location changes.
-                        if (sourcePathChanged) {
-                            BPackageInstallerService.get().updatePackage(bPackageSettings);
-                        }
-                    } else {
-                        Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
-                    }
-                }
+            final BPackageSettings[] holder = new BPackageSettings[1];
+            if (!ParcelFileUtils.read(packageConf, parcel -> holder[0] = new BPackageSettings(parcel))
+                    || holder[0] == null) {
+                // 与旧实现一致：读不到/读坏（含 packageConf 缺失）都当作 bad package 清理。
+                throw new IllegalStateException("failed to read " + packageConf);
             }
+            BPackageSettings bPackageSettings = holder[0];
+            refreshSystemPackageL(packageName, bPackageSettings);
             bPackageSettings.pkg.mExtras = bPackageSettings;
             bPackageSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(bPackageSettings.pkg, 0,
                     BPackageUserState.create(), 0);
             bPackageSettings.save();
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
-            
+
             // Slog.d(TAG, "loaded Package: " + packageName);
 
         } catch (Throwable e) {
@@ -215,8 +161,59 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             BProcessManager.get().killAllByPackageName(packageName);
             BPackageManagerService.get().onPackageUninstalled(packageName, true, BUserHandle.USER_ALL);
             Slog.d(TAG, "bad Package: " + packageName);
-        } finally {
-            packageSettingsIn.recycle();
+        }
+    }
+
+    /**
+     * 系统预装包在每次启动扫描时校验落地路径与签名信息，必要时重新解析 APK 刷新元数据。
+     * 拆出来只是为了 {@link #updatePackageLP(File)} 里"读出配置 → 刷新 → 落库"三段能一眼看清。
+     */
+    private void refreshSystemPackageL(String packageName, BPackageSettings bPackageSettings) {
+        if (!bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+            return;
+        }
+        PackageInfo packageInfo = null;
+        try {
+            
+        packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+                PackageManager.GET_META_DATA);
+        } catch (Exception e) {
+            //TODO: it
+        }
+        String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
+        boolean hasPackageMetadata = bPackageSettings.pkg != null
+                && bPackageSettings.pkg.baseCodePath != null;
+        boolean sourcePathChanged = !hasPackageMetadata
+                || !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath);
+        // Older builds persisted packages without their certificates (collectCertificates
+        // used to fail on some ROMs). Without them every signature lookup for the virtual
+        // app returns a null array, which makes Tinker/RFix abort with
+        // "ShareSecurityCheck init public key fail". Re-parse such packages so the
+        // signatures are restored and persisted again.
+        boolean signaturesMissing = !hasSignatures(bPackageSettings.pkg);
+        // Only (re)parse when the APK location changed (install/update/relocate), the
+        // stored metadata is unusable or signatures are missing. Parsing unconditionally
+        // on every startup scan made the framework PackageParser emit "Unknown element
+        // under <manifest>/<application>/<activity>" warnings for each virtual package,
+        // which is pure log noise.
+        if (!sourcePathChanged && !signaturesMissing) {
+            return;
+        }
+        PackageParser.Package parsedPackage = parsePackage(currPackageSourcePath);
+        if (parsedPackage == null) {
+            Slog.e(TAG, "failed to refresh package metadata from " + currPackageSourcePath);
+            return;
+        }
+        if (hasPackageMetadata && sourcePathChanged) {
+            BProcessManager.get().killAllByPackageName(bPackageSettings.pkg.packageName);
+        }
+        BPackage refreshedPackage = new BPackage(parsedPackage);
+        refreshedPackage.baseCodePath = currPackageSourcePath;
+        refreshedPackage.mExtras = bPackageSettings;
+        bPackageSettings.pkg = refreshedPackage;
+        // Refresh path-dependent package files when the APK location changes.
+        if (sourcePathChanged) {
+            BPackageInstallerService.get().updatePackage(bPackageSettings);
         }
     }
 

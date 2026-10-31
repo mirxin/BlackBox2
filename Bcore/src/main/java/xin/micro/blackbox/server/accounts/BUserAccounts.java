@@ -40,7 +40,9 @@ public class BUserAccounts implements Parcelable {
 
   public boolean delAccount(Account account) {
     BAccount bAccount = getAccount(account);
-    return accounts.remove(bAccount);
+    // 没有匹配项时不能拿 null 去 remove：ArrayList 允许 null 元素，
+    // 这会把一条和调用方无关的空记录删掉。
+    return bAccount != null && accounts.remove(bAccount);
   }
 
   public Map<String, Integer> getVisibility(Account account) {
@@ -64,7 +66,8 @@ public class BUserAccounts implements Parcelable {
   public Account[] getAccountsByType(String type) {
     List<Account> local = new ArrayList<>();
     for (BAccount account : accounts) {
-      if (account.account.type.equals(type)) {
+      // 反序列化出来的历史数据可能没有 account 字段，这里不能直接解引用。
+      if (account != null && account.account != null && type.equals(account.account.type)) {
         local.add(account.account);
       }
     }

@@ -24,13 +24,13 @@ import xin.micro.blackbox.utils.Slog;
  * 此处无Bug
  */
 public class BPackageInstallerService extends IBPackageInstallerService.Stub implements ISystemService {
-    private static BPackageInstallerService sService = new BPackageInstallerService();
+    public static final String TAG = "BPackageInstallerService";
+
+    private static final BPackageInstallerService sService = new BPackageInstallerService();
 
     public static BPackageInstallerService get() {
         return sService;
     }
-
-    public static final String TAG = "BPackageInstallerService";
 
     @Override
     public int installPackageAsUser(BPackageSettings ps, int userId) throws RemoteException {
@@ -41,15 +41,7 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub imp
         executors.add(new CreatePackageExecutor());
         // 拷贝应用相关文件
         executors.add(new CopyExecutor());
-        InstallOption option = ps.installOption;
-        for (Executor executor : executors) {
-            int exec = executor.exec(ps, option, userId);
-            Slog.d(TAG, "installPackageAsUser: " + executor.getClass().getSimpleName() + " exec: " + exec);
-            if (exec != 0) {
-                return exec;
-            }
-        }
-        return 0;
+        return runExecutors("installPackageAsUser", executors, ps, userId);
     }
 
     @Override
@@ -61,15 +53,7 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub imp
         }
         // 移除用户相关目录
         executors.add(new RemoveUserExecutor());
-        InstallOption option = ps.installOption;
-        for (Executor executor : executors) {
-            int exec = executor.exec(ps, option, userId);
-            Slog.d(TAG, "uninstallPackageAsUser: " + executor.getClass().getSimpleName() + " exec: " + exec);
-            if (exec != 0) {
-                return exec;
-            }
-        }
-        return 0;
+        return runExecutors("uninstallPackageAsUser", executors, ps, userId);
     }
 
     @Override
@@ -77,19 +61,27 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub imp
         List<Executor> executors = new ArrayList<>();
         executors.add(new CreatePackageExecutor());
         executors.add(new CopyExecutor());
-        InstallOption option = ps.installOption;
-        for (Executor executor : executors) {
-            int exec = executor.exec(ps, option, -1);
-            Slog.d(TAG, "updatePackage: " + executor.getClass().getSimpleName() + " exec: " + exec);
-            if (exec != 0) {
-                return exec;
-            }
-        }
-        return 0;
+        return runExecutors("updatePackage", executors, ps, -1);
     }
 
     @Override
     public void systemReady() {
 
+    }
+
+    /**
+     * 安装/卸载/更新都是"按顺序执行一串 Executor，遇到非 0 返回值立即中断"，
+     * 之前三个方法各写了一遍同样的循环，这里统一。
+     */
+    private static int runExecutors(String action, List<Executor> executors, BPackageSettings ps, int userId) {
+        InstallOption option = ps.installOption;
+        for (Executor executor : executors) {
+            int exec = executor.exec(ps, option, userId);
+            Slog.d(TAG, action + ": " + executor.getClass().getSimpleName() + " exec: " + exec);
+            if (exec != 0) {
+                return exec;
+            }
+        }
+        return 0;
     }
 }

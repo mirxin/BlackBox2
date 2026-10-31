@@ -290,28 +290,25 @@ public class BlackBoxCore {
         return context.getPackageName();
     }
 
+    /** 需要在本进程内预热（提前建立 binder 连接）的系统服务。 */
+    private static final String[] PRELOAD_SERVICES = {
+            ServicesNames.ACTIVITY_MANAGER,
+            ServicesNames.PACKAGE_MANAGER,
+            ServicesNames.STORAGE_MANAGER,
+            ServicesNames.JOB_MANAGER,
+    };
+
     // 必须ProcessType != Service
     private void initService() {
-        // 只有在非服务端进程时才需要预获取服务
-        try {
-            ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
-        } catch (Exception e) {
-            Log.e("BlackBoxCore", "[BlackBoxCore] initService: failed to fetch ACTIVITY_MANAGER", e);
-        }
-        try {
-            ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
-        } catch (Exception e) {
-            Log.e("BlackBoxCore", "[BlackBoxCore] initService: failed to fetch PACKAGE_MANAGER", e);
-        }
-        try {
-            ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
-        } catch (Exception e) {
-            Log.e("BlackBoxCore", "[BlackBoxCore] initService: failed to fetch STORAGE_MANAGER", e);
-        }
-        try {
-            ServicesMain.getInstance().getService(ServicesNames.JOB_MANAGER);
-        } catch (Exception e) {
-            Log.e("BlackBoxCore", "[BlackBoxCore] initService: failed to fetch JOB_MANAGER", e);
+        // 只有在非服务端进程时才需要预获取服务。单个服务拉取失败不能影响其它服务，
+        // 因此逐个 try/catch（原先是四段完全相同的复制粘贴）。
+        ServicesMain servicesMain = ServicesMain.getInstance();
+        for (String serviceName : PRELOAD_SERVICES) {
+            try {
+                servicesMain.getService(serviceName);
+            } catch (Exception e) {
+                Log.e(TAG, "[BlackBoxCore] initService: failed to fetch " + serviceName, e);
+            }
         }
     }
 

@@ -70,7 +70,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         return sService;
     }
 
-    public BActivityManagerService() {
+    private BActivityManagerService() {
         mBroadcastManager = BroadcastManager.startSystem(this, mPms);
     }
 
@@ -349,19 +349,20 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public String getPackageForIntentSender(IBinder target, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
-            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            return record != null ? record.packageName : null;
-        }
+        PendingIntentRecord record = findIntentSenderRecord(target, userId);
+        return record != null ? record.packageName : null;
     }
 
     @Override
     public int getUidForIntentSender(IBinder target, int userId) throws RemoteException {
+        PendingIntentRecord record = findIntentSenderRecord(target, userId);
+        return record != null ? record.uid : -1;
+    }
+
+    private PendingIntentRecord findIntentSenderRecord(IBinder target, int userId) {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
-            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            return record != null ? record.uid : -1;
+            return userSpace.mIntentSenderRecords.get(target);
         }
     }
 

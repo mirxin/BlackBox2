@@ -1,23 +1,16 @@
 package xin.micro.blackbox.server.user;
 
-import android.os.Parcel;
 import android.os.RemoteException;
 
-import androidx.core.util.AtomicFile;
-
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.server.ISystemService;
+import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.utils.CloseUtils;
 import xin.micro.blackbox.utils.FileUtils;
 
 /**
@@ -27,11 +20,17 @@ import xin.micro.blackbox.utils.FileUtils;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>用户表只有一份状态 {@link #mUsers}，因此只保留一把锁 {@link #mUserLock}。原实现里
+ * {@code getUserInfo/createUser} 走 {@code mUserLock}，而 {@code exists/getUsers/getAllUsers}
+ * 走 {@code synchronized (mUsers)}，{@code createUserLocked} 甚至在不持任何锁的情况下
+ * {@code mUsers.put}——这些方法都是跨 Binder 线程调用的，两把锁无法互相排斥。</p>
  */
 public class BUserManagerService extends IBUserManagerService.Stub implements ISystemService {
-    private static BUserManagerService sService = new BUserManagerService();
-    public final HashMap<Integer, BUserInfo> mUsers = new HashMap<>();
-    public final Object mUserLock = new Object();
+    private static final BUserManagerService sService = new BUserManagerService();
+
+    private final Map<Integer, BUserInfo> mUsers = new HashMap<>();
+    private final Object mUserLock = new Object();
 
     public static BUserManagerService get() {
         return sService;
@@ -51,16 +50,17 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public boolean exists(int userId) {
-        synchronized (mUsers) {
-            return mUsers.get(userId) != null;
+        synchronized (mUserLock) {
+            return mUsers.containsKey(userId);
         }
     }
 
     @Override
     public BUserInfo createUser(int userId) throws RemoteException {
         synchronized (mUserLock) {
-            if (exists(userId)) {
-                return getUserInfo(userId);
+            BUserInfo existing = mUsers.get(userId);
+            if (existing != null) {
+                return existing;
             }
             return createUserLocked(userId);
         }
@@ -68,8 +68,8 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public List<BUserInfo> getUsers() {
-        synchronized (mUsers) {
-            ArrayList<BUserInfo> bUsers = new ArrayList<>();
+        synchronized (mUserLock) {
+            List<BUserInfo> bUsers = new ArrayList<>();
             for (BUserInfo value : mUsers.values()) {
                 if (value.id >= 0) {
                     bUsers.add(value);
@@ -80,7 +80,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     }
 
     public List<BUserInfo> getAllUsers() {
-        synchronized (mUsers) {
+        synchronized (mUserLock) {
             return new ArrayList<>(mUsers.values());
         }
     }
@@ -88,14 +88,12 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     @Override
     public void deleteUser(int userId) throws RemoteException {
         synchronized (mUserLock) {
-            synchronized (mUsers) {
-                BPackageManagerService.get().deleteUser(userId);
-
-                mUsers.remove(userId);
-                saveUserInfoLocked();
-                FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.getDir(userId));
-            }
+            BPackageManagerService.get().deleteUser(userId);
+            mUsers.remove(userId);
+            saveUserInfoLocked();
         }
+        // 目录删除是纯文件操作，不必占着用户表锁。
+        FileUtils.deleteDir(BEnvironmentX.PrivateRoot.Data.User.getDir(userId));
     }
 
     private BUserInfo createUserLocked(int userId) {
@@ -103,63 +101,28 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         bUserInfo.id = userId;
         bUserInfo.status = BUserStatus.ENABLE;
         mUsers.put(userId, bUserInfo);
-        synchronized (mUsers) {
-            saveUserInfoLocked();
-        }
+        saveUserInfoLocked();
         return bUserInfo;
     }
 
     private void saveUserInfoLocked() {
-        Parcel parcel = Parcel.obtain();
-        AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf());
-        FileOutputStream fileOutputStream = null;
-        try {
-            ArrayList<BUserInfo> bUsers = new ArrayList<>(mUsers.values());
-            parcel.writeTypedList(bUsers);
-            try {
-                fileOutputStream = atomicFile.startWrite();
-                FileUtils.writeParcelToOutput(parcel, fileOutputStream);
-                atomicFile.finishWrite(fileOutputStream);
-            } catch (IOException e) {
-                e.printStackTrace();
-                atomicFile.failWrite(fileOutputStream);
-            } finally {
-                CloseUtils.close(fileOutputStream);
-            }
-        } finally {
-            parcel.recycle();
-        }
+        final List<BUserInfo> bUsers = new ArrayList<>(mUsers.values());
+        ParcelFileUtils.writeAtomically(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf(),
+                parcel -> parcel.writeTypedList(bUsers));
     }
 
     private void scanUserL() {
         synchronized (mUserLock) {
-            Parcel parcel = Parcel.obtain();
-            InputStream is = null;
-            try {
-                File userInfoConf = BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf();
-                if (!userInfoConf.exists()) {
-                    return;
-                }
-                is = new FileInputStream(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf());
-                byte[] bytes = FileUtils.toByteArray(is);
-                parcel.unmarshall(bytes, 0, bytes.length);
-                parcel.setDataPosition(0);
-
+            ParcelFileUtils.read(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf(), parcel -> {
                 ArrayList<BUserInfo> loadUsers = parcel.createTypedArrayList(BUserInfo.CREATOR);
-                if (loadUsers == null)
+                if (loadUsers == null) {
                     return;
-                synchronized (mUsers) {
-                    mUsers.clear();
-                    for (BUserInfo loadUser : loadUsers) {
-                        mUsers.put(loadUser.id, loadUser);
-                    }
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
-            } finally {
-                parcel.recycle();
-                CloseUtils.close(is);
-            }
+                mUsers.clear();
+                for (BUserInfo loadUser : loadUsers) {
+                    mUsers.put(loadUser.id, loadUser);
+                }
+            });
         }
     }
 }

@@ -28,14 +28,6 @@ public class TokenCache {
     this.packageName = callerPkg;
   }
 
-  public TokenCache(int userId, Account account, String authTokenType, String packageName) {
-    this.userId = userId;
-    this.account = account;
-    this.authToken = authToken;
-    this.authTokenType = authTokenType;
-    this.packageName = packageName;
-  }
-
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;

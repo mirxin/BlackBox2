@@ -7,10 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
-import android.content.res.Resources;
-import android.content.res.TypedArray;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,7 +24,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,7 +31,6 @@ import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.IActivityManager;
-import mirror.com.android.internal.R_Hide;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.BProcessManager;
@@ -43,7 +38,6 @@ import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
-import xin.micro.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/5/21.
@@ -291,25 +285,14 @@ public class ActivityStack {
         ActivityRecord newIntentRecord = null;
         boolean ignore = false;
 
-        if (clearTop) {
-            if (targetActivityRecord != null) {
-                // 目标栈上面所有activity出栈
-                synchronized (targetActivityRecord.task.activities) {
-                    for (int i = targetActivityRecord.task.activities.size() - 1; i >= 0; i--) {
-                        ActivityRecord next = targetActivityRecord.task.activities.get(i);
-                        if (next != targetActivityRecord) {
-                            next.finished = true;
-                            Log.d(TAG, "makerFinish: " + next.component.toString());
-                        } else {
-                            if (singleTop) {
-                                newIntentRecord = targetActivityRecord;
-                            } else {
-                                // clearTop并且不是singleTop，目标也finish，重建。
-                                targetActivityRecord.finished = true;
-                            }
-                            break;
-                        }
-                    }
+        if (clearTop && targetActivityRecord != null && targetActivityRecord.task != null) {
+            // 目标栈上面所有activity出栈
+            if (finishActivitiesAboveLocked(targetActivityRecord.task, targetActivityRecord)) {
+                if (singleTop) {
+                    newIntentRecord = targetActivityRecord;
+                } else {
+                    // clearTop并且不是singleTop，目标也finish，重建。
+                    targetActivityRecord.finished = true;
                 }
             }
         }
@@ -344,16 +327,7 @@ public class ActivityStack {
                     // 需要调用目标onNewIntent
                     newIntentRecord = record;
                     // 目标栈上面所有activity出栈
-                    synchronized (taskRecord.activities) {
-                        for (int i = taskRecord.activities.size() - 1; i >= 0; i--) {
-                            ActivityRecord next = taskRecord.activities.get(i);
-                            if (next != record) {
-                                next.finished = true;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
+                    finishActivitiesAboveLocked(taskRecord, record);
                 }
             }
         }
@@ -364,8 +338,10 @@ public class ActivityStack {
 
         // clearTask finish All
         if (clearTask && newTask) {
-            for (ActivityRecord activity : taskRecord.activities) {
-                activity.finished = true;
+            synchronized (taskRecord.activities) {
+                for (ActivityRecord activity : taskRecord.activities) {
+                    activity.finished = true;
+                }
             }
         }
 
@@ -428,7 +404,7 @@ public class ActivityStack {
         if (targetApp == null) {
             throw new RuntimeException("Unable to create process, name:" + info.name);
         }
-        return getStartStubActivityIntentInner(intent, targetApp.vpid, userId, stubRecord, info);
+        return getStartStubActivityIntentInner(intent, targetApp.vpid, userId, stubRecord);
     }
 
     private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo activityInfo, IBinder resultTo, int launchMode) {
@@ -535,69 +511,33 @@ public class ActivityStack {
     }
 
     private ActivityRecord getTopActivityRecord() {
+        TaskRecord top;
         synchronized (mTasks) {
             synchronizeTasks();
+            // 取末位必须留在锁内：原来的顺序是锁内拷贝、锁外取末位，
+            // 中间 synchronizeTasks() 会 clear+putAll 重建 mTasks，读到的可能是旧视图。
+            top = lastTaskLocked();
         }
-        List<TaskRecord> tasks = new LinkedList<>(mTasks.values());
-        if (tasks.isEmpty())
-            return null;
-        return tasks.get(tasks.size() - 1).getTopActivityRecord();
+        return top != null ? top.getTopActivityRecord() : null;
+    }
+
+    /** 调用方需持有 {@code mTasks} 的锁；{@code mTasks} 是 LinkedHashMap，末位即最近使用的 task。 */
+    private TaskRecord lastTaskLocked() {
+        TaskRecord last = null;
+        for (TaskRecord task : mTasks.values()) {
+            last = task;
+        }
+        return last;
     }
 
     private Intent getStartStubActivityIntentInner(Intent intent, int vpid,
-                                                   int userId, StubActivityRecord target,
-                                                   ActivityInfo activityInfo) {
+                                                   int userId, StubActivityRecord target) {
         Intent shadow = new Intent();
-        TypedArray typedArray = null;
-        boolean isTranslucent = false;
-        
-        try {
-            // 获取ApplicationInfo的Resources
-            ApplicationInfo appInfo = activityInfo.applicationInfo;
-            Resources resources = null;
-            
-            // 尝试通过PackageManager获取Resources
-            if (appInfo != null) {
-                try {
-                    resources = ProcessCore.getInstance().getContext().getPackageManager().getResourcesForApplication(appInfo);
-                } catch (Exception e) {
-                    Slog.e(TAG, "Failed to get resources for " + appInfo.packageName, e);
-                }
-            }
-            
-            if (resources == null) {
-                resources = ProcessCore.getInstance().getContext().getResources();
-            }
-            
-            int themeId;
-            if (activityInfo != null && activityInfo.theme != 0
-                    && (activityInfo.theme & 0xFF000000) != 0xFF000000) {
-                themeId = activityInfo.theme;
-            } else if (appInfo != null && appInfo.theme != 0
-                    && (appInfo.theme & 0xFF000000) != 0xFF000000) {
-                themeId = appInfo.theme;
-            } else {
-                // AppCompat widgets require an AppCompat theme; the framework default
-                // android.R.style.Theme is not valid for views such as AppCompatTextView.
-                themeId = androidx.appcompat.R.style.Theme_AppCompat;
-            }
-            
-            int[] styleableWindow = R_Hide.styleable.Window.get();
-            typedArray = resources.newTheme().obtainStyledAttributes(themeId, styleableWindow);
-            
-            isTranslucent = typedArray.getBoolean(
-                R_Hide.styleable.Window_windowIsTranslucent.get(), false);
-            
-            Slog.d(TAG, activityInfo.name + ", windowIsTranslucent: " + isTranslucent);
-            
-        } catch (Throwable e) {
-            Slog.e(TAG, "Failed to parse theme for " + activityInfo.name, e);
-        } finally {
-            if (typedArray != null) {
-                typedArray.recycle();
-            }
-        }
-        
+
+        // 这里原先还会读取访客的 theme / windowIsTranslucent，用它们拼代理 Activity 的名字，
+        // 但结果从未被使用（统一走下面的标准代理）。那段代码每次启动都要 getResourcesForApplication
+        // + obtainStyledAttributes，纯属白跑，随透明代理一起删掉。
+
         // 统一使用 AndroidManifest 里声明过的标准代理 Activity。
         //
         // 这里曾按 windowIsTranslucent 拼接 "StubActivity$TP<vpid>" 作为透明代理，但该名字
@@ -610,35 +550,59 @@ public class ActivityStack {
         // EXECUTE_TRANSACTION 阶段替换成访客自己的 target intent/ActivityInfo，窗口主题（含
         // windowIsTranslucent）取自访客的 ActivityInfo，因此不需要透明代理变体。
         String stubActivityName = StubManifest.getStubActivity(vpid);
-        
+
         shadow.setComponent(new ComponentName(
-            ProcessCore.getInstance().getHostPackageName(), 
+            ProcessCore.getInstance().getHostPackageName(),
             stubActivityName
         ));
-        
+
         StubActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecordId, target.mUserId);
         return shadow;
     }
 
+    /**
+     * 把 {@code task} 中位于 {@code target} 之上的所有记录标记为 finished。
+     *
+     * @return target 是否真的在该 task 里找到（clearTop 的"目标自己是否重建"取决于此）
+     */
+    private boolean finishActivitiesAboveLocked(TaskRecord task, ActivityRecord target) {
+        if (task == null || target == null) {
+            return false;
+        }
+        synchronized (task.activities) {
+            for (int i = task.activities.size() - 1; i >= 0; i--) {
+                ActivityRecord next = task.activities.get(i);
+                if (next == target) {
+                    return true;
+                }
+                next.finished = true;
+                Log.d(TAG, "makerFinish: " + next.component);
+            }
+        }
+        return false;
+    }
+
     private void finishAllActivity(int userId) {
-        for (TaskRecord task : mTasks.values()) {
-            synchronized (task.activities) {
-                Iterator<ActivityRecord> iterator = task.activities.iterator();
-                while (iterator.hasNext()) {
-                    ActivityRecord activity = iterator.next();
-                    if (activity.userId != userId || !activity.finished) {
-                        continue;
-                    }
-                    // Drop it from the stack: keeping finished records around makes later launches
-                    // reuse their dead tokens as resultTo, which the system AMS silently rejects.
-                    iterator.remove();
-                    if (activity.token == null || activity.processRecord == null) {
-                        continue;
-                    }
-                    try {
-                        activity.processRecord.client.finishActivity(activity.token);
-                    } catch (RemoteException e) {
-                        Log.w(TAG, "finishAllActivity: failed for " + activity.component, e);
+        synchronized (mTasks) {
+            for (TaskRecord task : mTasks.values()) {
+                synchronized (task.activities) {
+                    Iterator<ActivityRecord> iterator = task.activities.iterator();
+                    while (iterator.hasNext()) {
+                        ActivityRecord activity = iterator.next();
+                        if (activity.userId != userId || !activity.finished) {
+                            continue;
+                        }
+                        // Drop it from the stack: keeping finished records around makes later launches
+                        // reuse their dead tokens as resultTo, which the system AMS silently rejects.
+                        iterator.remove();
+                        if (activity.token == null || activity.processRecord == null) {
+                            continue;
+                        }
+                        try {
+                            activity.processRecord.client.finishActivity(activity.token);
+                        } catch (RemoteException e) {
+                            Log.w(TAG, "finishAllActivity: failed for " + activity.component, e);
+                        }
                     }
                 }
             }
@@ -687,37 +651,41 @@ public class ActivityStack {
     }
 
     private ActivityRecord findActivityRecordByComponentName(int userId, ComponentName componentName) {
-        ActivityRecord record = null;
-        for (TaskRecord next : mTasks.values()) {
-            if (userId == next.userId) {
-                for (ActivityRecord activity : next.activities) {
-                    // A destroyed activity must never be reused as the target of clearTop /
-                    // SINGLE_TASK, its token can not be resumed any more.
-                    if (!activity.finished && activity.component.equals(componentName)) {
-                        record = activity;
-                        break;
-                    }
-                }
-            }
-        }
-        return record;
-    }
-
-    private ActivityRecord findActivityRecordByToken(int userId, IBinder token) {
-        ActivityRecord record = null;
-        if (token != null) {
+        synchronized (mTasks) {
+            ActivityRecord record = null;
             for (TaskRecord next : mTasks.values()) {
                 if (userId == next.userId) {
                     for (ActivityRecord activity : next.activities) {
-                        if (activity.token != null && activity.token.equals(token)) {
+                        // A destroyed activity must never be reused as the target of clearTop /
+                        // SINGLE_TASK, its token can not be resumed any more.
+                        if (!activity.finished && activity.component.equals(componentName)) {
                             record = activity;
                             break;
                         }
                     }
                 }
             }
+            return record;
         }
-        return record;
+    }
+
+    private ActivityRecord findActivityRecordByToken(int userId, IBinder token) {
+        synchronized (mTasks) {
+            ActivityRecord record = null;
+            if (token != null) {
+                for (TaskRecord next : mTasks.values()) {
+                    if (userId == next.userId) {
+                        for (ActivityRecord activity : next.activities) {
+                            if (activity.token != null && activity.token.equals(token)) {
+                                record = activity;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            return record;
+        }
     }
 
     private TaskRecord findTaskRecordByTaskAffinityLocked(int userId, String taskAffinity) {

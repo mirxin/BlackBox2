@@ -240,14 +240,16 @@ public class DaemonService extends Service {
     }
 
     private void ensureNotificationChannel() {
-        if (!BuildCompat.isOreo()) {
+        // 直接用 SDK_INT 判断（等价于 BuildCompat.isOreo()），后面的 getNotificationChannel
+        // 也就不会再多判一次版本。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return;
         }
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) {
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(getChannelId()) != null) {
+        if (nm.getNotificationChannel(getChannelId()) != null) {
             return;
         }
         // IMPORTANCE_MIN：只在前台服务必需的“运行中”区域出现，不响铃、不弹窗。

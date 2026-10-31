@@ -12,7 +12,12 @@ import xin.micro.blackbox.server.pm.BPackageSettings;
  * 此处无Bug
  */
 public interface Executor {
-    public static final String TAG = "InstallExecutor";
 
+    /**
+     * 安装/卸载流程中的一步。
+     *
+     * @param userId 目标虚拟用户；{@code -1} 表示不针对具体用户（例如更新包）。
+     * @return 0 表示成功，非 0 会中断后续步骤并直接作为整体结果返回。
+     */
     int exec(BPackageSettings ps, InstallOption option, int userId);
 }

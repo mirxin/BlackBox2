@@ -73,17 +73,14 @@ public class ComponentResolver {
 
     private void removeAllComponentsLocked(BPackage pkg) {
         int componentSize;
-        StringBuilder r;
         int i;
 
         componentSize = pkg.activities.size();
-        r = null;
         for (i = 0; i < componentSize; i++) {
             BPackage.Activity a = pkg.activities.get(i);
             mActivities.removeActivity(a, "activity");
         }
         componentSize = pkg.providers.size();
-        r = null;
         for (i = 0; i < componentSize; i++) {
             BPackage.Provider p = pkg.providers.get(i);
             mProviders.removeProvider(p);
@@ -102,14 +99,12 @@ public class ComponentResolver {
         }
 
         componentSize = pkg.receivers.size();
-        r = null;
         for (i = 0; i < componentSize; i++) {
             BPackage.Activity a = pkg.receivers.get(i);
             mReceivers.removeActivity(a, "receiver");
         }
 
         componentSize = pkg.services.size();
-        r = null;
         for (i = 0; i < componentSize; i++) {
             BPackage.Service s = pkg.services.get(i);
             mServices.removeService(s);
@@ -146,20 +141,22 @@ public class ComponentResolver {
                             p.info.authority = p.info.authority + ";" + name;
                         }
                     } else {
-                        final BPackage.Provider other =
-                                mProvidersByAuthority.get(name);
-                        final ComponentName component =
-                                (other != null && other.getComponentName() != null)
-                                        ? other.getComponentName() : null;
-                        final String packageName =
-                                component != null ? component.getPackageName() : "?";
-                        // Slog.w(TAG, "Skipping provider name " + name
-                        //         + " (in package " + pkg.applicationInfo.packageName + ")"
-                        //         + ": name already used by " + packageName);
+                        // 该 authority 已被别的包占用：保留先注册的那个，跳过这里的 name。
+                        Slog.w(TAG, "Skipping provider name " + name
+                                + " (in package " + pkg.applicationInfo.packageName + ")"
+                                + ": name already used by "
+                                + packageNameOf(mProvidersByAuthority.get(name)));
                     }
                 }
             }
         }
+    }
+
+    private static String packageNameOf(BPackage.Provider provider) {
+        if (provider == null || provider.getComponentName() == null) {
+            return "?";
+        }
+        return provider.getComponentName().getPackageName();
     }
 
     private void addReceiversLocked(BPackage pkg) {

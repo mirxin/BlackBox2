@@ -29,20 +29,25 @@ import xin.micro.blackbox.server.user.BUserManagerService;
  * しーＪ
  * 此处无Bug
  */
-public class BlackBoxSystem {
-    private static BlackBoxSystem sBlackBoxSystem;
-    private final List<ISystemService> mServices = new ArrayList<>();
-    private final static AtomicBoolean isStartup = new AtomicBoolean(false);
+public final class BlackBoxSystem {
+    private static volatile BlackBoxSystem sBlackBoxSystem;
+    private static final AtomicBoolean isStartup = new AtomicBoolean(false);
 
     public static BlackBoxSystem getSystem() {
-        if (sBlackBoxSystem == null) {
+        BlackBoxSystem system = sBlackBoxSystem;
+        if (system == null) {
             synchronized (BlackBoxSystem.class) {
-                if (sBlackBoxSystem == null) {
-                    sBlackBoxSystem = new BlackBoxSystem();
+                system = sBlackBoxSystem;
+                if (system == null) {
+                    system = new BlackBoxSystem();
+                    sBlackBoxSystem = system;
                 }
             }
         }
-        return sBlackBoxSystem;
+        return system;
+    }
+
+    private BlackBoxSystem() {
     }
 
     public void startup() {
@@ -50,25 +55,32 @@ public class BlackBoxSystem {
             return;
         }
         BEnvironmentX.load();
-        
-        mServices.add(BPackageManagerService.get());
-        mServices.add(BUserManagerService.get());
-        mServices.add(BActivityManagerService.get());
-        mServices.add(BJobManagerService.get());
-        mServices.add(BStorageManagerService.get());
-        mServices.add(BPackageInstallerService.get());
-        // mServices.add(BProcessManager.get());
-        mServices.add(BNotificationManagerService.get());
-        mServices.add(BLocationManagerService.get());
 
-        for (ISystemService service : mServices) {
+        List<ISystemService> services = new ArrayList<>();
+        services.add(BPackageManagerService.get());
+        services.add(BUserManagerService.get());
+        services.add(BActivityManagerService.get());
+        services.add(BJobManagerService.get());
+        services.add(BStorageManagerService.get());
+        services.add(BPackageInstallerService.get());
+        services.add(BNotificationManagerService.get());
+        services.add(BLocationManagerService.get());
+
+        for (ISystemService service : services) {
             service.systemReady();
         }
 
-        List<String> preInstallPackages = ClientSystemEnv.getPreInstallPackages();
-        for (String preInstallPackage : preInstallPackages) {
+        // PM 必须最先就绪：下面的预装包依赖 BPackageManagerService 已经能解析 APK。
+        installPreInstalledPackages();
+    }
+
+    private void installPreInstalledPackages() {
+        for (String preInstallPackage : ClientSystemEnv.getPreInstallPackages()) {
             try {
                 PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(preInstallPackage, 0);
+                if (packageInfo == null || packageInfo.applicationInfo == null) {
+                    continue;
+                }
                 BPackageManagerService.get().installPackageAsUser(packageInfo.applicationInfo.sourceDir,
                         InstallOption.installBySystem(), BUserHandle.USER_ALL);
             } catch (PackageManager.NameNotFoundException ignored) {

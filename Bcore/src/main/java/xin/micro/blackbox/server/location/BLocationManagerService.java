@@ -1,13 +1,8 @@
 package xin.micro.blackbox.server.location;
 
-import android.os.Parcel;
-import android.util.AtomicFile;
 import android.util.SparseArray;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,9 +12,7 @@ import xin.micro.blackbox.entity.location.BCell;
 import xin.micro.blackbox.entity.location.BLocation;
 import xin.micro.blackbox.entity.location.BLocationConfig;
 import xin.micro.blackbox.server.ISystemService;
-import xin.micro.blackbox.utils.CloseUtils;
-import xin.micro.blackbox.utils.FileUtils;
-import xin.micro.blackbox.utils.Slog;
+import xin.micro.blackbox.server.ParcelFileUtils;
 
 /**
  * Ported from the upstream snapshot's {@code core/system/location/BLocationManagerService} and
@@ -45,6 +38,14 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     private final SparseArray<HashMap<String, BLocationConfig>> mLocationConfigs = new SparseArray<>();
     private final BLocationConfig mGlobalConfig = new BLocationConfig();
 
+    /**
+     * 从一份 {@link BLocationConfig} 里取字段。用自建接口而不是 {@code java.util.function.Function}：
+     * 后者的 minSdk 是 24，本模块 minSdk 23 且没有开 core library desugaring。
+     */
+    private interface ConfigValue<T> {
+        T get(BLocationConfig config);
+    }
+
     public static BLocationManagerService get() {
         return sService;
     }
@@ -67,11 +68,27 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         }
     }
 
+    /**
+     * 七处 getter 共用的取值规则：本包配置 → 全局配置（{@code GLOBAL_MODE}）→ null。
+     */
+    private <T> T readConfig(int userId, String pkg, ConfigValue<T> own) {
+        BLocationConfig config = getOrCreateConfig(userId, pkg);
+        switch (config.pattern) {
+            case BLocationConfig.OWN_MODE:
+                return own.get(config);
+            case BLocationConfig.GLOBAL_MODE:
+                synchronized (mGlobalConfig) {
+                    return own.get(mGlobalConfig);
+                }
+            case BLocationConfig.CLOSE_MODE:
+            default:
+                return null;
+        }
+    }
+
     @Override
     public int getPattern(int userId, String pkg) {
-        synchronized (mLocationConfigs) {
-            return getOrCreateConfig(userId, pkg).pattern;
-        }
+        return getOrCreateConfig(userId, pkg).pattern;
     }
 
     @Override
@@ -92,18 +109,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BLocation getLocation(int userId, String pkg) {
-        BLocationConfig config = getOrCreateConfig(userId, pkg);
-        switch (config.pattern) {
-            case BLocationConfig.OWN_MODE:
-                return config.location;
-            case BLocationConfig.GLOBAL_MODE:
-                synchronized (mGlobalConfig) {
-                    return mGlobalConfig.location;
-                }
-            case BLocationConfig.CLOSE_MODE:
-            default:
-                return null;
-        }
+        return readConfig(userId, pkg, config -> config.location);
     }
 
     @Override
@@ -131,17 +137,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BCell getCell(int userId, String pkg) {
-        BLocationConfig config = getOrCreateConfig(userId, pkg);
-        switch (config.pattern) {
-            case BLocationConfig.OWN_MODE:
-                return config.cell;
-            case BLocationConfig.GLOBAL_MODE:
-                synchronized (mGlobalConfig) {
-                    return mGlobalConfig.cell;
-                }
-            default:
-                return null;
-        }
+        return readConfig(userId, pkg, config -> config.cell);
     }
 
     @Override
@@ -154,17 +150,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public List<BCell> getAllCell(int userId, String pkg) {
-        BLocationConfig config = getOrCreateConfig(userId, pkg);
-        switch (config.pattern) {
-            case BLocationConfig.OWN_MODE:
-                return config.allCell;
-            case BLocationConfig.GLOBAL_MODE:
-                synchronized (mGlobalConfig) {
-                    return mGlobalConfig.allCell;
-                }
-            default:
-                return null;
-        }
+        return readConfig(userId, pkg, config -> config.allCell);
     }
 
     @Override
@@ -177,17 +163,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public List<BCell> getNeighboringCell(int userId, String pkg) {
-        BLocationConfig config = getOrCreateConfig(userId, pkg);
-        switch (config.pattern) {
-            case BLocationConfig.OWN_MODE:
-                return config.neighboringCellInfo;
-            case BLocationConfig.GLOBAL_MODE:
-                synchronized (mGlobalConfig) {
-                    return mGlobalConfig.neighboringCellInfo;
-                }
-            default:
-                return null;
-        }
+        return readConfig(userId, pkg, config -> config.neighboringCellInfo);
     }
 
     @Override
@@ -234,36 +210,24 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     public void save() {
         synchronized (mGlobalConfig) {
             synchronized (mLocationConfigs) {
-                Parcel parcel = Parcel.obtain();
-                AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getFakeLocationConf());
-                FileOutputStream outputStream = null;
-                try {
-                    mGlobalConfig.writeToParcel(parcel, 0);
+                ParcelFileUtils.writeAtomically(
+                        BEnvironmentX.PrivateRoot.System.Config.getFakeLocationConf(),
+                        this::writeConfig);
+            }
+        }
+    }
 
-                    parcel.writeInt(mLocationConfigs.size());
-                    for (int i = 0; i < mLocationConfigs.size(); i++) {
-                        int userId = mLocationConfigs.keyAt(i);
-                        HashMap<String, BLocationConfig> packages = mLocationConfigs.valueAt(i);
-                        parcel.writeInt(userId);
-                        parcel.writeInt(packages.size());
-                        for (Map.Entry<String, BLocationConfig> entry : packages.entrySet()) {
-                            parcel.writeString(entry.getKey());
-                            entry.getValue().writeToParcel(parcel, 0);
-                        }
-                    }
-                    parcel.setDataPosition(0);
-                    outputStream = atomicFile.startWrite();
-                    FileUtils.writeParcelToOutput(parcel, outputStream);
-                    atomicFile.finishWrite(outputStream);
-                } catch (Throwable e) {
-                    Slog.w(TAG, "save fake location config failed", e);
-                    if (outputStream != null) {
-                        atomicFile.failWrite(outputStream);
-                    }
-                } finally {
-                    parcel.recycle();
-                    CloseUtils.close(outputStream);
-                }
+    private void writeConfig(android.os.Parcel parcel) {
+        mGlobalConfig.writeToParcel(parcel, 0);
+        parcel.writeInt(mLocationConfigs.size());
+        for (int i = 0; i < mLocationConfigs.size(); i++) {
+            int userId = mLocationConfigs.keyAt(i);
+            HashMap<String, BLocationConfig> packages = mLocationConfigs.valueAt(i);
+            parcel.writeInt(userId);
+            parcel.writeInt(packages.size());
+            for (Map.Entry<String, BLocationConfig> entry : packages.entrySet()) {
+                parcel.writeString(entry.getKey());
+                entry.getValue().writeToParcel(parcel, 0);
             }
         }
     }
@@ -273,43 +237,35 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         if (!conf.exists()) {
             return;
         }
-        Parcel parcel = Parcel.obtain();
-        InputStream inputStream = null;
-        try {
-            inputStream = new FileInputStream(conf);
-            byte[] bytes = FileUtils.toByteArray(inputStream);
-            parcel.unmarshall(bytes, 0, bytes.length);
-            parcel.setDataPosition(0);
-
-            BLocationConfig global = BLocationConfig.CREATOR.createFromParcel(parcel);
-            synchronized (mGlobalConfig) {
-                mGlobalConfig.pattern = global.pattern;
-                mGlobalConfig.location = global.location;
-                mGlobalConfig.cell = global.cell;
-                mGlobalConfig.allCell = global.allCell;
-                mGlobalConfig.neighboringCellInfo = global.neighboringCellInfo;
-            }
-
-            synchronized (mLocationConfigs) {
-                mLocationConfigs.clear();
-                int userCount = parcel.readInt();
-                for (int i = 0; i < userCount; i++) {
-                    int userId = parcel.readInt();
-                    int packageCount = parcel.readInt();
-                    HashMap<String, BLocationConfig> packages = new HashMap<>();
-                    for (int j = 0; j < packageCount; j++) {
-                        String pkg = parcel.readString();
-                        packages.put(pkg, BLocationConfig.CREATOR.createFromParcel(parcel));
-                    }
-                    mLocationConfigs.put(userId, packages);
-                }
-            }
-        } catch (Throwable e) {
-            Slog.w(TAG, "bad fake location config, resetting", e);
+        if (!ParcelFileUtils.read(conf, this::readConfig)) {
+            // 配置损坏（旧版本格式/写到一半）：删掉，让下一次 save() 重新生成。
             conf.delete();
-        } finally {
-            parcel.recycle();
-            CloseUtils.close(inputStream);
+        }
+    }
+
+    private void readConfig(android.os.Parcel parcel) {
+        BLocationConfig global = BLocationConfig.CREATOR.createFromParcel(parcel);
+        synchronized (mGlobalConfig) {
+            mGlobalConfig.pattern = global.pattern;
+            mGlobalConfig.location = global.location;
+            mGlobalConfig.cell = global.cell;
+            mGlobalConfig.allCell = global.allCell;
+            mGlobalConfig.neighboringCellInfo = global.neighboringCellInfo;
+        }
+
+        synchronized (mLocationConfigs) {
+            mLocationConfigs.clear();
+            int userCount = parcel.readInt();
+            for (int i = 0; i < userCount; i++) {
+                int userId = parcel.readInt();
+                int packageCount = parcel.readInt();
+                HashMap<String, BLocationConfig> packages = new HashMap<>();
+                for (int j = 0; j < packageCount; j++) {
+                    String pkg = parcel.readString();
+                    packages.put(pkg, BLocationConfig.CREATOR.createFromParcel(parcel));
+                }
+                mLocationConfigs.put(userId, packages);
+            }
         }
     }
 }

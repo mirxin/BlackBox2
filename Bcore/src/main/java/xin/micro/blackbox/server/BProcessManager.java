@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import xin.micro.blackbox.client.IBClient;
 import xin.micro.blackbox.client.StubManifest;
@@ -36,36 +35,48 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>虚拟进程表。{@link #mProcessMap} 与 {@link #mPidsSelfLocked} 是同一次写入维护的两份索引
+ * （前者按 vuid 分组的具名进程，后者按创建顺序的平表），**必须共用 {@link #mProcessLock}**：
+ * 历史上两个索引各用一把锁，一次 remove 只拿其中一把，导致两者可以永久不一致（平表里留着
+ * 已经被干掉的记录，{@code killAllByPackageName} 又按平表重建映射）。</p>
  */
 public class BProcessManager {
     public static final String TAG = "VProcessManager";
 
-    public static BProcessManager sVProcessManager = new BProcessManager();
-    private Map<Integer, Map<String, ProcessRecord>> mProcessMap = new HashMap<>();
-    //    private Map<String, ProcessRecord> mProcessMap = new HashMap<>();
-    private final List<ProcessRecord> mPidsSelfLocked = new ArrayList<>();
+    private static final BProcessManager sInstance = new BProcessManager();
 
+    /**
+     * vuid -> processName -> record。
+     */
+    private final Map<Integer, Map<String, ProcessRecord>> mProcessMap = new HashMap<>();
+    private final List<ProcessRecord> mPidsSelfLocked = new ArrayList<>();
     private final Object mProcessLock = new Object();
-    private AtomicInteger mProcess = new AtomicInteger(0);
 
     public static BProcessManager get() {
-        return sVProcessManager;
+        return sInstance;
     }
 
+    /**
+     * 为一个还没起来的虚拟进程分配 vpid 并落地到进程表，返回的 record 已经带有真实的 pid。
+     *
+     * @param vpid 已知的 vpid（从 stub 进程名解析出来），传 -1 表示由本方法分配空闲槽位
+     */
     public ProcessRecord startProcessIfNeedLocked(String packageName, String processName, int userId, int vpid, int callingUid, int callingPid) {
-        runProcessGC();
         ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
-        if (info == null)
+        if (info == null) {
             return null;
-        ProcessRecord app;
-        int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-        Map<String, ProcessRecord> vProcess = mProcessMap.get(vuid);
-
-        if (vProcess == null) {
-            vProcess = new HashMap<>();
         }
+        int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
+        ProcessRecord app;
         synchronized (mProcessLock) {
-            if (vpid == -1) {
+            Map<String, ProcessRecord> vProcess = mProcessMap.get(vuid);
+            if (vProcess == null) {
+                vProcess = new HashMap<>();
+                mProcessMap.put(vuid, vProcess);
+            }
+
+            if (vpid < 0) {
                 app = vProcess.get(processName);
                 if (app != null) {
                     if (app.initLock != null) {
@@ -78,14 +89,10 @@ public class BProcessManager {
                 vpid = getUsingVPidL();
                 Slog.d(TAG, "init vUid = " + vuid + ", vPid = " + vpid);
             }
-            if (vpid == -1) {
+            if (vpid < 0) {
                 throw new RuntimeException("No processes available");
             }
-//            if (app != null) {
-//                Slog.w(TAG, "remove invalid process record: " + app.processName);
-//                mProcessMap.remove(app.processName);
-//                mPidsSelfLocked.remove(app);
-//            }
+
             app = new ProcessRecord(info, processName, 0, vpid, callingUid);
             app.uid = vuid;
             app.vuid = vuid;
@@ -95,72 +102,64 @@ public class BProcessManager {
             vProcess.put(processName, app);
             mPidsSelfLocked.add(app);
 
-            mProcessMap.put(app.vuid, vProcess);
             if (!initProcessL(app)) {
-                //init process fail
+                // init process fail
                 vProcess.remove(processName);
                 mPidsSelfLocked.remove(app);
-                app = null;
-            } else {
-                app.pid = getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(app.vpid));
+                return null;
             }
+            app.pid = getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(app.vpid));
+            return app;
         }
-        return app;
     }
 
+    /**
+     * 找一个未被占用的 vpid 槽位（{@code 0 .. StubManifest.FREE_COUNT-1}）。
+     *
+     * <p>用一张布尔位图替代原来的「对每个槽位线性扫一遍进程表」（O(FREE_COUNT × N)）。</p>
+     */
     private int getUsingVPidL() {
-        ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
-        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
-        for (int i = 0; i < StubManifest.FREE_COUNT; i++) {
-            boolean using = false;
-            for (ProcessRecord processRecord : mPidsSelfLocked) {
-                if (processRecord.vpid == i) {
-                    using = true;
-                    break;
-                }
+        boolean[] used = new boolean[StubManifest.FREE_COUNT];
+        for (ProcessRecord record : mPidsSelfLocked) {
+            if (record.vpid >= 0 && record.vpid < used.length) {
+                used[record.vpid] = true;
             }
-            if (using)
-                continue;
-            return i;
+        }
+        for (int i = 0; i < used.length; i++) {
+            if (!used[i]) {
+                return i;
+            }
         }
         return -1;
     }
 
     public void restartProcess(String packageName, String processName, int userId) {
-        synchronized (mProcessLock) {
-            int callingUid = Binder.getCallingUid();
-            int callingPid = Binder.getCallingPid();
-            ProcessRecord app;
-            synchronized (mProcessLock) {
-                app = findProcessByPid(callingPid);
-            }
-            if (app == null) {
-                String stubProcessName = getProcessName(ProcessCore.getInstance().getContext(), callingPid);
-                int vpid = parseVPid(stubProcessName);
-                startProcessIfNeedLocked(packageName, processName, userId, vpid, callingUid, callingPid);
-            }
+        int callingUid = Binder.getCallingUid();
+        int callingPid = Binder.getCallingPid();
+        if (findProcessByPid(callingPid) != null) {
+            return;
         }
+        // startProcessIfNeedLocked 自己会加锁，这里不能再套一层 mProcessLock：
+        // 原来的双层 synchronized 是同一把锁，纯属重复加锁，且把 getProcessName 的系统调用
+        // 一起关在锁里。
+        String stubProcessName = getProcessName(ProcessCore.getInstance().getContext(), callingPid);
+        int vpid = parseVPid(stubProcessName);
+        startProcessIfNeedLocked(packageName, processName, userId, vpid, callingUid, callingPid);
     }
 
     private int parseVPid(String stubProcessName) {
-        String prefix;
         if (stubProcessName == null) {
             return -1;
-        } else {
-            prefix = ProcessCore.getInstance().getHostPackageName() + ":p";
         }
+        String prefix = ProcessCore.getInstance().getHostPackageName() + ":p";
         if (stubProcessName.startsWith(prefix)) {
             try {
                 return Integer.parseInt(stubProcessName.substring(prefix.length()));
-            } catch (NumberFormatException e) {
-                // ignore
+            } catch (NumberFormatException ignored) {
+                // stub 进程名不是 :pN 的形态，交给调用方分配槽位
             }
         }
         return -1;
-    }
-
-    private void runProcessGC() {
-        // todo
     }
 
     private boolean initProcessL(ProcessRecord record) {
@@ -210,12 +209,17 @@ public class BProcessManager {
     public void onProcessDie(ProcessRecord record) {
         synchronized (mProcessLock) {
             record.kill();
-            Map<String, ProcessRecord> remove = mProcessMap.remove(record.vuid);
-            if (remove != null)
-                remove.remove(record.processName);
+            Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
+            if (processes != null) {
+                processes.remove(record.processName);
+                if (processes.isEmpty()) {
+                    mProcessMap.remove(record.vuid);
+                }
+            }
             mPidsSelfLocked.remove(record);
-            BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
         }
+        BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
+
         // 进程死亡时框架不会给 ActivityStack 发任何 destroy 回调，留下的 ActivityRecord 会一直
         // 被当成"还活着"，下一次点击图标就会命中 "already in front, skip" 而毫无反应。
         // 注意必须在 mProcessLock 之外调用：ActivityStack 会反过来查询进程存活状态。
@@ -234,7 +238,7 @@ public class BProcessManager {
         if (record == null) {
             return false;
         }
-        synchronized (mPidsSelfLocked) {
+        synchronized (mProcessLock) {
             for (ProcessRecord processRecord : mPidsSelfLocked) {
                 if (processRecord == record) {
                     return true;
@@ -252,60 +256,61 @@ public class BProcessManager {
             int appId = BPackageManagerService.get().getAppId(packageName);
             int vuid = BUserHandle.getUid(userId, appId);
             Map<String, ProcessRecord> processRecordMap = mProcessMap.get(vuid);
-            if (processRecordMap == null)
-                return null;
-            return processRecordMap.get(processName);
+            return processRecordMap == null ? null : processRecordMap.get(processName);
         }
     }
 
     public void killAllByPackageName(String packageName) {
+        int appId = BPackageManagerService.get().getAppId(packageName);
         synchronized (mProcessLock) {
-            synchronized (mPidsSelfLocked) {
-                List<ProcessRecord> tmp = new ArrayList<>(mPidsSelfLocked);
-                int appId = BPackageManagerService.get().getAppId(packageName);
-                for (ProcessRecord processRecord : mPidsSelfLocked) {
-                    int appId1 = BUserHandle.getAppId(processRecord.vuid);
-                    if (appId == appId1) {
-                        mProcessMap.remove(processRecord.vuid);
-                        tmp.remove(processRecord);
-                        processRecord.kill();
+            List<ProcessRecord> dying = new ArrayList<>();
+            for (ProcessRecord record : mPidsSelfLocked) {
+                if (BUserHandle.getAppId(record.vuid) == appId) {
+                    dying.add(record);
+                }
+            }
+            for (ProcessRecord record : dying) {
+                Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
+                if (processes != null) {
+                    processes.remove(record.processName);
+                    if (processes.isEmpty()) {
+                        mProcessMap.remove(record.vuid);
                     }
                 }
-                mPidsSelfLocked.clear();
-                mPidsSelfLocked.addAll(tmp);
+                mPidsSelfLocked.remove(record);
+            }
+            // kill 会走 binder/signal，放在锁外做，避免持有进程表锁等系统调用。
+            for (ProcessRecord record : dying) {
+                record.kill();
             }
         }
     }
 
     public void killPackageAsUser(String packageName, int userId) {
+        int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
         synchronized (mProcessLock) {
-            int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-            Map<String, ProcessRecord> process = mProcessMap.get(vuid);
-            if (process == null)
+            Map<String, ProcessRecord> processes = mProcessMap.remove(vuid);
+            if (processes == null) {
                 return;
-            for (ProcessRecord value : process.values()) {
-                value.kill();
             }
-            mProcessMap.remove(vuid);
+            mPidsSelfLocked.removeAll(processes.values());
+            for (ProcessRecord record : processes.values()) {
+                record.kill();
+            }
         }
     }
 
-
     public int getUserIdByCallingPid(int callingPid) {
-        synchronized (mProcessLock) {
-            ProcessRecord callingProcess = BProcessManager.get().findProcessByPid(callingPid);
-            if (callingProcess == null) {
-                return 0;
-            }
-            return callingProcess.userId;
-        }
+        ProcessRecord callingProcess = findProcessByPid(callingPid);
+        return callingProcess == null ? 0 : callingProcess.userId;
     }
 
     public ProcessRecord findProcessByPid(int pid) {
-        synchronized (mPidsSelfLocked) {
+        synchronized (mProcessLock) {
             for (ProcessRecord processRecord : mPidsSelfLocked) {
-                if (processRecord.pid == pid)
+                if (processRecord.pid == pid) {
                     return processRecord;
+                }
             }
             return null;
         }
@@ -341,12 +346,11 @@ public class BProcessManager {
         return -1;
     }
 
-  public List<ProcessRecord> getPackageProcessAsUser(String packageName, int userId) {
-    synchronized (mProcessMap) {
-      int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-      Map<String, ProcessRecord> process = mProcessMap.get(buid);
-      if (process == null) return new ArrayList<>();
-      return new ArrayList<>(process.values());
+    public List<ProcessRecord> getPackageProcessAsUser(String packageName, int userId) {
+        int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
+        synchronized (mProcessLock) {
+            Map<String, ProcessRecord> process = mProcessMap.get(buid);
+            return process == null ? new ArrayList<ProcessRecord>() : new ArrayList<>(process.values());
+        }
     }
-  }
 }

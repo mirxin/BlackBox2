@@ -1,10 +1,8 @@
 package xin.micro.blackbox.server.os;
 
-import android.content.Context;
 import android.net.Uri;
 import android.os.Process;
 import android.os.RemoteException;
-import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 
 import java.io.File;
@@ -26,26 +24,30 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * 此处无Bug
  */
 public class BStorageManagerService extends IBStorageManagerService.Stub implements ISystemService {
-    private static BStorageManagerService sService = new BStorageManagerService();
-    private StorageManager mStorageManager;
+    private static final BStorageManagerService sService = new BStorageManagerService();
 
     public static BStorageManagerService get() {
         return sService;
     }
 
-    public BStorageManagerService() {
-        mStorageManager = (StorageManager) ProcessCore.getInstance().getContext().getSystemService(Context.STORAGE_SERVICE);
-    }
-
     @Override
     public StorageVolume[] getVolumeList(int uid, String packageName, int flags, int userId) throws RemoteException {
         try {
-            StorageVolume[] storageVolumes = mirror.android.os.storage.StorageManager.getVolumeList.call(BUserHandle.getUserId(Process.myUid()), 0);
+            StorageVolume[] storageVolumes = mirror.android.os.storage.StorageManager.getVolumeList
+                    .call(BUserHandle.getUserId(Process.myUid()), 0);
+            // 反射调用失败时可能拿到 null，直接遍历会 NPE 而不是走到下面的兜底。
+            if (storageVolumes == null) {
+                return new StorageVolume[]{};
+            }
+            final File emulatedRoot = BEnvironmentX.ExternalRoot.Storage.getEmulatedRoot(userId);
+            final boolean isPie = BuildCompat.isPie();
             for (StorageVolume storageVolume : storageVolumes) {
-                mirror.android.os.storage.StorageVolume.mPath.set(storageVolume, BEnvironmentX.ExternalRoot.Storage.getEmulatedRoot(userId));
-
-                if (BuildCompat.isPie()) {
-                    mirror.android.os.storage.StorageVolume.mInternalPath.set(storageVolume, BEnvironmentX.ExternalRoot.Storage.getEmulatedRoot(userId));
+                if (storageVolume == null) {
+                    continue;
+                }
+                mirror.android.os.storage.StorageVolume.mPath.set(storageVolume, emulatedRoot);
+                if (isPie) {
+                    mirror.android.os.storage.StorageVolume.mInternalPath.set(storageVolume, emulatedRoot);
                 }
             }
             return storageVolumes;

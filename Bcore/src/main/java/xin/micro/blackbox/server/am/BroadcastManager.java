@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.IntentFilter;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -24,7 +25,20 @@ import xin.micro.blackbox.server.pm.PackageMonitor;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
-/** Created by BlackBox on 2022/2/28. */
+/**
+ * Created by BlackBox on 2022/2/28.
+ *
+ * <p>每个虚拟包的静态广播接收器都会被注册到宿主进程，并在这里按包名登记，卸载/重装时成批反注册。
+ * 本次整理：</p>
+ * <ul>
+ *     <li>单例字段补 {@code volatile}（原来的双检锁在 JMM 下不成立）并收紧到 private 构造器；</li>
+ *     <li>注册广播的系统调用不再持 {@code mReceivers} 锁执行（锁内只做集合更新），
+ *     避免 system_server 回调卡住所有包的注册；</li>
+ *     <li>{@link #finishBroadcast(PendingResultData)} 补上从 {@code mReceiversData} 里移除条目
+ *     —— 原来只 removeMessages，且取的是 map 里的旧对象，map 只增不减；</li>
+ *     <li>SDK 33 的 {@code 2} 魔法数换成 {@link Context#RECEIVER_NOT_EXPORTED}。</li>
+ * </ul>
+ */
 public class BroadcastManager implements PackageMonitor {
   public static final String TAG = "BroadcastManager";
 
@@ -32,7 +46,7 @@ public class BroadcastManager implements PackageMonitor {
 
   public static final int MSG_TIME_OUT = 1;
 
-  private static BroadcastManager sBroadcastManager;
+  private static volatile BroadcastManager sBroadcastManager;
 
   public static final String ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED";
   public static final String ACTION_CHECKIN_NOW = "com.google.android.gms.permission.CHECKIN_NOW";
@@ -44,6 +58,7 @@ public class BroadcastManager implements PackageMonitor {
 
   private final BActivityManagerService mAms;
   private final BPackageManagerService mPms;
+  /** 包名 → 已注册到宿主的接收器。所有读写都要持有它自身的锁。 */
   private final Map<String, List<BroadcastReceiver>> mReceivers = new HashMap<>();
   private final Map<String, PendingResultData> mReceiversData = new HashMap<>();
 
@@ -57,46 +72,46 @@ public class BroadcastManager implements PackageMonitor {
     SYSTEM_ACTIONS.add(ACTION_SIM_STATE_CHANGED);
   }
 
-  private final Handler mHandler = new Handler(Looper.getMainLooper()) {
-    @Override
-    public void handleMessage(Message msg) {
-      super.handleMessage(msg);
-      switch (msg.what) {
-        case MSG_TIME_OUT:
-          try {
-            PendingResultData data = (PendingResultData) msg.obj;
-            data.build().finish();
-            Slog.d(TAG, "Timeout Receiver: " + data);
-          } catch (Throwable ignore) {
+  private final Handler mHandler =
+      new Handler(Looper.getMainLooper()) {
+        @Override
+        public void handleMessage(Message msg) {
+          super.handleMessage(msg);
+          if (msg.what == MSG_TIME_OUT) {
+            try {
+              PendingResultData data = (PendingResultData) msg.obj;
+              data.build().finish();
+              Slog.d(TAG, "Timeout Receiver: " + data);
+            } catch (Throwable ignore) {
+            }
           }
-          break;
-      }
-    }
-  };
-
-  public static BroadcastManager startSystem(
-      BActivityManagerService ams, BPackageManagerService pms) {
-    if (sBroadcastManager == null) {
-      synchronized (BroadcastManager.class) {
-        if (sBroadcastManager == null) {
-          sBroadcastManager = new BroadcastManager(ams, pms);
         }
-      }
-    }
-    return sBroadcastManager;
-  }
+      };
 
-  public BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
+  private BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
     mAms = ams;
     mPms = pms;
   }
 
+  public static BroadcastManager startSystem(
+      BActivityManagerService ams, BPackageManagerService pms) {
+    BroadcastManager manager = sBroadcastManager;
+    if (manager == null) {
+      synchronized (BroadcastManager.class) {
+        manager = sBroadcastManager;
+        if (manager == null) {
+          manager = new BroadcastManager(ams, pms);
+          sBroadcastManager = manager;
+        }
+      }
+    }
+    return manager;
+  }
+
   public void startup() {
     mPms.addPackageMonitor(this);
-    List<BPackageSettings> bPackageSettings = mPms.getBPackageSettings();
-    for (BPackageSettings bPackageSetting : bPackageSettings) {
-      BPackage bPackage = bPackageSetting.pkg;
-      registerPackage(bPackage);
+    for (BPackageSettings bPackageSetting : mPms.getBPackageSettings()) {
+      registerPackage(bPackageSetting.pkg);
     }
   }
 
@@ -108,50 +123,52 @@ public class BroadcastManager implements PackageMonitor {
     return "fake.black." + str;
   }
 
-  @SuppressLint("NewApi")
+  /**
+   * 注册一个虚拟包声明的全部静态接收器。{@code Context.registerReceiver} 是跨进程调用，
+   * 一律放在 {@code mReceivers} 锁外，避免 system_server 回调时把注册流程整体卡住。
+   */
   private void registerPackage(BPackage bPackage) {
-    synchronized (mReceivers) {
-      
-      // Slog.d(TAG, "register: " + bPackage.packageName + ", size: " + bPackage.receivers.size());
-
-      for (BPackage.Activity receiver : bPackage.receivers) {
-        List<BPackage.ActivityIntentInfo> intents = receiver.intents;
-        for (BPackage.ActivityIntentInfo intent : intents) {
-          // 新增功能1：类型转换获取IntentFilter
-          BPackage.IntentInfo intentInfo = (BPackage.IntentInfo) intent;
-          IntentFilter intentFilter = intentInfo.intentFilter;
-          // 新增功能2：黑名单Action处理
-          if (intentFilter != null) {
-            int countActions = intentFilter.countActions();
-            for (int i = 0; i < countActions; i++) {
-              String action = intentFilter.getAction(i);
-              if (isBlackAction(action)) {
-                intentFilter.addAction(proxySystemAction(action));
-              }
+    for (BPackage.Activity receiver : bPackage.receivers) {
+      for (BPackage.ActivityIntentInfo intent : receiver.intents) {
+        // 新增功能1：类型转换获取IntentFilter
+        BPackage.IntentInfo intentInfo = (BPackage.IntentInfo) intent;
+        IntentFilter intentFilter = intentInfo.intentFilter;
+        // 新增功能2：黑名单Action处理
+        if (intentFilter != null) {
+          int countActions = intentFilter.countActions();
+          for (int i = 0; i < countActions; i++) {
+            String action = intentFilter.getAction(i);
+            if (isBlackAction(action)) {
+              intentFilter.addAction(proxySystemAction(action));
             }
           }
-          StubBroadcastReceiver stubBroadcastReceiver = new StubBroadcastReceiver();
-          // 新增功能3：系统版本判断逻辑
-          Context context = ProcessCore.getInstance().getContext();
-          if (android.os.Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(stubBroadcastReceiver, intentFilter, 2);
-          } else {
-            context.registerReceiver(stubBroadcastReceiver, intentFilter);
-          }
-
-          addReceiver(bPackage.packageName, stubBroadcastReceiver);
         }
+        StubBroadcastReceiver stubBroadcastReceiver = new StubBroadcastReceiver();
+        registerReceiver(stubBroadcastReceiver, intentFilter);
+        addReceiver(bPackage.packageName, stubBroadcastReceiver);
       }
     }
   }
 
-  private void addReceiver(String packageName, BroadcastReceiver receiver) {
-    List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
-    if (broadcastReceivers == null) {
-      broadcastReceivers = new ArrayList<>();
-      mReceivers.put(packageName, broadcastReceivers);
+  @SuppressLint("UnspecifiedRegisterReceiverFlag")
+  private static void registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+    Context context = ProcessCore.getInstance().getContext();
+    if (Build.VERSION.SDK_INT >= 33) {
+      context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+    } else {
+      context.registerReceiver(receiver, filter);
     }
-    broadcastReceivers.add(receiver);
+  }
+
+  private void addReceiver(String packageName, BroadcastReceiver receiver) {
+    synchronized (mReceivers) {
+      List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
+      if (broadcastReceivers == null) {
+        broadcastReceivers = new ArrayList<>();
+        mReceivers.put(packageName, broadcastReceivers);
+      }
+      broadcastReceivers.add(receiver);
+    }
   }
 
   public void sendBroadcast(PendingResultData pendingResultData) {
@@ -164,32 +181,35 @@ public class BroadcastManager implements PackageMonitor {
   }
 
   public void finishBroadcast(PendingResultData data) {
+    PendingResultData pending;
     synchronized (mReceiversData) {
       // Slog.d(TAG, "finishBroadcast: " + data);
-      mHandler.removeMessages(MSG_TIME_OUT, mReceiversData.get(data.mBToken));
+      pending = mReceiversData.remove(data.mBToken);
+    }
+    if (pending != null) {
+      // 漏掉 removeMessages 这条路径时，超时消息会真的触发，把已经 finish 的 receiver 再 finish 一次。
+      mHandler.removeMessages(MSG_TIME_OUT, pending);
     }
   }
 
   @Override
   public void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
-    if (removeApp) {
-      synchronized (mReceivers) {
-        List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
-        if (broadcastReceivers != null) {
-          Slog.d(
-              TAG,
-              "unregisterReceiver Package: "
-                  + packageName
-                  + ", size: "
-                  + broadcastReceivers.size());
-          for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
-            try {
-              ProcessCore.getInstance().getContext().unregisterReceiver(broadcastReceiver);
-            } catch (Throwable ignored) {
-            }
-          }
-        }
-        mReceivers.remove(packageName);
+    if (!removeApp) {
+      return;
+    }
+    List<BroadcastReceiver> broadcastReceivers;
+    synchronized (mReceivers) {
+      broadcastReceivers = mReceivers.remove(packageName);
+    }
+    if (broadcastReceivers == null) {
+      return;
+    }
+    Slog.d(TAG, "unregisterReceiver Package: " + packageName + ", size: " + broadcastReceivers.size());
+    Context context = ProcessCore.getInstance().getContext();
+    for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
+      try {
+        context.unregisterReceiver(broadcastReceiver);
+      } catch (Throwable ignored) {
       }
     }
   }
@@ -198,10 +218,10 @@ public class BroadcastManager implements PackageMonitor {
   public void onPackageInstalled(String packageName, int userId) {
     synchronized (mReceivers) {
       mReceivers.remove(packageName);
-      BPackageSettings bPackageSetting = mPms.getBPackageSetting(packageName);
-      if (bPackageSetting != null) {
-        registerPackage(bPackageSetting.pkg);
-      }
+    }
+    BPackageSettings bPackageSetting = mPms.getBPackageSetting(packageName);
+    if (bPackageSetting != null) {
+      registerPackage(bPackageSetting.pkg);
     }
   }
 }

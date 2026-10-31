@@ -2,6 +2,7 @@ package xin.micro.blackbox.server;
 
 import android.os.IBinder;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -22,20 +23,26 @@ import xin.micro.blackbox.share.ServicesNames;
  * しーＪ
  * 此处无Bug
  */
-public class ServiceManager {
-    private static ServiceManager sServiceManager = null;
+public final class ServiceManager {
+    private static volatile ServiceManager sServiceManager;
 
-    private Map<String, IBinder> mCaches = new HashMap<>();
+    /**
+     * 服务表在构造器里一次性填满，之后只读，因此用不可变视图暴露，避免被意外改写。
+     */
+    private final Map<String, IBinder> mCaches;
 
     public static ServiceManager get() {
-        if (sServiceManager == null) {
+        ServiceManager manager = sServiceManager;
+        if (manager == null) {
             synchronized (ServiceManager.class) {
-                if (sServiceManager == null) {
-                    sServiceManager = new ServiceManager();
+                manager = sServiceManager;
+                if (manager == null) {
+                    manager = new ServiceManager();
+                    sServiceManager = manager;
                 }
             }
         }
-        return sServiceManager;
+        return manager;
     }
 
     public static IBinder getService(String name) {
@@ -43,18 +50,15 @@ public class ServiceManager {
     }
 
     private ServiceManager() {
-        mCaches.put(ServicesNames.ACTIVITY_MANAGER, BActivityManagerService.get());
-        mCaches.put(ServicesNames.JOB_MANAGER, BJobManagerService.get());
-        mCaches.put(ServicesNames.PACKAGE_MANAGER, BPackageManagerService.get());
-        mCaches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
-        mCaches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
-        // mCaches.put(ACCOUNT_MANAGER, BAccountManagerService.get());
-        mCaches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
-        mCaches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
-
-
-
-        int pid = android.os.Process.myPid();
+        Map<String, IBinder> caches = new HashMap<>();
+        caches.put(ServicesNames.ACTIVITY_MANAGER, BActivityManagerService.get());
+        caches.put(ServicesNames.JOB_MANAGER, BJobManagerService.get());
+        caches.put(ServicesNames.PACKAGE_MANAGER, BPackageManagerService.get());
+        caches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
+        caches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
+        caches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
+        caches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
+        mCaches = Collections.unmodifiableMap(caches);
     }
 
     public IBinder getServiceInternal(String name) {

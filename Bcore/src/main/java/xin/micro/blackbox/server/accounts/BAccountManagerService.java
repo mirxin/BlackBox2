@@ -24,7 +24,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -34,16 +33,11 @@ import android.util.Log;
 import android.util.Xml;
 
 import androidx.annotation.NonNull;
-import androidx.core.util.AtomicFile;
 import androidx.core.util.Preconditions;
 
 import org.xmlpull.v1.XmlPullParser;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -56,12 +50,11 @@ import java.util.Objects;
 
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.server.ISystemService;
+import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.pm.PackageMonitor;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.ArrayUtils;
-import xin.micro.blackbox.utils.CloseUtils;
-import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Slog;
 
 /** Created by BlackBox on 2022/3/3. */
@@ -70,7 +63,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
     implements ISystemService, PackageMonitor {
   private static final String TAG = "AccountManagerService";
 
-  private static BAccountManagerService sService = new BAccountManagerService();
+  private static final BAccountManagerService sService = new BAccountManagerService();
 
   private static final Account[] EMPTY_ACCOUNT_ARRAY = new Account[] {};
 
@@ -92,7 +85,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
     return sService;
   }
 
-  public BAccountManagerService() {
+  private BAccountManagerService() {
     mContext = BlackBoxCore.getInstance().getContext();
     mPms = BPackageManagerService.get();
   }
@@ -115,55 +108,25 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
   }
 
   private void loadAccounts() {
-    Parcel parcel = Parcel.obtain();
-    InputStream is = null;
-    try {
-      File userInfoConf = getAccountsConfFile();
-      if (!userInfoConf.exists()) {
-        return;
-      }
-      is = new FileInputStream(getAccountsConfFile());
-      byte[] bytes = FileUtils.toByteArray(is);
-      parcel.unmarshall(bytes, 0, bytes.length);
-      parcel.setDataPosition(0);
-
-      HashMap<Integer, BUserAccounts> accountsMap =
-          parcel.readHashMap(BUserAccounts.class.getClassLoader());
-      if (accountsMap == null) return;
-      synchronized (mUserAccountsMap) {
-        mUserAccountsMap.clear();
-        for (Integer key : accountsMap.keySet()) {
-          mUserAccountsMap.put(key, accountsMap.get(key));
-        }
-      }
-    } catch (Exception e) {
-      e.printStackTrace();
-    } finally {
-      parcel.recycle();
-      CloseUtils.close(is);
-    }
+    // 走公共的 Parcel 文件读写（server/ParcelFileUtils），失败保持已有状态。
+    ParcelFileUtils.read(
+        getAccountsConfFile(),
+        parcel -> {
+          HashMap<Integer, BUserAccounts> accountsMap =
+              parcel.readHashMap(BUserAccounts.class.getClassLoader());
+          if (accountsMap == null) {
+            return;
+          }
+          synchronized (mUserAccountsMap) {
+            mUserAccountsMap.clear();
+            mUserAccountsMap.putAll(accountsMap);
+          }
+        });
   }
 
   private void saveAllAccounts() {
     synchronized (mUserAccountsMap) {
-      Parcel parcel = Parcel.obtain();
-      AtomicFile atomicFile = new AtomicFile(getAccountsConfFile());
-      FileOutputStream fileOutputStream = null;
-      try {
-        parcel.writeMap(mUserAccountsMap);
-        try {
-          fileOutputStream = atomicFile.startWrite();
-          FileUtils.writeParcelToOutput(parcel, fileOutputStream);
-          atomicFile.finishWrite(fileOutputStream);
-        } catch (IOException e) {
-          e.printStackTrace();
-          atomicFile.failWrite(fileOutputStream);
-        } finally {
-          CloseUtils.close(fileOutputStream);
-        }
-      } finally {
-        parcel.recycle();
-      }
+      ParcelFileUtils.writeAtomically(getAccountsConfFile(), parcel -> parcel.writeMap(mUserAccountsMap));
     }
   }
 
@@ -199,69 +162,77 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
     return readUserDataInternal(accounts, account, key);
   }
 
-  @Override
-  public AuthenticatorDescription[] getAuthenticatorTypes(int userId) {
-    // Only allow the system process to read accounts of other users
+  /**
+   * 账号集合的过滤条件。用自建接口而不是 {@code java.util.function.Predicate}：
+   * 后者需要 API 24，本模块 minSdk 23 且未开启 core library desugaring。
+   */
+  private interface AccountPredicate {
+    boolean accept(BAccount account);
+  }
+
+  /** 从 {@link BAccount} 里取出要返回的值（账号本身、或它的 authenticator 描述）。 */
+  private interface AccountValue<T> {
+    T get(BAccount account);
+  }
+
+  /**
+   * 在用户账号表上加锁遍历、按条件过滤并取值。{@code getAccountsForPackage} /
+   * {@code getAccountsByTypeForPackage} / {@code getAccountsAsUser} 原先各自抄了一遍同样的
+   * "加锁 → 遍历 → new ArrayList → toArray" 循环。
+   */
+  private <T> List<T> collectAccountValues(int userId, AccountPredicate predicate, AccountValue<T> value) {
     BUserAccounts userAccounts = getUserAccounts(userId);
-    List<AuthenticatorDescription> authenticatorDescriptions = new ArrayList<>();
+    List<T> result = new ArrayList<>();
     synchronized (userAccounts.lock) {
       for (BAccount account : userAccounts.accounts) {
-        AuthenticatorInfo authenticatorInfo =
-            mAuthenticatorCache.authenticators.get(account.account.type);
-        if (authenticatorInfo != null) {
-          authenticatorDescriptions.add(authenticatorInfo.desc);
+        if (predicate.accept(account)) {
+          result.add(value.get(account));
         }
       }
     }
-    return authenticatorDescriptions.toArray(new AuthenticatorDescription[] {});
+    return result;
+  }
+
+  @Override
+  public AuthenticatorDescription[] getAuthenticatorTypes(int userId) {
+    // Only allow the system process to read accounts of other users
+    return collectAccountValues(
+            userId,
+            account -> mAuthenticatorCache.authenticators.get(account.account.type) != null,
+            account -> mAuthenticatorCache.authenticators.get(account.account.type).desc)
+        .toArray(new AuthenticatorDescription[] {});
   }
 
   @Override
   public Account[] getAccountsForPackage(String packageName, int uid, int userId) {
     // Only allow the system process to read accounts of other users
-    BUserAccounts userAccounts = getUserAccounts(userId);
-    List<Account> accounts = new ArrayList<>();
-    synchronized (userAccounts.lock) {
-      for (BAccount account : userAccounts.accounts) {
-        Integer visibility = account.visibility.get(packageName);
-        if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
-          accounts.add(account.account);
-        }
-      }
-    }
-    return accounts.toArray(new Account[] {});
+    return collectAccountValues(
+            userId,
+            account -> isVisibleForPackage(account, packageName),
+            account -> account.account)
+        .toArray(new Account[] {});
   }
 
   @Override
   public Account[] getAccountsByTypeForPackage(String type, String packageName, int userId) {
     // Only allow the system process to read accounts of other users
-    BUserAccounts userAccounts = getUserAccounts(userId);
-    List<Account> accounts = new ArrayList<>();
-    synchronized (userAccounts.lock) {
-      for (BAccount account : userAccounts.accounts) {
-        if (account.account.type.equals(type)) {
-          Integer visibility = account.visibility.get(packageName);
-          if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
-            accounts.add(account.account);
-          }
-        }
-      }
-    }
-    return accounts.toArray(new Account[] {});
+    return collectAccountValues(
+            userId,
+            account -> account.account.type.equals(type) && isVisibleForPackage(account, packageName),
+            account -> account.account)
+        .toArray(new Account[] {});
   }
 
   @Override
   public Account[] getAccountsAsUser(String accountType, int userId) {
-    BUserAccounts userAccounts = getUserAccounts(userId);
-    List<Account> accounts = new ArrayList<>();
-    synchronized (userAccounts.lock) {
-      for (BAccount account : userAccounts.accounts) {
-        if (account.account.type.equals(accountType)) {
-          accounts.add(account.account);
-        }
-      }
-    }
-    return accounts.toArray(new Account[] {});
+    return collectAccountValues(
+            userId, account -> account.account.type.equals(accountType), account -> account.account)
+        .toArray(new Account[] {});
+  }
+
+  private static boolean isVisibleForPackage(BAccount account, String packageName) {
+    Integer visibility = account.visibility.get(packageName);
+    return visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE;
   }
 
   @Override
@@ -1269,7 +1240,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
         bUserAccounts = new BUserAccounts();
         mUserAccountsMap.put(userId, bUserAccounts);
       }
-      return mUserAccountsMap.get(userId);
+      return bUserAccounts;
     }
   }
 
@@ -1743,32 +1714,37 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
     @Override
     public void onServiceDisconnected(ComponentName name) {
       mAuthenticator = null;
-      IAccountManagerResponse response = getResponseAndClose();
-      if (response != null) {
-        try {
-          response.onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, "disconnected");
-        } catch (RemoteException e) {
-          if (Log.isLoggable(TAG, Log.VERBOSE)) {
-            Log.v(
-                TAG,
-                "Session.onServiceDisconnected: " + "caught RemoteException while responding",
-                e);
-          }
-        }
-      }
+      closeWithError(
+          AccountManager.ERROR_CODE_REMOTE_EXCEPTION,
+          "disconnected",
+          "Session.onServiceDisconnected: caught RemoteException while responding");
     }
 
     public abstract void run() throws RemoteException;
 
     public void onTimedOut() {
+      closeWithError(
+          AccountManager.ERROR_CODE_REMOTE_EXCEPTION,
+          "timeout",
+          "Session.onTimedOut: caught RemoteException while responding");
+    }
+
+    /**
+     * 关闭会话并把错误回给调用方。
+     *
+     * <p>调用方进程已死时没人接收这个异常，只能在 verbose 日志里留痕——这个 try/catch
+     * 模板原先在 {@link #onServiceDisconnected} 和 {@link #onTimedOut} 里各写了一遍。</p>
+     */
+    private void closeWithError(int errorCode, String errorMessage, String logMessage) {
       IAccountManagerResponse response = getResponseAndClose();
-      if (response != null) {
-        try {
-          response.onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, "timeout");
-        } catch (RemoteException e) {
-          if (Log.isLoggable(TAG, Log.VERBOSE)) {
-            Log.v(TAG, "Session.onTimedOut: caught RemoteException while responding", e);
-          }
+      if (response == null) {
+        return;
+      }
+      try {
+        response.onError(errorCode, errorMessage);
+      } catch (RemoteException e) {
+        if (Log.isLoggable(TAG, Log.VERBOSE)) {
+          Log.v(TAG, logMessage, e);
         }
       }
     }
@@ -1956,10 +1932,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
       }
     }
   }
-  
-    private File getAccountsConfFile() {
-      return new File(mContext.getFilesDir(), "accounts.conf");
-    }
+  private File getAccountsConfFile() {
+    return new File(mContext.getFilesDir(), "accounts.conf");
+  }
 
   private boolean updateLastAuthenticatedTime(BUserAccounts userAccounts, Account account) {
     userAccounts.updateLastAuthenticatedTime(account);
@@ -1967,8 +1942,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
   }
 
   private String getCallingPackageName() {
-    int callingPid = Binder.getCallingPid();
-    // 临时解决方案，后续需要正确实现
+    // 临时解决方案，后续需要正确实现（Binder.getCallingUid() → 虚拟包名）
     return "unknown";
   }
 }

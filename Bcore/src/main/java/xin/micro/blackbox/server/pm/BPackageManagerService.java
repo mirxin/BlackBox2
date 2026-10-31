@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
@@ -55,19 +56,24 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
  */
 public class BPackageManagerService extends IBPackageManagerService.Stub implements ISystemService {
     public static final String TAG = "VPackageManagerService";
-    public static BPackageManagerService sService = new BPackageManagerService();
+    private static final BPackageManagerService sService = new BPackageManagerService();
     private final Settings mSettings = new Settings();
     private ComponentResolver mComponentResolver;
     final Map<String, BPackageSettings> mPackages = mSettings.mPackages;
     final Object mInstallLock = new Object();
-    private static BUserManagerService sUserManager = BUserManagerService.get();
-    private List<PackageMonitor> mPackageMonitors = new ArrayList<>();
+    private static final BUserManagerService sUserManager = BUserManagerService.get();
+    /**
+     * 监听者可能在回调里增删自己（{@code systemReady()} 时 BroadcastManager 注册自己），
+     * 普通 ArrayList 在 for-each 中被改会抛 ConcurrentModificationException，
+     * 这里改用写时复制容器；同时它会被 Binder 线程并发写入。
+     */
+    private final List<PackageMonitor> mPackageMonitors = new CopyOnWriteArrayList<>();
 
     public static BPackageManagerService get() {
         return sService;
     }
 
-    public BPackageManagerService() {
+    private BPackageManagerService() {
         mComponentResolver = new ComponentResolver();
         IntentFilter filter = new IntentFilter();
         filter.addAction("android.intent.action.PACKAGE_ADDED");
@@ -77,7 +83,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 .registerReceiver(mPackageChangedHandler, filter);
     }
 
-    private BroadcastReceiver mPackageChangedHandler = new BroadcastReceiver() {
+    private final BroadcastReceiver mPackageChangedHandler = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
@@ -607,10 +613,15 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void deleteUser(int userId) throws RemoteException {
+        // 不能一边持 mPackages 锁一边遍历：uninstallPackageAsUser 内部会拿 mInstallLock、
+        // 再拿 mPackages，并且在"最后一个用户"时把自己从 mPackages 里删掉，
+        // 既会造成 ConcurrentModificationException，也与安装流程构成加锁顺序反转。
+        List<String> packageNames;
         synchronized (mPackages) {
-            for (BPackageSettings ps : mPackages.values()) {
-                uninstallPackageAsUser(ps.pkg.packageName, userId);
-            }
+            packageNames = new ArrayList<>(mPackages.keySet());
+        }
+        for (String packageName : packageNames) {
+            uninstallPackageAsUser(packageName, userId);
         }
     }
 
@@ -774,11 +785,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     public void addPackageMonitor(PackageMonitor monitor) {
-        mPackageMonitors.add(monitor);
+        if (monitor != null && !mPackageMonitors.contains(monitor)) {
+            mPackageMonitors.add(monitor);
+        }
     }
 
     public void removePackageMonitor(PackageMonitor monitor) {
-        mPackageMonitors.add(monitor);
+        // 这里原来误写成了 add：removePackageMonitor 实际会再注册一次监听者。
+        mPackageMonitors.remove(monitor);
     }
 
     void onPackageUninstalled(String packageName, boolean removeApp, int userId) {

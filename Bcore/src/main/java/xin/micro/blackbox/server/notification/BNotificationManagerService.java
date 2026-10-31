@@ -26,13 +26,25 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
  * Created by BlackBox on 2022/3/15.
+ *
+ * <p>通知的"虚拟 ↔ 真实"映射靠给 channel/group id 加后缀 {@link #CHANNEL_BLACK} /
+ * {@link #GROUP_BLACK} 实现，映射表按 {@code packageName + userId} 分桶存在
+ * {@link NotificationRecord} 里。本次整理：</p>
+ * <ul>
+ *     <li>8 个 binder 方法里重复的"取调用方进程，取不到就返回"收敛成
+ *     {@link #getCallingProcessOrNull()}；</li>
+ *     <li>记录桶与禁用名单原先分别用 {@code "-"} 和 {@code ":"} 拼 key，统一走
+ *     {@link #getPackageUserKey(String, int)}，避免同一个包在两个集合里 key 形态不一致；</li>
+ *     <li>还原真实 id 用 {@code String.split}（正则），换成 {@code indexOf/substring}；</li>
+ *     <li>{@link #deletePackageNotification(String, int)} 遍历三个集合并调用系统 API 时不再裸奔，
+ *     在锁内取快照、锁外调用。</li>
+ * </ul>
  */
 public class BNotificationManagerService extends IBNotificationManagerService.Stub implements ISystemService {
     private final static BNotificationManagerService sService = new BNotificationManagerService();
     public static final String CHANNEL_BLACK = "@black-";
     public static final String GROUP_BLACK = "@black-group-";
 
-    private NotificationChannelManager mNotificationChannelManager;
     private final Map<String, NotificationRecord> mNotificationRecords = new HashMap<>();
     private final Set<String> mDisables = new HashSet<>();
 
@@ -45,12 +57,27 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public void systemReady() {
-        mNotificationChannelManager = NotificationChannelManager.get();
+        // 只是为了让宿主渠道在服务就绪时创建出来，引用本身没有其它用途。
+        NotificationChannelManager.get();
     }
 
+    /**
+     * 所有按包/用户分桶的集合共用的 key。原来是 {@code mNotificationRecords} 用 "-"、
+     * {@code mDisables} 用 ":"，同一个包在两处是不同的字符串，排查与清理都很别扭。
+     */
+    private static String getPackageUserKey(String packageName, int userId) {
+        return packageName + "#" + userId;
+    }
+
+    /**
+     * 通知类 binder 调用的调用方进程；取不到（进程已死/未注册）时返回 null，调用方直接返回默认值。
+     */
+    private ProcessRecord getCallingProcessOrNull() {
+        return BProcessManager.get().findProcessByPid(Binder.getCallingPid());
+    }
 
     private NotificationRecord getNotificationRecord(String packageName, int userId) {
-        String key = packageName + "-" + userId;
+        String key = getPackageUserKey(packageName, userId);
         synchronized (mNotificationRecords) {
             NotificationRecord notificationRecord = mNotificationRecords.get(key);
             if (notificationRecord == null) {
@@ -62,17 +89,15 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     private void removeNotificationRecord(String packageName, int userId) {
-        String key = packageName + "-" + userId;
         synchronized (mNotificationRecords) {
-            mNotificationRecords.remove(key);
+            mNotificationRecords.remove(getPackageUserKey(packageName, userId));
         }
     }
 
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public NotificationChannel getNotificationChannel(String channelId, int userId) throws RemoteException {
-        int callingPid = getCallingPid();
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return null;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
@@ -100,8 +125,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void createNotificationChannel(NotificationChannel notificationChannel, int userId) {
-        int callingPid = getCallingPid();
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         handleNotificationChannel(notificationChannel, userId);
@@ -117,8 +141,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void deleteNotificationChannel(String channelId, int userId) {
-        int callingPid = getCallingPid();
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
@@ -134,8 +157,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void createNotificationChannelGroup(NotificationChannelGroup notificationChannelGroup, int userId) {
-        int callingPid = getCallingPid();
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         handleNotificationGroup(notificationChannelGroup, userId);
@@ -151,8 +173,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void deleteNotificationChannelGroup(String groupId, int userId) {
-        int callingPid = getCallingPid();
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(callingPid);
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
@@ -167,7 +188,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public void enqueueNotificationWithTag(int id, String tag, Notification notification, int userId) {
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(Binder.getCallingPid());
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         int notificationId = getNotificationId(userId, id, processByPid.getPackageName());
@@ -195,7 +216,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public void cancelNotificationWithTag(int id, String tag, int userId) throws RemoteException {
-        ProcessRecord processByPid = BProcessManager.get().findProcessByPid(Binder.getCallingPid());
+        ProcessRecord processByPid = getCallingProcessOrNull();
         if (processByPid == null)
             return;
         int notificationId = getNotificationId(userId, id, processByPid.getPackageName());
@@ -209,16 +230,20 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public boolean areNotificationsEnabledForPackage(String packageName, int userId) {
-        return !mDisables.contains(packageName + ":" + userId);
+        synchronized (mDisables) {
+            return !mDisables.contains(getPackageUserKey(packageName, userId));
+        }
     }
 
     @Override
     public void setNotificationsEnabledForPackage(String packageName, boolean enable, int userId) {
-        String key = packageName + ":" + userId;
-        if (enable) {
-            mDisables.remove(key);
-        } else {
-            mDisables.add(key);
+        String key = getPackageUserKey(packageName, userId);
+        synchronized (mDisables) {
+            if (enable) {
+                mDisables.remove(key);
+            } else {
+                mDisables.add(key);
+            }
         }
     }
 
@@ -279,17 +304,30 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @SuppressLint("NewApi")
     public void deletePackageNotification(String packageName, int userId) {
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
+        // 先在各自锁内取快照，再锁外调用系统 API —— 原来三个集合都是裸遍历，
+        // 与 binder 线程上的 create/delete 并发会抛 ConcurrentModificationException。
+        List<NotificationChannelGroup> groups;
+        synchronized (notificationRecord.mNotificationChannelGroups) {
+            groups = new ArrayList<>(notificationRecord.mNotificationChannelGroups.values());
+        }
+        List<NotificationChannel> channels;
+        synchronized (notificationRecord.mNotificationChannels) {
+            channels = new ArrayList<>(notificationRecord.mNotificationChannels.values());
+        }
+        List<Integer> ids;
+        synchronized (notificationRecord.mIds) {
+            ids = new ArrayList<>(notificationRecord.mIds);
+        }
+
         if (BuildCompat.isOreo()) {
-            for (NotificationChannelGroup value : notificationRecord.mNotificationChannelGroups.values()) {
-                String blackGroupId = getBlackGroupId(value.getId(), userId);
-                mRealNotificationManager.deleteNotificationChannelGroup(blackGroupId);
+            for (NotificationChannelGroup value : groups) {
+                mRealNotificationManager.deleteNotificationChannelGroup(getBlackGroupId(value.getId(), userId));
             }
-            for (NotificationChannel value : notificationRecord.mNotificationChannels.values()) {
-                String blackChannelId = getBlackChannelId(value.getId(), userId);
-                mRealNotificationManager.deleteNotificationChannel(blackChannelId);
+            for (NotificationChannel value : channels) {
+                mRealNotificationManager.deleteNotificationChannel(getBlackChannelId(value.getId(), userId));
             }
         }
-        for (Integer id : notificationRecord.mIds) {
+        for (Integer id : ids) {
             mRealNotificationManager.cancel(id);
         }
         removeNotificationRecord(packageName, userId);
@@ -303,10 +341,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     private String getRealChannelId(String channelId) {
-        if (channelId == null || !channelId.contains(CHANNEL_BLACK)) {
-            return channelId;
-        }
-        return channelId.split(CHANNEL_BLACK)[0];
+        return getRealId(channelId, CHANNEL_BLACK);
     }
 
     private String getBlackGroupId(String groupId, int userId) {
@@ -316,9 +351,19 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     private String getRealGroupId(String groupId) {
-        if (groupId == null || !groupId.contains(GROUP_BLACK))
-            return groupId;
-        return groupId.split(GROUP_BLACK)[0];
+        return getRealId(groupId, GROUP_BLACK);
+    }
+
+    /**
+     * 去掉后缀还原原始 id。后缀位置固定，所以用 {@code indexOf + substring} 而不是
+     * {@code split}：后者按正则切分，id 里出现正则元字符时会切错，而且每次都编译 Pattern。
+     */
+    private static String getRealId(String id, String suffix) {
+        if (id == null) {
+            return null;
+        }
+        int index = id.indexOf(suffix);
+        return index < 0 ? id : id.substring(0, index);
     }
 
     public static int getNotificationId(int userId, int notificationId, String packageName) {

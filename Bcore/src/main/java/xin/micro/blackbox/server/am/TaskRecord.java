@@ -12,6 +12,11 @@ import java.util.List;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>调用方（{@link ActivityStack}）在遍历过程中标记 finished 时用
+ * {@code synchronized (task.activities)} 加锁，而这里原先的方法级 {@code synchronized}
+ * 锁的是 {@code this}：同一份数据两把互不排斥的锁。现在统一改为锁 {@link #activities}，
+ * 与调用方的写法一致。</p>
  */
 public class TaskRecord {
     public int id;
@@ -26,36 +31,44 @@ public class TaskRecord {
         this.taskAffinity = taskAffinity;
     }
 
-    public synchronized boolean needNewTask() {
-        for (ActivityRecord activity : activities) {
-            if (!activity.finished) {
-                return false;
+    public boolean needNewTask() {
+        synchronized (activities) {
+            for (ActivityRecord activity : activities) {
+                if (!activity.finished) {
+                    return false;
+                }
             }
+            return true;
         }
-        return true;
     }
 
-    public synchronized void addTopActivity(ActivityRecord record) {
+    public void addTopActivity(ActivityRecord record) {
         if (record == null) {
             return;
         }
-        activities.add(record);
+        synchronized (activities) {
+            activities.add(record);
+        }
     }
 
-    public synchronized void removeActivity(ActivityRecord record) {
+    public void removeActivity(ActivityRecord record) {
         if (record == null) {
             return;
         }
-        activities.remove(record);
+        synchronized (activities) {
+            activities.remove(record);
+        }
     }
 
-    public synchronized ActivityRecord getTopActivityRecord() {
-        for (int i = activities.size() - 1; i >= 0; i--) {
-            ActivityRecord activityRecord = activities.get(i);
-            if (!activityRecord.finished) {
-                return activityRecord;
+    public ActivityRecord getTopActivityRecord() {
+        synchronized (activities) {
+            for (int i = activities.size() - 1; i >= 0; i--) {
+                ActivityRecord activityRecord = activities.get(i);
+                if (!activityRecord.finished) {
+                    return activityRecord;
+                }
             }
+            return null;
         }
-        return null;
     }
 }

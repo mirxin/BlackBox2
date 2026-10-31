@@ -719,3 +719,100 @@ Java 侧栈顶是 `com.eltavine.duckdetector.features.tee.data.native.TeeNativeB
 `register_module("syscall", ...)` 与 `register_module("crc", ...)` 再看是否还 SIGILL。
 
 - 未编译、未运行、未测试（按 AGENTS.md 约定）。
+
+### 2026-10-31 · crc 对抗“raw svc + fd 身份”型 libc 完整性检测
+
+检测方（外部样本，包名 `xin.micro.vat`、模块 `libvat_native.so`，不在本仓库）会报 14 项：
+非系统模块（`dl_iterate_phdr`）、常开的 libc 镜像 fd、以及 libc 可执行段被 Dobby hook 的
+16 字节改写。它读磁盘走 `raw svc`，其中 `openat2` 经过一个匿名可执行页里的跳板
+（`orr x8,xzr,x6; svc #0; ret`），再用 `fstat(fd,"",AT_EMPTY_PATH)` 与 path stat / maps inode
+三方差值校验身份。相关改动（均已落盘，未编译）：
+
+- `crc/crc_image.{h,cpp}`：删掉 `ImageModule::file_fd`，`read_image_bytes` 每次
+  `open`→`pread64`→`close`（否则 fd 枚举必中）；
+- `crc/crc_svcbridge.{h,cpp}`：注册 `__NR_mprotect` 观察者，在检测方把跳板页改成 r-x 时
+  把页首 12 字节换成 `ldr x16,#8; br x16; gate`；gate（naked asm，x6 传 syscall 号）处理
+  openat/openat2（换镜像路径）与 newfstatat(AT_EMPTY_PATH)/fstat（用
+  `/proc/self/fd/N` 反查镜像名 → 换成对真实模块路径的 stat，伪造 fd 身份）；
+  同一套处理也注册成 svc 观察者，覆盖“跳板 mprotect 失败、退回内联 svc”的情况；
+- `crc/crc_snapshot.cpp`：镜像改为 `<cache>/.artwork/.art_cache_<pid>_<idx>.bin`
+  （子目录规避只扫一层的目录检测），memfd 名改 `art-cache`；
+  新增 `module_index_for_image_path()`；
+- `hide/phdr_hider.{h,cpp}`：hook `dl_iterate_phdr`（优先 libc 符号，失败则
+  `__loader_dl_iterate_phdr`，再失败从 libc 入口的 `b` 解目标），对**外部回调**隐藏
+  本库目录与 `/virtual/cache|system`、`/files/.shim/` 下的模块；框架自己的回调
+  （`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so；
+- `syscall/syscall_scan.cpp`：`/virtual/cache/` 开例外（`BOX_VM_SCAN_GUEST_LIBS=0` 关），
+  让访客进程里的检测 so 能被装 svc 观察点；`syscall_hook.h` 的 `kMaxSvcObservers`
+  8 → 16（open 日志占 3 + crc 占 5）。
+
+坑：检测方的匿名跳板把 syscall 号放在 x6，而 `stub(a0..a5,nr)` 的第 7 个参数按 AAPCS
+在栈上；它能工作说明编译后 x6 恰好等于 nr（或跳板 mprotect 失败走了内联退路）——
+两条路径现在都被覆盖。隐藏 `dl_iterate_phdr` 同时让检测方自己的“代码 CRC 基线”失效
+（它的 constructor 找不到自己）。
+
+### 2026-10-31 · crc 补充：statx / pkey_mprotect / dirfd / phdr size
+
+在上一节基础上又补四处（均已落盘，未编译）：
+
+- `crc/crc_svcbridge.cpp`：新增 `__NR_statx`（`AT_EMPTY_PATH` + 空/NULL path → 换成对真实
+  模块路径的 statx，第 3 参 flags 清零、mask 原样）与 `__NR_pkey_mprotect`（跳板改写，与
+  `mprotect` 同逻辑，只差第 4 个参数）两个观察者；`crc_syscall_gate_impl` 也加了 statx 分支。
+  `install_svc_bridge()` 现在注册 7 个观察者。
+- gate 的 asm **保持** `bl` + 显式恢复 `sp`，没有改成尾调用：栈参数占 `[sp,#16)`，尾调用会让
+  这块参数区留在栈上（相对 sp 寻址的调用者会读到错位数据）。这一点写在 asm 上方的注释里，
+  以后不要“优化”成 `b`。
+- `crc/crc_filehook.{h,cpp}`：`match_module` / `find_redirect_module` 增加 `dirfd` 参数，
+  相对路径先 `readlink("/proc/self/fd/<dirfd>")`（去 ` (deleted)` 后缀）拼绝对路径；
+  `AT_FDCWD` 的相对路径仍不处理（cwd 不可靠）。
+- `hide/phdr_hider.cpp`：`filtered_callback` 传给回调的 `size` 改成复制后的 `copy_size`
+  （原来透传调用方给的 size，若对方头文件更新会比本库的 `struct dl_phdr_info` 大，回调读越界）。
+- README 相应更新（svc bridge 行加 statx/pkey_mprotect，新增 dirfd 行，删掉“dirfd 不覆盖”）。
+
+### 2026-10-31 · Bcore server Java 结构整理（未编译，改动已在工作区）
+
+范围：`Bcore/src/main/java/xin/micro/blackbox`（`Bcore/box-share` 与 `box-client` 未动）。
+原则：只做结构与并发修正，不改可观测行为；`minSdk 23` 且未开 desugaring，**不能用
+`java.util.function.*`**，需要函数式参数时在类内自定义 `interface`。
+
+新增：
+- `server/ParcelFileUtils.java`：`writeAtomically(File, Writer)` / `read(File, Reader)`，
+  统一了原先 `Settings`、`BUserManagerService`、`BAccountManagerService`、
+  `BLocationManagerService` 四处手写的 `Parcel + AtomicFile + FileUtils` 读写。
+
+并发修正（这些都是真实数据不一致，不是洁癖）：
+- `server/BProcessManager.java`：`mProcessMap` 与 `mPidsSelfLocked` 是同一份数据的两个索引，
+  原先各用一把锁（`mProcessLock` vs `synchronized (mProcessMap)`），一次 remove 只拿一把，
+  两者会永久不一致。现统一 `mProcessLock`；`getUsingVPidL()` 用布尔位图（O(FREE_COUNT×N)
+  → O(N)）并删掉那句取了却不用的 `manager.getRunningAppProcesses()`；删死字段
+  `AtomicInteger mProcess` 与空实现 `runProcessGC()`。
+- `server/am/TaskRecord.java`：方法级 `synchronized`（锁 this）与 `ActivityStack` 里
+  遍地 `synchronized (task.activities)` 是两把锁；现统一锁 `activities`。
+- `server/am/ActiveServices.java`：三个互为索引的表统一 `mServiceLock`（原只有
+  `mRunningServiceRecords` 有锁，`unbindService`/`onServiceDestroy`/`getRunningServiceInfo`
+  /binder 死亡回调全裸访问）。
+- `server/am/BJobManagerService.java`：`mJobRecords` + `mOriginalServices` 统一 `mJobLock`。
+- `server/am/BroadcastManager.java`：`registerPackage` 不再在 `synchronized (mReceivers)` 里
+  调 `registerReceiver`；`finishBroadcast` 现在真的把 `mReceiversData` 的条目移除（原来只
+  `removeMessages`，map 只增不减）。
+- `server/user/BUserManagerService.java`：`mUsers` / `mUserLock` 两把锁合一。
+- `server/pm/BPackageManagerService.deleteUser`：原来持 `mPackages` 锁遍历并调用
+  `uninstallPackageAsUser`（会再取 `mInstallLock`→`mPackages`，最后一个用户时还会
+  `mPackages.remove`）；改为先拷 key 快照再锁外卸载。
+- `BPackageManagerService.removePackageMonitor` **原方法体写的是 `add`**（真 bug），已修。
+
+其它：
+- 五个服务的单例都改成 `private static final sService` + `private` 构造器
+  （`BActivityManagerService`/`BPackageManagerService`/`BPackageInstallerService`/
+  `BNotificationManagerService`/`BAccountManagerService`），`ServiceManager`、
+  `BlackBoxSystem`、`BroadcastManager` 的 broken DCL 改为 `volatile` + 局部变量双检。
+- `BPackageManagerService.mPackageMonitors` → `CopyOnWriteArrayList`（监听者会在回调里增删自己）。
+- `ActivityStack` 抽出 `finishActivitiesAboveLocked(task, target)` 替换三处重复的出栈循环；
+  `getStartStubActivityIntentInner` 删掉从未被使用的 `activityInfo` 参数与读 theme 的死代码。
+- `BAccountManagerService`：`collectAccountValues(userId, predicate, value)` 收敛四个几乎相同的
+  "加锁遍历过滤"方法；`Session.closeWithError(...)` 收敛两处相同的 `onError + catch RemoteException`。
+- 未改（看过并判定不值得动）：`pm/IntentResolver.java`（AOSP 原样移植）、
+  `pm/PackageManagerCompat.java`、`pm/SplitApkCompat.java`、`server/GuestExitReport.java`、
+  `server/DaemonService.java`（结构已清晰）。
+- 静态校验方式：去注释/去字符串后检查 `{}`/`()`/`[]` 平衡 + import 是否仍被引用（25 个文件全过）；
+  **没有编译过**，回归请开发者本地构建。
