@@ -65,6 +65,56 @@ struct ExecState {
 ExecState g_state{};
 std::atomic<bool> g_ready{false};
 
+// exec 展开所需的全部临时缓冲。
+//
+// 这些缓冲**绝对不能放在栈上**：Runtime.exec/posix_spawn 是在 vfork 子进程里
+// 调用 execve，用的仍是调用线程自己的栈。一次展开原本要压进约 90 KB，调用方
+// 只要是个小栈线程（实测 com.eltavine.duckdetector 的 DefaultDispatch），函数
+// 序言一压栈就踩穿 guard page：SIGSEGV / SEGV_ACCERR，pc 停在 hooked_execve
+// 入口，帧大小 0x15a30，整个进程当场死掉。
+//
+// 挪进 .bss 只是换了个存放位置：仍然没有堆分配、没有锁，vfork 约束不受影响。
+// 代价是工作区在进程内共享，因此用 g_scratch_busy 做单飞——并发 exec 时放弃
+// 改写、退回原样 sys_execve。宁可少改写一次，也不能让两个线程互相踩对方的
+// argv/env（vfork 只挂起调用线程，同进程其它线程照样在跑）。
+struct ExecScratch {
+    // 路径重定向结果，必须活到 sys_execve 被调用为止。
+    char mapped_program[PATH_MAX];
+    char mapped_interpreter[PATH_MAX];
+
+    // argv / envp 指针表。
+    char *final_argv[kMaxArgv];
+    const char *argv_source[kMaxArgv];
+    char *final_env[kMaxEnv];
+
+    // LD_LIBRARY_PATH / LD_PRELOAD 的裸值，最后才拼 "NAME=" 前缀。
+    char ld_library_path[kLibraryPathCapacity];
+    char ld_preload[kPreloadCapacity];
+
+    // RUNPATH 解析与目录兜底用的中转缓冲。
+    char runpath[4096];
+    char item[PATH_MAX];
+    char mapped_item[PATH_MAX];
+    char directory[PATH_MAX];
+    char lib_directory[PATH_MAX];
+
+    // 调用方已有 LD_LIBRARY_PATH / LD_PRELOAD 的整体映射结果。
+    char mapped_library_path[kLibraryPathCapacity];
+    char mapped_preload[kPreloadCapacity];
+    char merged_preload[kPreloadCapacity];
+
+    // 最终 envp 里的定长条目。
+    char ld_library_entry[kLibraryPathCapacity + 32];
+    char ld_preload_entry[kPreloadCapacity + 32];
+    char box_internal_entry[PATH_MAX + 32];
+    char box_external_entry[PATH_MAX + 32];
+    char box_user_entry[64];
+    char box_host_entry[256 + 32];
+};
+
+ExecScratch g_scratch{};
+std::atomic<bool> g_scratch_busy{false};
+
 // 失败轨迹：只在需要时打开一次（O_CLOEXEC 保证不会泄漏给访客进程）。
 int g_trace_fd = -1;
 int g_trace_lines = 0;
@@ -170,7 +220,9 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
         const size_t length = (end != nullptr) ? static_cast<size_t>(end - cursor)
                                                : strlen(cursor);
 
-        char item[PATH_MAX];
+        // 静态缓冲：本函数只被 hooked_execve 调用，而那里由 g_scratch_busy
+        // 单飞，所以不存在并发（见 ExecScratch 的注释）。
+        static char item[PATH_MAX];
         size_t count = length;
         if (count >= sizeof(item)) {
             count = sizeof(item) - 1;
@@ -179,7 +231,7 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
         item[count] = '\0';
 
         const char *mapped = item;
-        char mapped_storage[PATH_MAX];
+        static char mapped_storage[PATH_MAX];
         if (count != 0 && !is_shim_native_path(item)) {
             mapped = apply_redirect_into(item, mapped_storage, sizeof(mapped_storage));
             if (mapped != item) {
@@ -219,7 +271,7 @@ bool map_preload_list_into(const char *value, char *out, size_t capacity) {
             continue;
         }
 
-        char item[PATH_MAX];
+        static char item[PATH_MAX];
         size_t count = length;
         if (count >= sizeof(item)) {
             count = sizeof(item) - 1;
@@ -228,7 +280,7 @@ bool map_preload_list_into(const char *value, char *out, size_t capacity) {
         item[count] = '\0';
 
         const char *mapped = item;
-        char mapped_storage[PATH_MAX];
+        static char mapped_storage[PATH_MAX];
         if (!is_shim_native_path(item)) {
             mapped = apply_redirect_into(item, mapped_storage, sizeof(mapped_storage));
             if (mapped != item) {
@@ -279,7 +331,10 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
         if (config == nullptr || config->internal_prefix[0] == '\0') {
             return;
         }
-        char trace_path[PATH_MAX];
+        // 静态缓冲：调用方可能只剩几 KB 栈，这里不能再要 4 KB。
+        // 本函数在 g_scratch_busy 释放之后才可能被调用，两个线程同时失败时日志行
+        // 会串行错乱——那只是轨迹文件，宁可写花也不能再拿调用方的栈。
+        static char trace_path[PATH_MAX];
         FixedBuffer path_writer{trace_path, sizeof(trace_path)};
         path_writer.append(config->internal_prefix);
         path_writer.append("/exec_trace.log");
@@ -293,7 +348,7 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
         }
     }
 
-    char line[PATH_MAX + 160];
+    static char line[PATH_MAX + 160];
     FixedBuffer writer{line, sizeof(line)};
     char number[24];
 
@@ -812,8 +867,32 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         return sys_execve(pathname, argv, envp);
     }
 
+    // ---- 0. 占用工作区 ----
+    // 见 ExecScratch 的注释。拿不到说明另一线程正在展开，此时退回原样 execve：
+    // 改写虽然没了，但既不会踩坏对方的 argv/env，也不会在这里死锁。
+    if (g_scratch_busy.exchange(true, std::memory_order_acquire)) {
+        errno = entry_errno;
+        return sys_execve(pathname, argv, envp);
+    }
+    ExecScratch &s = g_scratch;
+
+    // 统一出口：先释放工作区，再进内核。
+    //
+    // 成功的 execve 不会返回（vfork 子进程换掉镜像后就再也不回来了），所以标志
+    // 必须在 syscall 之前清掉，否则父进程里后续所有 exec 都会退化成不改写。
+    // 清标志到真正 syscall 之间还有几纳秒窗口，目标 argv/envp 仍指向工作区：
+    // 这个窗口无法消除，只能依靠“exec 本身极少并发”这个前提。
+    auto finish = [](const char *target, char *const final_argv2[],
+                     char *const final_envp2[], int saved_errno) -> int {
+        g_scratch_busy.store(false, std::memory_order_release);
+        errno = saved_errno;
+        return exec_final(target, final_argv2, final_envp2);
+    };
+
     // ---- 1. 程序路径重定向 ----
-    char mapped_program[PATH_MAX];
+    // 注意：下面所有大缓冲都是 g_scratch 的引用（类型仍是数组，sizeof 不变），
+    // 不能改回栈上定义——原因见 ExecScratch。
+    char (&mapped_program)[PATH_MAX] = s.mapped_program;
     const char *program =
         apply_redirect_into(pathname, mapped_program, sizeof(mapped_program));
     const bool program_is_guest = is_virtual_path_fast(program);
@@ -824,7 +903,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     const bool is_script = (info.kind == ExecFileKind::kScript);
     const bool program_is_elf = (info.kind == ExecFileKind::kElf);
 
-    char mapped_interpreter[PATH_MAX];
+    char (&mapped_interpreter)[PATH_MAX] = s.mapped_interpreter;
     const char *interpreter = nullptr;
     bool interpreter_is_guest = false;
     bool interpreter_is_elf = false;
@@ -853,13 +932,12 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
     // argv 为空时保持内核原语义（EFAULT），不做任何包装。
     if (argv == nullptr) {
-        errno = entry_errno;
-        return exec_final(program_to_load, nullptr, envp);
+        return finish(program_to_load, nullptr, envp, entry_errno);
     }
 
     // ---- 3. argv 展开 + 必要时用系统链接器包装 ----
-    char *final_argv[kMaxArgv];
-    const char *argv_source[kMaxArgv];
+    char *(&final_argv)[kMaxArgv] = s.final_argv;
+    const char *(&argv_source)[kMaxArgv] = s.argv_source;
     size_t argc = 0;
     bool argv_ready = false;
     const bool rewrite_argv = expand_script || load_is_guest;
@@ -899,8 +977,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
         if (overflow) {
             trace_exec_failure("argv-overflow", E2BIG, program_to_load);
-            errno = entry_errno;
-            return exec_final(program_to_load, argv, envp);
+            return finish(program_to_load, argv, envp, entry_errno);
         }
 
         for (size_t i = 0; i < argc; ++i) {
@@ -917,8 +994,8 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     // 路径 hook，会直接看到 /data/data/com.termux/... 而失败。
     const bool inject_guest_env = program_is_guest || interpreter_is_guest;
 
-    char ld_library_path[kLibraryPathCapacity];
-    char ld_preload[kPreloadCapacity];
+    char (&ld_library_path)[kLibraryPathCapacity] = s.ld_library_path;
+    char (&ld_preload)[kPreloadCapacity] = s.ld_preload;
     ld_preload[0] = '\0';
     bool has_ld_library_path = false;
     bool has_ld_preload = false;
@@ -928,7 +1005,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     // RUNPATH 映射后的目录优先：系统链接器只认 LD_LIBRARY_PATH，不会看虚拟根。
     ColonList library_list(ld_library_path, sizeof(ld_library_path));
     if (guest_elf != nullptr) {
-        char runpath[4096];
+        char (&runpath)[4096] = s.runpath;
         if (read_elf_runpath_into(guest_elf, runpath, sizeof(runpath)) > 0) {
             const char *cursor = runpath;
             while (*cursor != '\0' && library_list.ok) {
@@ -936,10 +1013,10 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 const size_t length =
                     (end != nullptr) ? static_cast<size_t>(end - cursor) : strlen(cursor);
                 if (length != 0 && length < PATH_MAX) {
-                    char item[PATH_MAX];
+                    char (&item)[PATH_MAX] = s.item;
                     memcpy(item, cursor, length);
                     item[length] = '\0';
-                    char mapped[PATH_MAX];
+                    char (&mapped)[PATH_MAX] = s.mapped_item;
                     const char *target =
                         apply_redirect_into(item, mapped, sizeof(mapped));
                     if (target != item) {
@@ -961,13 +1038,13 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     if (guest_elf != nullptr && library_list.length == 0 && library_list.ok) {
         const char *slash = strrchr(guest_elf, '/');
         if (slash != nullptr) {
-            char directory[PATH_MAX];
+            char (&directory)[PATH_MAX] = s.directory;
             const size_t length = static_cast<size_t>(slash - guest_elf);
             if (length + 1 <= sizeof(directory)) {
                 memcpy(directory, guest_elf, length);
                 directory[length] = '\0';
                 if (strcmp(path_basename(directory), "bin") == 0) {
-                    char lib_directory[PATH_MAX];
+                    char (&lib_directory)[PATH_MAX] = s.lib_directory;
                     FixedBuffer writer{lib_directory, sizeof(lib_directory)};
                     writer.append(directory);
                     writer.append("/../lib");
@@ -993,7 +1070,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         const size_t name_length = static_cast<size_t>(equals - entry);
 
         if (entry_name_is(entry, name_length, "LD_LIBRARY_PATH")) {
-            char mapped[kLibraryPathCapacity];
+            char (&mapped)[kLibraryPathCapacity] = s.mapped_library_path;
             const bool changed =
                 map_path_list_into(equals + 1, ':', mapped, sizeof(mapped));
             append_colon_items(library_list, changed ? mapped : equals + 1);
@@ -1002,7 +1079,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 env_changed = true;
             }
         } else if (entry_name_is(entry, name_length, "LD_PRELOAD")) {
-            char mapped[kPreloadCapacity];
+            char (&mapped)[kPreloadCapacity] = s.mapped_preload;
             const bool changed =
                 map_preload_list_into(equals + 1, mapped, sizeof(mapped));
             FixedBuffer preload_writer{ld_preload, sizeof(ld_preload)};
@@ -1043,7 +1120,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
         // LD_PRELOAD 里同样要带上 shim；已经带了就不重复。
         if (strstr(ld_preload, g_state.shim_path) == nullptr) {
-            char merged[kPreloadCapacity];
+            char (&merged)[kPreloadCapacity] = s.merged_preload;
             FixedBuffer preload_writer{merged, sizeof(merged)};
             preload_writer.append(ld_preload);
             if (preload_writer.length != 0) {
@@ -1061,16 +1138,16 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     }
 
     // ---- 6. 组装最终 envp ----
-    char *final_env[kMaxEnv];
+    char *(&final_env)[kMaxEnv] = s.final_env;
     size_t env_count = 0;
     bool env_overflow = false;
 
-    char ld_library_entry[kLibraryPathCapacity + 32];
-    char ld_preload_entry[kPreloadCapacity + 32];
-    char box_internal_entry[PATH_MAX + 32];
-    char box_external_entry[PATH_MAX + 32];
-    char box_user_entry[64];
-    char box_host_entry[256 + 32];
+    char (&ld_library_entry)[kLibraryPathCapacity + 32] = s.ld_library_entry;
+    char (&ld_preload_entry)[kPreloadCapacity + 32] = s.ld_preload_entry;
+    char (&box_internal_entry)[PATH_MAX + 32] = s.box_internal_entry;
+    char (&box_external_entry)[PATH_MAX + 32] = s.box_external_entry;
+    char (&box_user_entry)[64] = s.box_user_entry;
+    char (&box_host_entry)[256 + 32] = s.box_host_entry;
 
     for (size_t i = 0; envp != nullptr && envp[i] != nullptr; ++i) {
         const char *entry = envp[i];
@@ -1169,16 +1246,14 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     if (env_changed || inject_guest_env) {
         if (env_overflow || !env_usable) {
             trace_exec_failure("env-overflow", E2BIG, program_to_load);
-            errno = entry_errno;
-            return exec_final(program_to_load, effective_argv, envp);
+            return finish(program_to_load, effective_argv, envp, entry_errno);
         }
         final_env[env_count] = nullptr;
         effective_envp = final_env;
     }
 
     // ---- 7. 下发 ----
-    errno = entry_errno;
-    return exec_final(program_to_load, effective_argv, effective_envp);
+    return finish(program_to_load, effective_argv, effective_envp, entry_errno);
 }
 
 }  // namespace box::io

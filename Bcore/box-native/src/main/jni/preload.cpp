@@ -72,7 +72,7 @@ void register_builtin_modules() {
         register_module("syscall", &box::syscall_hook::preload_init, 300);
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook
         // 布局，必须排在它们之后。
-        // register_module("crc", &box::crc::preload_init, 400);
+        register_module("crc", &box::crc::preload_init, 400);
     });
 }
 

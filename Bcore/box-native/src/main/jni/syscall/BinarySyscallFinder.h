@@ -46,6 +46,22 @@ extern "C"
         bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first, size_t end,
                                    const char *path, SvcCallback callback, void *userdata);
 
+        /*
+         * 单条指令是否为控制流（ret / br / blr / b / bl / b.cond / cbz / cbnz /
+         * tbz / tbnz）。供上层判断「函数是否在 16 字节内就结束」。
+         */
+        bool is_control_flow_instruction(uint32_t insn);
+
+        /*
+         * 判断 head[0..3]（目标地址起 4 条指令，共 16 字节）是否构成一个
+         * 「短于 16 字节」的函数：前 3 条（下标 0..2）中任一为控制流，即说明
+         * 函数体在 16 字节内结束，Dobby 的 16 字节 inline patch 会改写相邻
+         * 函数，必须放弃插桩。
+         *
+         * 返回 true 表示函数过短，不应 instrument。
+         */
+        bool is_short_function_head(const uint32_t head[4]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -24,6 +24,7 @@
 #include "../log.h"
 #include "hooks/hooks.h"
 #include "syscall_scan.h"
+#include "BinarySyscallFinder.h" // 新增：复用短函数判定
 
 namespace box::syscall_hook
 {
@@ -181,14 +182,33 @@ namespace box::syscall_hook
                 return false;
             }
 
-            // 2. 这一页要能 mprotect 成可写再恢复：只读文件映射会 EACCES。
+            // 2. 函数本身必须够 16 字节：前 3 条指令内出现 ret/br/b 等控制流，说明
+            //    函数在 16 字节内结束，Dobby 的 inline patch 会改写相邻函数（典型：
+            //    tee_arm64_read_cntvct 只有 isb;mrs;ret 共 12 字节，patch 会吃掉
+            //    tee_arm64_read_cntfrq 的 isb，执行到入口即 SIGILL）。
+            uint32_t head[4] = {};
+            if (read_self_memory(address, head, sizeof(head)) != sizeof(head))
+            {
+                release_instrument_target(target);
+                return false;
+            }
+            if (is_short_function_head(head))
+            {
+                LOGW("syscall hook: skip %s at %p (function shorter than %u bytes; "
+                     "would clobber neighbour)",
+                     what, target, static_cast<unsigned>(kInstrumentPatchSize));
+                release_instrument_target(target);
+                return false;
+            }
+
+            // 3. 这一页要能 mprotect 成可写再恢复：只读文件映射会 EACCES。
             if (!page_patchable_cached(address))
             {
                 release_instrument_target(target);
                 return false;
             }
 
-            // 3. 记下补丁前的首指令，装完对比；Dobby 静默失败时至少留日志并允许重试。
+            // 4. 记下补丁前的首指令，装完对比；Dobby 静默失败时至少留日志并允许重试。
             uint32_t before = 0;
             const bool have_before =
                 read_self_memory(address, &before, sizeof(before)) == sizeof(before);
@@ -654,11 +674,46 @@ namespace box::syscall_hook
             return target;
         }
 
+        // 入口符号（dlopen / android_dlopen_ext）必须解析到系统 linker/libc 的映射里。
+        // 虚拟化环境（BlackBox 等）下 dlsym(RTLD_DEFAULT, "dlopen") 可能被 guest so
+        // 的桩污染，返回 guest so 里某个短函数（例如 libduckdetector.so 的
+        // tee_arm64_read_cntvct），对那里下 16 字节 patch 会跨函数改写，SIGILL。
+        bool target_in_system_mapping(uintptr_t address)
+        {
+            bool found = false;
+            for_each_maps_entry([&](const MapsEntry &entry)
+                                {
+                if (address < entry.start || address >= entry.end) return true;
+                found = true;
+                // 允许系统库 / linker / libc；拒绝应用目录与框架自有目录。
+                if (entry.path[0] == '/') {
+                    const bool system = is_system_library_path(entry.path);
+                    const bool app = is_app_so_path(entry.path);
+                    if (!system || app)
+                        found = false;
+                } else {
+                    // 匿名映射：入口符号不该落在这里。
+                    found = false;
+                }
+                return false; });
+            return found;
+        }
+
         bool instrument_entry(void *target, const char *symbol,
                               dobby_instrument_callback_t handler)
         {
             if (target == nullptr || symbol == nullptr || handler == nullptr)
                 return false;
+
+            const uintptr_t address = reinterpret_cast<uintptr_t>(target);
+            if (!target_in_system_mapping(address))
+            {
+                LOGW("syscall hook: %s resolved to %p which is not inside a system "
+                     "library mapping; refusing to instrument (guest so hijack?)",
+                     symbol, target);
+                return false;
+            }
+
             return instrument_with_checks(target, handler, symbol);
         }
 

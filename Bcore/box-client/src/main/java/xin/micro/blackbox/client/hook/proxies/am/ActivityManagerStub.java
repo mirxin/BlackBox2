@@ -623,6 +623,10 @@ public class ActivityManagerStub extends ClassInvocationStub {
                     args[i] = null;
                 }
             }
+            // 访客用 sendBroadcastAsUser(..., UserHandle) 指定 user 1 时，框架会拒绝
+            // 跨用户广播并抛 SecurityException，访客再疯狂重试刷日志。
+            // 这里把 userId 收敛到宿主用户，详见 replaceBroadcastUserId。
+            MethodParameterUtils.replaceBroadcastUserId(args);
             return method.invoke(who, args);
         }
 

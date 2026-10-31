@@ -7,6 +7,7 @@ import java.util.HashSet;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 
@@ -66,6 +67,31 @@ public class MethodParameterUtils {
             if (uid == BClient.getUid()) {
                 args[index] = Process.myUid();
             }
+        }
+    }
+
+    /**
+     * 广播接口（broadcastIntent / broadcastIntentWithFeature）的最后一个参数是 Android
+     * 的 userId。访客可以用 sendBroadcastAsUser(..., UserHandle) 指定别的用户（实测传的
+     * 是 user 1），但真正执行这次 Binder 调用的进程永远属于宿主所在的 Android 用户，
+     * 框架会直接拒绝：
+     *   Permission Denial: broadcast from <host> asks to run as user 1 but is calling
+     *   from uid u0a205; this requires INTERACT_ACROSS_USERS_FULL or
+     *   android.permission.INTERACT_ACROSS_USERS
+     * 于是每次广播都抛 SecurityException，访客随即重试，日志被 1ms 一条的堆栈刷满。
+     * 这里统一收敛到宿主用户：虚拟化里的访客本来就不该有能力跨用户。
+     */
+    public static void replaceBroadcastUserId(Object[] args) {
+        if (args == null || args.length == 0) {
+            return;
+        }
+        int index = args.length - 1;
+        if (!(args[index] instanceof Integer)) {
+            return;
+        }
+        int hostUserId = BUserHandle.getUserId(Process.myUid());
+        if ((int) args[index] != hostUserId) {
+            args[index] = hostUserId;
         }
     }
 

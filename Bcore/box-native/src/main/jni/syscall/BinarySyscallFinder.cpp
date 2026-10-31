@@ -221,3 +221,22 @@ extern "C" bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first,
 
     return true;
 }
+
+extern "C" bool is_control_flow_instruction(uint32_t insn)
+{
+    return is_control_flow(insn);
+}
+
+extern "C" bool is_short_function_head(const uint32_t head[4])
+{
+    if (head == nullptr)
+        return true; // 读不到就当短函数处理，宁可不插桩
+    // 前 3 条（下标 0..2，即 0/4/8 字节处）出现控制流，说明函数在 16 字节内结束，
+    // Dobby 的 16 字节 patch 会吃掉相邻函数。
+    for (int i = 0; i < 3; ++i)
+    {
+        if (is_control_flow(head[i]))
+            return true;
+    }
+    return false;
+}

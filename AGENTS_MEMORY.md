@@ -1,8 +1,10 @@
-# PROJECT_AI.md — BlackBox 项目速查（给 AI / 新会话）
+# BlackBox 项目速查（给 AI / 新会话）
 
 > 目的：把本项目的结构、机制、历史踩坑写在这里，后续任务**先读本文件**，不要重新满仓库 grep 探索。
 > 维护约定：每次修复完一个系统级/框架级问题，更新「§6 核心已知问题」「§9 已知风险」并在「§13 变更记录」追加一条。
 > 本文件中的行号以 2026-10-24 工作区状态为准（HEAD `1222b8b 0.7.84 feat ProviderCallBridge`）。
+
+建议每超过600行时就将记忆中的非信息性记忆(如曾经某个已解决任务的实现过程等压缩为知识或清理掉)
 
 ---
 
@@ -217,6 +219,14 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
    不会把进程带崩。
 14. Virtual Android preload 期间，已映射但尚未进入 `dl_iterate_phdr` 的应用 so 会被启动枚举跳过，
   依赖后续 loader 返回回调扫描；保持 `is_library_linked()` 判据，不要直接按 maps 的可执行段 patch。
+15. **hook 里的栈预算按几百 KB 算**：访客任意线程都可能进 hook（Kotlin 协程 worker、Binder
+   线程、`Runtime.exec` 的 vfork 子进程直接复用调用线程栈），`io/hooks_exec.cpp` 曾经因为在
+   函数里声明 ≈90 KB 定长数组，在 `DefaultDispatcher-worker` 上撞 guard page 崩
+   `SEGV_ACCERR`（见 §13 2026-10-31）。新写 hook 时：大缓冲放 `.bss`（配原子单飞标志；注意
+   vfork 子进程与父进程共享地址空间，不能用会把父线程一起卡死的锁），或者用
+   `char (&x)[N] = g_scratch.x;` 这种引用数组别名保持 `sizeof` 语义。
+   目前 `apply_redirect_into`（`redirect.cpp`）与 `normalize_path_in_place`（`io_util.h`）
+   仍各占约 12 KB / 4 KB 栈，且被所有 io hook 共用，暂未改。
 
 ## 10. 无害日志噪音（别当 bug 查）
 
@@ -649,4 +659,63 @@ worker 超时未进 dl_iterate_phdr、请求无匹配 so、caller 不可执行/�
 副作用：启动后不再打印 `installed N hook(s)`、`svc observer #k registered`、
 `Virtual Android Application`、`instrumented dlopen` 等流程日志，模块正常时**完全静默**；
 排障时若需要这些信息，可看 `git show d89ec25:Bcore/box-native/src/main/jni/syscall/syscall_hook.cpp`。
+- 未编译、未运行、未测试（按 AGENTS.md 约定）。
+
+### 2026-10-31 io `execve` 栈溢出 + 广播 userId 越权（工作区改动，待构建回归）
+
+日志来自 `com.eltavine.duckdetector`（DuckDetector，检测虚拟化/root 的应用）在 BlackBox 里的运行，
+两个互不相关的故障：
+
+**A. `libvmpreload.so!box::io::hooked_execve + 28` SIGSEGV（SEGV_ACCERR，write）**
+
+- 线程 comm 是 `DefaultDispatch`（Kotlin 协程 `DefaultDispatcher-worker-N` 被 `TASK_COMM_LEN`
+  截断 15 字符，仓库里没有这个线程名）。访客在协程里 `Runtime.exec` 做 su/root 探测，
+  bionic 的 vfork 子进程**直接复用调用线程的栈**。
+- 帧大小 `x29 − sp = 0x7e7afb5cd0 − 0x7e7afa02a0 = 0x15a30 = 88,624 B`，与 `hooked_execve`
+  里 22 个定长局部数组（PATH_MAX 级 ×10 + 8192/4096 级 ×4 + 指针表）合计 ≈90 KB 完全吻合；
+  故障地址 `0x7e7afa03c0 = sp + 0x120` 落在 guard page（`SEGV_ACCERR` 而不是 `SEGV_MAPERR`）。
+  **不是野指针，是纯栈溢出**：协程 worker 线程栈本来就小（默认 1 MB 级以下），88 KB 的帧
+  直接撞穿。
+- 修复：新增 `struct ExecScratch`（≈92 KB，全部放 `.bss`）+ `ExecScratch g_scratch{}` +
+  `std::atomic<bool> g_scratch_busy{false}`；`hooked_execve` 用 `exchange(true)` 抢工作区，
+  抢不到就原样 `sys_execve` 退回（不改写但也不踩别人）；出口统一走
+  `finish()` lambda：**先 `store(false)` 再 `exec_final`**——成功的 execve 不返回，vfork 父进程
+  必须看到标志已清，否则后续所有 exec 都退化成不改写。
+- 函数里所有大数组改成引用数组别名（`char (&mapped_program)[PATH_MAX] = s.mapped_program;`），
+  类型仍是数组所以 `sizeof` 不变，这是关键技巧；`map_path_list_into` / `map_preload_list_into` /
+  `trace_exec_failure` 的内部缓冲改成 `static`（前两者由单飞标志保护；`trace_exec_failure` 在
+  释放标志之后调用，两个线程同时失败的日志行可能串行错乱，可以接受）。
+- 改完 exec 路径自身只剩 `apply_redirect_into`（`redirect.cpp`，`resolved` + `mapped` = 8 KB）
+  加 `normalize_path_in_place`（`io_util.h`，`normalized` = 4 KB）≈13 KB。
+- **通用教训**：`io/` 里任何 hook 都可能跑在访客任意线程（协程 worker、Binder 线程、
+  `FinalizerDaemon`…）的栈上，栈预算必须按几百 KB 算，不能按主线程 8 MB 算。
+
+**B. `hook failed: broadcastIntentWithFeature` 每毫秒刷一条 + `INTERACT_ACROSS_USERS`**
+
+- 访客调 `sendBroadcastAsUser(..., UserHandle)` 时把 `broadcastIntent(WithFeature)` 的**最后一个
+  参数 `userId` 传成 1**，而真正执行 Binder 调用的是宿主进程（uid `u0a205`，user 0），
+  框架直接拒绝：`Permission Denial: broadcast from xin.micro.blackboxa64 asks to run as user 1
+  but is calling from uid u0a205; this requires INTERACT_ACROSS_USERS_FULL...`。
+- `BroadcastIntent.hook` 只改 `intent` 和把 `String[]` 参数置 null，**从不碰 `userId`**，异常从
+  `method.invoke` 抛出 → `InvocationBridgeBinder.onTransact` `Log.w(TAG, "hook failed: " + name, t)`
+  → `forward(code,data,reply,flags)` 转发给真实 AM，又抛同一个异常 → 访客重试，日志被堆栈刷满。
+- 修复：`MethodParameterUtils.replaceBroadcastUserId(Object[] args)`（取 `args.length - 1`，
+  是 `Integer` 就收敛到 `BUserHandle.getUserId(Process.myUid())`），在 `BroadcastIntent.hook` 里
+  `method.invoke` 之前调用。AIDL 依据见 `.tmp/aosp/IActivityManager16.aidl`：两种广播的
+  `int userId` 都在最后。
+- 注意与既有 `replaceLastUserId` 的区别：后者只在“值等于 `BClient.getUid()`”时才替换成
+  `Process.myUid()`，对 `userId = 1` 这种情况不生效，别混用。
+- 编译坑：`UserHandle.getUserId(int)` 是 `@hide`，`compileSdk` 的 android.jar 里没有
+  （`错误: 找不到符号 方法 getUserId(int)`）。取 user id 一律走
+  `BUserHandle.getUserId(Process.myUid())`（`Bcore/box-share/.../server/user/BUserHandle.java`），
+  `ContentServiceStub` 也是这么写的。
+
+**C. 未处理：`libduckdetector.so` SIGILL（`ILL_ILLOPC`，`x17 == pc`，base+0x9e870）**
+
+Java 侧栈顶是 `com.eltavine.duckdetector.features.tee.data.native.TeeNativeBridge.a+8`，
+即 app 自己的 TEE 完整性校验路径。最可能是我们的 `syscall` 模块对 dlopen 进来的访客 so
+（`scan_after_load` / `scan_loaded_library` 改写 svc 指令）被完整性哈希发现，或改写本身破坏了
+入口指令；`crc` 模块（`preload.cpp` 里刚取消注释）也是嫌疑。二分手法是分别注掉
+`register_module("syscall", ...)` 与 `register_module("crc", ...)` 再看是否还 SIGILL。
+
 - 未编译、未运行、未测试（按 AGENTS.md 约定）。
