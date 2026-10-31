@@ -46,10 +46,9 @@ import xin.micro.blackbox.utils.FileUtils;
 
 public class BEnvironmentX {
 
-    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(),
-            "virtual");
+    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual"); // /virtual
 
-    private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
+    private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual"); // TODO: files/virtual
 
     // 注意：framework 在 Android 12+ 只会把 sharedLibraryFiles 中以 .apk 结尾的路径
     // 加入 ClassLoader 的 dex path（见 LoadedApk#makePaths），因此这里虽然资源是
@@ -129,6 +128,10 @@ public class BEnvironmentX {
 
                 public static File getPackageConf(String packageName) {
                     return new File(Data.App.getPackageDir(packageName), "package.conf");
+                }
+
+                public static File getFakeLocationConf() {
+                    return new File(getDir(), "fake_location.conf");// - /virtual/system/fake_location.conf
                 }
             }
         }

@@ -12,7 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import xin.micro.blackbox.BEnvironment;
+import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.entity.location.BCell;
 import xin.micro.blackbox.entity.location.BLocation;
 import xin.micro.blackbox.entity.location.BLocationConfig;
@@ -235,7 +235,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         synchronized (mGlobalConfig) {
             synchronized (mLocationConfigs) {
                 Parcel parcel = Parcel.obtain();
-                AtomicFile atomicFile = new AtomicFile(BEnvironment.getFakeLocationConf());
+                AtomicFile atomicFile = new AtomicFile(BEnvironmentX.PrivateRoot.System.Config.getFakeLocationConf());
                 FileOutputStream outputStream = null;
                 try {
                     mGlobalConfig.writeToParcel(parcel, 0);
@@ -269,7 +269,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     public void loadConfig() {
-        File conf = BEnvironment.getFakeLocationConf();
+        File conf = BEnvironmentX.PrivateRoot.System.Config.getFakeLocationConf();
         if (!conf.exists()) {
             return;
         }

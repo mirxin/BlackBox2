@@ -55,6 +55,7 @@ import mirror.android.security.net.config.NetworkSecurityConfigProvider;
 import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
 import xin.micro.blackbox.BEnvironmentX;
+import xin.micro.blackbox.PathRedirect;
 import xin.micro.blackbox.client.arthook.QQHacker;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
@@ -154,6 +155,13 @@ public class BClient extends IBClient.Stub {
         // 之类的路径重定向进虚拟树，否则 libEGL 等系统库会因为虚拟侧目录不存在而 ENOENT。
         VMCore.setHostPackageName(ProcessCore.getInstance().getHostPackageName());
         VMCore.initIORedirect();
+
+        //java space的实现 见 DEVELPOER.md
+        PathRedirect.configure(clientConfig.userId,
+                                 BEnvironmentX.getVirtualRoot().getAbsolutePath(),
+                                 BEnvironmentX.getExternalVirtualRoot().getAbsolutePath(),
+                                 ProcessCore.getInstance().getHostPackageName());
+
         // 真机上 /data/misc/profiles/{cur,ref}/… 由 installd 在安装阶段建好；虚拟树里没有
         // installd，而 /data/misc 又被重定向了进来，于是 ART 的 ProfileSaver 每次保存 profile
         // 都因父目录缺失而 ENOENT（"Failed to create temp profile file …"）。宿主和当前访客

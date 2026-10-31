@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 public class RefConstructor<T> {
     private Constructor<?> ctor;
 
+    @SuppressWarnings("deprecation") // Android 无 canAccess/trySetAccessible，只能用旧 API
     public RefConstructor(Class<?> cls, Field field) throws NoSuchMethodException {
         if (field.isAnnotationPresent(MethodParams.class)) {
             Class<?>[] types = field.getAnnotation(MethodParams.class).value();
