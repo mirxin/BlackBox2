@@ -629,3 +629,24 @@ svc 站点）→ 0.2s 后崩溃。
   以及 `scan_library_when_linked()` 的 visitor 为空告警。
 - 同步更新 `syscall_hook.h` 顶部注释与 `logic.md` 流程图（Java 进程分支现在会扫描已加载 so）。
 - 未编译、未运行、未测试（按 AGENTS.md 约定）。
+
+### 2026-10-31 syscall 模块第十二轮：只保留错误/异常告警日志（工作区改动，待构建回归）
+
+按“把非错误/异常警告的日志删掉”清理 `Bcore/box-native/src/main/jni/syscall/` 的正常路径日志：
+`syscall_hook.cpp`、`syscall_scan.cpp`、`hooks/mprotect.cpp` 里所有 LOGI / LOGD 全部删除，
+只保留 LOGE 与真正的异常 LOGW（Dobby 安装失败、区间不可读不可执行、visitor 未注册、
+worker 超时未进 dl_iterate_phdr、请求无匹配 so、caller 不可执行/落在 [stack] 等）。
+
+随之删除的仅服务于日志的中间量：`hook_syscall_site()` 的 `origin` 参数改为 `/*source*/`
+未命名、`record_pending_load()` 的 `caller_perm` 与 `static std::atomic<int> caller_logs`、
+`scan_loaded_library()` 里 `scan_library_exec_ranges` 的返回值、`preload_init()` 的 `found`、
+`hooks/mprotect.cpp` `scan_before_exec_grant()` 的 `found`；`hooks/mprotect.cpp` 的
+`observe_syscall_site()` 变成空实现（参数按 `/*name*/` 未命名）。
+
+未动（属于功能输出而非诊断日志）：`hooks/open.cpp` 的 `BOX_VM_LOG_OPEN` 文件打开打印
+（LOGI，环境变量限流）、`BinarySyscallFinder.cpp` 的 `SVC DUMP`（仅 `BOX_SVC_DUMP=1` 时触发）。
+
+副作用：启动后不再打印 `installed N hook(s)`、`svc observer #k registered`、
+`Virtual Android Application`、`instrumented dlopen` 等流程日志，模块正常时**完全静默**；
+排障时若需要这些信息，可看 `git show d89ec25:Bcore/box-native/src/main/jni/syscall/syscall_hook.cpp`。
+- 未编译、未运行、未测试（按 AGENTS.md 约定）。

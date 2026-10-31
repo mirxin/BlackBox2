@@ -597,11 +597,7 @@ namespace box::syscall_hook
             return;
 
         if (path == nullptr || path[0] != '/')
-        {
-            LOGD("syscall scan: %s has no absolute path; skip range resolution",
-                 path != nullptr && path[0] != '\0' ? path : "(unknown)");
             return;
-        }
 
         std::vector<ExecRange> maps_ranges;
         if (!collect_exec_maps_ranges(std::string(path), &maps_ranges))
@@ -611,10 +607,7 @@ namespace box::syscall_hook
             return;
         }
         if (maps_ranges.empty())
-        {
-            LOGD("syscall scan: %s has no readable executable mapping, skip", path);
             return;
-        }
 
         const auto *headers = static_cast<const ElfW(Phdr) *>(phdr);
         for (size_t i = 0; i < phnum; ++i)
@@ -661,8 +654,6 @@ namespace box::syscall_hook
         LibraryMatch match;
         if (find_library_match(path, &match, true))
             collect_exec_elf_ranges(wanted, match.bias, match.phdr, match.phnum, out);
-        else
-            LOGD("syscall scan: %s is not in dl_iterate_phdr yet", wanted);
 
         if (out->empty())
         {
@@ -704,11 +695,7 @@ namespace box::syscall_hook
         // 系统进程（app_process / linker64）的 main executable 不属于“直接启动的
         // 应用 ELF”。用 linker64 加载 PROGRAM 时第一项仍是 linker64，只能跳过。
         if (executable[0] == '\0' || is_system_library_path(executable))
-        {
-            LOGI("syscall scan: skip system main executable %s",
-                 executable[0] != '\0' ? executable : "(unknown)");
             return false;
-        }
 
         collect_exec_elf_ranges(executable, lookup.bias, lookup.phdr, lookup.phnum, out);
         if (path != nullptr)
@@ -788,7 +775,6 @@ namespace box::syscall_hook
     void set_all_executive_mem_syscall_hook(bool enabled)
     {
         all_executive_mem_syscall_hook.store(enabled, std::memory_order_release);
-        LOGI("syscall scan: all_executive_mem_syscall_hook=%d", enabled ? 1 : 0);
 
         // 打开监听时才补装 mprotect hook（默认进程里根本不存在）。安装失败不影响
         // 标志本身，下次 set(true) 会再试。
@@ -1044,24 +1030,17 @@ namespace box::syscall_hook
         for (const std::string &path : candidates)
         {
             if (!claim_scan_target(path))
-            {
-                LOGD("syscall scan: application SO already scanned: %s", path.c_str());
                 continue;
-            }
 
-            LOGI("syscall scan: scanning loaded application SO %s", path.c_str());
             bool found = false;
-            const int count = scan_library_exec_ranges(path, visitor, &found);
+            scan_library_exec_ranges(path, visitor, &found);
             if (!found)
             {
                 // 还没进 dl_iterate_phdr / 还看不到执行映射：释放标记，下次重试。
-                LOGD("syscall scan: %s is not ready to scan; will retry on next load",
-                     path.c_str());
                 release_scan_target(path);
                 continue;
             }
             ++scanned;
-            LOGI("syscall scan: %s has %d syscall instruction(s)", path.c_str(), count);
         }
         return scanned;
     }
@@ -1076,8 +1055,6 @@ namespace box::syscall_hook
         if (!collect_main_executable_ranges(&path, &ranges))
             return 0;
 
-        LOGI("syscall scan: main executable %s has %zu executable range(s)",
-             path.c_str(), ranges.size());
         return scan_ranges(path.c_str(), ranges, visitor);
     }
 
@@ -1113,21 +1090,13 @@ namespace box::syscall_hook
         }
         return true; });
 
-        LOGI("syscall scan: virtual android application has %zu loaded application SO(s)",
-             libraries.size());
-
         int scanned = 0;
         for (const std::string &path : libraries)
         {
             if (!is_library_linked(path))
-            {
-                LOGD("syscall scan: %s is not linker-visible yet; waiting for its load callback",
-                     path.c_str());
                 continue;
-            }
             scanned += scan_loaded_library(path.c_str(), visitor);
         }
-        LOGI("syscall scan: scanned %d already-loaded application SO(s)", scanned);
         return scanned;
     }
 

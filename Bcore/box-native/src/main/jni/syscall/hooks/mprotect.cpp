@@ -54,10 +54,10 @@ namespace box::syscall_hook::hooks
         // 扫描只记录，不在 mprotect 返回前插桩：此时页属性还在变，写代码等于在
         // 一个即将被重新映射/回收的窗口里打补丁。真正的插桩由策略层在库加载完成
         // 后统一做。
-        bool observe_syscall_site(const char *source, int syscall_number, void *site)
+        bool observe_syscall_site(const char * /*source*/, int /*syscall_number*/,
+                                  void * /*site*/)
         {
-            LOGW("syscall scan (mprotect, not hooked): %s at %p static_num=%d",
-                 source != nullptr ? source : "?", site, syscall_number);
+            // 只做占位：这里只统计/记录站点，插桩统一由策略层在库加载完成后做。
             return true;
         }
 
@@ -100,16 +100,8 @@ namespace box::syscall_hook::hooks
 
             ScopedFlag scan_guard(g_in_mprotect_scan);
             // 目标是"即将变成可执行"的页，此刻还没有 x，所以这里不能要求 x 权限。
-            const int found = scan_memory_range(origin, target, target + length,
-                                                observe_syscall_site, nullptr, false);
-
-            if (found > 0)
-            {
-                LOGI("syscall hook: %s grants +X to [%p, %p): found %d syscall instruction(s) "
-                     "(not hooked)",
-                     origin, reinterpret_cast<void *>(target),
-                     reinterpret_cast<void *>(target + length), found);
-            }
+            scan_memory_range(origin, target, target + length, observe_syscall_site, nullptr,
+                              false);
         }
 
         int hooked_mprotect(void *address, size_t length, int prot)
@@ -162,7 +154,6 @@ namespace box::syscall_hook::hooks
             return 0;
         }
 
-        LOGI("syscall hook: installed hook for mprotect at %p", target);
         return 1;
     }
 

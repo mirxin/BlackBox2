@@ -177,8 +177,6 @@ namespace box::syscall_hook
             if (!query_memory_range(address, kInstrumentPatchSize, &window) ||
                 !window.fully_mapped || !window.all_executable || !window.all_readable)
             {
-                LOGD("syscall hook: skip %s at %p (patch window is not readable executable memory)",
-                     what, target);
                 release_instrument_target(target);
                 return false;
             }
@@ -186,7 +184,6 @@ namespace box::syscall_hook
             // 2. 这一页要能 mprotect 成可写再恢复：只读文件映射会 EACCES。
             if (!page_patchable_cached(address))
             {
-                LOGD("syscall hook: skip %s at %p (code page cannot be made writable)", what, target);
                 release_instrument_target(target);
                 return false;
             }
@@ -218,35 +215,24 @@ namespace box::syscall_hook
                 return false;
             }
 
-            LOGD("syscall hook: instrumented %s at %p", what, target);
             return true;
         }
 
-        bool hook_syscall_site(const char *source, int syscall_number, void *site)
+        bool hook_syscall_site(const char * /*source*/, int syscall_number, void *site)
         {
             if (site == nullptr)
                 return true;
-
-            const char *origin = source != nullptr ? source : "?";
 
             // 安装阶段不做号过滤：应用常把 syscall 封装成内联汇编或自定义调用约定，
             // 号要么只能运行期从 x8 读（-1），要么虽然可解但当前没人登记。现在漏装
             // 之后也补不回来（扫描按文件去重），所以统一装上，运行期再查位图。
             if (syscall_number < 0 && skip_unknown_sites_enabled())
-            {
-                LOGD("syscall hook: skip %s at %p (unknown static syscall number, diagnostic mode)",
-                     origin, site);
                 return true;
-            }
 
             // 扫描到安装之间站点可能被改写（别的框架先装、或页被重映射）：
             // 首指令仍是 svc #0 才值得 patch。
             if (!is_syscall_instruction(reinterpret_cast<uintptr_t>(site)))
-            {
-                LOGD("syscall hook: skip %s at %p (instruction is no longer svc #0)", origin,
-                     site);
                 return true;
-            }
 
             instrument_with_checks(site, on_syscall_instruction, "svc site");
             return true;
@@ -477,11 +463,6 @@ namespace box::syscall_hook
                          "skipped (dlopen failed or the name does not match)",
                          path, (kScanPollAttempts * kScanPollIntervalUs) / 1000);
                 }
-                else if (scanned > 0)
-                {
-                    LOGI("syscall scan: %s finished loading (linker visible); %d library(ies) scanned",
-                         path, scanned);
-                }
             }
         }
 
@@ -553,15 +534,12 @@ namespace box::syscall_hook
                 return;
             }
 
-            // 前 4 次把 caller 所在映射打出来，方便定位“为什么走了后台队列”。
             bool mapped = false;
-            char caller_perm[8] = {};
             char caller_path[PATH_MAX] = {};
             for_each_maps_entry([&](const MapsEntry &entry)
                                 {
                 if (caller < entry.start || caller >= entry.end) return true;
                 mapped = true;
-                memcpy(caller_perm, entry.perm, sizeof(caller_perm));
                 snprintf(caller_path, sizeof(caller_path), "%s", entry.path);
                 return false; });
             if (!mapped)
@@ -570,14 +548,6 @@ namespace box::syscall_hook
                      "the load result cannot be observed",
                      kind, filename, reinterpret_cast<void *>(caller));
                 return;
-            }
-
-            static std::atomic<int> caller_logs{0};
-            if (caller_logs.fetch_add(1) < 4)
-            {
-                LOGI("syscall hook: %s(%s): caller %p perm=%s path=%s", kind, filename,
-                     reinterpret_cast<void *>(caller), caller_perm,
-                     caller_path[0] != '\0' ? caller_path : "<anonymous>");
             }
 
             // [stack] / [heap] 这类特殊映射即使可执行也不能打补丁，否则等于往栈/堆
@@ -591,8 +561,6 @@ namespace box::syscall_hook
             // 匿名可执行页（ART JIT cache 等）：不装返回点，交给后台线程。
             if (caller_path[0] != '/')
             {
-                LOGI("syscall hook: %s(%s): deferring the scan to the background worker",
-                     kind, filename);
                 enqueue_scan(filename);
                 return;
             }
@@ -667,10 +635,7 @@ namespace box::syscall_hook
 
             // 返回点是调用方 `bl dlopen` 之后那条指令，此刻 x0 就是 dlopen 的返回值。
             if (reinterpret_cast<void *>(context->general.regs.x0) == nullptr)
-            {
-                LOGD("syscall hook: %s failed to load", path);
                 return;
-            }
 
             scan_after_load(path);
         }
@@ -694,10 +659,7 @@ namespace box::syscall_hook
         {
             if (target == nullptr || symbol == nullptr || handler == nullptr)
                 return false;
-            if (!instrument_with_checks(target, handler, symbol))
-                return false;
-            LOGI("syscall hook: instrumented %s at %p", symbol, target);
-            return true;
+            return instrument_with_checks(target, handler, symbol);
         }
 
         int install_loader_watch()
@@ -799,8 +761,6 @@ namespace box::syscall_hook
         // 登记消费者位：已装过的 svc 站点命中这个号时才会真正走到 dispatch。
         mark_syscall_intercepted(syscall_number);
 
-        LOGI("syscall hook: svc observer #%d registered for syscall #%d", count + 1,
-             syscall_number);
         return true;
     }
 
@@ -834,10 +794,7 @@ namespace box::syscall_hook
         hooks::install_hooks();
 
         if (g_hooks_installed)
-        {
-            LOGI("syscall hook: hooks already installed (%d)", g_hooks_count);
             return g_hooks_count;
-        }
 
         int installed = 0;
         {
@@ -847,13 +804,9 @@ namespace box::syscall_hook
             installed = install_loader_watch();
             g_hooks_installed = installed > 0;
         }
-        g_hooks_count = installed;
-
         // 只有加载入口装上了才算“可用”：mprotect 装失败不影响应用 so 扫描，
         // 而加载入口装失败时（例如被别的框架先 patch 了）允许下次再试。
-        LOGI("syscall hook: installed %d hook(s) (loader entry=%d mprotect=%s)", installed,
-             g_hooks_installed ? 1 : 0,
-             hooks::mprotect_hook_installed() ? "1" : "deferred");
+        g_hooks_count = installed;
 
         if (skip_unknown_sites_enabled())
         {
@@ -872,17 +825,13 @@ namespace box::syscall_hook
 
         if (is_android_java_process())
         {
-            LOGI("syscall hook: current process is a Virtual Android Application; "
-                 "scanning already-loaded application SOs");
             reset_patch_page_cache();
             record_virtual_application_libraries(hook_syscall_site);
             return;
         }
 
-        LOGI("syscall hook: current process is a directly started ELF; scanning main executable");
         reset_patch_page_cache();
-        const int found = scan_main_executable(hook_syscall_site);
-        LOGI("syscall hook: main executable scan finished: %d syscall instruction(s)", found);
+        scan_main_executable(hook_syscall_site);
     }
 
 } // namespace box::syscall_hook
