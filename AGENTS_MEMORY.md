@@ -257,3 +257,21 @@ is not owned by uid 10205`（`INotificationManager.canBePromoted` → `checkCall
   AttributionSource 直写 + 三个 String + `writeBundle`，返回 `readBundle()`。
 - 本改动同样**未编译验证**。
 
+### 2026-10-31 排查 vapp Termux `ls /` 偶发 SIGSEGV（工作区改动，待回归）
+
+现象：Termux 访客里反复执行 `ls /`，预期恒为 `ls cannot open directory '/': Permission denied`，
+但偶尔 SIGSEGV。
+
+- `/` 本身不会命中 `map_with_config` 的任何分支，`apply_redirect` 原样返回，因此不是“根路径被改写”。
+- 根因链（最可疑）：`syscall/maps_util.cpp` 用 `fopen/fgets/fclose` 读 `/proc/self/maps`，bionic
+  `fclose` 走 hidden `__close`，绕过 `hide` 的 `close` hook，`g_streams[fd]` 留下 stale `MapsStream`；
+  随后 `execve` 在 **vfork 子进程**里用 libc `close(fd)` 关闭 exec 用的 fd，fd 号复用时触发
+  `hooked_close → release_stream → delete`，在共享地址空间里释放父 shell 的堆对象，造成堆损坏和偶发崩溃。
+- 修复：`io/syscall_util.{h,cpp}` 新增 `sys_close`/`sys_read`（raw `syscall`）；`io/exec_util.cpp`
+  三处 `close`、`io/hooks_exec.cpp` 的 shim/包名路径 `read/close` 全部改 raw syscall；
+  `hooked_execve` 的 final_env 预留从 6 改为 8（6 个 `BOX_*` + LD_LIBRARY_PATH/LD_PRELOAD）；
+  `syscall/syscall_hook.cpp` 的 `hooked_mprotect` 在 trampoline 为 null 时改走 raw `mprotect` syscall，
+  不再空指针调用。
+- 未改 `PathRedirect.java`（映射语义未变）。**未编译验证**；若仍复现，需 tombstone/logcat，
+  重点看 `Scudo`、`libvmpreload.so` 的 `hooked_close`/`hooked_mprotect` 帧。
+

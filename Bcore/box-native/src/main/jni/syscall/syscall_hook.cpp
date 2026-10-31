@@ -16,6 +16,7 @@
 
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 
 #include <dobby.h>
 
@@ -244,8 +245,9 @@ namespace box::syscall_hook
             MprotectFunction original = g_mprotect.get();
             if (original == nullptr)
             {
-                // 拿不到 trampoline 就直接走 syscall，绝不让 mprotect 失败。
-                // return static_cast<int>(syscall(__NR_mprotect, address, length, prot));
+                // 拿不到 trampoline 就直接走 syscall，绝不能让空指针调用崩溃。
+                // 安装窗口内（Dobby 已打补丁但 trampoline 尚未发布）会走到这里。
+                return static_cast<int>(syscall(__NR_mprotect, address, length, prot));
             }
             scan_before_exec_grant("mprotect@libc", reinterpret_cast<uintptr_t>(address), length, prot);
             return original(address, length, prot);

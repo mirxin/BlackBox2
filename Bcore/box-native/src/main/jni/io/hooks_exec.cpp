@@ -483,7 +483,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         copied += static_cast<uint32_t>(chunk);
     }
 
-    close(out);
+    sys_close(out);
     if (!ok) {
         sys_unlink(temporary);
         return false;
@@ -511,7 +511,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
 
     struct stat info {};
     if (sys_fstatat(AT_FDCWD, apk_path, &info, 0) != 0 || info.st_size <= 22) {
-        close(apk);
+        sys_close(apk);
         return false;
     }
 
@@ -521,7 +521,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
         tail_length = sizeof(tail);
     }
     if (!pread_exact(apk, tail, tail_length, info.st_size - static_cast<off_t>(tail_length))) {
-        close(apk);
+        sys_close(apk);
         return false;
     }
 
@@ -534,7 +534,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
         }
     }
     if (eocd == static_cast<size_t>(-1)) {
-        close(apk);
+        sys_close(apk);
         return false;
     }
 
@@ -583,7 +583,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
         cursor += static_cast<off_t>(46) + name_length + extra_length + comment_length;
     }
 
-    close(apk);
+    sys_close(apk);
     return has_shim;
 }
 
@@ -598,7 +598,7 @@ bool adopt_shim_dir(const char *directory) {
     if (fd < 0) {
         return false;
     }
-    close(fd);
+    sys_close(fd);
 
     const size_t directory_length = strlen(directory);
     const size_t path_length = strlen(path);
@@ -618,8 +618,8 @@ bool current_package_name(char *out, size_t capacity) {
         return false;
     }
     char buffer[256];
-    const ssize_t count = read(fd, buffer, sizeof(buffer) - 1);
-    close(fd);
+    const ssize_t count = sys_read(fd, buffer, sizeof(buffer) - 1);
+    sys_close(fd);
     if (count <= 0) {
         return false;
     }
@@ -1101,7 +1101,9 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
     if (!env_overflow && inject_guest_env) {
         const RedirectSnapshot *config = redirect_snapshot();
-        if (env_count + 6 >= kMaxEnv) {
+        // 6 项 BOX_* + 后面的 LD_LIBRARY_PATH / LD_PRELOAD，共最多 8 项。
+        constexpr size_t kInjectedEnvEntries = 8;
+        if (env_count + kInjectedEnvEntries >= kMaxEnv) {
             env_overflow = true;
         } else {
             final_env[env_count++] = const_cast<char *>("BOX_VM_PRELOAD=1");

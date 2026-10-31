@@ -73,7 +73,7 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
 
     char buffer[256];
     const ssize_t n = pread(fd, buffer, sizeof(buffer) - 1, 0);
-    close(fd);
+    sys_close(fd);
     if (n < 4) {
         return;
     }
@@ -128,7 +128,7 @@ bool is_elf_file_fast(const char *path) {
     }
     unsigned char magic[4];
     const ssize_t n = pread(fd, magic, sizeof(magic), 0);
-    close(fd);
+    sys_close(fd);
     return n == static_cast<ssize_t>(sizeof(magic)) && magic[0] == 0x7f &&
            magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
 }
@@ -233,7 +233,7 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
         }
     }
 
-    close(fd);
+    sys_close(fd);
     return result;
 }
 

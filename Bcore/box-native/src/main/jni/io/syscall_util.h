@@ -24,6 +24,8 @@ inline ssize_t unsupported_size() {
 }
 
 int sys_open(const char *pathname, int flags, mode_t mode);
+int sys_close(int fd);
+ssize_t sys_read(int fd, void *buf, size_t count);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 
 int sys_access(const char *pathname, int mode);
