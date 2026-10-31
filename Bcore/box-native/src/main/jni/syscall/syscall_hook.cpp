@@ -6,26 +6,23 @@
 
 #include <atomic>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <dlfcn.h>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 
-#include <sys/mman.h>
 #include <sys/syscall.h>
-#include <unistd.h>
 
 #include <dobby.h>
 
-#include "../hook/hook_slot.h"
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "hooks/hooks.h"
 #include "loader_watch.h"
 #include "maps_util.h"
 #include "patch_lock.h"
+#include "svc_dispatch.h"
 #include "syscall_scan.h"
 
 namespace box::syscall_hook
@@ -37,6 +34,24 @@ namespace box::syscall_hook
         // 状态
         // ---------------------------------------------------------------------------
 
+        // DobbyInstrument 在站点处改写/重定位的字节数上限（分支指令 + 被搬运的
+        // 后续指令共 16 字节）。站点所在的这 16 字节必须落在同一个可执行映射里。
+        constexpr size_t kInstrumentPatchSize = 16;
+
+        // 诊断开关：只跳过“静态解不出号”的站点（-1）。
+        //
+        // 默认关闭：-1 站点正是应用内联封装 syscall 时唯一能覆盖到的部分，属于本模块
+        // 的核心能力。留着这个开关只是为了 A/B 定位“某个 so 打补丁后行为异常”时，
+        // 究竟是不是这些补丁引起的（设 BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1 重跑）。
+        bool skip_unknown_sites_enabled()
+        {
+            static const bool enabled = []() {
+                const char *value = getenv("BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return enabled;
+        }
+
         std::mutex g_hook_mutex;
         std::mutex g_install_mutex;
 
@@ -44,68 +59,6 @@ namespace box::syscall_hook
 
         bool g_hooks_installed = false;
         int g_hooks_count = 0;
-
-        // 简单的 RAII 布尔标记：保证异常/提前返回时也能复位。
-        class ScopedFlag
-        {
-        public:
-            explicit ScopedFlag(bool &flag) : flag_(flag) { flag_ = true; }
-            ~ScopedFlag() { flag_ = false; }
-
-            ScopedFlag(const ScopedFlag &) = delete;
-            ScopedFlag &operator=(const ScopedFlag &) = delete;
-
-        private:
-            bool &flag_;
-        };
-
-        // ---------------------------------------------------------------------------
-        // svc 观察者
-        // ---------------------------------------------------------------------------
-        //
-        // 除了 mprotect，本模块还允许其它模块（crc）在 raw svc 层拦截指定的
-        // syscall。观察者表很小（kMaxSvcObservers），注册发生在初始化阶段，
-        // 用“先写内容、再 release 递增计数”的方式发布，读侧只用 acquire 加载
-        // 计数即可无锁遍历。
-
-        struct SvcObserverEntry
-        {
-            int syscall_number = -1;
-            SvcObserver observer = nullptr;
-        };
-
-        SvcObserverEntry g_svc_observers[kMaxSvcObservers];
-        std::atomic<int> g_svc_observer_count{0};
-        std::mutex g_svc_observer_mutex;
-
-        // 静态号已知时判断是否值得 instrument（运行期号未知的站点一律 instrument）。
-        bool svc_observer_wanted(int syscall_number)
-        {
-            const int count = g_svc_observer_count.load(std::memory_order_acquire);
-            for (int i = 0; i < count; ++i)
-            {
-                if (g_svc_observers[i].syscall_number == syscall_number)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void dispatch_svc_observers(int syscall_number, void *site,
-                                    DobbyRegisterContext *context)
-        {
-            const int count = g_svc_observer_count.load(std::memory_order_acquire);
-            for (int i = 0; i < count; ++i)
-            {
-                const SvcObserverEntry &entry = g_svc_observers[i];
-                if (entry.syscall_number != syscall_number || entry.observer == nullptr)
-                {
-                    continue;
-                }
-                entry.observer(site, context);
-            }
-        }
 
         // ---------------------------------------------------------------------------
         // syscall 扫描 visitor
@@ -120,17 +73,19 @@ namespace box::syscall_hook
                 return true;
             }
 
-            // 静态号已知（>= 0）时，运行期只会处理 mprotect 和注册过观察者的号，
-            // 其余站点永远不会命中，直接跳过。
+            // 安装阶段不做号过滤：每一个 svc 站点都装。
             //
-            // 静态号未知（-1）时不能跳过：应用经常把 syscall 封装成内联汇编、或者用
-            // 自定义的调用约定绕开 libc，x8 要到运行期才确定；这类站点恰恰是唯一
-            // 需要覆盖的（scanner 解不出号，正是因为它不属于那几种 movz/movk 写法）。
-            // 代价是应用 so 里这类站点会全部打上补丁（实测某游戏两个 so 共 164 处），
-            // 所以补丁必须等库真正加载完成之后再做，见 loader_watch.cpp 的就绪判据。
-            if (syscall_number >= 0 && syscall_number != static_cast<int>(__NR_mprotect) &&
-                !svc_observer_wanted(syscall_number))
+            // 应用经常把 syscall 封装成内联汇编、或者用自定义的调用约定绕开 libc，
+            // 这类站点的号要么只能运行期从 x8 读出来（scanner 记为 -1），要么虽然
+            // 静态可解但当前没人登记 —— 但只要现在漏装，之后有模块 register_svc_observer
+            // 也覆盖不到已扫描过的 so（扫描按文件去重）。所以统一装上，运行期由
+            // on_syscall_instruction 查位图决定要不要处理。
+            //
+            // 仅诊断用（见 skip_unknown_sites_enabled）。
+            if (syscall_number < 0 && skip_unknown_sites_enabled())
             {
+                LOGD("syscall hook: skip %s at %p (unknown static syscall number, diagnostic mode)",
+                     source != nullptr ? source : "?", site);
                 return true;
             }
 
@@ -138,6 +93,30 @@ namespace box::syscall_hook
                 std::lock_guard<std::mutex> lock(g_hook_mutex);
                 if (!g_hooked_sites.emplace(site, source != nullptr ? source : "").second)
                 {
+                    return true;
+                }
+            }
+
+            // DobbyInstrument 会在站点处改写 kInstrumentPatchSize 字节（分支 + 被
+            // 重定位覆盖的后续指令），并只按首地址所在页改页属性。这段窗口必须落在
+            // 同一个可执行映射里：跨到下一页（数据页或空洞）时，补丁会写到不相干的
+            // 页上。
+            //
+            // 窗口没有跨 4KB 边界时不必查 maps：站点是 scan_memory_range 从已校验的
+            // 可执行区间里找出来的，同一页内必然仍是可执行映射；而 4KB 的整数倍一定
+            // 也是 16KB/64KB 页的边界，所以这个判断在更大的页上也成立（按 4KB 判断
+            // 只会多查，不会漏查）。
+            const uintptr_t site_address = reinterpret_cast<uintptr_t>(site);
+            if ((site_address & (0x1000u - 1)) + kInstrumentPatchSize > 0x1000u)
+            {
+                MemoryRangeState patch_window;
+                if (!query_memory_range(site_address, kInstrumentPatchSize, &patch_window) ||
+                    !patch_window.fully_mapped || !patch_window.all_executable)
+                {
+                    std::lock_guard<std::mutex> lock(g_hook_mutex);
+                    g_hooked_sites.erase(site);
+                    LOGD("syscall hook: skip %s at %p (patch window crosses an executable mapping)",
+                         source != nullptr ? source : "?", site);
                     return true;
                 }
             }
@@ -158,75 +137,9 @@ namespace box::syscall_hook
                 return true;
             }
 
-            LOGD("syscall hook: instrumented %s at %p (static syscall #%d)",
-                 source != nullptr ? source : "?", site, syscall_number);
+            // LOGD("syscall hook: instrumented %s at %p (static syscall #%d)",
+            //      source != nullptr ? source : "?", site, syscall_number);
             return true;
-        }
-
-        bool observe_syscall_site(const char *source, int syscall_number, void *site)
-        {
-            LOGW("syscall scan (mprotect, not hooked): %s at %p static_num=%d",
-                 source != nullptr ? source : "?", site, syscall_number);
-            return true;
-        }
-
-        // ---------------------------------------------------------------------------
-        // mprotect
-        // ---------------------------------------------------------------------------
-
-        thread_local bool g_in_mprotect_scan = false;
-
-        using MprotectFunction = int (*)(void *, size_t, int);
-        box::hook::HookSlot<MprotectFunction> g_mprotect;
-
-        void scan_before_exec_grant(const char *origin, uintptr_t target, size_t length, int prot)
-        {
-            if ((prot & PROT_EXEC) == 0)
-            {
-                return;
-            }
-            if (target == 0 || length == 0 || g_in_mprotect_scan)
-            {
-                return;
-            }
-            if (!is_all_executive_mem_syscall_hook_enabled())
-            {
-                return;
-            }
-
-            MemoryRangeState state;
-            if (!query_memory_range(target, length, &state))
-            {
-                LOGW("syscall hook: %s: unable to query [%p, %p)", origin,
-                     reinterpret_cast<void *>(target),
-                     reinterpret_cast<void *>(target + length));
-                return;
-            }
-
-            if (!state.fully_mapped || state.all_executable)
-            {
-                return;
-            }
-
-            if (!state.all_readable)
-            {
-                LOGW("syscall hook: %s: skip scan of unreadable range [%p, %p) +X", origin,
-                     reinterpret_cast<void *>(target),
-                     reinterpret_cast<void *>(target + length));
-                return;
-            }
-
-            ScopedFlag scan_guard(g_in_mprotect_scan);
-            const int found = scan_memory_range(origin, target, target + length,
-                                                observe_syscall_site);
-
-            if (found > 0)
-            {
-                LOGI("syscall hook: %s grants +X to [%p, %p): found %d syscall instruction(s) "
-                     "(not hooked)",
-                     origin, reinterpret_cast<void *>(target),
-                     reinterpret_cast<void *>(target + length), found);
-            }
         }
 
         void on_syscall_instruction(void *address, DobbyRegisterContext *context)
@@ -237,32 +150,23 @@ namespace box::syscall_hook
             }
 
             const int syscall_number = static_cast<int>(context->general.regs.x8);
+
+            // 安装是全量的，这里才是唯一的决策点：没有任何模块登记过这个号，就
+            // 立刻返回，relay 会继续执行原指令。快路径代价只有一次 acquire 加载
+            // 加一次位与。
+            if (!is_syscall_intercepted(syscall_number))
+            {
+                return;
+            }
+
+            // 具体 syscall 的语义全部在 hooks/ 里，根目录只负责分派。
             if (syscall_number == static_cast<int>(__NR_mprotect))
             {
-                char origin[64] = {};
-                snprintf(origin, sizeof(origin), "mprotect@svc %p", address);
-
-                scan_before_exec_grant(origin,
-                                       static_cast<uintptr_t>(context->general.regs.x0),
-                                       static_cast<uintptr_t>(context->general.regs.x1),
-                                       static_cast<int>(context->general.regs.x2));
+                hooks::on_mprotect_syscall(address, context);
             }
 
-            // 观察者只在 syscall 号匹配时才跑（通常只有 crc 的 openat 一个）。
+            // 观察者表里可能登记了多个号，dispatch 内部再按号匹配一次。
             dispatch_svc_observers(syscall_number, address, context);
-        }
-
-        int hooked_mprotect(void *address, size_t length, int prot)
-        {
-            MprotectFunction original = g_mprotect.get();
-            if (original == nullptr)
-            {
-                // 拿不到 trampoline 就直接走 syscall，绝不能让空指针调用崩溃。
-                // 安装窗口内（Dobby 已打补丁但 trampoline 尚未发布）会走到这里。
-                return static_cast<int>(syscall(__NR_mprotect, address, length, prot));
-            }
-            scan_before_exec_grant("mprotect@libc", reinterpret_cast<uintptr_t>(address), length, prot);
-            return original(address, length, prot);
         }
 
         // ---------------------------------------------------------------------------
@@ -281,42 +185,14 @@ namespace box::syscall_hook
 
     } // namespace
 
-    bool register_svc_observer(int syscall_number, SvcObserver observer)
-    {
-        if (observer == nullptr || syscall_number < 0)
-        {
-            return false;
-        }
-
-        std::lock_guard<std::mutex> lock(g_svc_observer_mutex);
-        const int count = g_svc_observer_count.load(std::memory_order_relaxed);
-        for (int i = 0; i < count; ++i)
-        {
-            if (g_svc_observers[i].syscall_number == syscall_number &&
-                g_svc_observers[i].observer == observer)
-            {
-                return true;
-            }
-        }
-        if (count >= kMaxSvcObservers)
-        {
-            LOGW("syscall hook: svc observer table full (%d), syscall #%d not registered",
-                 kMaxSvcObservers, syscall_number);
-            return false;
-        }
-
-        g_svc_observers[count].syscall_number = syscall_number;
-        g_svc_observers[count].observer = observer;
-        // release：读侧先 acquire 计数，计数可见时上面对应的表项一定已经写完。
-        g_svc_observer_count.store(count + 1, std::memory_order_release);
-        LOGI("syscall hook: svc observer #%d registered for syscall #%d", count + 1,
-             syscall_number);
-        return true;
-    }
-
     int install_raw_syscall_hook()
     {
         std::lock_guard<std::mutex> lock(g_install_mutex);
+
+        // 注册 226 的“已登记”位、登记 mprotect 的按需安装入口、按需装 libc
+        // mprotect hook、装 open 打印 —— 具体语义都在 syscall/hooks/ 里，
+        // 这里只调用装配点。安装是幂等的，重复调用没有副作用。
+        hooks::install_hooks();
 
         if (g_hooks_installed)
         {
@@ -330,35 +206,26 @@ namespace box::syscall_hook
             // 安装期间 Dobby 自己会改页属性、写代码，先挂起加载事件处理。
             SuspendGuard suspend_guard;
 
-            // 1. 加载入口只装 DobbyInstrument 观察点，不改写 dlopen 本身。
-            //    这是它与 inline hook 的根本区别：bionic 的 caller_addr 不受影响。
+            // 加载入口只装 DobbyInstrument 观察点，不改写 dlopen 本身。
+            // 这是它与 inline hook 的根本区别：bionic 的 caller_addr 不受影响。
             const int watchers = loader_watch::install(hook_syscall_site);
             installed += watchers;
             g_hooks_installed = watchers > 0;
-
-            // 2. mprotect hook 最后装：安装它之前 Dobby 自己改页属性不应被我们拦到。
-            if (!g_mprotect.available())
-            {
-                void *target = dlsym(RTLD_DEFAULT, "mprotect");
-                if (target == nullptr)
-                {
-                    LOGW("syscall hook: unable to resolve mprotect: %s", dlerror());
-                }
-                else if (box::hook::install_hook_slot<MprotectFunction>(
-                             target, hooked_mprotect, g_mprotect, "mprotect"))
-                {
-                    ++installed;
-                    LOGI("syscall hook: installed hook for mprotect at %p", target);
-                }
-            }
         }
 
         g_hooks_count = installed;
 
         // 只有加载入口观察点装上了才算“可用”：mprotect 装失败不影响应用 so 扫描，
         // 而加载入口装失败时（例如被别的框架先 patch 了）允许下次再试。
-        LOGI("syscall hook: installed %d hook(s) (loader entry=%d mprotect=%d)",
-             installed, g_hooks_installed ? 1 : 0, g_mprotect.available() ? 1 : 0);
+        LOGI("syscall hook: installed %d hook(s) (loader entry=%d mprotect=%s)",
+             installed, g_hooks_installed ? 1 : 0,
+             hooks::mprotect_hook_installed() ? "1" : "deferred");
+
+        if (skip_unknown_sites_enabled())
+        {
+            LOGW("syscall hook: BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1: svc sites whose number "
+                 "cannot be decoded statically are NOT instrumented (diagnostic mode)");
+        }
 
         return installed;
     }
@@ -382,4 +249,4 @@ namespace box::syscall_hook
         LOGI("syscall hook: main executable scan finished: %d syscall instruction(s)", found);
     }
 
-} // namespace box::syscall
+} // namespace box::syscall_hook

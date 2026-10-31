@@ -34,6 +34,18 @@ namespace box::syscall_hook
     bool is_all_executive_mem_syscall_hook_enabled();
     void load_all_executive_mem_syscall_hook_from_env();
 
+    // exec-mem 监听（mprotect hook）的按需安装回调。
+    //
+    // mprotect 是进程里被调用得最频繁的几个 syscall 之一，hook 它会把所有
+    // mprotect 调用改道到 Dobby trampoline，装在不需要它的进程里是纯粹的风险
+    // （ART 会用它调整 LRT / GC / JIT 页的属性）。因此默认配置下不安装，
+    // 只有监听真正打开时才装：
+    //   - preload 阶段由 BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK 打开时，模块自己安装；
+    //   - 运行期通过 set_all_executive_mem_syscall_hook(true) 打开时，由这里登记的
+    //     回调安装（syscall_hook 在 preload 时登记，本文件不反向依赖它）。
+    using ExecMemHookInstaller = int (*)();
+    void set_exec_mem_hook_installer(ExecMemHookInstaller installer);
+
     // 处理一次加载（dlopen / android_dlopen_ext 返回成功之后）：
     // 先按请求路径快速排除系统库 / 注入库，再从 /proc/self/maps 解析 requested_path
     // 实际映射到的文件路径，对其中属于应用 so 的库逐个扫描“当前可执行的区间”，

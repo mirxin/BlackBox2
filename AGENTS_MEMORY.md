@@ -179,17 +179,41 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
    需要该库符号/tombstone 才能定位。
 4. 本次改动**未编译验证**（AGENTS.md 约束），提交前由开发者构建。
 5. `MethodHook.getMethodName()` 默认 `null`，带 name 的 hook 必须走 `addMethodHook(String, MethodHook)` 或覆写，否则永远命中不到。
-6. `syscall` 模块的 hook 安装策略（见 §13 2026-10-31，两轮调整后的最终版）：静态号只有
-   `__NR_mprotect` 或已注册的 `SvcObserver` 才装；**运行期号未知（-1）的站点一律装**——应用常把
-   syscall 内联封装，号要到运行期看 x8 才知道，跳过它们会漏覆盖。因此应用 so 里被 patch 的站点可能
-   上百处（实测某游戏两个 so 共 164 处），补丁时机必须严格等到库“linker 可见”（`is_library_linked`），
-   且 Dobby 安装走 `patch_lock.h` 串行化。crc 模块注册恢复时，要确认注册发生在应用 so 加载之前。
+6. `syscall` 模块的安装策略（见 §13 2026-10-31 第四轮，**当前版本**）：**默认全量安装**——
+   扫描到的每一个 svc 站点都装 DobbyInstrument，不按号过滤（-1 也装）。要不要处理某个号推迟到
+   运行期：`on_syscall_instruction` 用 `is_syscall_intercepted(x8)` 查 512 位消费者位图，没登记就
+   立刻返回、relay 继续执行原指令。登记来源只有 `register_svc_observer()` 与
+   `__NR_mprotect`（安装时无条件登记）。因此**不要**在 `hook_syscall_site` 里重新加号过滤：
+   已扫描过的 so 不会重新扫描（按文件去重），漏装等于永久漏覆盖。补丁时机仍必须等库“linker
+   可见”（`is_library_linked`），Dobby 安装仍走 `patch_lock.h` 串行化。
 7. 若 libanort.so 那次 SIGSEGV 仍复现，下一步取 tombstone 里的 `/proc/self/maps`，与 `libanort.so`
    的 ELF 段表对照，确认 `0x7623xxxxxx` 那段匿名 r-xp 是否就是该库的自解密区（`/proc/self/maps`
-   里没有对应文件的那段代码）。
+   里没有对应文件的那段代码）；同时用 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B（见风险 10）。
 8. 插件 so（`/virtual/cache/<plugin>/…`）现在按**目录**排除，不再被 syscall 扫描。若将来新增框架自有
    库目录（例如新的插件缓存路径），要同步加进 `syscall/maps_util.cpp::is_framework_owned_directory`，
    否则会重复出现 "has no readable executable mapping, skip" 刷屏。
+9. **libc `mprotect` 不再无条件 hook**（见 §13 第三轮）。默认配置下日志应只有
+   `installed N hook(s) (loader entry=1 mprotect=deferred)`。要真的用 exec-mem 监听，必须
+   `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1` 或 `box_vm_set_all_executive_mem_syscall_hook(true)`，
+   由 `syscall_scan` 的 `ExecMemHookInstaller` 回调补装（现在指向
+   `hooks/mprotect.cpp::install_mprotect_hook()`）。**不要把它改回无条件调用**：DobbyHook(mprotect) 在一次运行里能成功、下一次就以地址 0 调 mprotect 崩在
+   `DobbyCodePatch+208`（主进程 29524 的 tombstone 就是这个），而默认配置下这个 hook 没有任何消费者。
+10. 若 libanort.so 的 LRT permission fault 在第三轮之后仍复现，用
+   `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B：日志里会出现
+   `unknown static syscall number, diagnostic mode`，可确认是不是 -1 站点的补丁引起的。
+11. **全量安装的代价**：应用 so 里被 patch 的站点从“静态可解的少数 + -1”变成全部（某游戏
+   两个 so 共 164 处 → 现在还是 164 处，但之前会跳过其中静态可解且无人消费的部分）。每个被
+   插桩的 svc 执行都会额外走一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询；对高频
+   syscall 的热路径有可测的开销，若出现卡顿优先怀疑这里。降级手段只有
+   `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1`（只跳过 -1，不能只装部分号）。
+12. `syscall/svc_dispatch.{h,cpp}`、`syscall/hooks/{hooks,mprotect,open}.cpp` 都是**新增文件**，
+   `CMakeLists.txt` 的 `BOX_SYSCALL_SOURCES` 已同步；本仓库源文件是显式列举的，新增 .cpp 必须
+   记得改 CMake（否则链接期 undefined）。
+13. **open 打印是有上限的**（`BOX_VM_LOG_OPEN`：不设=前 200 次，`0`=关，`all`=不限量，其它整数=前
+   N 次）。它走 svc 级观察者（`__NR_openat` / `__NR_openat2`），只在**调用前**打印，拿不到返回值，
+   因此最终失败的打开也会打一行。不要改成 hook libc `open`：那会影响 bionic 的命名空间解析，
+   并且与 io 模块的路径重定向打架。路径用 `process_vm_readv` 自读，非法指针只会 `EFAULT`，
+   不会把进程带崩。
 
 ## 10. 无害日志噪音（别当 bug 查）
 
@@ -336,4 +360,126 @@ svc 站点）→ 0.2s 后崩溃。
   C++ 调用方（`syscall_scan.cpp`）不受影响。**今后 syscall 模块新增纯位运算/裸内存代码优先用 .c。**
 - 以上**未编译验证**，等开发者构建后复现回归。
 
+### 2026-10-31 syscall 模块第三轮：mprotect hook 改为按需安装（工作区改动，待回归）
 
+上一轮（就绪判据改成 `is_library_linked` + 插件目录排除）回归结果：插件 so 刷屏消失，但
+**两份日志各崩一次**，且 libanort 的崩溃与首轮几乎一模一样。
+
+崩溃 A（主进程 `xin.micro.blackboxa64`，pid 29524，**新崩溃**）：`dlopen` / `android_dlopen_ext`
+观察点装好之后、装 mprotect 时直接死，日志里没有 `installed hook for mprotect`，也没有汇总行：
+`SIGSEGV/SIGV_MAPERR fault addr 0x35`，`esr 0x92000046`（translation fault，写），栈为
+`libc mprotect+8` ← `libdobby DobbyCodePatch+208` ← `InterceptRouting::Active/Commit` ← `DobbyHook+512`
+← `box::hook::install_hook_raw` ← `install_hook_slot<...>` ← `install_raw_syscall_hook` ← `preload_init`；
+寄存器 `x0=0 x1=0x1000 x2=5`，即 `mprotect(NULL, 0x1000, PROT_READ|PROT_EXEC)`。
+同一个 `DobbyHook(mprotect)` 在 guest 进程里能成功，说明这是**和首次使用 Dobby 的先后顺序/页状态
+有关的不确定性**，不是稳定的参数问题。
+
+崩溃 B（guest `:p0`，pid 29551）：mprotect 装成功，libanogs(55 处) / libanort 109 处站点全部在
+`finished loading (linker visible)` 之后才 patch（libanort 实际只 instrument 了 1 处 -1 站点），
+**210ms 后仍然**是同一个 `SmallLrtAllocator::Allocate` 写 `0x7623830600` 的 permission fault
+（`esr 0x9200004f`），与首轮 216ms 的时序几乎一致。即“等 linker 可见再 patch”这条假设被推翻。
+
+本轮判定：两次崩溃唯一的共同嫌疑是 **libc `mprotect` 被 Dobby inline hook**。
+- hook 之后进程里每一次 mprotect 都改道到 trampoline；ART 正是用 mprotect 调整 LRT / GC / JIT 页属性，
+  而崩溃地址 `0x7623xxxxxx` 是匿名 mmap 区（不是 malloc 的 `b400…` 区），正是 ART 给小 LRT 分配
+  chunk 的地址空间，`x11=0x7623830600`（+0x200）就是 `SmallLrtAllocator` 正在填的第一个表项。
+- 默认配置下这个 hook **没有任何消费者**（`hooked_mprotect` 里 `scan_before_exec_grant` 第一句就是
+  `is_all_executive_mem_syscall_hook_enabled()` 判假直接返回），收益为 0。
+
+改动（`Bcore/box-native/src/main/jni/syscall/`）：
+- `syscall_hook.cpp`：新增 `install_mprotect_hook_locked()`（调用方持 `g_install_mutex`），安装前用
+  `query_memory_range(target, 4, &state)` 要求目标**是** `fully_mapped && all_executable` 的代码页，
+  否则 `LOGW(... is not executable code, skip hooking)` 直接放弃（DobbyCodePatch 里页基址算出 0 的路径
+  就是这么来的）；安装动作包 `PatchGuard`。新增 `ensure_mprotect_hook()`（加锁 + 幂等）。
+- `install_raw_syscall_hook()`：先 `set_exec_mem_hook_installer(&ensure_mprotect_hook)`（即使本次已装过
+  也登记，保证运行期能补装），然后**只有** `is_all_executive_mem_syscall_hook_enabled()` 为真时才装
+  mprotect hook；汇总日志改成 `mprotect=%s`（`"1"` / `"deferred"`）。
+- `syscall_scan.{h,cpp}`：新增 `using ExecMemHookInstaller = int (*)();` + `set_exec_mem_hook_installer()`，
+  `set_all_executive_mem_syscall_hook(true)` 在置位之后调用已登记的回调补装 hook（syscall_scan 不反向
+  依赖 syscall_hook）。
+- `syscall_hook.cpp::hook_syscall_site`：新增补丁窗口校验——`DobbyInstrument` 会改写/重定位
+  `kInstrumentPatchSize`(16) 字节，这 16 字节必须落在同一个可执行映射里，否则跳过（避免补丁跨页写到
+  数据页/空洞）。
+- 新增诊断开关 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1`（默认关闭，**不改变**“-1 站点一律装”的策略）：
+  打开后只跳过静态号解不出的站点，用于 A/B 定位 libanort 那唯一一处 `0x7230f70dcc` 的补丁是否元凶。
+- 以上**未编译验证**，等开发者构建后回归：预期默认配置日志为
+  `installed 2 hook(s) (loader entry=1 mprotect=deferred)`，两份崩溃都应消失；如需 exec-mem 监听，
+  显式设置 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1`。
+
+### 2026-10-31 syscall 模块第四轮：全量安装 + 运行期按号分派（工作区改动，待构建回归）
+
+用户要求（原话要点）：“默认就支持拦截所有 syscall，包括 -1 这样的动态 syscall；然后 onSyscall 时再根据
+使用需要用到此 hook 来决定 return/执行逻辑”。即把“装不装”的取舍从安装期搬到运行期。
+
+改动（`Bcore/box-native/src/main/jni/syscall/`）：
+- **新增 `svc_dispatch.{h,cpp}`**（`CMakeLists.txt:BOX_SYSCALL_SOURCES` 已同步）：拥有
+  - 512 位消费者位图 `std::atomic<uint64_t> g_intercepted_syscalls[8]`（value-initialize 成 0，
+    `std::atomic` 的默认构造不写值，必须用 `{}`）；
+  - `mark_syscall_intercepted()` / `is_syscall_intercepted()`（读侧 acquire 加载 + 位与）；
+  - `SvcObserver`、`kMaxSvcObservers`、观察者表（`g_svc_observers` + release/acquire 计数）、
+    `register_svc_observer()`、`dispatch_svc_observers()`。
+  - 分层：`svc_dispatch` 不依赖其它 syscall 源文件（只 include `dobby.h` + `log.h`），
+    `syscall_hook.cpp` 单向依赖它。
+- `syscall_hook.cpp::hook_syscall_site`：**删掉全部静态号过滤**（原先是“只有 `__NR_mprotect` 或已注册
+  观察者才装，-1 才一律装”），现在每个站点都 `DobbyInstrument`；保留 `g_hooked_sites` 去重、16 字节补丁
+  窗口校验、`PatchGuard` 串行化。`svc_observer_wanted()` 随之删除。
+- `syscall_hook.cpp::on_syscall_instruction`：变成唯一决策点 —— 读 `x8` → `is_syscall_intercepted(nr)`，
+  假则直接 `return`（relay 继续执行原指令），真才走 mprotect 扫描 / `dispatch_svc_observers`。
+- `install_raw_syscall_hook()`：新增 `mark_syscall_intercepted(__NR_mprotect)`（226 永远算“已登记”，
+  因为 exec-mem 监听可能运行期才打开；实际扫描与否仍由 `is_all_executive_mem_syscall_hook_enabled()`
+  决定）。
+- `register_svc_observer()`：注册成功（以及幂等命中）时 `mark_syscall_intercepted(nr)`，因此
+  **对已经扫描过的 so 立刻生效**，不需要重新扫描。
+- `syscall_hook.h`：安装策略注释改为“默认全覆盖”，观察者类型/注册接口改由 `svc_dispatch.h` 提供
+  （`#include "svc_dispatch.h"`，`crc/crc_filehook.cpp` 的 `box::syscall_hook::register_svc_observer`
+  用法不变）。
+- 保留 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1`（只跳过 -1 站点，诊断用）与上一轮的 mprotect 按需安装。
+
+代价 / 注意：
+- 应用 so 里**所有** svc 站点都被 patch（不再跳过静态可解且无人消费的号）。每个被插桩的 svc 多一次
+  Dobby relay（保存/恢复整组寄存器）+ 一条位图查询；高频 syscall 热路径会有可测开销。
+- 同前：补丁必须等 `is_library_linked()`（linker 可见），否则 libanort 那类自我保护的库可能在
+  dlopen 返回前就被改写。
+- 以上**未编译验证**。回归时关注：①默认配置日志 `installed 2 hook(s) (loader entry=1 mprotect=deferred)`；
+  ②libanort 的 LRT permission fault 是否复现；③全量插桩后的性能/稳定性。
+
+### 2026-10-31 syscall 模块第五轮：抽出 `syscall/hooks/`，mprotect 语义下沉 + 新增 open 打印（工作区改动，待构建回归）
+
+用户要求（原话）：“将当前的 mprotect hook（转 r*-p -> r-xp 且符合条件就扫描 syscall 的代码）实现到
+`syscall/hooks/mprotect.cpp`，以降低耦合、让 syscall 主目录明确目的；然后增加一个
+`syscall/hooks/open.cpp` 打印打开的文件”。
+
+改动（`Bcore/box-native/src/main/jni/syscall/`）：
+- **新增 `hooks/` 子目录**（`CMakeLists.txt:BOX_SYSCALL_SOURCES` 同步了 `hooks/hooks.cpp`、
+  `hooks/mprotect.cpp`、`hooks/open.cpp`，分层注释加一行 `hooks/`）。分工：
+  - `hooks/hooks.h`：目录契约 + `install_hooks()` / `install_mprotect_hook()` /
+    `mprotect_hook_installed()` / `on_mprotect_syscall()` / `install_open_log()` 声明。
+  - `hooks/hooks.cpp`：唯一装配点 `install_hooks()` —— `mark_syscall_intercepted(__NR_mprotect)`、
+    `set_exec_mem_hook_installer(&install_mprotect_hook)`、监听已开则装 mprotect、装 open 打印。
+  - `hooks/mprotect.cpp`：从 `syscall_hook.cpp` 整体搬来的 `scan_before_exec_grant()` /
+    `hooked_mprotect()` / `install_mprotect_hook()`（原 `install_mprotect_hook_locked()`，改用本文件
+    的 `std::mutex g_mprotect_mutex` 而不是 `g_install_mutex`）/ `on_mprotect_syscall()`，以及
+    `observe_syscall_site()` 与 `ScopedFlag`。条件不变：prot 带 `PROT_EXEC`、区间已映射但非全可执行、
+    全可读，且 `is_all_executive_mem_syscall_hook_enabled()` 为真才扫。
+  - `hooks/open.cpp`：登记 `__NR_openat` / `__NR_openat2`（有 `__NR_open` 的平台再登记它）的 svc
+    观察者，打印 `open: openat at 0x...: dirfd=... flags=0x... "path"`。打印上限 `BOX_VM_LOG_OPEN`
+    （默认 200、`0` 关、`all` 不限量），路径用 `syscall(SYS_process_vm_readv, getpid(), ...)` 自读，
+    非法指针只会 EFAULT；`thread_local g_in_open_log` 防递归。
+- `syscall_hook.cpp` 精简为“编排”：
+  - 删除 `observe_syscall_site` / `scan_before_exec_grant` / `hooked_mprotect` 及其状态
+    （`g_in_mprotect_scan`、`MprotectFunction`、`g_mprotect`）、`ScopedFlag`、
+    `install_mprotect_hook_locked()`、`ensure_mprotect_hook()`；
+  - `on_syscall_instruction` 的 226 分支改为 `hooks::on_mprotect_syscall(address, context)`；
+  - `install_raw_syscall_hook()` 开头改为 `hooks::install_hooks()`，总结日志用
+    `hooks::mprotect_hook_installed()`；
+  - include 去掉 `../hook/hook_slot.h` / `<dlfcn.h>` / `<sys/mman.h>` / `<unistd.h>` / `<cstdio>`，
+    加 `hooks/hooks.h`。
+- `syscall_hook.h`：顶部注释把运行期语义指向 `syscall/hooks/`，层级说明改为
+  “安装策略 + 编排（loader_watch / syscall_scan / svc_dispatch / hooks 各司其职）”。
+
+注意：
+- 新增了 3 个 .cpp，CMake 必须同步（已同步）；本仓库源文件是显式列举。
+- `svc_dispatch` 的 `kMaxSvcObservers = 8`，open 现在占 2 个（openat / openat2），crc 启用后还会占 1 个。
+- 以上**未编译验证**。回归时关注：①默认日志 `installed N hook(s) (loader entry=1 mprotect=deferred)`
+  且出现 `open: file open logging enabled (limit=200...)`；②`open: openat ...` 行是否可读、是否
+  在 200 行后停止；③`BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1` 时 mprotect 是否仍按需装。

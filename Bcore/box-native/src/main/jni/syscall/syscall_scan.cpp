@@ -30,6 +30,9 @@ namespace box::syscall_hook
     namespace
     {
 
+        // mprotect hook 的按需安装回调（由 syscall_hook 在 preload 时登记）。
+        std::atomic<ExecMemHookInstaller> g_exec_mem_hook_installer{nullptr};
+
         // ---------------------------------------------------------------------------
         // visitor 计数
         //
@@ -162,6 +165,23 @@ namespace box::syscall_hook
     {
         all_executive_mem_syscall_hook.store(enabled, std::memory_order_release);
         LOGI("syscall scan: all_executive_mem_syscall_hook=%d", enabled ? 1 : 0);
+
+        // 打开监听时才去安装 mprotect hook：默认配置下进程里根本不存在这个 hook。
+        // 安装失败不影响监听标志本身（下次 set(true) 会再试）。
+        if (enabled)
+        {
+            ExecMemHookInstaller installer =
+                g_exec_mem_hook_installer.load(std::memory_order_acquire);
+            if (installer != nullptr)
+            {
+                installer();
+            }
+        }
+    }
+
+    void set_exec_mem_hook_installer(ExecMemHookInstaller installer)
+    {
+        g_exec_mem_hook_installer.store(installer, std::memory_order_release);
     }
 
     bool is_all_executive_mem_syscall_hook_enabled()
