@@ -19,7 +19,9 @@
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "../log.h"
@@ -621,8 +623,18 @@ namespace box::syscall_hook
             if (p.p_type != PT_LOAD || (p.p_flags & PF_X) == 0 || p.p_memsz == 0)
                 continue;
 
-            const uintptr_t elf_start = load_bias + p.p_vaddr;
-            const uintptr_t elf_end = elf_start + p.p_memsz;
+            const uint64_t vaddr = static_cast<uint64_t>(p.p_vaddr);
+            const uint64_t memsz = static_cast<uint64_t>(p.p_memsz);
+            if (vaddr > UINTPTR_MAX - load_bias ||
+                memsz > UINTPTR_MAX - (load_bias + static_cast<uintptr_t>(vaddr)))
+            {
+                // 回绕后的区间会指向任意地址，宁可漏扫。
+                LOGW("syscall scan: %s has a wrapped PT_LOAD segment; skip", path);
+                continue;
+            }
+
+            const uintptr_t elf_start = load_bias + static_cast<uintptr_t>(vaddr);
+            const uintptr_t elf_end = elf_start + static_cast<uintptr_t>(memsz);
             for (const ExecRange &mapping : maps_ranges)
             {
                 if (!ranges_overlap(elf_start, elf_end, mapping.start, mapping.end))
@@ -807,33 +819,170 @@ namespace box::syscall_hook
     }
 
     // ---------------------------------------------------------------------------
+    // 安全读取 / 补丁前置校验
+    // ---------------------------------------------------------------------------
+
+    size_t read_self_memory(uintptr_t address, void *out, size_t size)
+    {
+        if (out == nullptr || size == 0 || address == 0)
+            return 0;
+
+        struct iovec local;
+        struct iovec remote;
+        local.iov_base = out;
+        local.iov_len = size;
+        remote.iov_base = reinterpret_cast<void *>(address);
+        remote.iov_len = size;
+
+        // raw syscall：crc 模块 hook 了 libc 的 process_vm_readv 并在 pid == self 时
+        // 返回自己的数据，走 libc 会读到被替换的字节。
+        const long copied = syscall(__NR_process_vm_readv, getpid(),
+                                    &local, 1UL, &remote, 1UL, 0UL);
+        if (copied <= 0)
+            return 0;
+        return static_cast<size_t>(copied) > size ? size : static_cast<size_t>(copied);
+    }
+
+    size_t page_size_bytes()
+    {
+        static const size_t size = []
+        {
+            const long value = sysconf(_SC_PAGESIZE);
+            return value > 0 ? static_cast<size_t>(value) : 4096u;
+        }();
+        return size;
+    }
+
+    bool is_syscall_instruction(uintptr_t address)
+    {
+        uint32_t insn = 0;
+        return read_self_memory(address, &insn, sizeof(insn)) == sizeof(insn) &&
+               insn == 0xD4000001u;
+    }
+
+    bool prepare_code_page_for_patch(uintptr_t address)
+    {
+        const size_t page = page_size_bytes();
+        const uintptr_t page_base = address & ~(uintptr_t)(page - 1);
+        const uintptr_t page_end = page_base + page;
+        if (page_end <= page_base)
+            return false;
+
+        bool patchable = false;
+        int prot = 0;
+        for_each_maps_entry([&](const MapsEntry &entry)
+        {
+            if (page_base < entry.start || page_base >= entry.end)
+                return true;
+            // 页跨两个映射时 mprotect 会被内核拆开，直接放弃这个站点。
+            if (page_end > entry.end)
+            {
+                patchable = false;
+                return false;
+            }
+            patchable = perm_readable(entry.perm) && perm_executable(entry.perm);
+            prot = 0;
+            if (perm_readable(entry.perm)) prot |= PROT_READ;
+            if (perm_has(entry.perm, 'w')) prot |= PROT_WRITE;
+            if (perm_executable(entry.perm)) prot |= PROT_EXEC;
+            return false; });
+        if (!patchable || prot == 0)
+            return false;
+
+        // 预演 Dobby 的页操作：加得上写权限、还能恢复原权限，才交给它。
+        // 用 raw syscall，避免绕回本模块自己的 mprotect hook。
+        if (syscall(__NR_mprotect, page_base, page, prot | PROT_WRITE) != 0)
+            return false;
+        if (syscall(__NR_mprotect, page_base, page, prot) != 0)
+        {
+            // 恢复失败比不装更糟：页面会留在可写可执行状态。
+            LOGE("syscall scan: failed to restore protection at %p: errno=%d",
+                 reinterpret_cast<void *>(page_base), errno);
+            return false;
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------
     // 区间扫描
     // ---------------------------------------------------------------------------
 
+    namespace
+    {
+        // 一次安全拷贝的窗口：够大摊薄 syscall 开销，又能被 unmap 及时打断。
+        constexpr size_t kScanChunk = 64u * 1024u;
+        // 站点可能落在块边界上，每块往前多读 16 条指令用于 x8 回溯。
+        constexpr size_t kScanLookBehind = 64u;
+    } // namespace
+
     int scan_memory_range(const char *source, uintptr_t start, uintptr_t end,
-                          SyscallSiteVisitor visitor, bool *aborted)
+                          SyscallSiteVisitor visitor, bool *aborted, bool require_executable)
     {
         if (aborted != nullptr)
             *aborted = false;
         if (start >= end || visitor == nullptr)
             return 0;
 
-        // 读不可读页会直接 SIGSEGV：扫描前再做一次整段可读校验。
-        // maps 打不开时无法确认，按调用方给的信息继续。
+        const char *origin = source != nullptr ? source : "?";
+
+        // fail-closed：证明不了“整段可读（且要求时可执行）”就一个站点都不扫。
         MemoryRangeState state;
-        if (query_memory_range(start, end - start, &state) &&
-            (!state.fully_mapped || !state.all_readable))
+        if (!query_memory_range(start, end - start, &state) || !state.fully_mapped ||
+            !state.all_readable || (require_executable && !state.all_executable))
         {
-            LOGW("syscall scan: skip unreadable range [%p, %p) from %s",
-                 reinterpret_cast<void *>(start), reinterpret_cast<void *>(end),
-                 source != nullptr ? source : "?");
+            LOGW("syscall scan: skip [%p, %p) from %s (mapped=%d readable=%d executable=%d)",
+                 reinterpret_cast<void *>(start), reinterpret_cast<void *>(end), origin,
+                 state.fully_mapped, state.all_readable, state.all_executable);
             return 0;
         }
 
+        uintptr_t cursor = start;
+        if ((cursor & 3u) != 0)
+        {
+            if (cursor > UINTPTR_MAX - 3u)
+                return 0;
+            cursor = (cursor + 3u) & ~(uintptr_t)3u;
+        }
+        if (cursor >= end)
+            return 0;
+
+        // 线程局部的指令缓冲：热路径不重复分配，读取也不会因为目标页消失而崩。
+        static thread_local std::vector<uint32_t> staging;
+        constexpr size_t kStagingWords = (kScanChunk + kScanLookBehind) / sizeof(uint32_t);
+        if (staging.size() < kStagingWords)
+            staging.resize(kStagingWords);
+
         ScanContext context;
         context.visitor = visitor;
-        search_memory_syscall(start, end, source != nullptr ? source : "",
-                              scan_callback, &context);
+
+        while (cursor < end)
+        {
+            const uintptr_t behind =
+                (cursor - start >= kScanLookBehind) ? cursor - kScanLookBehind : cursor;
+            const uintptr_t hi = (end - cursor <= kScanChunk) ? end : cursor + kScanChunk;
+            const size_t want = static_cast<size_t>(hi - behind);
+
+            const size_t copied = read_self_memory(behind, staging.data(), want);
+            if (copied >= sizeof(uint32_t))
+            {
+                const uintptr_t readable_end = behind + copied;
+                const uintptr_t scan_end = std::min(hi, readable_end);
+                const size_t first = static_cast<size_t>((cursor - behind) / sizeof(uint32_t));
+                const size_t limit = static_cast<size_t>((scan_end - behind) / sizeof(uint32_t));
+                if (limit > first)
+                {
+                    SvcCodeBuffer buffer;
+                    buffer.insns = staging.data();
+                    buffer.count = copied / sizeof(uint32_t);
+                    buffer.base = behind;
+                    search_syscall_buffer(&buffer, first, limit, origin, scan_callback, &context);
+                    if (context.aborted)
+                        break;
+                }
+            }
+            // 整块读不到（已被 unmap）：跳过继续，不当作失败。
+            cursor = hi;
+        }
 
         if (aborted != nullptr)
             *aborted = context.aborted;

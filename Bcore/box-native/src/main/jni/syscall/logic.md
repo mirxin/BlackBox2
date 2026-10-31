@@ -7,6 +7,8 @@ raw syscall 层看到（甚至改写）进程行为。
 - 策略层 `syscall_hook`：要不要处理某个 syscall 号、加载监听、全量插桩。
 - 语义层 `hooks/`：每个 syscall 具体干什么（mprotect 扫描、open 打印……）。
 - `BinarySyscallFinder`：AArch64 机器码里识别 `svc #0`（回溯 x8 的 movz/movk/movn）。
+- 安全边界：扫描只碰 maps 里 r-x 的区间，读内存走 `process_vm_readv`；安装前逐页验证
+  「窗口在可执行映射内 + 页能被 mprotect 成可写再恢复」，装完再确认补丁真的写进去了。
 
 ## 一、启动：安装
 
@@ -37,8 +39,10 @@ flowchart TD
     E --> H
     H --> I[按 maps 解析真实路径]
     I --> J[取 PT_LOAD|PF_X ∩ maps r+x 的可执行区间]
-    J --> K[BinarySyscallFinder 扫 svc #0]
-    K --> L[每个站点装 DobbyInstrument]
+    J --> K[整段必须可读且可执行，否则一个站点都不扫]
+    K --> L[分块 process_vm_readv 拷进缓冲<br/>目标页中途被 unmap 只会少发现站点]
+    L --> M[BinarySyscallFinder 扫 svc #0]
+    M --> N[每个站点过 install gate 再 DobbyInstrument]
 ```
 
 ## 三、运行：一次 svc 命中
@@ -60,6 +64,28 @@ flowchart TD
     B -- 否 --> Z[直接放行]
     B -- 是 --> C{PROT_EXEC 且区间已映射<br/>非全可执行、全可读?}
     C -- 否 --> Z
-    C -- 是 --> D[扫描目标区间里的 svc #0]
+    C -- 是 --> D[扫描目标区间里的 svc #0<br/>此时页还没有 x，不要求可执行]
     D --> E[只记录日志，不插桩<br/>页属性还在变，等加载完成再打补丁]
 ```
+
+## 五、安装一个站点前的校验（install gate）
+
+所有 `DobbyInstrument` 都走同一个入口，任一步失败就放弃本次安装：
+
+```mermaid
+flowchart TD
+    A[站点地址] --> B{4 字节对齐?}
+    B -- 否 --> Z[跳过]
+    B -- 是 --> C{16 字节窗口<br/>同一映射内 可读可执行?}
+    C -- 否 --> Z
+    C -- 是 --> D[已装过?]
+    D -- 是 --> Z2[直接返回]
+    D -- 否 --> E{该页能 mprotect 成可写并恢复?}
+    E -- 否 --> Z
+    E -- 是 --> F[先安全读一次首指令]
+    F --> G[PatchGuard + DobbyInstrument]
+    G --> H{返回值成功且首指令已变?}
+    H -- 否 --> Z3[撤销登记，下次加载重试]
+    H -- 是 --> I[安装完成]
+```
+

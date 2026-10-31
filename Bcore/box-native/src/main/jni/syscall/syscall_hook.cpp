@@ -14,7 +14,6 @@
 #include <dlfcn.h>
 #include <mutex>
 #include <thread>
-#include <unordered_map>
 #include <unordered_set>
 #include <unistd.h>
 
@@ -73,10 +72,32 @@ namespace box::syscall_hook
         std::mutex g_hook_mutex;
         std::mutex g_install_mutex;
 
-        std::unordered_map<void *, std::string> g_hooked_sites;
+        // 所有 DobbyInstrument 目标共用一份登记表：Dobby 内部按目标地址建表，同一
+        // 地址装两次会破坏它搬运指令的状态。svc 站点、loader 返回点、dlopen 入口
+        // 三条安装路径都走 instrument_with_checks，所以只需这一份。
+        std::unordered_set<void *> g_instrumented;
 
         bool g_hooks_installed = false;
         int g_hooks_count = 0;
+
+        // 同一页上的多个站点共用一次“能否加写权限”的预演结果。缓存只在一次扫描期间
+        // 有效（进入扫描时清空）；每个站点安装前还会再安全读一次首指令，所以中途
+        // dlclose 掉页最多是漏装，不会写坏。
+        constexpr int kPatchPageCacheSize = 16;
+        thread_local uintptr_t g_patch_page_cache[kPatchPageCacheSize] = {};
+        thread_local bool g_patch_page_cache_ok[kPatchPageCacheSize] = {};
+        thread_local int g_patch_page_cache_count = 0;
+
+        void reset_patch_page_cache()
+        {
+            g_patch_page_cache_count = 0;
+        }
+
+        void release_instrument_target(void *target)
+        {
+            std::lock_guard<std::mutex> lock(g_hook_mutex);
+            g_instrumented.erase(target);
+        }
 
         // ---------------------------------------------------------------------------
         // 加载器监听状态
@@ -107,6 +128,100 @@ namespace box::syscall_hook
         // svc 站点插桩
         // ---------------------------------------------------------------------------
 
+        bool page_patchable_cached(uintptr_t address)
+        {
+            const uintptr_t page = address & ~(static_cast<uintptr_t>(page_size_bytes()) - 1u);
+            for (int i = 0; i < g_patch_page_cache_count; ++i)
+            {
+                if (g_patch_page_cache[i] == page)
+                    return g_patch_page_cache_ok[i]; // 失败也缓存：同一页不必反复预演
+            }
+            const bool ok = prepare_code_page_for_patch(address);
+            if (g_patch_page_cache_count < kPatchPageCacheSize)
+            {
+                g_patch_page_cache[g_patch_page_cache_count] = page;
+                g_patch_page_cache_ok[g_patch_page_cache_count] = ok;
+                ++g_patch_page_cache_count;
+            }
+            return ok;
+        }
+
+        // 所有 DobbyInstrument 的唯一入口。
+        //
+        // 目标并不可信：svc 站点来自扫描快照，返回点/入口来自运行期寄存器。这里逐层
+        // 验证，任何一层不过就放弃 —— 绝不让 Dobby 往“不可写 / 已消失”的页 memcpy
+        // （它不检查 mprotect 与 memcpy 的返回值）。
+        //
+        // 返回 true 表示调用后该地址已装好（含“本来就装过”）。
+        bool instrument_with_checks(void *target, dobby_instrument_callback_t handler,
+                                    const char *what)
+        {
+            if (target == nullptr || handler == nullptr)
+                return false;
+
+            const uintptr_t address = reinterpret_cast<uintptr_t>(target);
+            if ((address & (sizeof(uint32_t) - 1u)) != 0)
+            {
+                LOGW("syscall hook: skip %s at %p (unaligned)", what, target);
+                return false;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(g_hook_mutex);
+                if (!g_instrumented.insert(target).second)
+                    return true;
+            }
+
+            // 1. Dobby 改写的 16 字节必须整段落在可读可执行的映射里。
+            MemoryRangeState window;
+            if (!query_memory_range(address, kInstrumentPatchSize, &window) ||
+                !window.fully_mapped || !window.all_executable || !window.all_readable)
+            {
+                LOGD("syscall hook: skip %s at %p (patch window is not readable executable memory)",
+                     what, target);
+                release_instrument_target(target);
+                return false;
+            }
+
+            // 2. 这一页要能 mprotect 成可写再恢复：只读文件映射会 EACCES。
+            if (!page_patchable_cached(address))
+            {
+                LOGD("syscall hook: skip %s at %p (code page cannot be made writable)", what, target);
+                release_instrument_target(target);
+                return false;
+            }
+
+            // 3. 记下补丁前的首指令，装完对比；Dobby 静默失败时至少留日志并允许重试。
+            uint32_t before = 0;
+            const bool have_before =
+                read_self_memory(address, &before, sizeof(before)) == sizeof(before);
+
+            int result = RT_FAILED;
+            {
+                PatchGuard guard;
+                result = DobbyInstrument(target, handler);
+            }
+            if (result != RT_SUCCESS)
+            {
+                LOGW("syscall hook: DobbyInstrument failed for %s at %p", what, target);
+                release_instrument_target(target);
+                return false;
+            }
+
+            uint32_t after = 0;
+            if (have_before &&
+                read_self_memory(address, &after, sizeof(after)) == sizeof(after) &&
+                after == before)
+            {
+                LOGW("syscall hook: %s at %p looks unpatched after DobbyInstrument", what, target);
+                release_instrument_target(target);
+                return false;
+            }
+
+            LOGD("syscall hook: instrumented %s at %p", what, target);
+            return true;
+        }
+
         bool hook_syscall_site(const char *source, int syscall_number, void *site)
         {
             if (site == nullptr)
@@ -122,45 +237,16 @@ namespace box::syscall_hook
                 return true;
             }
 
+            // 扫描到安装之间站点可能被改写（别的框架先装、或页被重映射）：
+            // 首指令仍是 svc #0 才值得 patch。
+            if (!is_syscall_instruction(reinterpret_cast<uintptr_t>(site)))
             {
-                std::lock_guard<std::mutex> lock(g_hook_mutex);
-                if (!g_hooked_sites.emplace(site, source != nullptr ? source : "").second)
-                    return true;
+                LOGD("syscall hook: skip %s at %p (instruction is no longer svc #0)",
+                     source != nullptr ? source : "?", site);
+                return true;
             }
 
-            // Dobby 只按首地址所在页改页属性，但会改写 kInstrumentPatchSize 字节。
-            // 窗口跨页时可能写到数据页/空洞：只有在跨 4KB 边界时才需要查 maps
-            // （站点本身来自已校验的可执行区间，同页必然仍可执行；4KB 的整数倍也
-            // 一定是更大页的边界，因此这个判断只多查、不会漏查）。
-            const uintptr_t site_address = reinterpret_cast<uintptr_t>(site);
-            if ((site_address & (0x1000u - 1)) + kInstrumentPatchSize > 0x1000u)
-            {
-                MemoryRangeState patch_window;
-                if (!query_memory_range(site_address, kInstrumentPatchSize, &patch_window) ||
-                    !patch_window.fully_mapped || !patch_window.all_executable)
-                {
-                    std::lock_guard<std::mutex> lock(g_hook_mutex);
-                    g_hooked_sites.erase(site);
-                    LOGD("syscall hook: skip %s at %p (patch window crosses an executable mapping)",
-                         source != nullptr ? source : "?", site);
-                    return true;
-                }
-            }
-
-            // Dobby 改写目标页表项并共用内部执行内存池，不是线程安全的：加载线程与
-            // 后台扫描线程可能同时走到这里，必须串行化。
-            int result = RT_FAILED;
-            {
-                PatchGuard guard;
-                result = DobbyInstrument(site, on_syscall_instruction);
-            }
-            if (result != RT_SUCCESS)
-            {
-                std::lock_guard<std::mutex> lock(g_hook_mutex);
-                g_hooked_sites.erase(site);
-                LOGW("syscall hook: unable to instrument %s at %p (syscall #%d)",
-                     source != nullptr ? source : "?", site, syscall_number);
-            }
+            instrument_with_checks(site, on_syscall_instruction, "svc site");
             return true;
         }
 
@@ -203,7 +289,15 @@ namespace box::syscall_hook
             {
                 return 0;
             }
-            return *reinterpret_cast<const uintptr_t *>(context->sp - sizeof(uintptr_t));
+            const uintptr_t slot = static_cast<uintptr_t>(context->sp) - sizeof(uintptr_t);
+            uintptr_t return_address = 0;
+            // 栈可能已经不可读（协程切栈 / 栈已被回收）：直接解引用会崩。
+            if (read_self_memory(slot, &return_address, sizeof(return_address)) !=
+                sizeof(return_address))
+            {
+                return 0;
+            }
+            return return_address;
         }
 
         // 一次“已进入 dlopen、还没返回”的加载记录。放在 thread_local 数组里，注意
@@ -220,10 +314,6 @@ namespace box::syscall_hook
         // dlopen 在哪个线程进入就在哪个线程返回，pending 只需线程内可见。
         thread_local PendingLoad g_pending_loads[kMaxPendingLoads];
         thread_local int g_pending_load_count = 0;
-
-        // 已装过返回点观察的调用点（同一个 `bl dlopen` 只装一次）。
-        std::mutex g_return_site_mutex;
-        std::unordered_set<void *> g_return_sites;
 
         void remove_pending_at(int index)
         {
@@ -242,28 +332,8 @@ namespace box::syscall_hook
         {
             if (site == nullptr)
                 return false;
-
-            {
-                std::lock_guard<std::mutex> lock(g_return_site_mutex);
-                if (!g_return_sites.insert(site).second)
-                    return true; // 这个调用点已经装过
-            }
-
-            int result = RT_FAILED;
-            {
-                PatchGuard guard;
-                result = DobbyInstrument(site, on_load_return);
-            }
-            if (result != RT_SUCCESS)
-            {
-                std::lock_guard<std::mutex> lock(g_return_site_mutex);
-                g_return_sites.erase(site);
-                LOGW("syscall hook: unable to instrument loader return site %p", site);
-                return false;
-            }
-
-            LOGD("syscall hook: instrumented loader return site %p", site);
-            return true;
+            // 同一个 `bl dlopen` 只装一次由 instrument_with_checks 的登记表保证。
+            return instrument_with_checks(site, on_load_return, "loader return site");
         }
 
         void scan_after_load(const char *filename)
@@ -274,6 +344,7 @@ namespace box::syscall_hook
             if (visitor == nullptr)
                 return;
             g_in_scan = true;
+            reset_patch_page_cache();
             scan_loaded_library(filename, visitor);
             g_in_scan = false;
         }
@@ -614,49 +685,29 @@ namespace box::syscall_hook
         }
 
         bool instrument_entry(void *target, const char *symbol,
-                              dobby_instrument_callback_t handler,
-                              std::unordered_set<void *> &used_targets)
+                              dobby_instrument_callback_t handler)
         {
             if (target == nullptr || symbol == nullptr || handler == nullptr)
                 return false;
-
-            if (!used_targets.emplace(target).second)
-            {
-                LOGW("syscall hook: skip %s: %p already patched", symbol, target);
+            if (!instrument_with_checks(target, handler, symbol))
                 return false;
-            }
-
-            int result = RT_FAILED;
-            {
-                PatchGuard guard;
-                result = DobbyInstrument(target, handler);
-            }
-            if (result != RT_SUCCESS)
-            {
-                used_targets.erase(target);
-                LOGW("syscall hook: unable to instrument %s at %p", symbol, target);
-                return false;
-            }
-
             LOGI("syscall hook: instrumented %s at %p", symbol, target);
             return true;
         }
 
         int install_loader_watch()
         {
-            std::unordered_set<void *> used_targets;
-
             // 幂等：已经装上的入口不再重复 patch（Dobby 会拒绝，日志也容易误导）。
             if (!g_dlopen_watched)
             {
                 g_dlopen_watched = instrument_entry(resolve_symbol("dlopen"), "dlopen",
-                                                    on_dlopen_enter, used_targets);
+                                                    on_dlopen_enter);
             }
             if (!g_android_dlopen_ext_watched)
             {
                 g_android_dlopen_ext_watched = instrument_entry(
                     resolve_symbol("android_dlopen_ext"), "android_dlopen_ext",
-                    on_android_dlopen_ext_enter, used_targets);
+                    on_android_dlopen_ext_enter);
             }
 
             const int installed = (g_dlopen_watched ? 1 : 0) +
@@ -818,6 +869,7 @@ namespace box::syscall_hook
         }
 
         LOGI("syscall hook: current process is a directly started ELF; scanning main executable");
+        reset_patch_page_cache();
         const int found = scan_main_executable(hook_syscall_site);
         LOGI("syscall hook: main executable scan finished: %d syscall instruction(s)", found);
     }

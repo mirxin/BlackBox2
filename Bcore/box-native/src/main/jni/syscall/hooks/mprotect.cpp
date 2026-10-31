@@ -99,8 +99,9 @@ namespace box::syscall_hook::hooks
             }
 
             ScopedFlag scan_guard(g_in_mprotect_scan);
+            // 目标是"即将变成可执行"的页，此刻还没有 x，所以这里不能要求 x 权限。
             const int found = scan_memory_range(origin, target, target + length,
-                                                observe_syscall_site);
+                                                observe_syscall_site, nullptr, false);
 
             if (found > 0)
             {

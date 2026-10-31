@@ -104,7 +104,7 @@ namespace
     }
 
     // 从 svc 往前线性回溯 movz/movn/movk 组合。ldr/add 等间接形式返回 false。
-    bool decode_syscall_number(const uint32_t *svc, const uint32_t *begin, unsigned *out)
+    bool decode_syscall_number(const uint32_t *insns, size_t index, unsigned *out)
     {
         uint64_t value = 0;
         bool initialized = false;
@@ -112,9 +112,9 @@ namespace
         MovInsn movk[4];
         int movk_count = 0;
 
-        for (int i = 0; i < kLookback && svc > begin; ++i)
+        for (int i = 0; i < kLookback && index > 0; ++i)
         {
-            const uint32_t insn = *--svc;
+            const uint32_t insn = insns[--index];
             if (insn == kSvc0 || is_control_flow(insn))
                 break;
 
@@ -173,56 +173,49 @@ namespace
         return state == 1;
     }
 
-    void dump_around(uintptr_t svc, uintptr_t begin, uintptr_t end)
+    void dump_around(const SvcCodeBuffer *buffer, size_t index)
     {
-        LOGW("========== SVC DUMP %p ==========", (void *)svc);
-        for (int i = 16; i >= 0; --i)
+        const addr_t site = buffer->base + index * sizeof(uint32_t);
+        LOGW("========== SVC DUMP %p ==========", (void *)site);
+        for (long offset = -16; offset <= 16; ++offset)
         {
-            const uintptr_t offset = (uintptr_t)i * sizeof(uint32_t);
-            if (svc < begin || svc - begin < offset)
+            const long at = (long)index + offset;
+            if (at < 0 || (size_t)at >= buffer->count)
                 continue;
-            const uintptr_t address = svc - offset;
-            if (address < begin || end - address < sizeof(uint32_t))
-                continue;
-            LOGW("[%2d] %p : 0x%08x", i, (void *)address, *(const uint32_t *)address);
+            LOGW("[%+3ld] %p : 0x%08x", offset,
+                 (void *)(buffer->base + (size_t)at * sizeof(uint32_t)), buffer->insns[at]);
         }
         LOGW("========== END SVC DUMP ==========");
     }
 
 } // namespace
 
-extern "C" bool search_memory_syscall(addr_t begin, addr_t end, const char *path,
-                                      SvcCallback callback, void *userdata)
+extern "C" bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first, size_t end,
+                                      const char *path, SvcCallback callback, void *userdata)
 {
-    if (callback == nullptr)
+    if (buffer == nullptr || buffer->insns == nullptr || callback == nullptr)
         return false;
-    if (begin >= end)
-        return true;
-
-    // 只扫 4 字节对齐的指令，区间两端向内取整。
-    if (begin > (addr_t)-4)
-        return true; // 地址回绕
-    begin = (begin + 3u) & ~(addr_t)3u;
-    end &= ~(addr_t)3u;
-    if (begin >= end)
+    if (end > buffer->count)
+        end = buffer->count;
+    if (first >= end)
         return true;
 
     const bool dump = dump_enabled();
 
-    for (addr_t address = begin; address < end; address += sizeof(uint32_t))
+    for (size_t index = first; index < end; ++index)
     {
-        if (*(const uint32_t *)address != kSvc0)
+        if (buffer->insns[index] != kSvc0)
             continue;
 
         if (dump)
-            dump_around(address, begin, end);
+            dump_around(buffer, index);
 
         unsigned decoded = 0;
-        const int number = decode_syscall_number((const uint32_t *)address,
-                                                 (const uint32_t *)begin, &decoded)
-                               ? (int)decoded
-                               : -1;
-        if (!callback(path, number, (void *)address, userdata))
+        const int number = decode_syscall_number(buffer->insns, index, &decoded)
+                           ? (int)decoded
+                           : -1;
+        const addr_t site = buffer->base + index * sizeof(uint32_t);
+        if (!callback(path, number, (void *)site, userdata))
             return false;
     }
 

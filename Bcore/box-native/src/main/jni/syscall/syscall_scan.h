@@ -88,6 +88,26 @@ namespace box::syscall_hook
     bool query_memory_range(uintptr_t address, size_t length, MemoryRangeState *state);
 
     // ---------------------------------------------------------------------------
+    // 安全读取与打补丁前置校验
+    // ---------------------------------------------------------------------------
+    //
+    // 扫描和安装都可能与 dlclose / mprotect(PROT_NONE) 并发，所以本模块从不直接
+    // 解引用目标内存：读一律走 process_vm_readv，最坏情况只是读到 0 字节。
+    // 不用 libc 的 process_vm_readv：crc 模块 hook 了它并在 pid == self 时应答。
+
+    // 返回实际拷入 out 的字节数：页不可读时小于 size，完全失败为 0。
+    size_t read_self_memory(uintptr_t address, void *out, size_t size);
+
+    size_t page_size_bytes();
+
+    bool is_syscall_instruction(uintptr_t address);
+
+    // Dobby 往这一页写补丁之前先确认：页完整落在一个可读可执行的映射里，且加写
+    // 权限能成功 —— MAP_SHARED 只读文件映射上 mprotect(PROT_WRITE) 会 EACCES，而
+    // Dobby 的 memcpy 不检查返回值，直接写会 SIGSEGV。内部会恢复原权限。
+    bool prepare_code_page_for_patch(uintptr_t address);
+
+    // ---------------------------------------------------------------------------
     // 当前可执行区间（ELF PT_LOAD|PF_X ∩ maps 的 r+x 映射）
     // ---------------------------------------------------------------------------
     //
@@ -138,10 +158,15 @@ namespace box::syscall_hook
     using ExecMemHookInstaller = int (*)();
     void set_exec_mem_hook_installer(ExecMemHookInstaller installer);
 
-    // 扫描一段区间里的 svc #0。调用方应保证区间来自 maps；这里仍会做一次整段可读
-    // 校验，避免读不可读页。aborted 非空时写入“visitor 是否请求中止”。
+    // 扫描一段区间里的 svc #0。
+    //
+    // 输入区间必须整段可读；require_executable 为真时还必须整段可执行，否则一个站点
+    // 都不扫（fail-closed）。读内存走 read_self_memory 分块拷贝，所以扫描途中页面被
+    // dlclose / mprotect 掉只会少发现站点，不会崩。
+    // aborted 非空时写入“visitor 是否请求中止”。
     int scan_memory_range(const char *source, uintptr_t start, uintptr_t end,
-                          SyscallSiteVisitor visitor, bool *aborted = nullptr);
+                          SyscallSiteVisitor visitor, bool *aborted = nullptr,
+                          bool require_executable = true);
 
     // 逐段扫描一组区间，visitor 请求中止时提前返回。返回发现的 svc 数量。
     int scan_exec_ranges(const char *source, const std::vector<ExecRange> &ranges,

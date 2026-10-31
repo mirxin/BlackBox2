@@ -519,3 +519,38 @@ svc 站点）→ 0.2s 后崩溃。
 - 回归关注：①`syscall hook: instrumented dlopen at ...` 与 `installed N hook(s) (loader entry=1 ...)`；
   ②应用 so 加载后 `syscall scan: <path> has N syscall instruction(s)`；③open 打印行；
   ④crc 模块 raw svc 层（`openat` 观察者）仍能命中。
+
+### 2026-10-31 syscall 模块第七轮：扫描与插桩健壮性加固（工作区改动，待构建回归）
+
+目标（用户要求）：扫描范围必须处于可执行段且权限 x；页权限操作不能出问题；尽量不因
+`DobbyInstrument` 崩溃。
+
+改动：
+- `BinarySyscallFinder` 不再读进程内存：新增 `SvcCodeBuffer{insns,count,base}`，
+  接口改为 `search_syscall_buffer(buffer, first, end, path, callback, userdata)`。
+  调用方先把指令安全拷进缓冲区，回调拿真实地址 `base + index*4`。删掉
+  `search_memory_syscall`（直接解引用目标内存）。
+- `syscall_scan` 新增：`read_self_memory()`（raw `process_vm_readv`，部分成功语义；
+  不用 libc 版本是因为 `crc/crc_memread.cpp` hook 了它）、`page_size_bytes()`、
+  `is_syscall_instruction()`、`prepare_code_page_for_patch()`（找包含页的 VMA，要求
+  页完整、可读可执行；用 `syscall(__NR_mprotect, ...)` 预演加写并恢复原权限）。
+- `scan_memory_range()` 改为 fail-closed + 新增 `require_executable` 参数（默认 true）：
+  `query_memory_range` 失败或区间有空洞/不可读/（要求时）不可执行 → 一个站点都不扫；
+  内部按 64KB 分块 `process_vm_readv` 后再扫，`kScanLookBehind=64` 字节供跨块 x8 回溯。
+  `hooks/mprotect.cpp` 的 `scan_before_exec_grant` 传 `false`（那时代码页还没 +x）。
+- `collect_exec_elf_ranges` 增加 `load_bias + p_vaddr / p_memsz` 的回绕检查。
+- `syscall_hook.cpp` 新增统一安装入口 `instrument_with_checks(target, handler, what)`：
+  对齐 → 16 字节窗口在同一 r-x 映射内 → 页可写预演（thread_local 页缓存，成功失败都缓存，
+  `reset_patch_page_cache()` 在每次扫描前清空）→ `PatchGuard` + `DobbyInstrument` →
+  前后各 `read_self_memory` 4 字节对比，静默失败则撤销登记。svc 站点、loader 返回点、
+  dlopen/android_dlopen_ext 入口三条路径全部改走它。
+- 去重登记表合并为 `g_instrumented`（原来三处各自维护）；`hook_syscall_site` 安装前再查
+  `is_syscall_instruction`；`caller_address` 的 `[sp-8]` 兜底改为 `read_self_memory`。
+- 顺带删掉未使用的 `#include <unordered_map>`。
+
+注意：
+- 仍未编译（按协作约定）。已用 host clang 对 6 个 `.cpp` 做 `-fsyntax-only`
+  （stub `android/log.h` + `-DTARGET_ARCH_ARM64 -D__aarch64__` + Dobby include）全部通过。
+- 剩余固有风险（已尽力收敛，无法完全消除）：准备与 `DobbyInstrument` 之间是微秒级窗口，
+  期间目标页若被别的线程 `mprotect(PROT_NONE)` / `dlclose`，仍可能崩；彻底解决需要
+  stop-the-world 或 seccomp 级协调，不在本次范围。
