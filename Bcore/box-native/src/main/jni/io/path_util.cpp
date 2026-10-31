@@ -2,95 +2,108 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include <vector>
+#include "io_util.h"
+#include "redirect.h"
+#include "syscall_util.h"
 
 namespace box::io {
+namespace {
 
-std::string normalize_path(const std::string &raw) {
-    if (raw.empty()) {
-        return raw;
+void copy_string(char *out, size_t capacity, const char *value) {
+    const size_t length = strlen(value);
+    if (length >= capacity) {
+        return;
     }
-
-    std::vector<std::string> parts;
-    for (size_t i = 0; i < raw.size();) {
-        while (i < raw.size() && raw[i] == '/') {
-            ++i;
-        }
-        if (i >= raw.size()) {
-            break;
-        }
-        const size_t start = i;
-        while (i < raw.size() && raw[i] != '/') {
-            ++i;
-        }
-        std::string part = raw.substr(start, i - start);
-        if (part == ".") {
-            continue;
-        }
-        if (part == "..") {
-            if (!parts.empty()) {
-                parts.pop_back();
-            }
-            continue;
-        }
-        parts.push_back(std::move(part));
-    }
-
-    if (parts.empty()) {
-        return (raw[0] == '/') ? std::string("/") : std::string();
-    }
-
-    const bool absolute = raw[0] == '/';
-    std::string normalized;
-    if (absolute) {
-        normalized.push_back('/');
-    }
-    for (size_t i = 0; i < parts.size(); ++i) {
-        // 绝对路径的根 '/' 已经写入了，这里只负责各段之间的分隔符。
-        if (i > 0) {
-            normalized += "/";
-        }
-        normalized += parts[i];
-    }
-    return normalized;
+    memcpy(out, value, length + 1);
 }
 
-std::string resolve_at_path(int dirfd, const char *pathname) {
-    if (pathname == nullptr) {
-        return std::string();
+}  // namespace
+
+std::string normalize_path(const std::string &raw) {
+    if (raw.empty() || raw.size() >= PATH_MAX) {
+        return raw;
+    }
+    char buffer[PATH_MAX];
+    memcpy(buffer, raw.c_str(), raw.size() + 1);
+    normalize_path_in_place(buffer);
+    return std::string(buffer);
+}
+
+bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
+                          size_t out_size) {
+    if (pathname == nullptr || out == nullptr || out_size == 0) {
+        errno = EINVAL;
+        return false;
+    }
+    const size_t path_length = strlen(pathname);
+    if (path_length == 0) {
+        errno = ENOENT;
+        return false;
     }
     if (pathname[0] == '/') {
-        return std::string(pathname);
+        if (path_length >= out_size) {
+            errno = ENAMETOOLONG;
+            return false;
+        }
+        memcpy(out, pathname, path_length + 1);
+        return true;
     }
 
-    std::string base;
+    char base[PATH_MAX];
+    char real[PATH_MAX];
     if (dirfd == AT_FDCWD) {
-        char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd)) == nullptr) {
-            return std::string();
+        if (sys_getcwd(real, sizeof(real)) == nullptr) {
+            return false;
         }
-        base.assign(cwd);
     } else {
         char proc[64];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", dirfd);
-        char link[PATH_MAX];
-        const ssize_t n = readlink(proc, link, sizeof(link) - 1);
-        if (n <= 0) {
-            return std::string();
+        const ssize_t length = sys_readlink(proc, real, sizeof(real) - 1);
+        if (length <= 0) {
+            return false;
         }
-        link[n] = '\0';
-        base.assign(link, static_cast<size_t>(n));
+        real[length] = '\0';
+        constexpr const char kDeletedSuffix[] = " (deleted)";
+        const size_t real_length = static_cast<size_t>(length);
+        const size_t suffix_length = sizeof(kDeletedSuffix) - 1;
+        if (real_length > suffix_length &&
+            strcmp(real + real_length - suffix_length, kDeletedSuffix) == 0) {
+            errno = ENOENT;
+            return false;
+        }
     }
 
-    if (!base.empty() && base.back() != '/') {
-        base += "/";
+    // 真实 cwd / fd 目标若位于虚拟根下，换回 guest 看到的逻辑路径。
+    if (!reverse_redirect_into(real, base, sizeof(base))) {
+        copy_string(base, sizeof(base), real);
     }
-    base += pathname;
-    return base;
+
+    const size_t base_length = strlen(base);
+    const bool at_root = base_length == 1 && base[0] == '/';
+    if (base_length + (at_root ? 0 : 1) + path_length >= out_size) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    memcpy(out, base, base_length);
+    size_t offset = base_length;
+    if (!at_root) {
+        out[offset++] = '/';
+    }
+    memcpy(out + offset, pathname, path_length + 1);
+    return true;
+}
+
+std::string resolve_at_path(int dirfd, const char *pathname) {
+    char buffer[PATH_MAX];
+    if (!resolve_at_path_into(dirfd, pathname, buffer, sizeof(buffer))) {
+        return std::string();
+    }
+    return std::string(buffer);
 }
 
 int open_flags_from_fopen_mode(const char *mode) {
@@ -98,16 +111,28 @@ int open_flags_from_fopen_mode(const char *mode) {
         return O_RDONLY;
     }
     const bool plus = strchr(mode, '+') != nullptr;
+    int flags = 0;
     switch (mode[0]) {
         case 'r':
-            return plus ? O_RDWR : O_RDONLY;
+            flags = plus ? O_RDWR : O_RDONLY;
+            break;
         case 'w':
-            return (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+            flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+            break;
         case 'a':
-            return (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
+            flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
+            break;
         default:
             return O_RDONLY;
     }
+    for (const char *cursor = mode + 1; *cursor != '\0'; ++cursor) {
+        if (*cursor == 'e') {
+            flags |= O_CLOEXEC;
+        } else if (*cursor == 'x') {
+            flags |= O_EXCL;
+        }
+    }
+    return flags;
 }
 
 char *fallback_realpath(const char *path, char *resolved) {
@@ -116,37 +141,50 @@ char *fallback_realpath(const char *path, char *resolved) {
         return nullptr;
     }
 
-    std::string absolute;
+    char absolute[PATH_MAX];
     if (path[0] == '/') {
-        absolute.assign(path);
-    } else {
-        char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd)) == nullptr) {
+        if (strlen(path) >= sizeof(absolute)) {
+            errno = ENAMETOOLONG;
             return nullptr;
         }
-        absolute.assign(cwd);
-        absolute += "/";
-        absolute += path;
+        copy_string(absolute, sizeof(absolute), path);
+    } else {
+        char real[PATH_MAX];
+        char base[PATH_MAX];
+        if (sys_getcwd(real, sizeof(real)) == nullptr) {
+            return nullptr;
+        }
+        if (!reverse_redirect_into(real, base, sizeof(base))) {
+            copy_string(base, sizeof(base), real);
+        }
+        const size_t base_length = strlen(base);
+        const size_t path_length = strlen(path);
+        const bool at_root = base_length == 1 && base[0] == '/';
+        if (base_length + (at_root ? 0 : 1) + path_length >= sizeof(absolute)) {
+            errno = ENAMETOOLONG;
+            return nullptr;
+        }
+        memcpy(absolute, base, base_length);
+        size_t offset = base_length;
+        if (!at_root) {
+            absolute[offset++] = '/';
+        }
+        memcpy(absolute + offset, path, path_length + 1);
     }
 
-    absolute = normalize_path(absolute);
-    if (absolute.empty()) {
+    normalize_path_in_place(absolute);
+    if (absolute[0] == '\0') {
         errno = ENOENT;
         return nullptr;
     }
-
-    // realpath 的输出缓冲区契约是 PATH_MAX；比 PATH_MAX 还长的结果必须报错，
-    // 而不是 strcpy 写穿调用者的缓冲区（堆/栈越界会在之后某次 free 上表现为
-    // "invalid chunk state when deallocating"）。
-    if (absolute.size() >= PATH_MAX) {
+    if (strlen(absolute) >= PATH_MAX) {
         errno = ENAMETOOLONG;
         return nullptr;
     }
-
     if (resolved != nullptr) {
-        return strcpy(resolved, absolute.c_str());
+        return strcpy(resolved, absolute);
     }
-    return strdup(absolute.c_str());
+    return strdup(absolute);
 }
 
 }  // namespace box::io

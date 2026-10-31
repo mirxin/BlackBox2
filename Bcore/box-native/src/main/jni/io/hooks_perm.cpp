@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,9 +54,8 @@ char *hooked_realpath(const char *path, char *resolved) {
         return nullptr;
     }
 
-    std::string reverse_storage;
-    const char *reversed = reverse_redirect(result, reverse_storage);
-    if (reversed == result) {
+    char reversed[PATH_MAX];
+    if (!reverse_redirect_into(result, reversed, sizeof(reversed))) {
         return result;
     }
 

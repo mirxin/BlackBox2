@@ -39,11 +39,10 @@ char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
     }
 
     char reversed[PATH_MAX];
-    const char *logical =
-        reverse_redirect_into(raw, reversed, sizeof(reversed));
-    if (logical == raw) {
+    if (!reverse_redirect_into(raw, reversed, sizeof(reversed))) {
         return raw;
     }
+    const char *logical = reversed;
 
     if (buf != nullptr) {
         const size_t length = strlen(logical);
@@ -75,8 +74,9 @@ int hooked_chdir(const char *pathname) {
         apply_redirect_into(pathname, mapped, sizeof(mapped));
     int result = sys_chdir(final_path);
 
-    // 虚拟目录还没建立时回退到原始路径，避免把调用方直接打死。
-    if (result != 0 && final_path != pathname) {
+    // 仅当虚拟目录尚未建立（ENOENT）时回退到原始路径；其它错误必须如实返回，
+    // 否则会把 guest 的 chdir 落到宿主命名空间。
+    if (result != 0 && errno == ENOENT && final_path != pathname) {
         result = sys_chdir(pathname);
     }
     return result;

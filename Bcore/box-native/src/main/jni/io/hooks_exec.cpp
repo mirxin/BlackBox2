@@ -12,6 +12,7 @@
 
 #include "exec_util.h"
 #include "io_hooks.h"
+#include "io_util.h"
 #include "io_state.h"
 #include "log.h"
 #include "redirect.h"
@@ -19,42 +20,22 @@
 
 // exec 重定向。
 //
-// 为什么必须单独处理 execve：
-//   open/stat 等 hook 只影响“当前进程主动读写路径”，而 execve 是把路径交给内核
-//   去加载可执行文件，内核不认识虚拟根。访客路径 /data/data/<guest>/... 在磁盘上
-//   其实位于 <virtual_root>/data/user/<uid>/<guest>/...，所以不重定向必然 ENOENT。
-//   Termux bootstrap 的 second-stage 脚本正是被 execve 直接执行的。
+// open/stat 等 hook 只覆盖进程主动发起的路径访问；execve 把路径交给内核加载，
+// 内核不认识虚拟根，因此访客路径必须在这里自行映射，否则必然 ENOENT。
+// bionic 的 execv/execvp/execl*/posix_spawn 最终都会走到 execve，hook 一个符号即可。
 //
-// 只 hook execve 就足够了：bionic 中 execv/execvp/execvpe/execl*/fexecve 以及
-// posix_spawn 最终都调用 execve 这个符号，Dobby 是 inline hook，函数体内/函数指针
-// 的调用都会命中。
+// 另有三处信息会被内核/链接器提前消费，必须在这里处理：
+//   1. shebang：解释器路径不会被 libc hook 看到，需要自行解析并展开；
+//   2. ELF DT_RUNPATH/RPATH：链接器直接走 syscall 找库，需转成 LD_LIBRARY_PATH；
+//   3. SELinux：untrusted_app 无法 execute_no_trans 虚拟树里的 ELF，
+//      改用 system_linker_exec（"linker64 PROGRAM ARGS..."）代跑。
 //
-// 除了路径本身，还有三处内核/链接器提前消费的信息无法被其它 hook 覆盖：
-//   1. shebang：内核会 exec 解释器，解释器路径同样需要重定向，必须自己解析并展开；
-//   2. ELF DT_RUNPATH/RPATH：动态链接器直接走 syscall 打开依赖库，不经 libc hook，
-//      因此要把映射后的库目录通过 LD_LIBRARY_PATH 透传下去（Termux 的 Android 7+
-//      环境默认还会主动删掉 LD_LIBRARY_PATH，只能由我们补上）；
-//   3. SELinux：targetSdk >= 29 的进程属于 untrusted_app_29+ 域，策略禁止对
-//      app_data_file 做 execute_no_trans，直接 execve 虚拟树里的 ELF 会得到
-//      EACCES（error=13）。被显式放行的方式是 system_linker_exec：用系统链接器
-//      代跑 —— 这正是 bionic 支持的 "linker64 PROGRAM [ARGS...]" 用法。
-//
-// ★ vfork 安全（关键约束）★
-//   Java 的 Runtime.exec / ProcessBuilder，以及 bionic 的 posix_spawn，都在
-//   vfork 出来的子进程里调用 execve。这个子进程与父进程的其它线程共享同一份
-//   地址空间和堆，直到 exec 成功为止；它甚至共享父进程的栈，只是被挂起等待。
-//   因此在这里做任何堆分配（std::string / new / std::vector）、取互斥锁
-//   （std::mutex / std::call_once）、dladdr、或带格式化的日志（会 malloc），
-//   都会与仍在运行的父进程线程争抢同一份 malloc 状态和锁：
-//     - 拿锁：父线程恰好持锁时，整个进程永久死锁在“尚未 exec”的子进程里；
-//     - 分配：破坏共享的堆元数据，随后父进程继续运行时会踩内存。
-//   实测症状是 errno 被写成垃圾值 0x38358300（943031040），Java 侧报
-//   `IOException: Cannot execute ... error=943031040, Exec failed`
-//   （Termux bootstrap 第二阶段脚本执行失败）。
-//
-//   所以本文件遵守：hook 本体只做“原子读快照 + 栈缓冲区 + 裸 syscall”，
-//   不分配内存、不取锁、不打日志。所有需要分配的准备（定位 shim、读环境变量、
-//   拼接轨迹路径）都在 prepare_exec_hook() 里提前做完，hook 上线后只读。
+// vfork 约束：Runtime.exec/posix_spawn 在 vfork 子进程里调用 execve，它与父进程
+// 共享地址空间和堆。这里禁止堆分配、互斥锁、dladdr 和带格式化的日志，否则可能
+// 死锁或破坏父进程堆；实测会把 errno 写成 0x38358300（943031040），Java 侧报
+// `IOException: Cannot execute ... error=943031040`。
+// 因此 hook 本体只使用原子读快照、栈缓冲区和裸 syscall；所有准备工作都在
+// prepare_exec_hook() 中提前完成。
 namespace box::io {
 namespace {
 
@@ -87,58 +68,6 @@ std::atomic<bool> g_ready{false};
 // 失败轨迹：只在需要时打开一次（O_CLOEXEC 保证不会泄漏给访客进程）。
 int g_trace_fd = -1;
 int g_trace_lines = 0;
-
-// 定长写入器：越界即失败，绝不写穿缓冲区。
-struct Writer {
-    char *buffer;
-    size_t capacity;
-    size_t length = 0;
-    bool ok = true;
-
-    bool append(const char *text) {
-        return text != nullptr && append(text, strlen(text));
-    }
-
-    bool append(const char *text, size_t count) {
-        if (!ok || buffer == nullptr) {
-            ok = false;
-            return false;
-        }
-        if (length + count + 1 > capacity) {
-            ok = false;
-            return false;
-        }
-        memcpy(buffer + length, text, count);
-        length += count;
-        buffer[length] = '\0';
-        return true;
-    }
-
-    bool append_char(char value) {
-        return append(&value, 1);
-    }
-};
-
-void format_decimal(int value, char *out, size_t capacity) {
-    if (out == nullptr || capacity == 0) {
-        return;
-    }
-    if (value < 0) {
-        value = 0;
-    }
-    char digits[16];
-    size_t count = 0;
-    do {
-        digits[count++] = static_cast<char>('0' + value % 10);
-        value /= 10;
-    } while (value > 0 && count < sizeof(digits));
-
-    size_t written = 0;
-    while (count > 0 && written + 1 < capacity) {
-        out[written++] = digits[--count];
-    }
-    out[written] = '\0';
-}
 
 // 冒号分隔的路径列表（LD_LIBRARY_PATH），支持去重追加。
 struct ColonList {
@@ -232,7 +161,7 @@ bool is_shim_native_path(const char *item) {
 // 冒号分隔的路径列表逐项重定向，结果总会被写进 out（映射后可能变长）。
 // 有任何一项发生变化时返回 true；writer 溢出时返回 false 且 out 内容不可用。
 bool map_path_list_into(const char *value, char separator, char *out, size_t capacity) {
-    Writer writer{out, capacity};
+    FixedBuffer writer{out, capacity};
     size_t start = 0;
     bool changed = false;
     while (true) {
@@ -271,7 +200,7 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
 // LD_PRELOAD 允许用空白或冒号分隔，重定向后统一用空格重新拼接。
 // 返回“是否有条目被改写”；writer 溢出时返回 false 且 out 不可用。
 bool map_preload_list_into(const char *value, char *out, size_t capacity) {
-    Writer writer{out, capacity};
+    FixedBuffer writer{out, capacity};
     bool changed = false;
     bool first = true;
     const char *cursor = value;
@@ -351,7 +280,7 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
             return;
         }
         char trace_path[PATH_MAX];
-        Writer path_writer{trace_path, sizeof(trace_path)};
+        FixedBuffer path_writer{trace_path, sizeof(trace_path)};
         path_writer.append(config->internal_prefix);
         path_writer.append("/exec_trace.log");
         if (!path_writer.ok) {
@@ -365,7 +294,7 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     }
 
     char line[PATH_MAX + 160];
-    Writer writer{line, sizeof(line)};
+    FixedBuffer writer{line, sizeof(line)};
     char number[24];
 
     writer.append("pid=");
@@ -435,20 +364,6 @@ const char *const kAbiDirectories[] = {
         "x86",
 };
 
-bool read_at(int fd, off_t offset, void *buffer, size_t length) {
-    char *out = static_cast<char *>(buffer);
-    size_t done = 0;
-    while (done < length) {
-        const ssize_t count =
-            pread(fd, out + done, length - done, offset + static_cast<off_t>(done));
-        if (count <= 0) {
-            return false;
-        }
-        done += static_cast<size_t>(count);
-    }
-    return true;
-}
-
 uint16_t zip_u16(const unsigned char *data) {
     return static_cast<uint16_t>(data[0] | (data[1] << 8));
 }
@@ -468,7 +383,7 @@ const char *path_basename(const char *path) {
 }
 
 bool join_path(char *out, size_t capacity, const char *directory, const char *name) {
-    Writer writer{out, capacity};
+    FixedBuffer writer{out, capacity};
     writer.append(directory);
     writer.append_char('/');
     writer.append(name);
@@ -508,7 +423,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     }
 
     unsigned char header[30];
-    if (!read_at(apk, static_cast<off_t>(local_offset), header, sizeof(header))) {
+    if (!pread_exact(apk, header, sizeof(header), static_cast<off_t>(local_offset))) {
         return false;
     }
     if (zip_u32(header) != 0x04034b50u) {
@@ -524,7 +439,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     // rename 只要求目录可写，而且能保证目标要么是旧的完整文件，要么是新的完整文件。
     char temporary[PATH_MAX];
     {
-        Writer writer{temporary, sizeof(temporary)};
+        FixedBuffer writer{temporary, sizeof(temporary)};
         writer.append(destination);
         writer.append(".new.");
         char number[16];
@@ -549,7 +464,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         if (chunk > sizeof(buffer)) {
             chunk = sizeof(buffer);
         }
-        if (!read_at(apk, data_offset + static_cast<off_t>(copied), buffer, chunk)) {
+        if (!pread_exact(apk, buffer, chunk, data_offset + static_cast<off_t>(copied))) {
             ok = false;
             break;
         }
@@ -605,7 +520,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
     if (tail_length > sizeof(tail)) {
         tail_length = sizeof(tail);
     }
-    if (!read_at(apk, info.st_size - static_cast<off_t>(tail_length), tail, tail_length)) {
+    if (!pread_exact(apk, tail, tail_length, info.st_size - static_cast<off_t>(tail_length))) {
         close(apk);
         return false;
     }
@@ -629,7 +544,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
 
     for (unsigned long index = 0; index < total; ++index) {
         unsigned char header[46];
-        if (!read_at(apk, cursor, header, sizeof(header))) {
+        if (!pread_exact(apk, header, sizeof(header), cursor)) {
             break;
         }
         if (zip_u32(header) != 0x02014b50u) {
@@ -646,7 +561,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
 
         if (name_length > 0 && name_length < kZipNameCapacity) {
             char name[kZipNameCapacity];
-            if (read_at(apk, cursor + 46, name, name_length)) {
+            if (pread_exact(apk, name, name_length, cursor + 46)) {
                 name[name_length] = '\0';
                 if (zip_entry_is_shim_library(name, name_length)) {
                     char destination[PATH_MAX];
@@ -760,7 +675,7 @@ bool resolve_shim_root(char *out, size_t capacity, const char *apk_path) {
         return false;
     }
 
-    Writer writer{out, capacity};
+    FixedBuffer writer{out, capacity};
     writer.append("/data/data/");
     writer.append(package);
     if (!writer.append("/files")) {
@@ -814,7 +729,7 @@ void resolve_guest_shim(const char *self_path) {
             apk_directory[length] = '\0';
             for (const char *abi : kAbiDirectories) {
                 char candidate[PATH_MAX];
-                Writer writer{candidate, sizeof(candidate)};
+                FixedBuffer writer{candidate, sizeof(candidate)};
                 writer.append(apk_directory);
                 writer.append("/lib/");
                 writer.append(abi);
@@ -874,8 +789,8 @@ void prepare_exec_hook() {
     // syscall hook 的全局开关随进程继承：这里提前读一次，之后不再 getenv。
     const char *hook_switch = getenv("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK");
     if (hook_switch != nullptr && hook_switch[0] != '\0') {
-        Writer switch_writer{g_state.syscall_hook_env,
-                             sizeof(g_state.syscall_hook_env)};
+        FixedBuffer switch_writer{g_state.syscall_hook_env,
+                                  sizeof(g_state.syscall_hook_env)};
         switch_writer.append("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=");
         switch_writer.append(hook_switch);
     }
@@ -901,7 +816,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     char mapped_program[PATH_MAX];
     const char *program =
         apply_redirect_into(pathname, mapped_program, sizeof(mapped_program));
-    const bool program_is_guest = (program != pathname) || is_virtual_path_fast(program);
+    const bool program_is_guest = is_virtual_path_fast(program);
 
     // ---- 2. shebang 解释器重定向 ----
     ExecFileInfo info;
@@ -916,8 +831,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     if (is_script && info.interpreter[0] != '\0') {
         interpreter = apply_redirect_into(info.interpreter, mapped_interpreter,
                                           sizeof(mapped_interpreter));
-        interpreter_is_guest =
-            (interpreter != info.interpreter) || is_virtual_path_fast(info.interpreter);
+        interpreter_is_guest = is_virtual_path_fast(interpreter);
         interpreter_is_elf = is_elf_file_fast(interpreter);
     }
 
@@ -1054,7 +968,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 directory[length] = '\0';
                 if (strcmp(path_basename(directory), "bin") == 0) {
                     char lib_directory[PATH_MAX];
-                    Writer writer{lib_directory, sizeof(lib_directory)};
+                    FixedBuffer writer{lib_directory, sizeof(lib_directory)};
                     writer.append(directory);
                     writer.append("/../lib");
                     struct stat info {};
@@ -1091,7 +1005,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
             char mapped[kPreloadCapacity];
             const bool changed =
                 map_preload_list_into(equals + 1, mapped, sizeof(mapped));
-            Writer preload_writer{ld_preload, sizeof(ld_preload)};
+            FixedBuffer preload_writer{ld_preload, sizeof(ld_preload)};
             // 未改写时保留调用方的原始写法（空白/冒号混排），避免无谓的差异。
             preload_writer.append(changed ? mapped : equals + 1);
             if (!preload_writer.ok) {
@@ -1129,14 +1043,17 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
         // LD_PRELOAD 里同样要带上 shim；已经带了就不重复。
         if (strstr(ld_preload, g_state.shim_path) == nullptr) {
-            Writer preload_writer{ld_preload, sizeof(ld_preload)};
-            preload_writer.length = strlen(ld_preload);
+            char merged[kPreloadCapacity];
+            FixedBuffer preload_writer{merged, sizeof(merged)};
+            preload_writer.append(ld_preload);
             if (preload_writer.length != 0) {
                 preload_writer.append_char(' ');
             }
             preload_writer.append(g_state.shim_path);
             if (!preload_writer.ok) {
                 env_usable = false;
+            } else {
+                memcpy(ld_preload, merged, preload_writer.length + 1);
             }
         }
         has_ld_preload = true;
@@ -1192,21 +1109,21 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 final_env[env_count++] = g_state.syscall_hook_env;
             }
             if (config != nullptr) {
-                Writer internal_writer{box_internal_entry, sizeof(box_internal_entry)};
+                FixedBuffer internal_writer{box_internal_entry, sizeof(box_internal_entry)};
                 internal_writer.append("BOX_IO_INTERNAL_PREFIX=");
                 internal_writer.append(config->internal_prefix);
                 if (internal_writer.ok) {
                     final_env[env_count++] = box_internal_entry;
                 }
 
-                Writer external_writer{box_external_entry, sizeof(box_external_entry)};
+                FixedBuffer external_writer{box_external_entry, sizeof(box_external_entry)};
                 external_writer.append("BOX_IO_EXTERNAL_PREFIX=");
                 external_writer.append(config->external_prefix);
                 if (external_writer.ok) {
                     final_env[env_count++] = box_external_entry;
                 }
 
-                Writer user_writer{box_user_entry, sizeof(box_user_entry)};
+                FixedBuffer user_writer{box_user_entry, sizeof(box_user_entry)};
                 user_writer.append("BOX_IO_USER_ID=");
                 char user_id[16];
                 format_decimal(config->user_id, user_id, sizeof(user_id));
@@ -1215,7 +1132,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                     final_env[env_count++] = box_user_entry;
                 }
 
-                Writer host_writer{box_host_entry, sizeof(box_host_entry)};
+                FixedBuffer host_writer{box_host_entry, sizeof(box_host_entry)};
                 host_writer.append("BOX_IO_HOST_PACKAGE=");
                 host_writer.append(config->host_package);
                 if (host_writer.ok) {
@@ -1226,7 +1143,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     }
 
     if (!env_overflow && has_ld_library_path) {
-        Writer writer{ld_library_entry, sizeof(ld_library_entry)};
+        FixedBuffer writer{ld_library_entry, sizeof(ld_library_entry)};
         writer.append("LD_LIBRARY_PATH=");
         writer.append(ld_library_path);
         if (writer.ok) {
@@ -1236,7 +1153,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         }
     }
     if (!env_overflow && has_ld_preload) {
-        Writer writer{ld_preload_entry, sizeof(ld_preload_entry)};
+        FixedBuffer writer{ld_preload_entry, sizeof(ld_preload_entry)};
         writer.append("LD_PRELOAD=");
         writer.append(ld_preload);
         if (writer.ok) {

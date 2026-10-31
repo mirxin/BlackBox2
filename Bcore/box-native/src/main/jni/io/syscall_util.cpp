@@ -1,5 +1,6 @@
 #include "syscall_util.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
@@ -44,11 +45,15 @@ int sys_unlinkat(int dirfd, const char *pathname, int flags) {
 }
 
 int sys_remove(const char *pathname) {
-    const int ret = sys_unlink(pathname);
-    if (ret == 0) {
+    if (sys_unlink(pathname) == 0) {
         return 0;
     }
-    return static_cast<int>(syscall(SYS_unlinkat, AT_FDCWD, pathname, AT_REMOVEDIR));
+    // 与 bionic 一致：只有 unlink 报 EISDIR 时才按目录重试，
+    // 否则会把 EACCES/ENOENT 等错误错误地覆盖成 ENOTDIR。
+    if (errno != EISDIR) {
+        return -1;
+    }
+    return sys_rmdir(pathname);
 }
 
 int sys_rename(const char *oldpath, const char *newpath) {

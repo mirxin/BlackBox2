@@ -3,17 +3,19 @@
 
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <string>
 #include <sys/types.h>
 
 namespace box::io {
 
 // 归一化路径：合并重复 '/'，展开 "." 与 ".."，保留是否绝对路径。
-// 该函数不访问文件系统，纯字符串操作。
 std::string normalize_path(const std::string &raw);
 
-// 把 dirfd + 相对路径拼成绝对路径；失败返回空串。
-// 注意：AT_FDCWD 时使用 getcwd，避免 readlink(/proc/self/fd) 造成的递归调用。
+// 把 dirfd + 相对路径拼成 guest 视角的绝对路径；失败返回 false。
+// 全程使用裸 syscall 与反向重定向，不重入任何被 hook 的 libc 函数。
+bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
+                          size_t out_size);
 std::string resolve_at_path(int dirfd, const char *pathname);
 
 // open/openat 的可变参数 mode 只在 O_CREAT / O_TMPFILE 时存在。

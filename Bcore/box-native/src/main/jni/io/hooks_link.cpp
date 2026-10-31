@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <string.h>
 
 #include "io_hooks.h"
@@ -15,21 +16,25 @@ namespace {
 
 // 把 readlink 写入 buf 的结果反向映射；返回新的长度。
 ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
-    if (n <= 0 || buf == nullptr) {
+    if (n <= 0 || buf == nullptr || static_cast<size_t>(n) >= PATH_MAX) {
         return n;
     }
 
-    const std::string target(buf, static_cast<size_t>(n));
-    std::string storage;
-    const char *reversed = reverse_redirect(target.c_str(), storage);
-    if (reversed == target.c_str()) {
+    char target[PATH_MAX];
+    memcpy(target, buf, static_cast<size_t>(n));
+    target[n] = '\0';
+
+    char reversed[PATH_MAX];
+    if (!reverse_redirect_into(target, reversed, sizeof(reversed))) {
         return n;
     }
 
-    const size_t length = strlen(reversed);
-    const size_t copy = length < bufsiz ? length : bufsiz;
-    memcpy(buf, reversed, copy);
-    return static_cast<ssize_t>(copy);
+    size_t length = strlen(reversed);
+    if (length > bufsiz) {
+        length = bufsiz;
+    }
+    memcpy(buf, reversed, length);
+    return static_cast<ssize_t>(length);
 }
 
 const char *redirect_symlink_target(const char *target, std::string &storage) {

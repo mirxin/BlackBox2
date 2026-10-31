@@ -101,14 +101,18 @@ public final class PathRedirect {
      */
     @Nullable
     public static String mapPath(@Nullable String path) {
-        if (path == null || path.isEmpty()) {
+        return mapPath(path, snapshot());
+    }
+
+    @Nullable
+    private static String mapPath(@Nullable String path, Snapshot config) {
+        if (path == null || path.isEmpty() || path.charAt(0) != '/') {
             return null;
         }
         if (path.contains(VIRTUAL_MARKER) || path.contains(VIRTUAL_MARKER2)) {
             return null;
         }
 
-        final Snapshot config = snapshot();
         final String inV = config.internalPrefix;
         final String exV = config.externalPrefix;
 
@@ -159,12 +163,13 @@ public final class PathRedirect {
             return inV + "/data/misc" + pathSuffix(path, "/data/misc");
         }
 
-        if (path.startsWith("/data/app/")) {
-            return null;
-        }
-
-        if (hasPathPrefix(path, "/data/resource-cache")) {
-            return null;
+        // 外部存储别名：/sdcard、/mnt/sdcard 等
+        if (!exV.isEmpty()) {
+            for (String alias : EXTERNAL_ALIASES) {
+                if (hasPathPrefix(path, alias)) {
+                    return exV + "/storage/emulated/" + config.userId + pathSuffix(path, alias);
+                }
+            }
         }
 
         if ("/storage/emulated".equals(path) && !exV.isEmpty()) {
@@ -185,15 +190,6 @@ public final class PathRedirect {
             return null;
         }
 
-        // 外部存储别名：/sdcard、/mnt/sdcard 等
-        if (!exV.isEmpty()) {
-            for (String alias : EXTERNAL_ALIASES) {
-                if (hasPathPrefix(path, alias)) {
-                    return exV + "/storage/emulated/" + config.userId + pathSuffix(path, alias);
-                }
-            }
-        }
-
         return null;
     }
 
@@ -201,7 +197,8 @@ public final class PathRedirect {
      * 对路径做重定向，返回可直接使用的路径（对应 native 的 apply_redirect）。
      * 相对路径会先基于当前 cwd 解析成绝对路径再映射。
      *
-     * @return 重定向后的路径；原样返回 path 表示不需要重定向。
+     * @return 重定向后的路径；绝对路径未命中时原样返回 path，
+     *         相对路径则返回基于 cwd 解析后的绝对路径。
      */
     @NonNull
     public static String apply(@Nullable String path) {
@@ -220,7 +217,11 @@ public final class PathRedirect {
 
         final String mapped = mapPath(lookup);
         if (mapped == null) {
-            return path;
+            if (path.charAt(0) == '/') {
+                return path;
+            }
+            final String normalizedLookup = normalizePath(lookup);
+            return normalizedLookup.isEmpty() ? path : normalizedLookup;
         }
 
         final String normalized = normalizePath(mapped);
@@ -251,9 +252,10 @@ public final class PathRedirect {
             if (root.isEmpty() || "/".equals(root)) {
                 continue;
             }
-            if (path.startsWith(root) && path.length() > root.length()
-                    && path.charAt(root.length()) == '/') {
-                return path.substring(root.length());
+            if (path.startsWith(root)
+                    && (path.length() == root.length()
+                        || path.charAt(root.length()) == '/')) {
+                return path.length() == root.length() ? "/" : path.substring(root.length());
             }
         }
         return path;
@@ -282,12 +284,13 @@ public final class PathRedirect {
         return false;
     }
 
-    /** 批量版本，避免多次快照读；结果与逐个调用 mapPath 一致。 */
+    /** 批量版本，整批只读取一次快照；结果与逐个调用 mapPath 一致。 */
     @NonNull
     public static String[] mapPaths(@NonNull String[] paths) {
+        final Snapshot config = snapshot();
         final String[] result = new String[paths.length];
         for (int i = 0; i < paths.length; i++) {
-            result[i] = mapPath(paths[i]);
+            result[i] = mapPath(paths[i], config);
         }
         return result;
     }
@@ -299,7 +302,7 @@ public final class PathRedirect {
             return "";
         }
         int end = root.length();
-        while (end > 0 && root.charAt(end - 1) == '/') {
+        while (end > 1 && root.charAt(end - 1) == '/') {
             end--;
         }
         return root.substring(0, end);
