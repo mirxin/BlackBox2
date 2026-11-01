@@ -12,7 +12,9 @@ android {
         targetSdkVersion = rootProject.ext.targetSdkVersion
 
         // testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        consumerProguardFiles = ["consumer-rules.pro"]
+        // 混淆规则统一维护在根目录 gradle/consumer-rules.pro（全项目唯一一份）。
+        // 本模块自身不跑 R8，规则随 AAR 的 proguard.txt 下发，由宿主 app 的 release 构建统一施加。
+        consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]
         ndk {
             // 移除32位，仅支持64位
             abiFilters = ['arm64-v8a']
@@ -21,8 +23,9 @@ android {
 
     buildTypes {
         release {
+            // 库模块不单独跑 R8：debug/release 都保持不混淆，
+            // 混淆只在宿主 app 的 release 构建里发生一次，规则由 consumer-rules 提供。
             minifyEnabled = false
-            proguardFiles = [getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro']
         }
     }
 

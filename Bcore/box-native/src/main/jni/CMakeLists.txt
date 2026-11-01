@@ -30,6 +30,8 @@ set(BOX_IO_SOURCES
         io/hooks_meta.cpp
         io/hooks_fs.cpp
         io/hooks_perm.cpp
+        io/hooks_temp.cpp
+        io/hooks_mnt.cpp
         io/hooks_cwd.cpp
         io/hooks_exec.cpp
         io/hooks_xattr.cpp

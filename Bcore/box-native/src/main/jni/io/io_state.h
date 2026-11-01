@@ -4,12 +4,8 @@
 #include "hook/hook_slot.h"
 #include "io_types.h"
 
-// 全局 Hook 槽位：每个被 hook 的 libc 函数对应一个线程安全的 HookSlot。
-// 安装线程写（publish），业务线程读（get）。
-//
-// HookSlot 来自通用 hook 框架（hook/hook_slot.h），这里只是把它带入 box::io
-// 命名空间，业务代码可以继续使用 box::io::HookSlot；其它模块应直接使用
-// box::hook::HookSlot。
+// 全局 Hook 槽位：每个被 hook 的 libc 函数一个线程安全的 HookSlot。
+// 安装线程 publish，业务线程 get；未发布时 get() 返回 nullptr，调用方走裸 syscall。
 namespace box::io {
 
 using box::hook::HookSlot;
@@ -17,14 +13,14 @@ using box::hook::HookSlot;
 // ---- 打开/创建 ----
 extern HookSlot<OpenFunc> g_open;
 extern HookSlot<OpenAtFunc> g_openat;
-extern HookSlot<Open2Func> g_open2;
-extern HookSlot<OpenAt2Func> g_openat2;
+// FORTIFY 两参版本（__open_2 / __openat_2）。
+extern HookSlot<OpenFortifyFunc> g_open_fortify;
+extern HookSlot<OpenAtFortifyFunc> g_openat_fortify;
 extern HookSlot<FopenFunc> g_fopen;
 extern HookSlot<FreopenFunc> g_freopen;
 extern HookSlot<CreatFunc> g_creat;
 
-// arm64(LP64) 上 *64 符号与基础符号结构布局一致，复用同一 Hook 实现，
-// 由安装器按地址去重（同一地址只 Hook 一次）。
+// arm64(LP64) 上 *64 符号与基础符号同地址，复用同一实现，由安装器去重。
 extern HookSlot<OpenFunc> g_open64;
 extern HookSlot<OpenAtFunc> g_openat64;
 extern HookSlot<FopenFunc> g_fopen64;
@@ -75,7 +71,7 @@ extern HookSlot<FutimesatFunc> g_futimesat;
 extern HookSlot<UtimensatFunc> g_utimensat;
 extern HookSlot<TruncateFunc> g_truncate;
 // bionic 在 LP64 把 truncate() __RENAME 成 truncate64()，但 truncate 符号仍存在。
-extern HookSlot<TruncateFunc> g_truncate_compat;
+extern HookSlot<TruncateFunc> g_truncate_legacy;
 
 // ---- 删除/重命名/目录/特殊文件 ----
 extern HookSlot<UnlinkFunc> g_unlink;
@@ -98,13 +94,32 @@ extern HookSlot<FchmodFunc> g_fchmod;
 extern HookSlot<FchmodatFunc> g_fchmodat;
 extern HookSlot<RealpathFunc> g_realpath;
 
+// ---- 临时文件模板 ----
+extern HookSlot<MkstempFunc> g_mkstemp;
+extern HookSlot<MkostempFunc> g_mkostemp;
+extern HookSlot<MkstempsFunc> g_mkstemps;
+extern HookSlot<MkostempsFunc> g_mkostemps;
+extern HookSlot<MkdtempFunc> g_mkdtemp;
+extern HookSlot<MktempFunc> g_mktemp;
+extern HookSlot<MkstempFunc> g_mkstemp64;
+extern HookSlot<MkostempFunc> g_mkostemp64;
+extern HookSlot<MkstempsFunc> g_mkstemps64;
+extern HookSlot<MkostempsFunc> g_mkostemps64;
+
+// ---- 挂载/命名空间/配额 ----
+extern HookSlot<MountFunc> g_mount;
+extern HookSlot<UmountFunc> g_umount;
+extern HookSlot<Umount2Func> g_umount2;
+extern HookSlot<ChrootFunc> g_chroot;
+extern HookSlot<AcctFunc> g_acct;
+extern HookSlot<SwaponFunc> g_swapon;
+extern HookSlot<SwapoffFunc> g_swapoff;
+extern HookSlot<QuotactlFunc> g_quotactl;
+
 // ---- 工作目录 ----
 extern HookSlot<ChdirFunc> g_chdir;
 extern HookSlot<GetcwdFunc> g_getcwd;
 extern HookSlot<GetcwdChkFunc> g_getcwd_chk;
-
-// ---- 进程加载 ----
-extern HookSlot<ExecveFunc> g_execve;
 
 // ---- 扩展属性/监听 ----
 extern HookSlot<GetxattrFunc> g_getxattr;
@@ -116,6 +131,9 @@ extern HookSlot<ListxattrFunc> g_llistxattr;
 extern HookSlot<RemovexattrFunc> g_removexattr;
 extern HookSlot<RemovexattrFunc> g_lremovexattr;
 extern HookSlot<InotifyAddWatchFunc> g_inotify_add_watch;
+
+// ---- 进程加载 ----
+extern HookSlot<ExecveFunc> g_execve;
 
 }  // namespace box::io
 

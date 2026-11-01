@@ -24,16 +24,6 @@ void copy_string(char *out, size_t capacity, const char *value) {
 
 }  // namespace
 
-std::string normalize_path(const std::string &raw) {
-    if (raw.empty() || raw.size() >= PATH_MAX) {
-        return raw;
-    }
-    char buffer[PATH_MAX];
-    memcpy(buffer, raw.c_str(), raw.size() + 1);
-    normalize_path_in_place(buffer);
-    return std::string(buffer);
-}
-
 bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
                           size_t out_size) {
     if (pathname == nullptr || out == nullptr || out_size == 0) {

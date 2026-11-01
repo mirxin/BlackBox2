@@ -9,9 +9,6 @@
 
 namespace box::io {
 
-// 归一化路径：合并重复 '/'，展开 "." 与 ".."，保留是否绝对路径。
-std::string normalize_path(const std::string &raw);
-
 // 把 dirfd + 相对路径拼成 guest 视角的绝对路径；失败返回 false。
 // 全程使用裸 syscall 与反向重定向，不重入任何被 hook 的 libc 函数。
 bool resolve_at_path_into(int dirfd, const char *pathname, char *out,

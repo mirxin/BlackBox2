@@ -63,23 +63,23 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
 }
 
 // FORTIFY 版本：<bits/fortify/fcntl.h> 在两参数 open/openat 时改调这两个符号，
-// 不 hook 它们会导致默认开启 FORTIFY 的 .so 完全绕过重定向。
-int hooked_open2(const char *pathname, int flags) {
+// 不 hook 它们会让默认开启 FORTIFY 的 .so 完全绕过重定向。
+int hooked_open_fortify(const char *pathname, int flags) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
     final_path = filter_open_path(final_path, flags);
 
-    if (auto original = g_open2.get()) {
+    if (auto original = g_open_fortify.get()) {
         return original(final_path, flags);
     }
     return sys_open(final_path, flags, 0);
 }
 
-int hooked_openat2(int dirfd, const char *pathname, int flags) {
+int hooked_openat_fortify(int dirfd, const char *pathname, int flags) {
     const AtPath at = redirect_at_path(dirfd, pathname);
     const char *final_path = filter_open_path(at.path(), flags);
 
-    if (auto original = g_openat2.get()) {
+    if (auto original = g_openat_fortify.get()) {
         return original(at.dirfd, final_path, flags);
     }
     return sys_openat(at.dirfd, final_path, flags, 0);

@@ -24,6 +24,14 @@ namespace box::crc {
 // 同一套 openat/openat2/newfstatat/fstat 处理也注册成 svc 观察者，覆盖检测方
 // 走“自己的内联 svc”（跳板页 mprotect 失败时的退路）的情况。
 //
+// 观察者只在上面的 mprotect / svc 站点确实被插桩时才生效，因此还起了一个自带
+// 的巡检线程（install 时启动，见 crc_svcbridge.cpp 的 stub_watchdog_main）：
+//   - sweep_anonymous_stubs()：直接枚举 maps 的匿名可执行小映射，按 12 字节特征
+//     找出跳板页并改写，不依赖任何插桩时序；
+//   - instrument_probe_modules()：自己扫应用 so 的可执行段，把 openat/openat2/
+//     newfstatat/fstat/statx 站点装上 crc 自己的处理函数，不依赖 syscall 模块
+//     的加载监听是否命中了这个 so。
+//
 // 安装失败（比如 mprotect 观察者注册失败）不影响原有逻辑，只是退回“不处理
 // 匿名跳板”的行为。
 bool install_svc_bridge();

@@ -275,20 +275,6 @@ void refresh_redirect_snapshot() {
     publish_snapshot_locked();
 }
 
-bool map_redirect_path_into(const char *path, char *out, size_t out_size) {
-    const RedirectSnapshot *config = redirect_snapshot();
-    return config != nullptr && map_with_config(path, *config, out, out_size);
-}
-
-bool map_redirect_path(const char *path, std::string &storage) {
-    char mapped[PATH_MAX];
-    if (!map_redirect_path_into(path, mapped, sizeof(mapped))) {
-        return false;
-    }
-    storage.assign(mapped);
-    return true;
-}
-
 const char *apply_redirect(const char *path, std::string &storage) {
     if (path == nullptr) {
         return path;
@@ -366,13 +352,9 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     return out;
 }
 
-bool is_virtual_path_fast(const char *path) {
+bool is_virtual_path(const char *path) {
     const RedirectSnapshot *config = redirect_snapshot();
     return config != nullptr && path_is_virtual(path, *config);
-}
-
-bool is_virtual_path(const char *path) {
-    return is_virtual_path_fast(path);
 }
 
 const char *reverse_redirect_into(const char *path, char *out, size_t out_size) {
@@ -409,15 +391,6 @@ const char *reverse_redirect_into(const char *path, char *out, size_t out_size) 
     return nullptr;
 }
 
-bool reverse_redirect(const char *path, std::string &storage) {
-    char reversed[PATH_MAX];
-    if (!reverse_redirect_into(path, reversed, sizeof(reversed))) {
-        return false;
-    }
-    storage.assign(reversed);
-    return true;
-}
-
 AtPath redirect_at_path(int dirfd, const char *pathname) {
     AtPath at;
     at.dirfd = dirfd;
@@ -429,10 +402,8 @@ AtPath redirect_at_path(int dirfd, const char *pathname) {
     if (full.empty()) {
         return at;
     }
-    const char *mapped = apply_redirect(full.c_str(), at.storage);
-    if (mapped != full.c_str()) {
+    if (apply_redirect(full.c_str(), at.storage) != full.c_str()) {
         at.dirfd = AT_FDCWD;
-        at.redirected = true;
     }
     return at;
 }

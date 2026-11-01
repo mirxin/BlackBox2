@@ -4,6 +4,7 @@
 
 #include "crc_svcbridge.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
@@ -12,18 +13,29 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <asm/unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <dobby.h>
 
 #include "crc_filehook.h"
 #include "crc_image.h"
 #include "crc_snapshot.h"
 #include "log.h"
+#include "syscall/BinarySyscallFinder.h"
+#include "syscall/hooks/hooks.h"
 #include "syscall/syscall_hook.h"
+#include "syscall/syscall_scan.h"
 
 #ifndef __NR_openat2
 #define __NR_openat2 437
@@ -77,15 +89,6 @@ long raw_syscall6(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
     return x0;
 }
 
-// 用 mincore 判断页是否已映射，避免对野地址直接取值触发 SIGSEGV。
-bool page_is_mapped(uintptr_t address) {
-    unsigned char resident = 0;
-    const long result =
-        raw_syscall6(__NR_mincore, static_cast<long>(address), 4096,
-                     reinterpret_cast<long>(&resident), 0, 0, 0);
-    return result == 0 && (resident & 1u) != 0;
-}
-
 // 用 /proc/self/fd 反查 fd 当前指向什么，再确认是不是我们生成的镜像。
 //
 // 不能只靠“记住打开过的 fd 号”：检测方可以用自己的内联 svc 打开、关闭，
@@ -116,20 +119,24 @@ void patch_stub_page(uintptr_t address, size_t length) {
     if (address == 0 || (address & 0xFFFu) != 0 || length < 16) {
         return;
     }
-    if (!page_is_mapped(address)) {
+    // 先做特征匹配再动页权限：调用方给的地址可能已经失效（maps 快照之后被
+    // munmap），也可能不是跳板。用 read_self_memory（raw process_vm_readv）读，
+    // 读不到就放弃，绝不直接解引用。
+    uint32_t words[3] = {};
+    if (box::syscall_hook::read_self_memory(address, words, sizeof(words)) != sizeof(words)) {
         return;
     }
-
-    const auto *words = reinterpret_cast<const uint32_t *>(address);
     if (words[0] != kStubWord0 || words[1] != kStubWord1 || words[2] != kStubWord2) {
         return;
     }
 
-    // 跳板页刚由 mmap(PROT_READ|PROT_WRITE) 建出来，此刻仍是可写的；如果在
-    // 这里已经是 r-x，说明它不是“刚创建”的跳板，直接放弃，避免写只读页崩溃。
-    const long writable = raw_syscall6(__NR_mprotect, static_cast<long>(address), 4096,
-                                       PROT_READ | PROT_WRITE, 0, 0, 0);
-    if (writable != 0) {
+    // 两条调用路径的页权限不同：
+    //   - mprotect 观察者：检测方正在把页从 rw 改成 r-x，此刻仍可写；
+    //   - 巡检线程：页已经是 r-x，需要先临时加写权限。
+    // 两种都先无条件 mprotect 成 RW；对私有匿名映射一定成功，失败就说明这页
+    // 不是我们的目标（例如 MAP_SHARED 只读文件映射），直接放弃。
+    if (raw_syscall6(__NR_mprotect, static_cast<long>(address), 4096,
+                     PROT_READ | PROT_WRITE, 0, 0, 0) != 0) {
         return;
     }
 
@@ -143,8 +150,323 @@ void patch_stub_page(uintptr_t address, size_t length) {
     memcpy(reinterpret_cast<void *>(address), patch, sizeof(patch));
     __builtin___clear_cache(reinterpret_cast<char *>(address),
                             reinterpret_cast<char *>(address) + sizeof(patch));
+
+    // 必须把执行权限还回去：跳板页马上就要被检测方当作代码调用，留在 RW 上
+    // 会直接 SIGSEGV（检测方的检测流程就再也跑不完，拿不到它的自检结果）。
+    if (raw_syscall6(__NR_mprotect, static_cast<long>(address), 4096,
+                     PROT_READ | PROT_EXEC, 0, 0, 0) != 0) {
+        LOGW("crc: unable to restore RX on syscall stub page at %p (errno=%d)",
+             reinterpret_cast<void *>(address), errno);
+    }
     LOGI("crc: anonymous syscall stub at %p redirected to gate",
          reinterpret_cast<void *>(address));
+}
+
+// ---------------------------------------------------------------------------
+// 主动巡检：不依赖 syscall 模块的插桩时序
+//
+// 检测方对磁盘侧的两条读路径都必须被改掉，否则它读到的是**真实** libc.so：
+//
+//   1. readFileRawTrusted() 走 raw_stub_syscall6()：svc 在它自己 mmap 的匿名
+//      可执行页里（跳板），只有“它把该页 mprotect 成 r-x 的那一刻”能观察到。
+//      -> sweep_anonymous_stubs() 直接扫匿名可执行页做特征匹配，不依赖任何 hook。
+//
+//   2. readFileRaw() 用 raw_openat() / raw_newfstatat()：svc 是它 so 文本段里的
+//      **静态指令**。框架的 syscall 模块本该扫到并插桩，但只要扫描链路没命中
+//      （加载早于监听、站点在短函数里被 skip、so 在框架目录下……）就完全绕过。
+//      -> instrument_probe_modules() 自己扫一遍应用 so 的可执行段，把 openat /
+//         openat2 / newfstatat / fstat / statx 站点装上 crc 自己的处理函数。
+//
+// 注意内存侧无法隐藏：检测方用 crc32Of(region.start, ...) 直接读自己的地址空间，
+// 没有任何 syscall 可以拦截。所以必须让磁盘侧返回与活内存一致的字节 —— 这正是
+// crc 镜像文件的语义。
+// ---------------------------------------------------------------------------
+
+bool looks_like_syscall_stub(uintptr_t address) {
+    if (address == 0 || (address & 0xFFFu) != 0) {
+        return false;
+    }
+    // 不能直接解引用：maps 快照拿到之后这一页可能已经被 munmap，直接读会 SIGSEGV。
+    // read_self_memory 走 process_vm_readv，读不到就返回短拷贝。
+    uint32_t words[3] = {};
+    if (box::syscall_hook::read_self_memory(address, words, sizeof(words)) != sizeof(words)) {
+        return false;
+    }
+    return words[0] == kStubWord0 && words[1] == kStubWord1 && words[2] == kStubWord2;
+}
+
+int sweep_anonymous_stubs() {
+    int patched = 0;
+    // 每轮最多检查这么多页：进程里匿名可执行映射可能很多（ART JIT、Dobby 的
+    // 跳板池……），无上限地逐页 process_vm_readv 会明显拖慢后台线程。
+    constexpr int kMaxPagesPerSweep = 4096;
+    int inspected = 0;
+
+    box::syscall_hook::for_each_maps_entry([&](const box::syscall_hook::MapsEntry &entry) {
+        if (inspected >= kMaxPagesPerSweep) {
+            return false;
+        }
+        // 有名字的文件映射不是检测方的匿名跳板。
+        if (entry.path[0] == '/') {
+            return true;
+        }
+        // 跳板在调用前一定是 r-x：没有 x 不是代码页，没有 r 读不了（execute-only）。
+        if (strchr(entry.perm, 'x') == nullptr || strchr(entry.perm, 'r') == nullptr) {
+            return true;
+        }
+        // 真正的跳板是“一页 mmap + 三条指令”。ART 的 JIT cache 可能几十 MB，
+        // 按页扫会白白吃掉 CPU，这里只处理小映射（检测方用的是 4KB）。
+        constexpr uintptr_t kPage = 4096;
+        constexpr size_t kMaxSweepBytes = 256u * 1024u;
+        if (entry.end - entry.start > kMaxSweepBytes) {
+            return true;
+        }
+        for (uintptr_t address = entry.start & ~(kPage - 1); address < entry.end;
+             address += kPage) {
+            if (address < entry.start) {
+                continue;
+            }
+            if (++inspected > kMaxPagesPerSweep) {
+                return false;
+            }
+            if (!looks_like_syscall_stub(address)) {
+                continue;
+            }
+            patch_stub_page(address, static_cast<size_t>(entry.end - address));
+            ++patched;
+        }
+        return true;
+    });
+    return patched;
+}
+
+// mprotect 与 pkey_mprotect 的共同部分：只看“这页要变成可执行吗”。x0=addr、
+// x1=len、x2=prot 两个 syscall 完全一致（pkey 在第 4 个参数），所以不按号区分。
+void handle_exec_grant(DobbyRegisterContext *context) {
+    const int prot = static_cast<int>(context->general.regs.x2);
+    if ((prot & PROT_EXEC) == 0 || (prot & PROT_WRITE) != 0) {
+        return;
+    }
+    patch_stub_page(static_cast<uintptr_t>(context->general.regs.x0),
+                    static_cast<size_t>(context->general.regs.x1));
+}
+
+// 静态 svc 站点的统一入口。
+//
+// 这里刻意与框架的 on_syscall_instruction 完全一致：crc 的所有处理函数
+// （on_svc_mprotect / on_svc_openat / on_svc_openat2 / on_svc_newfstatat /
+// on_svc_fstat / on_svc_statx / on_svc_pkey_mprotect）本来就是通过
+// register_svc_observer 注册的观察者，dispatch_svc_observers 会把它们全部叫起来。
+//
+// 所以这个回调唯一的意义是「补上框架没装上的站点」：DobbyInstrument 对同一地址
+// 只成功一次，我们抢在前面装上时，用与框架相同的分派逻辑继续工作，框架的其它
+// 观察者（open 日志、exec-mem 扫描）也一个都不会丢。
+void on_probe_svc_site(void *site, DobbyRegisterContext *context) {
+    if (context == nullptr) {
+        return;
+    }
+    const int number = static_cast<int>(context->general.regs.x8);
+
+    // 没有任何模块登记过这个号：直接返回，relay 继续执行原指令（与框架一致）。
+    if (!box::syscall_hook::is_syscall_intercepted(number)) {
+        return;
+    }
+
+    if (number == static_cast<int>(__NR_mprotect)) {
+        // mprotect 特有的 exec-mem 扫描（默认关闭，打开时由策略层决定是否动作）。
+        box::syscall_hook::hooks::on_mprotect_syscall(site, context);
+    }
+    box::syscall_hook::dispatch_svc_observers(number, site, context);
+}
+
+// 我们自己已经处理过的站点。DobbyInstrument 对同一地址会失败，这里先挡一层，
+// 免得每轮巡检都刷一条失败日志。
+std::atomic<uintptr_t> g_patched_sites[256];
+std::atomic<int> g_patched_site_count{0};
+
+bool site_already_patched(uintptr_t site) {
+    const int count = std::min(g_patched_site_count.load(std::memory_order_acquire), 256);
+    for (int i = 0; i < count; ++i) {
+        if (g_patched_sites[i].load(std::memory_order_relaxed) == site) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void remember_patched_site(uintptr_t site) {
+    const int index = g_patched_site_count.load(std::memory_order_relaxed);
+    if (index >= 256) {
+        return;
+    }
+    g_patched_sites[index].store(site, std::memory_order_relaxed);
+    g_patched_site_count.store(index + 1, std::memory_order_release);
+}
+
+// scan_exec_ranges 的 visitor 是裸函数指针、没有 userdata 透传，所以计数只能
+// 放在这里；巡检是单线程的（只有 watchdog 线程调用），普通 int 就够。
+int g_sites_instrumented = 0;
+
+bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
+    if (site == nullptr) {
+        return true;
+    }
+    // 号码过滤必须放行 -1：检测方的 raw_syscall6() 把 syscall 号放在 x8 寄存器里
+    // （`register long x8 __asm__("x8") = nr`），静态解不出号。真正关心的号在
+    // on_probe_svc_site() 里按 context->regs.x8 运行期分派。
+    //
+    // mprotect / pkey_mprotect 也要装：跳板只有在“转成 r-x 的那一刻”能被同步
+    // 改写，这是唯一确定性的时机（轮询赢不了建页到首次调用之间的几十条指令）。
+    if (syscall_number >= 0 &&
+        syscall_number != static_cast<int>(__NR_mprotect) &&
+        syscall_number != static_cast<int>(__NR_pkey_mprotect) &&
+        syscall_number != static_cast<int>(__NR_openat) &&
+        syscall_number != static_cast<int>(__NR_openat2) &&
+        syscall_number != static_cast<int>(__NR_newfstatat) &&
+        syscall_number != static_cast<int>(__NR_fstat) &&
+        syscall_number != static_cast<int>(__NR_statx)) {
+        return true;
+    }
+
+    const uintptr_t address = reinterpret_cast<uintptr_t>(site);
+    if ((address & 3u) != 0 || site_already_patched(address)) {
+        return true;
+    }
+
+    // Dobby 的 16 字节补丁会整段吃掉页内代码，装之前必须确认：
+    //   1. 这 16 字节确实落在一个可读可执行的映射里；
+    //   2. 函数本身不短于 16 字节（前 3 条指令内就出现控制流 = 会吃掉邻居）；
+    //   3. 这一页能被 mprotect 成可写（MAP_SHARED 只读文件映射会 EACCES，而 Dobby
+    //      的 memcpy 不检查返回值，硬写就是 SIGSEGV）。
+    box::syscall_hook::MemoryRangeState window;
+    if (!box::syscall_hook::query_memory_range(address, 16, &window) ||
+        !window.fully_mapped || !window.all_executable || !window.all_readable) {
+        return true;
+    }
+    uint32_t head[4] = {};
+    if (box::syscall_hook::read_self_memory(address, head, sizeof(head)) != sizeof(head)) {
+        return true;
+    }
+    if (is_short_function_head(head)) {
+        return true;
+    }
+    if (!box::syscall_hook::prepare_code_page_for_patch(address)) {
+        return true;
+    }
+
+    // 框架可能已经装过（我们的观察者照样会被调用），Dobby 会返回失败。
+    // 无论成功失败都记下来：成功的不必重装，失败的每轮重试也只会白刷日志
+    // （框架已经装上的情况下，我们的 svc 观察者本来就会被调用）。
+    int result = RT_FAILED;
+    {
+        // Dobby 的补丁内存池不是线程安全的，必须和框架的安装路径共用同一把锁。
+        box::syscall_hook::PatchGuard guard;
+        result = DobbyInstrument(site, on_probe_svc_site);
+    }
+    remember_patched_site(address);
+    if (result == RT_SUCCESS) {
+        ++g_sites_instrumented;
+    }
+    return true;
+}
+
+// 已经扫过的库路径：同一个 so 只扫一次（扫描要逐块读整个可执行段，很贵）。
+// 之后新 dlopen 进来的库会出现在 maps 里，下一轮自然会补上。
+std::vector<std::string> g_scanned_libraries;
+
+size_t instrumented_library_count() {
+    return g_scanned_libraries.size();
+}
+
+int instrument_probe_modules() {
+    if (image_module_count() == 0) {
+        return 0;
+    }
+
+    // 收集当前 maps 里的应用 so（非系统、非注入库）。
+    std::vector<std::string> libraries;
+    box::syscall_hook::for_each_maps_entry([&](const box::syscall_hook::MapsEntry &entry) {
+        if (entry.path[0] != '/') {
+            return true;
+        }
+        if (!box::syscall_hook::is_app_so_path(entry.path)) {
+            return true;
+        }
+        const std::string path = box::syscall_hook::strip_deleted_suffix(entry.path);
+        if (std::find(libraries.begin(), libraries.end(), path) == libraries.end()) {
+            libraries.push_back(path);
+        }
+        return true;
+    });
+
+    int instrumented = 0;
+    for (const std::string &path : libraries) {
+        if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), path) !=
+            g_scanned_libraries.end()) {
+            continue;
+        }
+        std::vector<box::syscall_hook::ExecRange> ranges;
+        if (!box::syscall_hook::collect_loaded_library_ranges(path, &ranges) || ranges.empty()) {
+            continue;
+        }
+        // 记下来再扫：扫描期间可能又触发 dlopen，避免重入同一路径。
+        g_scanned_libraries.push_back(path);
+        g_sites_instrumented = 0;
+        box::syscall_hook::scan_exec_ranges(path.c_str(), ranges, &collect_svc_site);
+        instrumented += g_sites_instrumented;
+    }
+    return instrumented;
+}
+
+void stub_watchdog_main() {
+    // 两层职责，节奏不同：
+    //
+    //   1. 静态 svc 站点插桩（主路径，确定性）：只要检测方 so 里的 mprotect 站点
+    //      装上，它建跳板的那次 mprotect 就会在**执行前**同步触发改写，完全不靠
+    //      时序。新 so 会在 dlopen 之后出现在 maps 里，所以这一步要经常重试
+    //      （去重表保证同一库只扫一次，所以多数轮次只是解析 maps）。
+    //
+    //   2. 匿名页巡检（后备）：站点插桩失败时（短函数、页不可写、Dobby 被占用）
+    //      还能靠它兜住。它要逐页 process_vm_readv，代价明显高于第 1 步，所以
+    //      只在没找到任何可插桩 so 的早期密集跑，之后降到低频。
+    int since_sweep = 0;
+    for (int round = 0;; ++round) {
+        if (image_module_count() != 0) {
+            const int sites = instrument_probe_modules();
+            if (sites > 0) {
+                LOGI("crc: watchdog instrumented %d application so syscall site(s)", sites);
+            }
+
+            // 站点已经装上的库不需要再扫，此时巡检可以降到每 5 轮一次（主路径已经
+            // 是确定性的 mprotect 拦截）；一个库都没装上说明主路径不可用，这时必须
+            // 靠巡检兜底，改成每轮都跑。
+            ++since_sweep;
+            const int sweep_interval = (instrumented_library_count() > 0) ? 5 : 1;
+            if (since_sweep >= sweep_interval) {
+                since_sweep = 0;
+                const int stubs = sweep_anonymous_stubs();
+                if (stubs > 0) {
+                    LOGI("crc: watchdog redirected %d anonymous syscall stub page(s)", stubs);
+                }
+            }
+        }
+
+        // 节奏设计：主路径（静态 svc 站点插桩）是确定性的，只要在检测方批量读
+        // 文件之前装上就够，不需要极高频。而每一轮都要解析一次 maps（几十 KB），
+        // 所以早期用 50ms 抢窗口，之后逐步放宽到 1 秒长期兜底。
+        struct timespec delay {};
+        if (round < 100) {
+            delay.tv_sec = 0;
+            delay.tv_nsec = 50000000L;  // 50ms，前 5 秒
+        } else if (round < 300) {
+            delay.tv_sec = 0;
+            delay.tv_nsec = 200000000L;  // 200ms，5s ~ 45s
+        } else {
+            delay.tv_sec = 1;
+            delay.tv_nsec = 0;
+        }
+        raw_syscall6(__NR_nanosleep, reinterpret_cast<long>(&delay), 0, 0, 0, 0, 0);
+    }
 }
 
 // mprotect 的 pre-svc 观察者。只有“变成可执行”的调用才需要看。
@@ -156,14 +478,7 @@ void on_svc_mprotect(void *site, DobbyRegisterContext *context) {
     if (static_cast<int>(context->general.regs.x8) != static_cast<int>(__NR_mprotect)) {
         return;
     }
-
-    const int prot = static_cast<int>(context->general.regs.x2);
-    if ((prot & PROT_EXEC) == 0 || (prot & PROT_WRITE) != 0) {
-        return;
-    }
-
-    patch_stub_page(static_cast<uintptr_t>(context->general.regs.x0),
-                    static_cast<size_t>(context->general.regs.x1));
+    handle_exec_grant(context);
 }
 
 const char *redirect_path(int dirfd, const char *path, int flags, size_t *module_out) {
@@ -337,14 +652,7 @@ void on_svc_pkey_mprotect(void *site, DobbyRegisterContext *context) {
         static_cast<int>(__NR_pkey_mprotect)) {
         return;
     }
-
-    const int prot = static_cast<int>(context->general.regs.x2);
-    if ((prot & PROT_EXEC) == 0 || (prot & PROT_WRITE) != 0) {
-        return;
-    }
-
-    patch_stub_page(static_cast<uintptr_t>(context->general.regs.x0),
-                    static_cast<size_t>(context->general.regs.x1));
+    handle_exec_grant(context);
 }
 
 }  // namespace
@@ -482,6 +790,16 @@ bool install_svc_bridge() {
          openat_ok ? "on" : "off", newfstatat_ok ? "on" : "off",
          fstat_ok ? "on" : "off", statx_ok ? "on" : "off",
          pkey_ok ? "on" : "off");
+
+    // 观察者只覆盖“检测方 so 恰好被 syscall 模块扫描过”这一种情况。检测方完全
+    // 可以绕开：它要么在扫描之前就建好跳板，要么 so 本身没被扫到。这里起一个
+    // 自带的巡检线程兜住这两种情况（见文件顶部注释）。
+    try {
+        std::thread(stub_watchdog_main).detach();
+        LOGI("crc: anonymous stub watchdog started");
+    } catch (...) {
+        LOGW("crc: unable to start the anonymous stub watchdog");
+    }
     return any;
 }
 

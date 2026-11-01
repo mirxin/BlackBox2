@@ -5,8 +5,8 @@ namespace box::io {
 // ---- 打开/创建 ----
 HookSlot<OpenFunc> g_open;
 HookSlot<OpenAtFunc> g_openat;
-HookSlot<Open2Func> g_open2;
-HookSlot<OpenAt2Func> g_openat2;
+HookSlot<OpenFortifyFunc> g_open_fortify;
+HookSlot<OpenAtFortifyFunc> g_openat_fortify;
 HookSlot<FopenFunc> g_fopen;
 HookSlot<FreopenFunc> g_freopen;
 HookSlot<CreatFunc> g_creat;
@@ -59,7 +59,7 @@ HookSlot<LutimesFunc> g_lutimes;
 HookSlot<FutimesatFunc> g_futimesat;
 HookSlot<UtimensatFunc> g_utimensat;
 HookSlot<TruncateFunc> g_truncate;
-HookSlot<TruncateFunc> g_truncate_compat;
+HookSlot<TruncateFunc> g_truncate_legacy;
 
 // ---- 删除/重命名/目录/特殊文件 ----
 HookSlot<UnlinkFunc> g_unlink;
@@ -82,13 +82,32 @@ HookSlot<FchmodFunc> g_fchmod;
 HookSlot<FchmodatFunc> g_fchmodat;
 HookSlot<RealpathFunc> g_realpath;
 
+// ---- 临时文件模板 ----
+HookSlot<MkstempFunc> g_mkstemp;
+HookSlot<MkostempFunc> g_mkostemp;
+HookSlot<MkstempsFunc> g_mkstemps;
+HookSlot<MkostempsFunc> g_mkostemps;
+HookSlot<MkdtempFunc> g_mkdtemp;
+HookSlot<MktempFunc> g_mktemp;
+HookSlot<MkstempFunc> g_mkstemp64;
+HookSlot<MkostempFunc> g_mkostemp64;
+HookSlot<MkstempsFunc> g_mkstemps64;
+HookSlot<MkostempsFunc> g_mkostemps64;
+
+// ---- 挂载/命名空间/配额 ----
+HookSlot<MountFunc> g_mount;
+HookSlot<UmountFunc> g_umount;
+HookSlot<Umount2Func> g_umount2;
+HookSlot<ChrootFunc> g_chroot;
+HookSlot<AcctFunc> g_acct;
+HookSlot<SwaponFunc> g_swapon;
+HookSlot<SwapoffFunc> g_swapoff;
+HookSlot<QuotactlFunc> g_quotactl;
+
 // ---- 工作目录 ----
 HookSlot<ChdirFunc> g_chdir;
 HookSlot<GetcwdFunc> g_getcwd;
 HookSlot<GetcwdChkFunc> g_getcwd_chk;
-
-// ---- 进程加载 ----
-HookSlot<ExecveFunc> g_execve;
 
 // ---- 扩展属性/监听 ----
 HookSlot<GetxattrFunc> g_getxattr;
@@ -100,5 +119,8 @@ HookSlot<ListxattrFunc> g_llistxattr;
 HookSlot<RemovexattrFunc> g_removexattr;
 HookSlot<RemovexattrFunc> g_lremovexattr;
 HookSlot<InotifyAddWatchFunc> g_inotify_add_watch;
+
+// ---- 进程加载 ----
+HookSlot<ExecveFunc> g_execve;
 
 }  // namespace box::io

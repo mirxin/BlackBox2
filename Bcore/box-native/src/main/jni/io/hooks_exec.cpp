@@ -895,7 +895,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     char (&mapped_program)[PATH_MAX] = s.mapped_program;
     const char *program =
         apply_redirect_into(pathname, mapped_program, sizeof(mapped_program));
-    const bool program_is_guest = is_virtual_path_fast(program);
+    const bool program_is_guest = is_virtual_path(program);
 
     // ---- 2. shebang 解释器重定向 ----
     ExecFileInfo info;
@@ -910,7 +910,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     if (is_script && info.interpreter[0] != '\0') {
         interpreter = apply_redirect_into(info.interpreter, mapped_interpreter,
                                           sizeof(mapped_interpreter));
-        interpreter_is_guest = is_virtual_path_fast(interpreter);
+        interpreter_is_guest = is_virtual_path(interpreter);
         interpreter_is_elf = is_elf_file_fast(interpreter);
     }
 

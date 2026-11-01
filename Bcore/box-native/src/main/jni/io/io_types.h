@@ -12,19 +12,20 @@
 #include <time.h>
 #include <utime.h>
 
-// libc 中被 hook 的原始函数类型。
+// 被 hook 的 libc 函数原型。
 //
-// 只保留基础符号：arm64(LP64) 上 xxx64 变体（stat64/creat64/scandir64/...）
-// 基本是基础函数的薄封装或别名，重复 Hook 同一地址会失败，因此交给基础函数覆盖。
-// 唯一例外是 truncate：bionic 通过 __RENAME(truncate64) 让调用者直接引用
-// truncate64 符号，所以这里 hook 的是 truncate64。
+// 只列基础符号：arm64(LP64) 上 xxx64 变体多是基础函数的别名或薄封装，重复
+// Hook 同一地址会失败，由安装器按地址去重。truncate 例外：bionic 通过
+// __RENAME(truncate64) 让调用者引用 truncate64 符号，两个都要覆盖。
+// 注意 libc.map.txt 里标 `# arm x86` 的符号（__openat/__open/__getcwd 等）在
+// arm64 并不导出，不要放进安装表，否则只会得到一条 dlsym 失败的 LOGW。
 namespace box::io {
 
 // ---- 打开/创建 ----
 using OpenFunc = int (*)(const char *, int, ...);
 using OpenAtFunc = int (*)(int, const char *, int, ...);
-using Open2Func = int (*)(const char *, int);
-using OpenAt2Func = int (*)(int, const char *, int);
+using OpenFortifyFunc = int (*)(const char *, int);
+using OpenAtFortifyFunc = int (*)(int, const char *, int);
 using FopenFunc = FILE *(*)(const char *, const char *);
 using FreopenFunc = FILE *(*)(const char *, const char *, FILE *);
 using CreatFunc = int (*)(const char *, mode_t);
@@ -90,6 +91,28 @@ using ChmodFunc = int (*)(const char *, mode_t);
 using FchmodFunc = int (*)(int, mode_t);
 using FchmodatFunc = int (*)(int, const char *, mode_t, int);
 using RealpathFunc = char *(*)(const char *, char *);
+
+// ---- 临时文件模板 ----
+// mkstemp 家族在 O_EXCL 冲突时会反复重试同一个模板，模板本身必须是虚拟路径，
+// 否则重试会落回真实目录。
+using MkstempFunc = int (*)(char *);
+using MkostempFunc = int (*)(char *, int);
+using MkstempsFunc = int (*)(char *, int);
+using MkostempsFunc = int (*)(char *, int, int);
+using MkdtempFunc = char *(*)(char *);
+using MktempFunc = char *(*)(char *);
+
+// ---- 挂载/命名空间/配额 ----
+// 这些函数单独接收路径，且失败前不会先经 open/stat，只能自己映射。
+using MountFunc = int (*)(const char *, const char *, const char *, unsigned long,
+                          const void *);
+using UmountFunc = int (*)(const char *);
+using Umount2Func = int (*)(const char *, int);
+using ChrootFunc = int (*)(const char *);
+using AcctFunc = int (*)(const char *);
+using SwaponFunc = int (*)(const char *, int);
+using SwapoffFunc = int (*)(const char *);
+using QuotactlFunc = int (*)(int, const char *, int, char *);
 
 // ---- 工作目录 ----
 using ChdirFunc = int (*)(const char *);

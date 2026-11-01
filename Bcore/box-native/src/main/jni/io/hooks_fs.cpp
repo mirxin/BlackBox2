@@ -68,7 +68,8 @@ int hooked_renameat2(int olddirfd, const char *oldpath, int newdirfd,
         return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
                         flags);
     }
-    return unsupported();
+    return sys_renameat2(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
+                         flags);
 }
 
 int hooked_mkdir(const char *pathname, mode_t mode) {
@@ -107,7 +108,7 @@ int hooked_mknod(const char *pathname, mode_t mode, dev_t dev) {
     if (auto original = g_mknod.get()) {
         return original(final_path, mode, dev);
     }
-    return unsupported();
+    return sys_mknod(final_path, mode, dev);
 }
 
 int hooked_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
@@ -116,7 +117,7 @@ int hooked_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
     if (auto original = g_mknodat.get()) {
         return original(at.dirfd, at.path(), mode, dev);
     }
-    return unsupported();
+    return sys_mknodat(at.dirfd, at.path(), mode, dev);
 }
 
 int hooked_mkfifo(const char *pathname, mode_t mode) {
@@ -126,7 +127,7 @@ int hooked_mkfifo(const char *pathname, mode_t mode) {
     if (auto original = g_mkfifo.get()) {
         return original(final_path, mode);
     }
-    return unsupported();
+    return sys_mkfifo(final_path, mode);
 }
 
 int hooked_mkfifoat(int dirfd, const char *pathname, mode_t mode) {
@@ -135,7 +136,7 @@ int hooked_mkfifoat(int dirfd, const char *pathname, mode_t mode) {
     if (auto original = g_mkfifoat.get()) {
         return original(at.dirfd, at.path(), mode);
     }
-    return unsupported();
+    return sys_mkfifoat(at.dirfd, at.path(), mode);
 }
 
 }  // namespace box::io

@@ -884,3 +884,179 @@ Java 侧栈顶是 `com.eltavine.duckdetector.features.tee.data.native.TeeNativeB
   `server/DaemonService.java`（结构已清晰）。
 - 静态校验方式：去注释/去字符串后检查 `{}`/`()`/`[]` 平衡 + import 是否仍被引用（25 个文件全过）；
   **没有编译过**，回归请开发者本地构建。
+
+### 2026-10-31 · 混淆规则收拢：只有 release 生效（未编译，改动已在工作区）
+
+**背景**：此前 4 个库各有 `consumer-rules.pro`（其中 3 份 913 字节完全相同、把整包
+`xin.micro.**` 无条件 keep，等于混淆形同虚设），`Bcore/proguard-rules.pro` 又重复了同样 5 条；
+而**所有模块 `minifyEnabled` 都是 false**，这些规则从来没生效过，release 一直是未混淆产物。
+
+**现在的结构（全项目只有两份规则文件）**：
+- `gradle/consumer-rules.pro`（新增，117 行）：**唯一的框架规则**，注释里逐条写了 file:line 依据。
+  通过 5 个库模块的 `consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]`
+  打进各自 AAR 的 proguard.txt；app 的 release 里也再显式引用一次，便于单点审查。
+  keep 清单（按「为什么」分组）：插件 ABI（plugins.** / lsplant.** / hook.BinderProxy / dexkit.**）、
+  JNI 锚点（client.VMCore）、按字符串拼类名（client.stub.**）、反射镜像（mirror.**）、
+  android-mirror 的 AIDL 与 android-fake 补齐类（android.{accounts,app,content,database,location,net,os}.**、
+  com.android.internal.widget.**）、框架 AIDL 与实体（server.** / entity.**）、manifest 组件（hook.provider.**）。
+  另外 `-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod`：
+  Annotation 给 RefMethod 的 `isAnnotationPresent(MethodParams.class)` 用，
+  Signature 给 `BlackManager#getTClass()` 的 `getGenericSuperclass()` 用。
+- `app/proguard-rules.pro`（重写）：只放宿主 UI 自己的规则（widget.**、App、view.**、databinding.**）
+  + `-dontwarn **`（大量「只在特定 ROM/版本才存在」的类是反射/镜像访问的，R8 的 Missing class 警告会中断构建）。
+
+**gradle 侧改动**：
+- `app/build.gradle`：debug 去掉 `proguardFiles`，保持 `minifyEnabled false`
+  （debug 完全不进 R8，编译快、产物类名不变，插件可直接对着 debug 包调试）；
+  release 改 `minifyEnabled true`（**全项目唯一开 R8 的地方**），
+  proguardFiles = 默认 optimize 配置 + `gradle/consumer-rules.pro` + `app/proguard-rules.pro`。
+  `shrinkResources` 刻意**没开**：资源按运行期条件访问的地方多，先只上代码混淆。
+- 5 个库模块（Bcore / box-client / box-share / android-mirror / box-native）：
+  `consumerProguardFiles` 改指 `rootProject.file('gradle/consumer-rules.pro')`；
+  删除各自的 `proguardFiles ... 'proguard-rules.pro'`（库不单独跑 R8，且 box-client/box-share 引用的
+  proguard-rules.pro 从来就不存在）。`Bcore/box-native` 原先没有 consumer 声明，本次补上
+  （它持有 client/VMCore 与 lsplant/** 两个 JNI 锚点包）。
+- 删除 6 个文件：`Bcore/consumer-rules.pro`、`Bcore/box-client/consumer-rules.pro`、
+  `Bcore/box-share/consumer-rules.pro`、`Bcore/android-mirror/consumer-rules.pro`（空文件）、
+  `Bcore/proguard-rules.pro`、`Bcore/android-mirror/proguard-rules.pro`。
+  `Bcore/bin/**` 下的同名副本是历史产物目录（已 gitignore），未动。
+
+**关键排查结论（写进规则注释了，别重复挖）**：
+- JNI 侧全仓只有两处 `FindClass`：`xin/micro/blackbox/client/VMCore` 与 `android/os/Build`
+  （`Bcore/box-native/src/main/jni/vmcore.cpp:15,69,76`、`hide/fake_build.cpp:32`）；
+  JNI 导出符号共 10 个，全部落在 `client.VMCore` 与 `lsplant.LSPlantHook` 上。
+- 框架自身没有 `Class.forName("xin.micro...")` 这种反射；唯三的字符串类名在
+  `Bcore/box-client/.../StubManifest.java:36,40,44`。
+- `hook.proxies.**` **不需要**整包 keep：`HookManager.injectAll()` 全是 `new XxxStub()` 显式构造，
+  `HookManager.java:279,295,299` 的 `getSimpleName()` 只用于打日志。
+- `mirror.**` 必须整包 keep：`RefClass.load()` 遍历 mappingClass 的字段、`RefMethod` 按
+  `field.getName()` 找真实方法、`RefObject` 按字段名找真实字段 —— 字段名即 AOSP 符号名。
+- android-mirror 的 `android.**` / `com.android.**` 是**本项目自己编译的**类（AIDL 生成 150 个 class
+  + `src/main/java/android-fake/**` 补齐 PackageParser 等），不是平台类，R8 会当 program 类重命名它们
+  → 必须 keep，否则 `type.getName() + "$Stub"` 找不到。
+- 插件 ABI 里 `xin.micro.blackbox.dexkit.DexKitCompat` 用户没点名，但 examplePlugin/boxdebug 直接用，
+  一并 keep（否则已发布插件会 NoClassDefFoundError）。
+- `org.luckypray.dexkit` 的 JNI 已由上游 AAR 自带 proguard.txt 覆盖，本项目不用再加。
+
+**风险/待回归**：release 首次真正走 R8，需要开发者构建后重点验证：
+宿主启动、插件加载（boxplugin.json 的 mainClass）、StubActivity/Service/ContentProvider 跳转、
+mirror 层是否仍能取到隐藏 API、`app` 的自定义 View 在 layout 里是否正常 inflate。
+
+### 2026-11-01 · crc 补强：不依赖框架扫描时序的跳板改写（crcbypass 升级）
+
+背景：检测方（`libvat_native.so`，包名 xin.micro.vat）实测仍报 12 项「可执行段被改写」。
+复盘结论：**内存侧 hook 天生无效** —— 它的段级比对是
+`crc32Of(reinterpret_cast<const void*>(region.start), compareLen)`，直接解引用自身地址空间，
+不经 read/pread/process_vm_readv/ptrace 任何一个 syscall。所以唯一出路是让**磁盘侧**读到与
+活内存一致的字节（crc 镜像语义），也就是必须让它的两条读文件路径都落到 gate 上：
+
+1. `readFileRawTrusted()` → `raw_stub_syscall6(__NR_openat2=437, ..., &open_how, 24)`
+   —— svc 在它自己 mmap 的**匿名可执行页**（`orr x8,xzr,x6` / `svc #0` / `ret`）里。
+2. `readFileRaw()`（读 maps）→ `raw_openat` / `raw_newfstatat`
+   —— svc 是它 so 文本段里的**静态指令**。
+
+此前 `crc_svcbridge` 只靠「检测方 so 的 mprotect 站点恰好被 syscall 模块插桩」这一个时机，
+只要扫描链路没命中（so 加载早于监听、站点在短函数里被 `is_short_function_head` 跳过、
+so 在框架目录下……）整条链就静默失效，表现为它读到真实 libc.so 并与被 Dobby 改过的
+活内存比对，于是 12 项全中。
+
+本次改动（`crc/crc_svcbridge.{h,cpp}`，未编译）：
+
+- **修 `patch_stub_page` 的真 bug**：改写跳板后原本把页留在 `PROT_READ|PROT_WRITE`，
+  丢失执行权限 → 检测方调用跳板必然 SIGSEGV（检测流程直接崩，等于暴露）。现在改写完
+  显式 `mprotect(addr, 4096, PROT_READ|PROT_EXEC)` 还回去，失败才 LOGW。
+- **特征读取改走 `read_self_memory`**（raw `process_vm_readv`），不再直接解引用：
+  maps 快照之后页可能已被 munmap。删掉不再需要的 `page_is_mapped`（mincore）。
+- **新增 `stub_watchdog_main()` 巡检线程**（`install_svc_bridge()` 里 detach 启动）：
+  - `sweep_anonymous_stubs()`：遍历 maps 的**匿名小映射**（`path[0] != '/'`、
+    perm 含 `rx`、size ≤ 256KB、每轮上限 4096 页），按 12 字节特征找跳板页并改写。
+    这是不依赖任何插桩的兜底。
+  - `instrument_probe_modules()`：自己用 `for_each_maps_entry` + `is_app_so_path` 收集
+    应用 so，`collect_loaded_library_ranges` + `scan_exec_ranges` 扫 svc 站点，
+    对 `mprotect` / `pkey_mprotect` / `openat` / `openat2` / `newfstatat` / `fstat` /
+    `statx` 装 `on_probe_svc_site`。用 `g_scanned_libraries` 去重，同一 so 只扫一次。
+  - 节奏：前 5 秒 50ms、到 45 秒 200ms、之后 1 秒；巡检间隔按
+    `instrumented_library_count() > 0 ? 5 : 1` 自适应（主路径可用就少跑）。
+- **`collect_svc_site` 必须放行 `syscall_number == -1`**：检测方把号放在 x8 寄存器里
+  （`register long x8 __asm__("x8") = nr`），静态解不出号；真正分派在运行期看 `regs.x8`。
+- **`on_probe_svc_site` 语义 = 框架的 `on_syscall_instruction`**（不要写成自定义 switch）：
+  `is_syscall_intercepted(number)` 快路径 → `__NR_mprotect` 时先
+  `hooks::on_mprotect_syscall` → `dispatch_svc_observers(number, site, context)`。
+  原因：`DobbyInstrument` 对同一地址只成功一次；crc 若抢在 syscall 模块之前装上，
+  框架的 open 日志 / exec-mem 扫描 / 其它观察者会全部失效。crc 自己的 7 个处理函数
+  本来就是注册进去的观察者，走 dispatch 就自然生效，不要重复直调。
+- **站点安装复用框架的四道校验**（不要只调 `DobbyInstrument`）：`query_memory_range(…,16)`
+  全 mapped/executable/readable → `read_self_memory` 取 4 条指令 → `is_short_function_head`
+  拒短函数 → `prepare_code_page_for_patch`（MAP_SHARED 只读页 mprotect 会 EACCES，
+  Dobby 的 memcpy 不检查返回值硬写就 SIGSEGV）→ `PatchGuard` 内调 `DobbyInstrument`。
+  `#include "syscall/BinarySyscallFinder.h"`、`"syscall/syscall_scan.h"`、
+  `"syscall/hooks/hooks.h"`（include 根是 `jni/`，与 `crc_image.cpp` 一致）。
+
+坑/注意：
+- 不要改 `is_app_so_path` / `is_framework_owned_directory` 的扫描范围（见上一节记录：
+  曾加过 `/virtual/cache/` 例外后来按要求撤掉）。
+- 站点记录 `remember_patched_site()` 对**失败也记**：框架已装的情况下我们会一直拿到
+  `RS_FAILED`，不记就会每轮白刷日志。
+- gate 的 asm 仍保持 `bl` + 显式恢复 `sp`，别改尾调用。
+
+### 2026-11-01 io 模块升级：hook 点扩容 + 命名/去重 + syscall 兜底（未编译，待构建回归）
+
+范围：`Bcore/box-native/src/main/jni/io`（+ `jni/CMakeLists.txt`）。安装表 `kPathHooks[]`
+从 79 项扩到 **97 项**，新增两个实现文件 `io/hooks_temp.cpp`、`io/hooks_mnt.cpp`。
+
+**A. arm64 符号可用性（踩过，必读）**
+- `libc.map.txt` 里标 `# arm x86` 的符号在 arm64 **不导出**（`generate-version-script.py`
+  的 `has_arch_tags()` 逻辑：tag 里出现任一 arch 名即视为受限，当前 arch 不在 tag 里就跳过）。
+  典型：`__openat`、`__open`、`__getcwd`、`__fstatfs64`。**别加进安装表**，只会得到一条
+  `dlsym ... failed` 的 LOGW。bionic 的 open/openat/`__open_2`/`__openat_2` 内部都落到
+  `__openat`，但那是 libc 内部符号，我们只能 hook `__open_2`/`__openat_2`（introduced-arm64=21）。
+- arm64 确认存在且已入表的新增符号：`mkstemp`/`mkostemp`/`mkstemps`/`mkostemps`/`mkdtemp`/`mktemp`
+  + 4 个 `*64`、`mount`/`umount`/`umount2`/`chroot`/`acct`/`swapon`/`swapoff`/`quotactl`。
+  不存在（不要再找）：`execveat`、`name_to_handle_at`、`open_by_handle_at`、`fchmodat2`、
+  `faccessat2`、`openat2`、`shm_open`、`statmount`/`open_tree`/`move_mount`、`euidaccess`。
+- 不需要单独 hook 的：`posix_spawn*`/`system`/`popen`（都走 execve）、`fexecve`（execve(FdPath)）、
+  `tempnam`/`tmpnam`/`tmpfile`（内部走 mktemp/mkstemp/open）、`glob`/`fts_*`/`ftw`/`nftw`/`ftok`
+  （内部走 opendir/stat/open）、`dlopen`（linker 用裸 open，hook 不到）。
+
+**B. 新增 hook（实现要点）**
+- `hooks_temp.cpp`：mktemp 家族。模板在 libc 内部会被反复重试（O_EXCL/EEXIST 改字符），
+  必须**进入 libc 前**就换成真实路径。`TemplatePath` 类：真实路径只放栈上 `char[PATH_MAX]`，
+  记录尾部随机化区域长度（= 后缀前连续 'X' 数 + 后缀长度），调用后用 `commit()` **等长**
+  拷回调用方模板缓冲——回调方缓冲长度未知，绝不能整串覆盖。
+- `hooks_mnt.cpp`：mount/umount/umount2/chroot/acct/swapon/swapoff/quotactl。这些路径直接进
+  内核，中间没有 open/stat 可拦。`mount` 的 source 与 `quotactl` 的 special 只在绝对路径时
+  才映射（"none"/tmpfs/设备名不能当路径处理）。
+
+**C. 兜底改裸 syscall（原来是 `unsupported()` = ENOSYS）**
+chown/lchown/fchownat→`sys_fchownat`（arm64 无 chown 系统调用）、utime/utimes/lutimes/futimesat
+→ `sys_utimensat`（自己做 timeval→timespec 转换）、truncate→`sys_truncate`、9 个 xattr→`sys_*`、
+link/linkat/symlink/symlinkat、renameat2、mknod/mknodat/mkfifo/mkfifoat、statx→`sys_statx`、
+statfs/statvfs→`sys_statfs`/`sys_statvfs`（后者由 statfs 逐字段转换，**并清掉 f_flags 的私有
+ST_VALID=0x0020**，与 bionic 一致）、scandir/scandirat→自己实现的 `scandir_at()`（用
+`sys_openat`+`fdopendir`+`readdir`，目录项按 `(d_reclen+3)&~3` 复制，不能调被 hook 的 opendir）。
+
+**D. 命名/去重**
+- `g_open2`/`g_openat2`/`hooked_open2`/`hooked_openat2` → `g_open_fortify`/`g_openat_fortify`/
+  `hooked_open_fortify`/`hooked_openat_fortify`（类型 `OpenFortifyFunc`/`OpenAtFortifyFunc`）。
+- `g_truncate_compat` → `g_truncate_legacy`；`is_virtual_path_fast` → `is_virtual_path`。
+- 删除死接口：`map_redirect_path`、`map_redirect_path_into`、`reverse_redirect`、`normalize_path`
+  （std::string 版）、`unsupported_size`；删除 `AtPath::original` 以外的 `redirected` 字段。
+  `AtPath` 现在只有 `dirfd`/`original`/`storage`/`path()`。
+- **别删 `AtPath::original`**：`path()` 在 `storage` 为空时返回它。
+
+**E. 新增 syscall 包装（`syscall_util.h/.cpp`，新增 ~25 个）**
+`sys_statx`、`sys_statfs`、`sys_statvfs`、`sys_renameat2`、`sys_mknod(at)`、`sys_mkfifo(at)`、
+`sys_symlink(at)`、`sys_link(at)`、`sys_chown`/`sys_lchown`/`sys_fchownat`、`sys_truncate`、
+`sys_utimensat`、8 个 xattr、`sys_inotify_add_watch`、`sys_mount`/`sys_umount2`/`sys_chroot`/
+`sys_acct`/`sys_swapon`/`sys_swapoff`/`sys_quotactl`。
+规则：这些 libc 函数正在被 inline hook，trampoline 未发布时再调同名 libc 会重入，必须走裸 syscall。
+`SYS_*` 宏由 `bits/glibc-syscalls.h` 提供，用了不存在的号会编译期报错（好事）。
+
+**F. Java 侧**
+`redirect.cpp` 只改名/删死代码，**未改 `map_with_config` 的任何分支顺序与语义**，因此
+`Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java` 本轮不需要同步改动。
+（仍遵守 §3 的约束：以后改映射逻辑必须两边一起改。）
+
+自检（未编译，按 AGENTS.md 只做静态检查）：`kPathHooks` 97 项的 symbol/replacement/slot 三列
+全部能对上 `io_state.h` 声明、`io_state.cpp` 定义、`io_hooks.h` 声明与 `hooks_*.cpp` 定义；
+无未使用槽位、无重复 slot、无重复 symbol；全部符号经 `libc.map.txt` 的 arm64 过滤后存在。

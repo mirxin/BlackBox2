@@ -62,7 +62,7 @@ int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
     if (auto original = g_statx.get()) {
         return original(at.dirfd, at.path(), flags, mask, buf);
     }
-    return unsupported();
+    return sys_statx(at.dirfd, at.path(), flags, mask, buf);
 }
 
 int hooked_statfs(const char *pathname, struct statfs *buf) {
@@ -72,7 +72,7 @@ int hooked_statfs(const char *pathname, struct statfs *buf) {
     if (auto original = g_statfs.get()) {
         return original(final_path, buf);
     }
-    return unsupported();
+    return sys_statfs(final_path, buf);
 }
 
 int hooked_statvfs(const char *pathname, struct statvfs *buf) {
@@ -82,7 +82,7 @@ int hooked_statvfs(const char *pathname, struct statvfs *buf) {
     if (auto original = g_statvfs.get()) {
         return original(final_path, buf);
     }
-    return unsupported();
+    return sys_statvfs(final_path, buf);
 }
 
 long hooked_pathconf(const char *pathname, int name) {

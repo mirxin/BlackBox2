@@ -25,13 +25,23 @@ android {
     buildTypes {
         debug {
             jniDebuggable false
+            // debug 不跑 R8：不混淆、不裁剪，编译更快，且产物里保留源码类名/字段名，
+            // 方便插件直接对着 debug 包调试。这里刻意不声明 proguardFiles。
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
 
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 全项目唯一开启 R8 的地方（debug 与各库模块都保持 minifyEnabled = false）。
+            // 规则来源：
+            //   1. gradle/consumer-rules.pro —— 由各库模块的 consumerProguardFiles 合并进来的框架规则
+            //      （这里再显式写一次，便于在 app 侧单独审查）
+            //   2. app/proguard-rules.pro   —— 宿主 UI 自身的规则
+            minifyEnabled true
+            // 资源裁剪（shrinkResources）暂不打开：本工程有大量按运行期条件访问的资源，
+            // 先只启用代码混淆，等 release 回归通过后再单独评估。
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    rootProject.file('gradle/consumer-rules.pro'),
+                    'proguard-rules.pro'
         }
     }
 

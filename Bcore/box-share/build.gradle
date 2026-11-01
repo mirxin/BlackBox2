@@ -10,13 +10,13 @@ android {
     defaultConfig {
         minSdkVersion = rootProject.ext.minSdkVersion
         targetSdkVersion = rootProject.ext.targetSdkVersion
-        consumerProguardFiles = ["consumer-rules.pro"]
+        consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]
     }
 
     buildTypes {
         release {
+            // 库模块不单独跑 R8（见根目录 gradle/consumer-rules.pro 的说明）。
             minifyEnabled = false
-            proguardFiles = [getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro']
         }
     }
 

@@ -11,6 +11,10 @@ android {
         minSdkVersion = rootProject.ext.minSdkVersion
         targetSdkVersion = rootProject.ext.targetSdkVersion
 
+        // 本模块持有 JNI 锚点类（client/VMCore、lsplant/**）与插件侧 dexkit 封装，
+        // 规则同样只在 app 的 release 构建里生效。
+        consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]
+
         externalNativeBuild {
             cmake {
                 // 配置单个 CMake 项目，该项目会同时构建 Dobby 和 hookmanager

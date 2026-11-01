@@ -3,7 +3,6 @@
 
 #include "io_hooks.h"
 #include "io_state.h"
-#include "path_util.h"
 #include "redirect.h"
 #include "syscall_util.h"
 
@@ -55,7 +54,7 @@ int hooked_link(const char *oldpath, const char *newpath) {
     if (auto original = g_link.get()) {
         return original(old_final, new_final);
     }
-    return unsupported();
+    return sys_link(old_final, new_final);
 }
 
 int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
@@ -67,7 +66,7 @@ int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
         return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
                         flags);
     }
-    return unsupported();
+    return sys_linkat(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(), flags);
 }
 
 int hooked_symlink(const char *target, const char *linkpath) {
@@ -79,7 +78,7 @@ int hooked_symlink(const char *target, const char *linkpath) {
     if (auto original = g_symlink.get()) {
         return original(final_target, final_link);
     }
-    return unsupported();
+    return sys_symlink(final_target, final_link);
 }
 
 int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
@@ -90,7 +89,7 @@ int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
     if (auto original = g_symlinkat.get()) {
         return original(final_target, link_at.dirfd, link_at.path());
     }
-    return unsupported();
+    return sys_symlinkat(final_target, link_at.dirfd, link_at.path());
 }
 
 ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
