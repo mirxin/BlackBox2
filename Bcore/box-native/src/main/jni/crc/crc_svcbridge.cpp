@@ -182,24 +182,18 @@ void patch_stub_page(uintptr_t address, size_t length) {
 // crc 镜像文件的语义。
 // ---------------------------------------------------------------------------
 
-bool looks_like_syscall_stub(uintptr_t address) {
-    if (address == 0 || (address & 0xFFFu) != 0) {
-        return false;
-    }
-    // 不能直接解引用：maps 快照拿到之后这一页可能已经被 munmap，直接读会 SIGSEGV。
-    // read_self_memory 走 process_vm_readv，读不到就返回短拷贝。
-    uint32_t words[3] = {};
-    if (box::syscall_hook::read_self_memory(address, words, sizeof(words)) != sizeof(words)) {
-        return false;
-    }
-    return words[0] == kStubWord0 && words[1] == kStubWord1 && words[2] == kStubWord2;
-}
-
 int sweep_anonymous_stubs() {
     int patched = 0;
     // 每轮最多检查这么多页：进程里匿名可执行映射可能很多（ART JIT、Dobby 的
     // 跳板池……），无上限地逐页 process_vm_readv 会明显拖慢后台线程。
     constexpr int kMaxPagesPerSweep = 4096;
+    constexpr uintptr_t kPage = 4096;
+    constexpr size_t kMaxSweepBytes = 256u * 1024u;
+    // 批量读取窗口：一次 process_vm_readv 拷 16KB（4 页）比每页一次系统调用
+    // 便宜一个数量级，而匿名可执行映射绝大多数就是 1~4 页。
+    constexpr size_t kBatchPages = 4;
+    constexpr size_t kBatchBytes = kPage * kBatchPages;
+    uint8_t window[kBatchBytes];
     int inspected = 0;
 
     box::syscall_hook::for_each_maps_entry([&](const box::syscall_hook::MapsEntry &entry) {
@@ -216,24 +210,42 @@ int sweep_anonymous_stubs() {
         }
         // 真正的跳板是“一页 mmap + 三条指令”。ART 的 JIT cache 可能几十 MB，
         // 按页扫会白白吃掉 CPU，这里只处理小映射（检测方用的是 4KB）。
-        constexpr uintptr_t kPage = 4096;
-        constexpr size_t kMaxSweepBytes = 256u * 1024u;
         if (entry.end - entry.start > kMaxSweepBytes) {
             return true;
         }
-        for (uintptr_t address = entry.start & ~(kPage - 1); address < entry.end;
-             address += kPage) {
-            if (address < entry.start) {
-                continue;
-            }
-            if (++inspected > kMaxPagesPerSweep) {
+        const uintptr_t first = (entry.start + kPage - 1) & ~(kPage - 1);
+        for (uintptr_t address = first; address < entry.end;) {
+            if (inspected >= kMaxPagesPerSweep) {
                 return false;
             }
-            if (!looks_like_syscall_stub(address)) {
+            // 一次读满一个窗口，窗口内逐页做特征匹配。
+            size_t window_bytes = static_cast<size_t>(entry.end - address);
+            if (window_bytes > kBatchBytes) {
+                window_bytes = kBatchBytes;
+            }
+            const size_t copied =
+                box::syscall_hook::read_self_memory(address, window, window_bytes);
+            if (copied == 0) {
+                // 这一页读不到（例如刚 munmap）：跳过整个窗口，继续看后面的映射。
+                address += window_bytes;
+                inspected += static_cast<int>(window_bytes / kPage);
                 continue;
             }
-            patch_stub_page(address, static_cast<size_t>(entry.end - address));
-            ++patched;
+            for (size_t offset = 0; offset + 12 <= copied; offset += kPage) {
+                if (inspected >= kMaxPagesPerSweep) {
+                    return false;
+                }
+                ++inspected;
+                const auto *words = reinterpret_cast<const uint32_t *>(window + offset);
+                if (words[0] != kStubWord0 || words[1] != kStubWord1 ||
+                    words[2] != kStubWord2) {
+                    continue;
+                }
+                patch_stub_page(address + offset,
+                                static_cast<size_t>(entry.end - (address + offset)));
+                ++patched;
+            }
+            address += window_bytes;
         }
         return true;
     });
@@ -281,12 +293,21 @@ void on_probe_svc_site(void *site, DobbyRegisterContext *context) {
 
 // 我们自己已经处理过的站点。DobbyInstrument 对同一地址会失败，这里先挡一层，
 // 免得每轮巡检都刷一条失败日志。
-std::atomic<uintptr_t> g_patched_sites[256];
+constexpr int kMaxPatchedSites = 256;
+std::atomic<uintptr_t> g_patched_sites[kMaxPatchedSites];
 std::atomic<int> g_patched_site_count{0};
 
+// 表容量只有 256，可能被应用里成百上千个 svc 站点填满（满了之后新站点都记不下，
+// 但安装流程仍在继续，每次仍要查一遍）。从尾部往前扫：新记录总在尾部，而正在
+// 装的“新站点”多半是刚扫到的相邻地址，尾部命中更快；没命中也要扫完（地址可能
+// 出现在任意位置）。
 bool site_already_patched(uintptr_t site) {
-    const int count = std::min(g_patched_site_count.load(std::memory_order_acquire), 256);
-    for (int i = 0; i < count; ++i) {
+    const int count = std::min(g_patched_site_count.load(std::memory_order_acquire),
+                               kMaxPatchedSites);
+    if (count == 0) {
+        return false;
+    }
+    for (int i = count - 1; i >= 0; --i) {
         if (g_patched_sites[i].load(std::memory_order_relaxed) == site) {
             return true;
         }
@@ -296,7 +317,7 @@ bool site_already_patched(uintptr_t site) {
 
 void remember_patched_site(uintptr_t site) {
     const int index = g_patched_site_count.load(std::memory_order_relaxed);
-    if (index >= 256) {
+    if (index >= kMaxPatchedSites) {
         return;
     }
     g_patched_sites[index].store(site, std::memory_order_relaxed);
@@ -383,8 +404,12 @@ int instrument_probe_modules() {
         return 0;
     }
 
-    // 收集当前 maps 里的应用 so（非系统、非注入库）。
-    std::vector<std::string> libraries;
+    // 先只看 maps 里是不是出现了“还没扫过的应用 so”。
+    //
+    // 巡检线程每轮都会调这个函数，而 for_each_maps_entry 每次要重读几十 KB 的
+    // maps 并逐行解析。绝大多数轮次里并没有新库，所以把收集门槛降到“只做路径
+    // 判定 + 去重比对”，一旦发现新路径才走一次完整解析、收集它的可执行段。
+    std::vector<std::string> pending;
     box::syscall_hook::for_each_maps_entry([&](const box::syscall_hook::MapsEntry &entry) {
         if (entry.path[0] != '/') {
             return true;
@@ -393,18 +418,19 @@ int instrument_probe_modules() {
             return true;
         }
         const std::string path = box::syscall_hook::strip_deleted_suffix(entry.path);
-        if (std::find(libraries.begin(), libraries.end(), path) == libraries.end()) {
-            libraries.push_back(path);
+        if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), path) !=
+            g_scanned_libraries.end()) {
+            return true;
         }
+        if (std::find(pending.begin(), pending.end(), path) != pending.end()) {
+            return true;
+        }
+        pending.push_back(path);
         return true;
     });
 
     int instrumented = 0;
-    for (const std::string &path : libraries) {
-        if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), path) !=
-            g_scanned_libraries.end()) {
-            continue;
-        }
+    for (const std::string &path : pending) {
         std::vector<box::syscall_hook::ExecRange> ranges;
         if (!box::syscall_hook::collect_loaded_library_ranges(path, &ranges) || ranges.empty()) {
             continue;

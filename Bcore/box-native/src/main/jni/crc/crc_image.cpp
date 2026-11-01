@@ -422,6 +422,69 @@ size_t find_image_module_by_identity(uint64_t dev, uint64_t ino) {
     return SIZE_MAX;
 }
 
+namespace {
+
+// 从 fd 读满 [offset, offset+length)。EINTR 重试，短读继续补。
+bool pread_full(int fd, uint64_t offset, void *buffer, size_t length) {
+    auto *cursor = static_cast<uint8_t *>(buffer);
+    size_t done = 0;
+    while (done < length) {
+        const long got = syscall(__NR_pread64, fd, cursor + done,
+                                 length - done, static_cast<off_t>(offset + done));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (got == 0) {
+            return false;
+        }
+        done += static_cast<size_t>(got);
+    }
+    return true;
+}
+
+}  // namespace
+
+ImageReader::~ImageReader() {
+    close();
+}
+
+bool ImageReader::open(size_t module_index) {
+    close();
+    if (module_index >= g_module_count.load(std::memory_order_acquire)) {
+        return false;
+    }
+    fd_ = raw_open_readonly(g_modules[module_index].path);
+    return fd_ >= 0;
+}
+
+bool ImageReader::read(uint64_t offset, void *buffer, size_t length) {
+    if (buffer == nullptr || length == 0) {
+        return true;
+    }
+    if (fd_ < 0) {
+        return false;
+    }
+    return pread_full(fd_, offset, buffer, length);
+}
+
+void ImageReader::close() {
+    if (fd_ >= 0) {
+        raw_close(fd_);
+        fd_ = -1;
+    }
+}
+
+bool ImageReader::is_open() const {
+    return fd_ >= 0;
+}
+
+int ImageReader::native_fd() const {
+    return fd_;
+}
+
 bool read_image_bytes(size_t module_index, uint64_t offset, void *buffer, size_t length) {
     if (buffer == nullptr || length == 0) {
         return true;
@@ -436,25 +499,7 @@ bool read_image_bytes(size_t module_index, uint64_t offset, void *buffer, size_t
     if (fd < 0) {
         return false;
     }
-    auto *cursor = static_cast<uint8_t *>(buffer);
-    size_t done = 0;
-    bool ok = true;
-    while (done < length) {
-        const long got = syscall(__NR_pread64, fd, cursor + done,
-                                 length - done, static_cast<off_t>(offset + done));
-        if (got < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            ok = false;
-            break;
-        }
-        if (got == 0) {
-            ok = false;
-            break;
-        }
-        done += static_cast<size_t>(got);
-    }
+    const bool ok = pread_full(fd, offset, buffer, length);
     raw_close(fd);
     return ok;
 }
@@ -516,6 +561,12 @@ void sanitize_memory(uintptr_t address, void *buffer, size_t length) {
 
     const size_t lo = first_range_after(address, count);
 
+    // 一次读取常常横跨同一个模块的好几个 PT_LOAD 区间；把它们合并成一次
+    // pread（同一 fd 上顺序读，内核预读能接上）之外，至少不要每段都
+    // open/pread/close 一遍。
+    ImageReader reader;
+    size_t reader_module = SIZE_MAX;
+
     auto *dst = static_cast<uint8_t *>(buffer);
     for (size_t i = lo; i < count; ++i) {
         const ImageRange &range = g_ranges[i];
@@ -542,9 +593,18 @@ void sanitize_memory(uintptr_t address, void *buffer, size_t length) {
         }
         uint8_t *out = dst + (start - address);
         if (copy != 0) {
+            if (reader_module != range.module) {
+                reader_module = range.module;
+                if (!reader.open(range.module)) {
+                    memset(out, 0, copy);
+                    if (copy < static_cast<size_t>(stop - start)) {
+                        memset(out + copy, 0, static_cast<size_t>(stop - start) - copy);
+                    }
+                    continue;
+                }
+            }
             // 磁盘字节按需 pread：本模块在 maps 里不留任何模块路径映射。
-            if (!read_image_bytes(range.module,
-                                  static_cast<uint64_t>(range.file_offset) + delta, out, copy)) {
+            if (!reader.read(static_cast<uint64_t>(range.file_offset) + delta, out, copy)) {
                 memset(out, 0, copy);
             }
         }

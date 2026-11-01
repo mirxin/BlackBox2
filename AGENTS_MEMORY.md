@@ -1060,3 +1060,40 @@ ST_VALID=0x0020**，与 bionic 一致）、scandir/scandirat→自己实现的 `
 自检（未编译，按 AGENTS.md 只做静态检查）：`kPathHooks` 97 项的 symbol/replacement/slot 三列
 全部能对上 `io_state.h` 声明、`io_state.cpp` 定义、`io_hooks.h` 声明与 `hooks_*.cpp` 定义；
 无未使用槽位、无重复 slot、无重复 symbol；全部符号经 `libc.map.txt` 的 arm64 过滤后存在。
+
+### 2026-11-01 crc 性能优化：热路径 syscall 削减 + 镜像重建节流（未编译）
+
+范围：`Bcore/box-native/src/main/jni/crc`（`crc_image`、`crc_snapshot`、`crc_filehook`、
+`crc_svcbridge`）+ `crc/README.md`。语义不变，只改“每条路径花多少系统调用/拷贝”。
+
+**A. 镜像重建节流（最大的一笔）**
+- `refresh_image_file()` 原来**每次命中都整份重建**镜像（libart 几十 MB）。检测方循环
+  open 同一模块 N 次 = N 次全量 pwrite，命中路径直接卡死。
+- 新增 `kMinRefreshIntervalNs = 250ms` + `SnapshotSlot::last_refresh_ns`（原子），
+  锁外快路径读 `ready`/`filled`/`last_refresh_ns`，窗口内直接返回上次的 `path`；
+  取锁后再复查一次（防两线程同时穿过快路径）。
+- `SnapshotSlot::ready` / `filled` 改成 `std::atomic<bool>`，`module_index_for_image_path`
+  不再取 `g_slot_mutex`（它在 fstat/statx 的 svc 观察者里逐次执行）。
+
+**B. 镜像内容生成**
+- 新增 `ImageReader`（`crc_image.h`）：一次 open、多次 pread，析构 close。仍不留常开 fd。
+- `fill_image_locked()` 的磁盘段优先走 `copy_file_range`（内核内拷贝），失败退回
+  pread+pwrite；`__NR_copy_file_range` 有 `#ifndef` 兜底（4.5+ 才有）。
+- PT_LOAD 写计划（`struct WritePlan` + `s_plans[kMaxImageRanges]` / `s_plan_begin` /
+  `s_plan_end`）建一次缓存，不再每轮遍历 768 条区间。
+- `sanitize_memory()` 跨多个区间时复用同一个 `ImageReader`，不再每段 open/pread/close。
+
+**C. 打开路径预筛**
+- `basename_is_module_name()` 改为先比首字符再 strcmp（不做 `strlen(base)` 全串扫描）。
+- `module_index_for_image_path()` 去掉 `sscanf`，手工解析 `.art_cache_<pid>_<idx>.bin`。
+- `image_file_name()` 的 `getpid` 结果做了 static 缓存。
+
+**D. 巡检线程**
+- `sweep_anonymous_stubs()` 改成一次 `read_self_memory` 读 16KB（4 页）窗口、窗口内逐页
+  匹配，不再每页一次 `process_vm_readv`；顺带删掉只被它用的 `looks_like_syscall_stub`。
+- `instrument_probe_modules()` 先只判路径 + 去重，只有发现“未扫过的应用 so”才收集
+  `ExecRange`（原来对每个候选库都调一次 `collect_loaded_library_ranges`）。
+- `site_already_patched()` 从尾部往前扫（新站点总在尾部），`kMaxPatchedSites` 常量替换魔数 256。
+
+**注意**：`crc_filehook.cpp` 的 `match_module()` 只对 `via_map_files` 走 `newfstatat`；
+普通路径靠 basename + 精确路径两级判定，这是原有的省 syscall 设计，没有改动。

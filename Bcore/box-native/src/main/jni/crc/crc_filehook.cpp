@@ -57,10 +57,14 @@ bool is_plain_read(int flags) {
 }
 
 bool basename_is_module_name(const char *base) {
+    // 这是进程里每一次 open 都要走的判断，所以刻意不做 strlen(base)：那是一次
+    // 与模块名无关的全串扫描。先比首字符，绝大多数路径在第一个字符上就被排除，
+    // 之后才轮到 strcmp（它在第一个不同的字节处就返回）。
+    const char first = base[0];
     const size_t count = image_module_count();
     for (size_t i = 0; i < count; ++i) {
         const ImageModule *module = image_module_at(i);
-        if (module != nullptr && strcmp(module->name, base) == 0) {
+        if (module != nullptr && module->name[0] == first && strcmp(module->name, base) == 0) {
             return true;
         }
     }
@@ -139,10 +143,11 @@ size_t match_module(int dirfd, const char *path, int flags) {
         path = absolute;
     }
 
-    const bool via_map_files = strncmp(path, "/proc/", 6) == 0 && is_proc_map_files_path(path);
+    const bool under_proc = strncmp(path, "/proc/", 6) == 0;
+    const bool via_map_files = under_proc && is_proc_map_files_path(path);
     // 其余 /proc 下的读取（maps、fd 等）必须保持真实内容，否则检测方的
     // map_files 一致性检查会直接发现异常。
-    if (strncmp(path, "/proc/", 6) == 0 && !via_map_files) {
+    if (under_proc && !via_map_files) {
         return SIZE_MAX;
     }
 

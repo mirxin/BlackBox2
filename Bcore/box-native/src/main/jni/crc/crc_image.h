@@ -83,6 +83,33 @@ const ImageModule *image_module_at(size_t index);
 // 取区间表（按 begin 升序）。count 可空；未建立时返回 nullptr。
 const ImageRange *image_ranges(size_t *count);
 
+// 一次打开、多次读取。大批量搬运（生成镜像文件要整份拷贝模块）时用它，
+// 避免每读一个分块就 open/pread/close 一轮：libart.so 这种几十 MB 的模块
+// 按 16KB 分块就是上千次 open/close，系统调用开销比拷贝本身还大。
+//
+// 仍然不保留常开 fd：对象生命周期由调用方控制，析构即 close。
+class ImageReader {
+public:
+    ImageReader() = default;
+    ~ImageReader();
+
+    ImageReader(const ImageReader &) = delete;
+    ImageReader &operator=(const ImageReader &) = delete;
+
+    // 打开第 index 个模块的磁盘文件；失败返回 false（对象保持关闭状态）。
+    bool open(size_t module_index);
+    // 读取 [offset, offset+length)；失败返回 false。
+    bool read(uint64_t offset, void *buffer, size_t length);
+    void close();
+    bool is_open() const;
+    // 底层 fd（-1 表示未打开）。给 copy_file_range 这类“整份拷贝”的快速路径用；
+    // 调用方不得关闭它，也不要让它活到 ImageReader 析构之后。
+    int native_fd() const;
+
+private:
+    int fd_ = -1;
+};
+
 // 从第 index 个模块的磁盘文件读取 [offset, offset+length) 到 buffer。
 // 失败返回 false（buffer 内容未定义）。热路径上不分配、不加锁。
 bool read_image_bytes(size_t module_index, uint64_t offset, void *buffer, size_t length);
