@@ -14,11 +14,10 @@
 
 // 被 hook 的 libc 函数原型。
 //
-// 只列基础符号：arm64(LP64) 上 xxx64 变体多是基础函数的别名或薄封装，重复
-// Hook 同一地址会失败，由安装器按地址去重。truncate 例外：bionic 通过
-// __RENAME(truncate64) 让调用者引用 truncate64 符号，两个都要覆盖。
-// 注意 libc.map.txt 里标 `# arm x86` 的符号（__openat/__open/__getcwd 等）在
-// arm64 并不导出，不要放进安装表，否则只会得到一条 dlsym 失败的 LOGW。
+// arm64(LP64) 上 xxx64 变体多是基础符号的别名，同一地址重复 Hook 会失败，
+// 由安装器去重。truncate 例外：bionic 用 __RENAME 让调用者引用 truncate64。
+// libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/__getcwd）在 arm64
+// 不导出，不要放进安装表。
 namespace box::io {
 
 // ---- 打开/创建 ----

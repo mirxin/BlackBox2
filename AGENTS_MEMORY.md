@@ -254,11 +254,30 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 | `hook/hook_once.h` | `InstallOnce`：`begin()`/`finish()`/`done()`/`started()`。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")`+`dlsym`、**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复 `DobbyHook` 会失败）、函数过短放弃、无 trampoline 回滚。业务侧只写 `HookSpec` 表 |
 
-### 4.3 `io/` 路径重定向（18 个 .cpp / 97 个 libc 符号）
+### 4.3 `io/` 路径重定向（22 个 .cpp / 97 个 libc 符号）
 
 入口：`io_hook.h` 的 `init_file_redirect_hooks()` / `preload_init()`；装表在
 `io_install.cpp:25` 的 `const HookSpec kPathHooks[]`，`install_all_hooks()`(:163) 交给
-`libc::Installer::install()`(:169)。实现按类别拆到 `hooks_{open,stat,dir,link,meta,fs,perm,temp,mnt,cwd,exec,xattr}.cpp`。
+`libc::Installer::install()`。
+
+**文件责任划分（0.8.4-W 重构后）**
+
+| 文件 | 责任 |
+|---|---|
+| `io_hook.h` | 公共入口 `init_file_redirect_hooks()` / `preload_init()` |
+| `io_install.cpp` | 97 项 `kPathHooks[]` + `Installer` + `preload_init()` 读 `BOX_IO_*` 环境变量 |
+| `io_types.h` / `io_state.{h,cpp}` / `io_hooks.h` | 函数 typedef / 97 个 `HookSlot<T> g_xxx` / `hooked_*` 声明 |
+| `hook_call.h` | `pick_original(slot...)` 取第一个已发布 trampoline；`dispatch(original, fallback, args...)` 统一「有 trampoline 走 trampoline，否则裸 syscall」 |
+| `redirect.h` + `redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、thread_local `PathArena`（8 槽 × PATH_MAX）、`apply_redirect{,_into,_buf}` / `redirect_at_path{,_buf}` / `reverse_redirect_into` / `is_virtual_path` |
+| `redirect_map.{h,cpp}` | **纯函数**：`map_guest_path` / `path_is_virtual_under` / `reverse_map_path`，与 `box-share/.../PathRedirect.java` 一一对应 |
+| `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
+| `open_filter.{h,cpp}` | crc 模块用的 open 专属路径替换钩子（只被 open 家族的 7 个入口调用） |
+| `syscall_util.{h,cpp}` | ~55 个 `sys_*` 裸 syscall 兜底 |
+| `exec_util.{h,cpp}` | shebang / ELF 魔数 / `DT_RUNPATH` 探测 |
+| `exec_shim.{h,cpp}` | `resolve_guest_shim`：定位或从 APK 解包 `libvmpreload.so`，产出 `ShimPaths{library,directory}` |
+| `exec_env.{h,cpp}` | `build_exec_env(ExecEnvRequest)`：RUNPATH→`LD_LIBRARY_PATH`、映射调用方 `LD_*`、注入 `BOX_*`，返回最终 envp |
+| `hooks_exec.cpp` | 只剩 `prepare_exec_hook()` + `hooked_execve` 编排 + argv 展开 + 失败轨迹 |
+| `hooks_{open,stat,dir,link,meta,fs,perm,temp,mnt,cwd,xattr}.cpp` | 各类 libc 包装，统一「映射 → dispatch」两行式 |
 
 **arm64 符号可用性（踩过，必读）**
 - `libc.map.txt` 里标 `# arm x86` 的符号在 arm64 **不导出**（`generate-version-script.py` 的
@@ -266,8 +285,6 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
   `__fstatfs64`。**别加进安装表**，只会得到一条 `dlsym ... failed` 的 LOGW。
 - bionic 的 `open`/`openat`/`__open_2`/`__openat_2` 内部都落到 `__openat`（内部符号），
   所以只能 hook `__open_2` / `__openat_2`（introduced-arm64 = 21）。
-- arm64 确认存在且已入表：`mkstemp`/`mkostemp`/`mkstemps`/`mkostemps`/`mkdtemp`/`mktemp` + 4 个 `*64`、
-  `mount`/`umount`/`umount2`/`chroot`/`acct`/`swapon`/`swapoff`/`quotactl`。
 - arm64 **不存在**（不要再找）：`execveat`、`name_to_handle_at`、`open_by_handle_at`、`fchmodat2`、
   `faccessat2`、`openat2`、`shm_open`、`statmount`/`open_tree`/`move_mount`、`euidaccess`。
 - **不需要单独 hook**：`posix_spawn*`/`system`/`popen`（都走 execve）、`fexecve`（execve(FdPath)）、
@@ -275,34 +292,39 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
   （内部走 opendir/stat/open）、`dlopen`（linker 用裸 open，hook 不到）。
 
 **实现要点**
-- `redirect.cpp` 的 `apply_redirect` 被 stat/access/xattr/chmod 等大量入口共用，**不能**在里面塞
-  「同一路径换一份内容」的逻辑；那类需求走 `open_filter.h` 的 `set_open_path_filter`（只被
-  open/openat/`__open_2`/`__openat_2`/fopen/freopen/creat 调用）。
-- `AtPath` 只有 `dirfd`/`original`/`storage`/`path()`；**别删 `AtPath::original`**（`storage` 为空时
-  `path()` 返回它）。
+- 每个 hook 本体只有两件事：映射路径、`dispatch`。新增 hook 照抄 `hooks_fs.cpp` 的形状，
+  不要重写 `if (original)` / `else sys_*` 分支。
+- `apply_redirect`（`redirect.cpp:140`，std::string 版）被 stat/access/xattr/chmod 等大量入口共用，
+  **不能**在里面塞「同一路径换一份内容」的逻辑；那类需求走 `open_filter.h` 的
+  `set_open_path_filter`（只被 open 家族调用）。
+- 三个入口按分配语义分工：`apply_redirect_into`（调用方缓冲）/ `apply_redirect_buf`（线程局部槽，
+  vfork 安全）/ `apply_redirect`（std::string，**禁止 vfork**）。`AtPath::original` 不能删 ——
+  `storage` 为空时 `path()` 返回它。
+- 映射规则只有两份真源：`redirect_map.cpp` 与 `PathRedirect.java`。**改一边必须改另一边**。
 - `hooks_temp.cpp`：mktemp 家族模板在 libc 内部被反复重试，必须**进入 libc 前**换成真实路径；
   调用后用 `commit()` **等长**拷回调用方模板缓冲（缓冲长度未知，绝不能整串覆盖）。
-- `hooks_mnt.cpp`：mount/umount/chroot/acct/swapon/quotactl 的路径直接进内核，必须自己映射；
-  `mount` 的 source 与 `quotactl` 的 special **只在绝对路径时**才映射（"none"/tmpfs/设备名不是路径）。
+- `hooks_mnt.cpp`：mount 的 source 与 quotactl 的 special **只在绝对路径时**才映射
+  （"none"/tmpfs/设备名不是路径）。
 - **兜底一律走裸 syscall**（`syscall_util.{h,cpp}`，~55 个 `sys_*`）：chown 家族→`sys_fchownat`、
   utime 家族→`sys_utimensat`、`statvfs` 由 `sys_statfs` 逐字段转换且要**清掉 `f_flags` 的私有
   ST_VALID=0x0020**、`scandir`→自实现 `scandir_at()`（`sys_openat`+`fdopendir`+`readdir`，
   目录项按 `(d_reclen+3)&~3` 复制，不能调被 hook 的 opendir）。
   原因：这些 libc 函数正在被 inline hook，trampoline 未发布时再调同名 libc 会**重入 hook 本体**。
-- 栈上残留（见 §5.4）：`apply_redirect`（`redirect.cpp:287,293`，std::string 版）与
-  `apply_redirect_into`（`:325,331`，vfork 安全版）各占 `PATH_MAX`×2，`normalize_path_in_place`
-  （`io_util.h:35`，内部缓冲 `io_util.h:41`）占 `PATH_MAX`；合计约 12KB / 4KB，被所有 io hook 共用。
+- 没有裸 syscall 可降级的符号（`pathconf`）在 trampoline 缺失时明确返回 `ENOSYS`，不要假装成功。
+- 栈上残留：**已清零**，全部走 `thread_local`（见 §5.4）。
 
 **execve（最危险的一段）**
-- `hooks_exec.cpp:873` 用 `g_scratch_busy.exchange(true)` 抢 `ExecScratch g_scratch`(:80/:115)，
+- `hooked_execve`（`hooks_exec.cpp:211`）用 `g_argv_busy.exchange(true)` 抢 `ArgvScratch g_argv`，
   抢不到就原样 `sys_execve` 退回；出口 `finish()` **先 `store(false)` 再 `exec_final`**
   （成功的 execve 不返回，vfork 父进程必须看到标志已清）。
-- `ExecScratch` ≈92KB **全部放 `.bss`**，函数里用 `char (&mapped_program)[PATH_MAX] = s.mapped_program;`
-  这种**引用数组别名**保持 `sizeof` 语义。
+- `ArgvScratch`（`final_argv`/`source`/`mapped_program`/`mapped_interpreter`）与 `EnvScratch`
+  （`exec_env.cpp`，约 60KB）**全部放 `.bss`**。不要再往栈上加 `PATH_MAX` 数组。
 - 三件内核/链接器提前消费、必须在这里处理的事：shebang 解释器路径、ELF `DT_RUNPATH`→`LD_LIBRARY_PATH`、
-  SELinux（用 `system_linker_exec`「linker64 PROGRAM ARGS」代跑）。
+  SELinux（用 `linker64 PROGRAM ARGS` 代跑，`kSystemLinkerPath = "/system/bin/linker64"`）。
 - 下发环境变量：`BOX_VM_PRELOAD=1` + 至多 6 个 `BOX_*` + `LD_LIBRARY_PATH`/`LD_PRELOAD`，共 8 项
-  （`kInjectedEnvEntries`）；旧的 `BOX_IO_*`/`BOX_VM_*` 会被丢弃。
+  （`kInjectedEnvEntries`）；旧的 `BOX_IO_*`/`BOX_VM_*` 会被丢弃。`build_exec_env` 返回 nullptr
+  表示溢出/不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。
+- 失败轨迹：`<internal_prefix>/exec_trace.log`，限 200 行（`kTraceLineLimit`），只用 `write(2)`。
 
 ### 4.4 `hide/`（反检测的“视图层”）
 
@@ -493,11 +515,11 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
   `io/redirect.cpp`（`resolved`/`mapped`）、`io/path_util.cpp`（`ResolveScratch{base,real}`、
   `resolve_at_path` 的 `buffer`、`fallback_realpath` 的 `absolute`）、`io/hooks_cwd.cpp`
   （`reversed`/`mapped`）、`io/hooks_link.cpp`（`target`/`reversed`）、`io/hooks_perm.cpp`（`reversed`）、
-  `io/hooks_temp.cpp`（`TemplateScratch`）、`io/hooks_exec.cpp`（`item`/`mapped_storage`/`trace_path`/`line`）、
+  `io/hooks_temp.cpp`（`TemplateScratch`）、`io/hooks_exec.cpp`（`trace_path`/`line`）、
   `syscall/syscall_hook.cpp`（`record_pending_load` 的 `caller_path`）、`syscall/syscall_scan.cpp`
   （`is_app_so_path`/`is_worth_scanning` 的 `normalized`）。
-  选 `thread_local` 而不是 `.bss` 三个理由：①这些函数都不重入（`hooks_exec` 的 `map_*_into` 除外，
-  那里本来就有 `g_scratch_busy` 单飞）；②vfork 子进程与调用线程共享 TLS，但父进程此时被挂起，
+  选 `thread_local` 而不是 `.bss` 三个理由：①这些函数都不重入（`exec_env.cpp` 的
+  `map_path_list_into`/`map_preload_list_into` 除外，它们在 `hooked_execve` 的单飞区内）；②vfork 子进程与调用线程共享 TLS，但父进程此时被挂起，
   不存在并发写；③不需要引入新的锁（锁在 vfork 里会把父进程一起卡死）。
   **注意** `io/hooks_temp.cpp` 是唯一需要运行时防重入的：`TemplateScratch::in_use` 为真时直接放弃映射
   透传原模板（语义损失 = 那次临时文件不虚拟化，不会崩）。
@@ -612,6 +634,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.4-W | 工作区 | **io/ 模块重构（职责拆分 + 安全化）**：`redirect.cpp` 511→269 行，映射规则抽到新 `redirect_map.{h,cpp}`（纯函数 `map_guest_path`/`path_is_virtual_under`/`reverse_map_path`，注释里点名与 `PathRedirect.java` 必须同步）；`hooks_exec.cpp` 1339→317 行，拆成 `exec_shim.{h,cpp}`（zip 解包/`resolve_guest_shim`/`ShimPaths`）与 `exec_env.{h,cpp}`（`build_exec_env(ExecEnvRequest)`），后者自带 `EnvScratch` 全 `.bss`；`open_filter` 实现从 `hooks_open.cpp` 独立成 `open_filter.cpp`；新增 `hook_call.h`（`pick_original` 多槽取第一个已发布 + `dispatch` 统一「trampoline / 裸 syscall」），12 个 `hooks_*.cpp` 全部改写成「映射 + dispatch」，删掉约 1600 行重复 if/else 与历史注释；`io_util.h` 新增 `base_name()`。**修掉的真 bug**：`hooks_open.cpp` 的 `__open_2`/`__openat_2`/`creat` 用 `dispatch` 转发时参数个数与 fallback 不符（编译期报错，改为显式分支）；`redirect_map.cpp` 的 `belongs_to_host` 对 `/data/data` 本身越界读 `path[12]`（改为要求 `/` 边界）。CMake `BOX_IO_SOURCES` 同步新增 4 个 .cpp |
 | 0.8.3-W2 | 工作区 | io/ 二次加固（审查+修闪退）：**真实越界写修复**——`hooked_execve` 组装 envp 时遍历只查 `env_count+1>=kMaxEnv`，但随后追加 `LD_LIBRARY_PATH`/`LD_PRELOAD` 两处 `final_env[env_count++]` **完全无检查**，host 自己 exec（inject_guest_env=false）且调用方带这两个变量时可写穿 `final_env[512]` 踩坏 .bss 邻字段；改为统一 `push_env`（容量 `kMaxEnv-1`）。`g_trace_fd`/`g_trace_lines` 改 `std::atomic<int>`（原先多线程数据竞争+fd 泄漏）。`preload_list_has` 替换 shim 去重的 `strstr`（子串误判漏注入）。`map_path/preload_list_into` 条目 ≥PATH_MAX 整表放弃不再截断照写。**vfork 堆死锁**：open/openat/fopen/freopen/creat/chdir 及全部 dirfd/stat/fs/meta/xattr/dir/link hook 从 `std::string` 改为零分配 `apply_redirect_buf`/`redirect_at_path_buf`（线程局部 8 槽 `PathArena`，`_at_path_buf` 占 2 槽，抗 renameat 双路径与 open→filter→open 重入）；`redirect_at_path` 修"相对路径解析结果被丢弃"语义漏洞。`hooked_realpath` 例外保留 std::string（bionic realpath 逐组件调 lstat/readlink 会绕回槽位）。`hooked_freopen` 无 trampoline 不再返回 nullptr（sys_open+dup2 降级），`fopen/freopen` 校验空 mode 返回 EINVAL。`scandir_at` 比较器改真实转发函数（去函数指针 cast 的 UB）。`sys_getcwd(nullptr,size)` 加 1MB 分配上限 |
 | 0.8.3-W | 工作区 | 健壮性加固（对齐 §5.4/§5.5-4.x）：修 `hooked_mkdtemp`/`hooked_mktemp` 返回内部缓冲（悬垂指针，已改为返回入参）；`hooks_temp` 六个 hook 补裸 syscall 降级（不再 ENOSYS）；io/syscall 剩余大栈缓冲全改 `thread_local`；`apply_redirect_into` 所有失败路径 `out[0]='\0'`；`scandir_at` 入口清 `*name_list` 并保留 errno；`BinarySyscallFinder` 新增 `is_function_terminator`/`has_terminator_in_head`（svc 站点不再误判短函数）；`capture_code_pages`/`restore_code_pages` 修补 Dobby 的页权限降级；skip 日志限流 8 条；**闪退根因修复**：svc 插桩从“全量”改为“按消费者选择”（`hook_syscall_site` 只装位图里的号、-1 站点跳过），`install_hooks()` 不再无条件登记 `__NR_mprotect`，open 日志默认上限 200→0，无消费者时整条扫描链路短路，A/B 开关 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧行为（详见 §5.5-4.3） |
 | 0.8.1-W | `fa76a34` | crc 性能：镜像重建 250ms 节流、`ImageReader` 单开多读、`copy_file_range`、匿名跳板改 16KB 批量读、`site_already_patched` 尾部优先 |

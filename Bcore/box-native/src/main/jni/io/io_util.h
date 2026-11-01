@@ -9,7 +9,7 @@
 
 namespace box::io {
 
-// 十进制整数写入定长缓冲区（负数按 0 处理），总是以 '\0' 结尾。
+// 把整数写成十进制到定长缓冲区，负数按 0 处理，总是以 '\0' 结尾。
 inline void format_decimal(int value, char *out, size_t capacity) {
     if (out == nullptr || capacity == 0) {
         return;
@@ -31,25 +31,26 @@ inline void format_decimal(int value, char *out, size_t capacity) {
     out[written] = '\0';
 }
 
-// 原地规范化：折叠 '//'、'.' 和 '..'；空绝对路径规范化为 "/"。
+// 取路径最后一段；nullptr 原样返回。
+inline const char *base_name(const char *path) {
+    if (path == nullptr) {
+        return nullptr;
+    }
+    const char *slash = strrchr(path, '/');
+    return slash != nullptr ? slash + 1 : path;
+}
+
+// 原地折叠 '//'、'.' 和 '..'，空绝对路径规范成 "/"。
 //
-// 这里**必须是真正的原地算法**，不能再开 `char normalized[PATH_MAX]`。本函数被所有 io
-// hook 共享，而 hook 会跑在栈很小的线程上（Kotlin 协程 worker、Binder 线程、
-// Runtime.exec 的 vfork 子进程直接复用调用线程栈，见 AGENTS_MEMORY §5.4）：曾经因为
-// 函数里一个 ≈90KB 的定长数组，在 DefaultDispatcher-worker 上撞 guard page 崩
-// SEGV_ACCERR。多出来的 4KB 属于同一类账。
-//
-// 正确性依据：写指针 out 永远不大于读指针 segment —— 规范化只会**删除**字符（折叠重复的
-// '/'、丢掉 '.'、回溯 '..'），写入的位置一定落在尚未读取的区域之前，因此边读边写不会
-// 破坏还未消费的输入。两段区间可能重叠，所以拷贝用 memmove 而不是 memcpy。
-// 附带的好处：路径再长也不会再因为"规范化后放不下"而被清零。
+// 必须原地：hook 可能跑在很小的线程栈上，不能再开 PATH_MAX 临时数组。写指针
+// 始终不超过读指针，所以边读边写安全；区间重叠，拷贝用 memmove。
 inline void normalize_path_in_place(char *path) {
     if (path == nullptr) {
         return;
     }
     const bool absolute = path[0] == '/';
     const size_t root_length = absolute ? 1 : 0;
-    size_t out = root_length;  // path[0] 已经是 '/', 无需重写
+    size_t out = root_length;
 
     const char *cursor = path;
     while (*cursor != '\0') {
@@ -82,7 +83,6 @@ inline void normalize_path_in_place(char *path) {
         if (out > root_length && path[out - 1] != '/') {
             path[out++] = '/';
         }
-        // out <= segment 恒成立，但两段区间可能重叠，用 memmove。
         memmove(path + out, segment, length);
         out += length;
     }
@@ -93,7 +93,7 @@ inline void normalize_path_in_place(char *path) {
     path[out] = '\0';
 }
 
-// 栈上定长写入器：越界即失败，绝不写穿缓冲区。capacity 含结尾 '\0'。
+// 定长写入器：越界即置 ok=false，绝不写穿缓冲区。capacity 含结尾 '\0'。
 struct FixedBuffer {
     char *buffer;
     size_t capacity;
@@ -140,7 +140,7 @@ struct FixedBuffer {
     }
 };
 
-// 从 fd 的指定偏移读满 count 字节；遇到 EOF/错误返回 false。
+// 从 fd 的 offset 处读满 count 字节，EOF 或出错返回 false。
 inline bool pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     char *out = static_cast<char *>(buffer);
     size_t done = 0;

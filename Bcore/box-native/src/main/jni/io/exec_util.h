@@ -3,16 +3,13 @@
 
 #include <stddef.h>
 
-// exec 相关的“文件格式探测”工具。
+// exec 相关的文件格式探测。
 //
-// 这些信息被内核或动态链接器在进入 libc hook 之前就直接消费，因此必须在
-// execve hook 里主动读出来再决定如何转发：
-//   - shebang：内核据此 exec 解释器，解释器路径不会被任何 libc hook 看到；
-//   - ELF 魔数：只有真正的 ELF 才能交给系统链接器代跑；
-//   - DT_RUNPATH/DT_RPATH：链接器直接走 syscall 打开依赖库，同样绕过 hook。
+// shebang、ELF 魔数、DT_RUNPATH 都在进入 libc hook 之前被内核或链接器消费，
+// 只能在 execve hook 里主动读出来：解释器路径决定 argv 展开，ELF 决定是否用
+// 系统链接器代跑，DT_RUNPATH 要转成 LD_LIBRARY_PATH。
 //
-// execve hook 运行在 bionic 的 vfork 子进程里，不能碰堆、不能取锁、不能打日志
-// （见 io/redirect.h 的说明），所以这里只提供栈缓冲区版本。
+// 这些函数可能跑在 vfork 子进程里，所以只用栈缓冲和 sys_* 入口。
 namespace box::io {
 
 enum class ExecFileKind {

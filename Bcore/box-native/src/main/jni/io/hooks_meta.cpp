@@ -4,16 +4,17 @@
 #include <time.h>
 #include <utime.h>
 
+#include "hook_call.h"
 #include "io_hooks.h"
 #include "io_state.h"
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 属主、时间戳、截断：都只改虚拟树里的元数据。
+// 属主、时间戳、截断：只改虚拟树里的元数据。
 namespace box::io {
 namespace {
 
-// 内核只提供 utimensat，其余时间戳接口都是它的薄封装（bionic 同样如此）。
+// 内核只提供 utimensat，其余时间戳接口都折算到它。
 bool timeval_to_timespec(const struct timeval *source, struct timespec *target) {
     if (source == nullptr) {
         return true;
@@ -26,6 +27,7 @@ bool timeval_to_timespec(const struct timeval *source, struct timespec *target) 
     return true;
 }
 
+// 转换时间对；times 为 nullptr 时保持 nullptr（表示"取当前时间"）。
 bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
     if (times == nullptr) {
         return true;
@@ -34,40 +36,39 @@ bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
            timeval_to_timespec(&times[1], &out[1]);
 }
 
+// timeval 时间对 + dirfd/路径 -> utimensat。
+int utimes_via_syscall(int dirfd, const char *path, const struct timeval times[2],
+                       int flags) {
+    struct timespec converted[2];
+    if (!convert_pair(times, converted)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return sys_utimensat(dirfd, path, times == nullptr ? nullptr : converted, flags);
+}
+
 }  // namespace
 
 int hooked_chown(const char *pathname, uid_t owner, gid_t group) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    if (auto original = g_chown.get()) {
-        return original(final_path, owner, group);
-    }
-    return sys_chown(final_path, owner, group);
+    return dispatch(pick_original(g_chown), sys_chown, final_path, owner, group);
 }
 
 int hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    if (auto original = g_lchown.get()) {
-        return original(final_path, owner, group);
-    }
-    return sys_lchown(final_path, owner, group);
+    return dispatch(pick_original(g_lchown), sys_lchown, final_path, owner, group);
 }
 
 int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
                     int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-
-    if (auto original = g_fchownat.get()) {
-        return original(at.dirfd, at.path(), owner, group, flags);
-    }
-    return sys_fchownat(at.dirfd, at.path(), owner, group, flags);
+    return dispatch(pick_original(g_fchownat), sys_fchownat, at.dirfd, at.path(), owner,
+                    group, flags);
 }
 
 int hooked_utime(const char *pathname, const struct utimbuf *times) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    if (auto original = g_utime.get()) {
+    if (auto original = pick_original(g_utime)) {
         return original(final_path, times);
     }
     if (times == nullptr) {
@@ -82,69 +83,40 @@ int hooked_utime(const char *pathname, const struct utimbuf *times) {
 
 int hooked_utimes(const char *pathname, const struct timeval times[2]) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    if (auto original = g_utimes.get()) {
+    if (auto original = pick_original(g_utimes)) {
         return original(final_path, times);
     }
-    struct timespec converted[2];
-    if (!convert_pair(times, converted)) {
-        errno = EINVAL;
-        return -1;
-    }
-    return sys_utimensat(AT_FDCWD, final_path, times == nullptr ? nullptr : converted, 0);
+    return utimes_via_syscall(AT_FDCWD, final_path, times, 0);
 }
 
 int hooked_lutimes(const char *pathname, const struct timeval times[2]) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    if (auto original = g_lutimes.get()) {
+    if (auto original = pick_original(g_lutimes)) {
         return original(final_path, times);
     }
-    struct timespec converted[2];
-    if (!convert_pair(times, converted)) {
-        errno = EINVAL;
-        return -1;
-    }
-    return sys_utimensat(AT_FDCWD, final_path, times == nullptr ? nullptr : converted,
-                         AT_SYMLINK_NOFOLLOW);
+    return utimes_via_syscall(AT_FDCWD, final_path, times, AT_SYMLINK_NOFOLLOW);
 }
 
-int hooked_futimesat(int dirfd, const char *pathname,
-                     const struct timeval times[2]) {
+int hooked_futimesat(int dirfd, const char *pathname, const struct timeval times[2]) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-
-    if (auto original = g_futimesat.get()) {
+    if (auto original = pick_original(g_futimesat)) {
         return original(at.dirfd, at.path(), times);
     }
-    struct timespec converted[2];
-    if (!convert_pair(times, converted)) {
-        errno = EINVAL;
-        return -1;
-    }
-    return sys_utimensat(at.dirfd, at.path(), times == nullptr ? nullptr : converted, 0);
+    return utimes_via_syscall(at.dirfd, at.path(), times, 0);
 }
 
 int hooked_utimensat(int dirfd, const char *pathname,
                      const struct timespec times[2], int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-
-    if (auto original = g_utimensat.get()) {
-        return original(at.dirfd, at.path(), times, flags);
-    }
-    return sys_utimensat(at.dirfd, at.path(), times, flags);
+    return dispatch(pick_original(g_utimensat), sys_utimensat, at.dirfd, at.path(), times,
+                    flags);
 }
 
+// truncate 与 truncate64 是两个独立符号，任一槽已发布就优先用它。
 int hooked_truncate(const char *pathname, off64_t length) {
     const char *final_path = apply_redirect_buf(pathname);
-
-    // truncate 与 truncate64 是两个独立符号，任一槽已发布就优先用它。
-    if (auto original = g_truncate.get()) {
-        return original(final_path, length);
-    }
-    if (auto original = g_truncate_legacy.get()) {
-        return original(final_path, length);
-    }
-    return sys_truncate(final_path, length);
+    return dispatch(pick_original(g_truncate, g_truncate_legacy), sys_truncate,
+                    final_path, length);
 }
 
 }  // namespace box::io

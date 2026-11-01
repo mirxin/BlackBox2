@@ -14,8 +14,7 @@
 namespace box::io {
 namespace {
 
-// 超长时明确置空串而不是“什么都不写”：调用方随后会把它当路径读，
-// 留一个未初始化缓冲比读到空串糟得多。
+// 超长时明确置空串，避免调用方读到未初始化缓冲。
 void copy_string(char *out, size_t capacity, const char *value) {
     if (out == nullptr || capacity == 0) {
         return;
@@ -28,18 +27,27 @@ void copy_string(char *out, size_t capacity, const char *value) {
     memcpy(out, value, length + 1);
 }
 
-// 相对路径解析用的两块 PATH_MAX 缓冲。
-//
-// 放在线程局部而不是栈上：这些函数被每一个 io hook 间接调用，而 hook 可能跑在
-// 栈很小的线程里（Kotlin 协程 worker / Binder / vfork 子进程复用调用线程栈，
-// 见 AGENTS_MEMORY §5.4）。函数体内只用裸 syscall 与纯字符串操作，不会重入到
-// 自己，所以线程局部是安全的；省下的 8KB 栈就是实打实的余量。
+// 相对路径解析用的两块 PATH_MAX 缓冲：放线程局部而不是栈上，
+// 因为所有 io hook 都会间接走到这里，而 hook 线程栈可能很小。
 struct ResolveScratch {
     char base[PATH_MAX];
     char real[PATH_MAX];
 };
 
 thread_local ResolveScratch g_resolve_scratch;
+
+// 把 cwd 或 /proc/self/fd 的目标还原成 guest 视角的逻辑路径。
+bool reverse_base_into(const char *raw, char *out, size_t out_size) {
+    if (reverse_redirect_into(raw, out, out_size)) {
+        return true;
+    }
+    copy_string(out, out_size, raw);
+    if (out[0] == '\0') {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    return true;
+}
 
 }  // namespace
 
@@ -65,22 +73,22 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
 
     char *base = g_resolve_scratch.base;
     char *real = g_resolve_scratch.real;
-    constexpr size_t kBufferSize = PATH_MAX;
     if (dirfd == AT_FDCWD) {
-        if (sys_getcwd(real, kBufferSize) == nullptr) {
+        if (sys_getcwd(real, PATH_MAX) == nullptr) {
             return false;
         }
     } else {
         char proc[64];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", dirfd);
-        const ssize_t length = sys_readlink(proc, real, kBufferSize - 1);
-        if (length <= 0 || static_cast<size_t>(length) >= kBufferSize) {
+        const ssize_t length = sys_readlink(proc, real, PATH_MAX - 1);
+        if (length <= 0 || static_cast<size_t>(length) >= PATH_MAX) {
             return false;
         }
         real[length] = '\0';
-        constexpr const char kDeletedSuffix[] = " (deleted)";
-        const size_t real_length = static_cast<size_t>(length);
+        // 已删除的文件不能再作为相对路径基准。
+        constexpr char kDeletedSuffix[] = " (deleted)";
         const size_t suffix_length = sizeof(kDeletedSuffix) - 1;
+        const size_t real_length = static_cast<size_t>(length);
         if (real_length > suffix_length &&
             strcmp(real + real_length - suffix_length, kDeletedSuffix) == 0) {
             errno = ENOENT;
@@ -88,13 +96,8 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
         }
     }
 
-    // 真实 cwd / fd 目标若位于虚拟根下，换回 guest 看到的逻辑路径。
-    if (!reverse_redirect_into(real, base, kBufferSize)) {
-        copy_string(base, kBufferSize, real);
-        if (base[0] == '\0') {
-            errno = ENAMETOOLONG;
-            return false;
-        }
+    if (!reverse_base_into(real, base, PATH_MAX)) {
+        return false;
     }
 
     const size_t base_length = strlen(base);
@@ -149,6 +152,7 @@ int open_flags_from_fopen_mode(const char *mode) {
     return flags;
 }
 
+// 无 trampoline 时的 realpath：拼绝对路径并归一化，不解析符号链接、不校验存在性。
 char *fallback_realpath(const char *path, char *resolved) {
     if (path == nullptr) {
         errno = EINVAL;
@@ -163,26 +167,21 @@ char *fallback_realpath(const char *path, char *resolved) {
         }
         copy_string(absolute, sizeof(absolute), path);
     } else {
-        char *real = g_resolve_scratch.real;
-        char *base = g_resolve_scratch.base;
-        if (sys_getcwd(real, PATH_MAX) == nullptr) {
+        if (sys_getcwd(g_resolve_scratch.real, PATH_MAX) == nullptr) {
             return nullptr;
         }
-        if (!reverse_redirect_into(real, base, PATH_MAX)) {
-            copy_string(base, PATH_MAX, real);
-            if (base[0] == '\0') {
-                errno = ENAMETOOLONG;
-                return nullptr;
-            }
+        if (!reverse_base_into(g_resolve_scratch.real, g_resolve_scratch.base,
+                               PATH_MAX)) {
+            return nullptr;
         }
-        const size_t base_length = strlen(base);
+        const size_t base_length = strlen(g_resolve_scratch.base);
         const size_t path_length = strlen(path);
-        const bool at_root = base_length == 1 && base[0] == '/';
+        const bool at_root = base_length == 1 && g_resolve_scratch.base[0] == '/';
         if (base_length + (at_root ? 0 : 1) + path_length >= sizeof(absolute)) {
             errno = ENAMETOOLONG;
             return nullptr;
         }
-        memcpy(absolute, base, base_length);
+        memcpy(absolute, g_resolve_scratch.base, base_length);
         size_t offset = base_length;
         if (!at_root) {
             absolute[offset++] = '/';
@@ -201,8 +200,6 @@ char *fallback_realpath(const char *path, char *resolved) {
         return nullptr;
     }
     if (resolved != nullptr) {
-        // libc 契约：调用方给的缓冲至少 PATH_MAX。这里仍按已知长度显式拷贝，
-        // 不用 strcpy，避免将来有人在上面再套一层更小的缓冲。
         memcpy(resolved, absolute, length + 1);
         return resolved;
     }

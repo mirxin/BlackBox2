@@ -9,14 +9,12 @@
 
 namespace box::io {
 
-// 把 dirfd + 相对路径拼成 guest 视角的绝对路径；失败返回 false。
-// 全程使用裸 syscall 与反向重定向，不重入任何被 hook 的 libc 函数。
-bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
-                          size_t out_size);
+// 把 dirfd + 相对路径拼成 guest 视角的绝对路径；失败返回 false 并置 errno。
+// 全程只用裸 syscall 与反向重定向，不重入任何被 hook 的 libc 函数。
+bool resolve_at_path_into(int dirfd, const char *pathname, char *out, size_t out_size);
 std::string resolve_at_path(int dirfd, const char *pathname);
 
-// open/openat 的可变参数 mode 只在 O_CREAT / O_TMPFILE 时存在。
-// 使用与可变参数提升匹配的 int 读取，再转成 mode_t。
+// open/openat 的 mode 只在 O_CREAT / O_TMPFILE 时存在；按可变参数提升用 int 读取。
 inline mode_t take_open_mode(int flags, va_list args) {
     if (flags & (O_CREAT | O_TMPFILE)) {
         return static_cast<mode_t>(va_arg(args, int));
@@ -24,11 +22,11 @@ inline mode_t take_open_mode(int flags, va_list args) {
     return 0;
 }
 
-// fopen 的 mode 字符串转 open flags，仅在拿不到原始 fopen 时作为降级路径使用。
+// fopen 的 mode 字符串转 open flags，仅在拿不到原始 fopen 时使用。
 int open_flags_from_fopen_mode(const char *mode);
 
-// 无 trampoline 时 realpath 的降级实现：拼接绝对路径并归一化，
-// 不解析符号链接、不校验存在性。仅用于初始化窗口，避免返回空指针。
+// 无 trampoline 时 realpath 的降级实现：拼绝对路径并归一化，
+// 不解析符号链接、不校验存在性。
 char *fallback_realpath(const char *path, char *resolved);
 
 }  // namespace box::io

@@ -21,8 +21,12 @@ set(BOX_IO_SOURCES
         io/io_state.cpp
         io/path_util.cpp
         io/redirect.cpp
+        io/redirect_map.cpp
         io/syscall_util.cpp
         io/exec_util.cpp
+        io/exec_shim.cpp
+        io/exec_env.cpp
+        io/open_filter.cpp
         io/hooks_open.cpp
         io/hooks_stat.cpp
         io/hooks_dir.cpp

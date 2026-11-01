@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "hook_call.h"
 #include "io_hooks.h"
 #include "io_state.h"
 #include "redirect.h"
@@ -15,25 +16,21 @@
 
 // 临时名字模板。
 //
-// libc 在 O_EXCL/EEXIST 冲突时会反复重试同一个模板串，模板必须一开始就是虚拟
-// 路径，否则生成的文件会落到真实 /data/data 或 /sdcard 下。映射后的真实路径与
-// 虚拟路径长度不同，调用方缓冲只保证装得下原模板，所以真实路径只放线程局部缓冲，
-// 返回前再把被随机化的尾部等长拷回原模板。
+// libc 会反复重试同一个模板串，模板必须一开始就是虚拟路径，否则文件会落在真实
+// /data/data 或 /sdcard 下。映射后的真实路径与模板不等长，而调用方缓冲只装得下
+// 原模板，所以真实路径放在线程局部缓冲里，返回前只把随机化的尾部等长拷回。
 namespace box::io {
 namespace {
 
-// libc 要求模板尾部至少有这么多连续 'X'（见 mktemp.c 的 MIN_X）。
+// libc 要求模板尾部至少有这么多连续 'X'（bionic mktemp.c 的 MIN_X）。
 constexpr size_t kMinPlaceholders = 6;
-// libc 的 mktemp 重试次数上限（见 bionic mktemp.c）。
+// 与 libc 一致的重试次数上限。
 constexpr int kAttempts = 100;
-// 与 libc 一致的候选字符集（62 个字符，用取模选中）。
+// 与 libc 一致的候选字符集。
 constexpr char kTempAlphabet[] =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-// 映射后的模板放线程局部存储而不是栈上：这些 hook 可能跑在栈很小的线程里
-// （Kotlin 协程 worker、Binder、vfork 子进程复用调用方线程栈），再多 4 KB 栈帧
-// 就是一次 SEGV_ACCERR。线程局部缓冲重入时直接放弃映射（透传原模板），
-// 语义上只是那次不走虚拟化，不会崩。
+// 映射后的模板放线程局部（hook 线程栈可能很小）；重入时放弃映射，透传原模板。
 struct TemplateScratch {
     char buffer[PATH_MAX];
     bool in_use = false;
@@ -48,8 +45,7 @@ public:
             return;
         }
 
-        // 随机化区域 = 后缀之前的连续 'X'，长度映射前后不变，据此算回写长度。
-        // 几何信息与是否映射无关（重入时也要能就地随机化原模板），所以先算。
+        // 随机化区域是后缀之前的连续 'X'；该长度在映射前后不变。
         const size_t length = strnlen(path_template, PATH_MAX);
         size_t suffix = suffix_length > 0 ? static_cast<size_t>(suffix_length) : 0;
         if (suffix > length) {
@@ -59,13 +55,11 @@ public:
         while (cursor > 0 && path_template[cursor - 1] == 'X') {
             --cursor;
         }
-        // placeholders_ 只是连续 'X' 的个数（mkstemps 的后缀不能被随机化）；
-        // tail_ 含后缀，用于把整段等长拷回调用方缓冲。
+        // placeholders_ 是连续 'X' 的个数；tail_ 含后缀，用于整段等长回写。
         placeholders_ = length - suffix - cursor;
         tail_ = placeholders_ + suffix;
 
         if (g_template_scratch.in_use) {
-            // 重入（极少见：libc 回调里的信号处理）。放弃映射，直接用原模板。
             return;
         }
         g_template_scratch.in_use = true;
@@ -86,7 +80,7 @@ public:
     // 传给 libc 的模板：命中映射时是真实路径，否则仍是调用方缓冲。
     char *call_path() { return mapped_ ? buffer_ : original_; }
 
-    // 占位符（连续 'X'）在 call_path() 里的起始下标与个数；不可用时返回 false。
+    // 占位符在 call_path() 里的起始下标与个数。
     bool placeholder_offset(size_t *offset, size_t *count) const {
         if (placeholders_ == 0 || count == nullptr) {
             return false;
@@ -106,7 +100,7 @@ public:
         return true;
     }
 
-    // libc 已经把随机字符写进 call_path()，把尾部等长同步回调用方缓冲。
+    // libc 已把随机字符写进 call_path()，把尾部等长同步回调用方缓冲。
     void commit() const {
         if (!mapped_ || original_ == nullptr || buffer_ == nullptr || tail_ == 0) {
             return;
@@ -129,8 +123,8 @@ private:
     char *buffer_ = nullptr;
 };
 
-// 没有 trampoline 时的随机来源：clock_gettime + pid + 本线程地址。
-// 不用 rand()/random()——它们内部有锁，而这里可能在 vfork 子进程里执行。
+// 随机源：xorshift64，种子取时间 + pid + 线程地址。
+// 不用 rand()/random()——它们内部取锁，而这里可能在 vfork 子进程里执行。
 unsigned next_random() {
     struct timespec now{};
     syscall(__NR_clock_gettime, CLOCK_MONOTONIC, &now);
@@ -144,7 +138,6 @@ unsigned next_random() {
             state = 0x9E3779B97F4A7C15ull;
         }
     }
-    // xorshift64
     state ^= state << 13;
     state ^= state >> 7;
     state ^= state << 17;
@@ -157,10 +150,16 @@ void randomize_placeholders(char *path, size_t offset, size_t count) {
     }
 }
 
-// 无 trampoline 时的 mkstemp/mkostemp/mkstemps/mkostemps 降级实现。
-//
-// 不再返回 ENOSYS：临时文件的创建遍布 Unity/il2cpp、解压、广告 SDK，失败会让上层
-// 直接崩在后续的 open 上。这里只用裸 syscall，语义与 bionic 保持一致。
+// 走 trampoline：随机化与创建交给 libc，这里只同步尾部。
+template <typename Call>
+int temp_file_via_original(char *path_template, int suffix_length, Call call) {
+    TemplatePath path(path_template, suffix_length);
+    const int fd = call(path.call_path());
+    path.commit();
+    return fd;
+}
+
+// 无 trampoline 时的 mkstemp 降级实现。
 int create_temp_file(char *path_template, int suffix_length, int flags) {
     if (path_template == nullptr) {
         errno = EINVAL;
@@ -176,8 +175,7 @@ int create_temp_file(char *path_template, int suffix_length, int flags) {
     }
     for (int attempt = 0; attempt < kAttempts; ++attempt) {
         randomize_placeholders(templ, offset, count);
-        const int fd = sys_openat(AT_FDCWD, templ,
-                                  flags | O_CREAT | O_EXCL, 0600);
+        const int fd = sys_openat(AT_FDCWD, templ, flags | O_CREAT | O_EXCL, 0600);
         if (fd >= 0) {
             path.commit();
             return fd;
@@ -249,94 +247,66 @@ char *generate_temp_name(char *path_template) {
 
 }  // namespace
 
+// *64 槽与基础符号在 arm64 上同地址，安装器去重后只发布其中一个，故两个都查。
 int hooked_mkstemp(char *path_template) {
-    // mkstemp 与 mkstemp64 在 bionic 上是同一个地址（__strong_alias），安装器按
-    // 地址去重后只会发布其中一个槽；两者都查一次，避免拿到空 trampoline 降级。
-    auto original = g_mkstemp.get();
-    if (original == nullptr) {
-        original = g_mkstemp64.get();
-    }
+    auto original = pick_original(g_mkstemp, g_mkstemp64);
     if (original == nullptr) {
         return create_temp_file(path_template, 0, O_RDWR);
     }
-    TemplatePath path(path_template, 0);
-    const int fd = original(path.call_path());
-    path.commit();
-    return fd;
+    return temp_file_via_original(path_template, 0,
+                                  [&](char *path) { return original(path); });
 }
 
 int hooked_mkostemp(char *path_template, int flags) {
-    auto original = g_mkostemp.get();
-    if (original == nullptr) {
-        original = g_mkostemp64.get();
-    }
+    auto original = pick_original(g_mkostemp, g_mkostemp64);
     if (original == nullptr) {
         return create_temp_file(path_template, 0, flags);
     }
-    TemplatePath path(path_template, 0);
-    const int fd = original(path.call_path(), flags);
-    path.commit();
-    return fd;
+    return temp_file_via_original(
+            path_template, 0, [&](char *path) { return original(path, flags); });
 }
 
 int hooked_mkstemps(char *path_template, int suffix_length) {
-    auto original = g_mkstemps.get();
-    if (original == nullptr) {
-        original = g_mkstemps64.get();
-    }
+    auto original = pick_original(g_mkstemps, g_mkstemps64);
     if (original == nullptr) {
         return create_temp_file(path_template, suffix_length, O_RDWR);
     }
-    TemplatePath path(path_template, suffix_length);
-    const int fd = original(path.call_path(), suffix_length);
-    path.commit();
-    return fd;
+    return temp_file_via_original(path_template, suffix_length, [&](char *path) {
+        return original(path, suffix_length);
+    });
 }
 
 int hooked_mkostemps(char *path_template, int suffix_length, int flags) {
-    auto original = g_mkostemps.get();
-    if (original == nullptr) {
-        original = g_mkostemps64.get();
-    }
+    auto original = pick_original(g_mkostemps, g_mkostemps64);
     if (original == nullptr) {
         return create_temp_file(path_template, suffix_length, flags);
     }
-    TemplatePath path(path_template, suffix_length);
-    const int fd = original(path.call_path(), suffix_length, flags);
-    path.commit();
-    return fd;
+    return temp_file_via_original(path_template, suffix_length, [&](char *path) {
+        return original(path, suffix_length, flags);
+    });
 }
 
+// 契约要求返回传入的模板指针（已就地随机化），不能返回线程局部缓冲。
 char *hooked_mkdtemp(char *path_template) {
-    auto original = g_mkdtemp.get();
+    auto original = pick_original(g_mkdtemp);
     if (original == nullptr) {
         return create_temp_directory(path_template);
     }
     TemplatePath path(path_template, 0);
-    char *result = original(path.call_path());
-    const bool created = result != nullptr;
+    const bool created = original(path.call_path()) != nullptr;
     path.commit();
-    if (!created) {
-        return nullptr;
-    }
-    // libc 的契约是返回传入的模板指针（已就地随机化）。call_path() 命中映射时
-    // 指向线程局部缓冲，绝不能把它返回出去 —— 调用方会立刻拿它去 open/strlen。
-    return path_template;
+    return created ? path_template : nullptr;
 }
 
 char *hooked_mktemp(char *path_template) {
-    auto original = g_mktemp.get();
+    auto original = pick_original(g_mktemp);
     if (original == nullptr) {
         return generate_temp_name(path_template);
     }
     TemplatePath path(path_template, 0);
-    char *result = original(path.call_path());
-    const bool created = result != nullptr;
+    const bool created = original(path.call_path()) != nullptr;
     path.commit();
-    if (!created) {
-        return nullptr;
-    }
-    return path_template;
+    return created ? path_template : nullptr;
 }
 
 }  // namespace box::io
