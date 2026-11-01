@@ -48,7 +48,29 @@ public class BEnvironmentX {
 
     private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual"); // /virtual
 
-    private static File sExternalVirtualRoot = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual"); // TODO: files/virtual
+    /**
+     * 外置存储上的虚拟树根，形如
+     * {@code /storage/emulated/0/Android/data/<host>/files/virtual}。
+     *
+     * <p>用 {@code getExternalFilesDir("virtual")} 而不是手拼 "files/virtual"：它返回的
+     * 正是 {@code .../files/virtual}，但会顺带处理多用户、外置存储被卸载、以及 ROM 把
+     * 外置目录改到别的卷（{@code getExternalFilesDirs} 的第一项）等情况。手拼路径在
+     * 这些机器上会指到一个不存在的卷。</p>
+     *
+     * <p>外置存储不可用（未挂载 / 用户关闭）时 {@code getExternalFilesDir()} 返回 null，
+     * 旧代码会把这个 null 一路传下去，{@code FileUtils.mkdirs(null)} 直接 NPE，整个
+     * 客户端初始化失败。这里退化成内置虚拟树下的 {@code external_virtual}，保证
+     * 目录树始终存在，只是不再共享到外置存储。</p>
+     */
+    private static File sExternalVirtualRoot = resolveExternalVirtualRoot();
+
+    private static File resolveExternalVirtualRoot() {
+        File external = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
+        if (external != null) {
+            return external;
+        }
+        return new File(sVirtualRoot, "external_virtual");
+    }
 
     // 注意：framework 在 Android 12+ 只会把 sharedLibraryFiles 中以 .apk 结尾的路径
     // 加入 ClassLoader 的 dex path（见 LoadedApk#makePaths），因此这里虽然资源是

@@ -42,8 +42,6 @@ public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
     private static Set<String> sInjected = new HashSet<>();
 
-    private IInterface mProvider;
-
     /**
      * 更新ContentProviderHolder中的ContentProvider实例
      * 将原始Provider替换为代理版本
@@ -61,9 +59,11 @@ public class ContentProviderDelegate {
 
         if (iInterface instanceof Proxy)
             return;
-//        ContentProviderDelegate contentProviderDelegate = new ContentProviderDelegate(iInterface);
-//        contentProviderDelegate.injectHook();
-//        ContentProviderHolderOreo.provider.set(holder, (IInterface) contentProviderDelegate.getProxyInvocation());
+        // 说明：这里曾经有一个 ContentProviderDelegate 自己的 hook 化实现（构造器 +
+        // getWho/inject/invoke/isBadEnv，整段继承 BinderInvocationStub），后来被下面这
+        // 套 wrapper 取代了——真正的包名/AttributionSource 替换逻辑已经全部搬进
+        // ContentProviderStub 和 SettingsProviderStub。那段代码一直是注释状态，
+        // 现在确认不再恢复，已直接删除，避免误导后来人以为有第二套实现。
         IInterface vContentProvider;
         switch (auth) {
             case "settings":
@@ -96,8 +96,10 @@ public class ContentProviderDelegate {
             if (!sInjected.contains(providerName)) {
                 sInjected.add(providerName);
                 final IInterface iInterface = ActivityThread.ProviderClientRecordP.mProvider.get(value);
-//                if (iInterface instanceof Proxy)
-//                    continue;
+                // 与 update() 保持一致：已经是我们自己的代理就不要再包一层，否则每次
+                // init 都会在 Proxy 外面再套一个 Proxy，调用链越走越长。
+                if (iInterface instanceof Proxy)
+                    continue;
                 ActivityThread.ProviderClientRecordP.mProvider.set(value, new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName()));
                 ActivityThread.ProviderClientRecordP.mNames.set(value, new String[]{providerName});
             }
@@ -132,32 +134,6 @@ public class ContentProviderDelegate {
             Settings.NameValueCache.mContentProvider.set(cache, null);
         }
     }
-
-//    public ContentProviderDelegate(IInterface provider) {
-//        super(provider.asBinder());
-//        mProvider = provider;
-//    }
-//
-//    @Override
-//    protected Object getWho() {
-//        return mProvider;
-//    }
-//
-//    @Override
-//    protected void inject(Object baseInvocation, Object proxyInvocation) {
-//
-//    }
-//
-//    @Override
-//    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-//        MethodParameterUtils.replaceLastAppPkg(args);
-//        return super.invoke(mProvider, method, args);
-//    }
-//
-//    @Override
-//    public boolean isBadEnv() {
-//        return false;
-//    }
 }
 
 // @formatter:on

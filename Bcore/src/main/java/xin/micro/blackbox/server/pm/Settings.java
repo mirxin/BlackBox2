@@ -174,11 +174,19 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         }
         PackageInfo packageInfo = null;
         try {
-            
-        packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
-                PackageManager.GET_META_DATA);
+            packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+                    PackageManager.GET_META_DATA);
         } catch (Exception e) {
-            //TODO: it
+            // 宿主 PackageManager 查不到这个包：可能已被卸载，或者被 ROM 从包列表里藏掉。
+            // 旧代码吞掉异常后立刻取 packageInfo.applicationInfo，必然 NPE；那个 NPE 会被
+            // updatePackageLP 的外层 catch 当成“坏包”，把整份安装记录删掉。宁可这次不刷新
+            // 元数据，也不能丢用户的安装记录。
+            Slog.w(TAG, "refreshSystemPackageL: cannot resolve " + packageName, e);
+            return;
+        }
+        if (packageInfo == null || packageInfo.applicationInfo == null) {
+            Slog.w(TAG, "refreshSystemPackageL: no ApplicationInfo for " + packageName);
+            return;
         }
         String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
         boolean hasPackageMetadata = bPackageSettings.pkg != null

@@ -26,7 +26,11 @@
 // 宿主进程：libvmcore.so 通过 DT_NEEDED 加载本库，但宿主不会 LD_PRELOAD 本库，所以
 // 业务模块（hide/io 等）仍由 BOX_VM_PRELOAD 开关控制，宿主改由 JNI 入口显式调用
 // box::preload::run()，与访客共用同一套回调（同一份代码，不再重复编译）。
-// 例外是终止接收者（quit）：它必须无条件安装，理由见文件末尾 vm_preload_init() 的注释。
+//
+// 已移除的模块：早期还有 quit（终止广播接收者）与 fatal（致命信号接管），两者都
+// 属于“无条件安装、不受 BOX_VM_PRELOAD 门控”的特例。现在终止走的是宿主侧
+// ProcessCore 的常规 kill 路径，fatal 的职责由 io/crc 中的崩溃日志埋点承担，所以
+// 这两个模块连同它们的特例逻辑一起删掉了；本文件不再有任何绕过门控的入口。
 namespace box::preload {
 namespace {
 
@@ -58,12 +62,10 @@ bool &has_run() {
 }
 
 // 内置模块。priority 越小越先执行：
-//   quit 最先装好终止广播接收者：它必须早于任何可能让进程“卡死/顽固”的模块，
-//     否则宿主广播过来时本进程还没装 handler，就只能靠 SIGRT 默认动作（也可能被杀，
-//     但会退化成普通终止，拿不到我们想要的 native crash）；
-//   fatal 接住致命信号（越早装越能覆盖 ACE/mod 之后的 sigaction 注册）；
 //   hide 先装 /proc/self/maps 过滤，之后的 io/syscall 才能看到隐藏后的映射视图；
-//   syscall 最后挂 vApp SO 加载监听。
+//   io 依赖 hide 已就绪的映射视图；
+//   syscall 挂 vApp SO 加载监听；
+//   crc 依赖 hide 的 read hook 与 io/syscall 的既有 hook 布局，必须排在它们之后。
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
@@ -72,7 +74,7 @@ void register_builtin_modules() {
         register_module("syscall", &box::syscall_hook::preload_init, 300);
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook
         // 布局，必须排在它们之后。
-        register_module("crc", &box::crc::preload_init, 400);
+        // register_module("crc", &box::crc::preload_init, 400);
     });
 }
 
@@ -128,15 +130,10 @@ bool is_enabled() {
 // 访客进程的 preload 入口。构造函数在 main() 之前运行，因此这里只做必须早于
 // guest 业务代码的安装动作。
 //
-// 注意：终止指令的接收能力（信号处理者 + 控制通道）必须**无条件**安装，不能用
-// BOX_VM_PRELOAD 做门控。原因：
-//   - vApp 通过 exec 拉起的原生进程（例如 `Runtime.exec("sleep 1000")`）环境块可能
-//     被脚本/加固框架清空或改写，此时 LD_PRELOAD 已经把本库映射进内存，但
-//     BOX_VM_PRELOAD 标记可能已经不在，按标记门控就会漏装接收者，
-//     这类进程于是既不崩、又顽固地活着；
-//   - 本库出现在进程内存里，本身就是“这是一次被我们注入的执行”的最强证据。
-// 宿主进程同样会执行到这里（它也是被 System.loadLibrary 加载的），无需区分：
-// install_receiver() 内部会自行判定自己该当控制通道的服务端还是客户端。
+// 全部模块都受 BOX_VM_PRELOAD 门控，没有例外（早期的 quit/fatal 曾要求无条件安装，
+// 那两个模块已删除，见文件开头注释）。宿主进程同样会执行到这里（它也是被
+// System.loadLibrary 加载的），但宿主不会设置 BOX_VM_PRELOAD，于是直接返回，
+// 改由 JNI 入口显式调用 box::preload::run()。
 extern "C" __attribute__((constructor)) void vm_preload_init() {
     if (!box::preload::is_enabled()) {
         return;

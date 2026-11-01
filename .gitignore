@@ -93,3 +93,5 @@ lint/tmp/
 # Custom
 logs/
 .tmp/
+# 检测样本产物（调试用，与构建无关），不要入库
+libduckdetector.so

@@ -47,22 +47,18 @@ public class OsStub extends ClassInvocationStub {
         return Libcore.os.get() != getProxyInvocation();
     }
 
+    /**
+     * 路径重定向不再在这里做。
+     *
+     * <p>历史上这里会遍历参数，把以 {@code /} 开头的 String 交给
+     * {@code IOManager.redirectPath()} 改写后再调 libcore。这条路已经废弃：现在所有
+     * 路径重定向都由 native 侧 {@code io/redirect.cpp} 在真正落到 syscall 之前统一
+     * 完成，Java 层再改一次会与 native 的映射表打架（同一路径被重定向两遍），
+     * 而且会漏掉 {@code byte[]} / {@code FileDescriptor} 等形式的路径。原来那段
+     * 遍历除了空转没有任何作用，已经删除。</p>
+     */
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        // Log.e("A","aA "+method.getName());
-        if (args != null) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] == null)
-                    continue;
-                if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
-                    String orig = (String) args[i];
-                //     args[i] = IOManager.get().redirectPath(orig);// TODO WARNING
-                //    if (!ObjectsCompat.equals(orig, args[i])) { //import xin.micro.blackbox.utils.compat.ObjectsCompat;
-                //        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
-                //    }
-                }
-            }
-        }
         return super.invoke(proxy, method, args);
     }
 

@@ -328,9 +328,16 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
         return path;
     }
 
-    char mapped[PATH_MAX];
-    if (map_with_config(absolute, *config, mapped, sizeof(mapped))) {
-        normalize_path_in_place(mapped);
+    // 映射结果直接写进调用方的 out，不再额外开一份 `char mapped[PATH_MAX]`：
+    // 本函数在每一个 io hook 里都会被调用，运行环境是栈很小的线程（Kotlin 协程
+    // worker / Binder 线程 / vfork 子进程复用调用线程栈，见 AGENTS_MEMORY §5.4），
+    // 省掉的这份 PATH_MAX ≈ 4KB 就是实打实的栈预算。所有调用方传的都是
+    // `char[PATH_MAX]`，容量一致；写不下时 map_with_config 会自行失败，行为与
+    // 旧代码“映射失败 → 保持原路径”相同。
+    const char *result;
+    if (map_with_config(absolute, *config, out, out_size)) {
+        normalize_path_in_place(out);
+        result = out;
     } else {
         if (path[0] == '/') {
             return path;
@@ -338,17 +345,19 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
         // 相对路径即使没有命中映射也要解析成绝对路径，execve 依赖这一点
         // 识别“目标已经在虚拟树里”的情况。
         normalize_path_in_place(resolved);
-        memcpy(mapped, resolved, strlen(resolved) + 1);
+        result = resolved;
     }
 
-    if (strcmp(mapped, path) == 0) {
+    if (strcmp(result, path) == 0) {
         return path;
     }
-    const size_t length = strlen(mapped);
+    const size_t length = strlen(result);
     if (length >= out_size) {
         return path;
     }
-    memcpy(out, mapped, length + 1);
+    if (result != out) {
+        memmove(out, result, length + 1);
+    }
     return out;
 }
 

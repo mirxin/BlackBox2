@@ -213,11 +213,10 @@ public class HookManager {
 
             addInjector(AppInstrumentation.get());
 
-            // 11.0
-            if (BuildCompat.isR()) {
-                addInjector(new ActivityTaskManagerStub());
-            }
-            // 10.0
+            // 10.0（Q 起才有 activity_task 服务）。这里原来还多了一个独立的
+            // `if (BuildCompat.isR()) addInjector(new ActivityTaskManagerStub());`：
+            // 同一个 HashMap key 第二次 put 会覆盖第一次，等于每次注入都白构造一个
+            // 多余的 Stub 对象，删掉即可，R+ 仍然走这条分支。
             if (BuildCompat.isQ()) {
                 addInjector(new ActivityTaskManagerStub());
             }

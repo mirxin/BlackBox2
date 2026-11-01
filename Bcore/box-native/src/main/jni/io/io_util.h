@@ -32,17 +32,24 @@ inline void format_decimal(int value, char *out, size_t capacity) {
 }
 
 // 原地规范化：折叠 '//'、'.' 和 '..'；空绝对路径规范化为 "/"。
+//
+// 这里**必须是真正的原地算法**，不能再开 `char normalized[PATH_MAX]`。本函数被所有 io
+// hook 共享，而 hook 会跑在栈很小的线程上（Kotlin 协程 worker、Binder 线程、
+// Runtime.exec 的 vfork 子进程直接复用调用线程栈，见 AGENTS_MEMORY §5.4）：曾经因为
+// 函数里一个 ≈90KB 的定长数组，在 DefaultDispatcher-worker 上撞 guard page 崩
+// SEGV_ACCERR。多出来的 4KB 属于同一类账。
+//
+// 正确性依据：写指针 out 永远不大于读指针 segment —— 规范化只会**删除**字符（折叠重复的
+// '/'、丢掉 '.'、回溯 '..'），写入的位置一定落在尚未读取的区域之前，因此边读边写不会
+// 破坏还未消费的输入。两段区间可能重叠，所以拷贝用 memmove 而不是 memcpy。
+// 附带的好处：路径再长也不会再因为"规范化后放不下"而被清零。
 inline void normalize_path_in_place(char *path) {
     if (path == nullptr) {
         return;
     }
     const bool absolute = path[0] == '/';
     const size_t root_length = absolute ? 1 : 0;
-    char normalized[PATH_MAX];
-    size_t out = 0;
-    if (absolute) {
-        normalized[out++] = '/';
-    }
+    size_t out = root_length;  // path[0] 已经是 '/', 无需重写
 
     const char *cursor = path;
     while (*cursor != '\0') {
@@ -63,31 +70,27 @@ inline void normalize_path_in_place(char *path) {
         if (length == 2 && segment[0] == '.' && segment[1] == '.') {
             if (out > root_length) {
                 --out;
-                while (out > root_length && normalized[out - 1] != '/') {
+                while (out > root_length && path[out - 1] != '/') {
                     --out;
                 }
-                if (out > root_length && normalized[out - 1] == '/') {
+                if (out > root_length && path[out - 1] == '/') {
                     --out;
                 }
             }
             continue;
         }
-        if (out + length + 2 > sizeof(normalized)) {
-            path[0] = '\0';
-            return;
+        if (out > root_length && path[out - 1] != '/') {
+            path[out++] = '/';
         }
-        if (out > 0 && normalized[out - 1] != '/') {
-            normalized[out++] = '/';
-        }
-        memcpy(normalized + out, segment, length);
+        // out <= segment 恒成立，但两段区间可能重叠，用 memmove。
+        memmove(path + out, segment, length);
         out += length;
     }
 
     if (out == 0 && absolute) {
-        normalized[out++] = '/';
+        path[out++] = '/';
     }
-    normalized[out] = '\0';
-    memcpy(path, normalized, out + 1);
+    path[out] = '\0';
 }
 
 // 栈上定长写入器：越界即失败，绝不写穿缓冲区。capacity 含结尾 '\0'。

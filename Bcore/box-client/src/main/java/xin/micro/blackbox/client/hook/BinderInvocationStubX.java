@@ -56,7 +56,10 @@ public abstract class BinderInvocationStubX implements IInjectHook {
 
         this.proxyIInterface = (IInterface) Proxy.newProxyInstance(baseInterface.getClass().getClassLoader(),
                 MethodParameterUtils.getAllInterface(baseInterface.getClass()),
-                new IInterfaceHandler(baseInterface, proxyBinder));// TODO: handler ori:this(classIVstub)
+                // 这里必须把 baseInterface 当作“未命中 Hook 时的转发目标”：hook 表由
+                // 外层 BinderInvocationStubX 持有，IInterfaceHandler 只负责查表，
+                // 查不到就原样转给原始对象，不能让 proxy 自己再绕回来。
+                new IInterfaceHandler(baseInterface, proxyBinder));
     }
 
     // @CallSuper
@@ -173,32 +176,59 @@ public abstract class BinderInvocationStubX implements IInjectHook {
             }
         }
 
-        // 从 Parcel 解析参数
+        /**
+         * 解析事务参数。这里有两个必须同时处理的坑：
+         *
+         * <p><b>坑一：起始位置。</b>本方法是拦在<b>调用方</b>的 {@code transact()} 上的，
+         * 此时 {@code data} 里 {@code writeInterfaceToken()} 与所有参数都已经写完，
+         * 数据指针正停在末尾（{@code dataPosition() == dataSize()}）。旧代码直接从这里
+         * 开始读，读到的永远是越界后的空值，所以 Hook 虽然“命中”了，参数却全错。
+         * 必须先把指针挪回 0，读完再还原成进入时的位置，否则未命中的事务转发出去时
+         * Parcel 已经不是原作的样子。</p>
+         *
+         * <p><b>坑二：事务头长度。</b>{@code Parcel::writeInterfaceToken()}
+         * （frameworks/native/libs/binder/Parcel.cpp）在非 RPC 事务里会先写三个 int32：
+         *
+         * <pre>
+         *   [0] IPCThreadState::getStrictModePolicy() | STRICT_MODE_PENALTY_GATHER
+         *   [1] getCallingWorkSourceUid()（不传播 WorkSource 时是 kUnsetWorkSource）
+         *   [2] kHeader = B_PACK_CHARS('S','Y','S','T')
+         * </pre>
+         *
+         * 之后才是 {@code writeString16(描述符)}。旧代码只读一次 {@code readString()}，
+         * 等于把第一个 int32 当长度去读字符串，位置又错开 12 字节。
+         *
+         * <p>两种编码（3 个 int 头 / 纯 String16，后者出现在 RPC 与直接构造 Parcel 的
+         * 场景）都试一遍，并用“解析完必须正好读到 dataSize”做校验；都不匹配就返回
+         * null，由调用方退化成纯转发，绝不会吞掉或改写事务。
+         */
         private Object[] parseParamsFromParcel(String methodName, Class<?>[] paramTypes, Parcel data) {
-            try {
-                // 保存当前位置
-                int savedPos = data.dataPosition();
-
-                // 读取接口描述符（跳过）
-                data.readString();
-
-                // 根据方法名解析参数
-                Object[] args = new Object[paramTypes.length];
-                for (int i = 0; i < paramTypes.length; i++) {
-                    Class<?> type = paramTypes[i];
-                    args[i] = readValueFromParcel(data, type);
+            final int enterPos = data.dataPosition();
+            final int end = data.dataSize();
+            final int[] headerInts = {3, 0};
+            for (int headerCount : headerInts) {
+                data.setDataPosition(0);
+                try {
+                    for (int i = 0; i < headerCount; i++) {
+                        data.readInt();
+                    }
+                    // 接口描述符（读出来即跳过）：长度 int32 + UTF-16 字符 + 补齐。
+                    data.readString();
+                    Object[] args = new Object[paramTypes.length];
+                    for (int i = 0; i < paramTypes.length; i++) {
+                        args[i] = readValueFromParcel(data, paramTypes[i]);
+                    }
+                    if (data.dataPosition() == end) {
+                        data.setDataPosition(enterPos);
+                        return args;
+                    }
+                } catch (Exception e) {
+                    // 换一种头长度再试
                 }
-
-                // Restore the position: if the hook does not short-circuit, the original
-                // transact() is replayed with this same Parcel and must see it untouched.
-                data.setDataPosition(savedPos);
-
-                return args;
-
-            } catch (Exception e) {
-                Log.e(TAG, "Error parsing params for: " + methodName, e);
-                return null;
             }
+            data.setDataPosition(enterPos);
+            Log.w(TAG, "cannot decode args of " + methodName + " (header/arg mismatch), skip hook");
+            return null;
         }
 
         // 从 Parcel 读取值
