@@ -53,14 +53,37 @@ extern "C"
         bool is_control_flow_instruction(uint32_t insn);
 
         /*
+         * 单条指令是否为「无条件转移、不再回落」的终止指令：ret / br / b。
+         *
+         * 与 is_control_flow_instruction 的区别：bl / blr（调用后继续）、
+         * b.cond / cbz / cbnz / tbz / tbnz（条件分支，会落到下一条）都不算终止。
+         * 判断函数入口用控制流是对的，但从函数内部某个 svc #0 站点往后看时，
+         * 条件分支和调用都是函数体的正常组成，只有 ret / br / b 才真正结束代码。
+         */
+        bool is_function_terminator(uint32_t insn);
+
+        /*
          * 判断 head[0..3]（目标地址起 4 条指令，共 16 字节）是否构成一个
          * 「短于 16 字节」的函数：前 3 条（下标 0..2）中任一为控制流，即说明
          * 函数体在 16 字节内结束，Dobby 的 16 字节 inline patch 会改写相邻
          * 函数，必须放弃插桩。
          *
+         * 只应传给函数入口地址。svc 站点、调用返回点都在函数内部，用这个判据
+         * 会把紧随 svc 的错误处理尾（cmn x0,#-4095; b.hi; ret）当成短函数，
+         * 从而跳过绝大多数合法站点 —— 那种场景请用 has_terminator_in_head。
+         *
          * 返回 true 表示函数过短，不应 instrument。
          */
         bool is_short_function_head(const uint32_t head[4]);
+
+        /*
+         * 同上，但只认无条件终止指令（ret / br / b），忽略调用与条件分支。
+         * 用于函数内部站点（svc #0、调用返回点）：这 16 字节里出现终止指令，
+         * 才说明 inline patch 会溢出到相邻函数。
+         *
+         * 返回 true 表示不应 instrument。
+         */
+        bool has_terminator_in_head(const uint32_t head[4]);
 
 #ifdef __cplusplus
 }

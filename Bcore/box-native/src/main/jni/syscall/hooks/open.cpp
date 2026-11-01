@@ -20,10 +20,14 @@
 
 // 打印进程打开的文件。
 //
-// 走 svc 级观察点（不 hook libc open/openat）：全量安装已经把应用 so 里的
-// svc #0 站点都包了一层，这里只登记 __NR_openat / __NR_openat2 两个号，
-// 运行期分派器按 x8 命中后回调。优点是不动 libc、不影响命名空间解析，
+// 走 svc 级观察点（不 hook libc open/openat）：登记 __NR_openat / __NR_openat2
+// 之后，应用 so 里这两个号的 svc #0 站点才会被插桩（hook_syscall_site 按消费者
+// 选择），运行期分派器按 x8 命中后回调。优点是不动 libc、不影响命名空间解析，
 // 也不依赖应用是否用了 FORTIFY 的 openat2。
+//
+// 注意这个功能默认关闭（kDefaultLogLimit = 0）：登记 openat 会让应用 SO 里大量
+// svc 站点被改写，可能破坏应用自带的完整性校验与特征码扫描。排查时才用
+// BOX_VM_LOG_OPEN=<n> 或 all 显式打开。
 //
 // 注意：DobbyInstrument 的语义是“先回调、再在重定位代码里执行原 svc”，
 // 观察者改不了 syscall 的返回值，只能看、只能改寄存器。要“伪造返回值”需要
@@ -35,11 +39,14 @@ namespace box::syscall_hook::hooks
     namespace
     {
 
-        // 打印上限：默认前 200 次。
+        // 打印上限：默认关闭。
         //
-        // 应用启动期 openat 动辄上万次，全打印会把 logcat 冲掉，也会因为
-        // __android_log_print 内部的写操作显著拖慢启动。
-        constexpr int kDefaultLogLimit = 200;
+        // 这个功能是诊断用的，但代价不小：注册 __NR_openat 观察者意味着 openat 的
+        // svc 站点会被允许插桩（见 hook_syscall_site 的“按消费者选择”），而应用 SO
+        // 里 openat 的站点数量极大，而且插桩会改写这些代码字节，破坏应用自带的
+        // 完整性校验 / AOB 特征码扫描。生产环境模块本该完全静默，所以默认 0 次，
+        // 需要排查时用 BOX_VM_LOG_OPEN=<n> 或 all 显式打开。
+        constexpr int kDefaultLogLimit = 0;
 
         // 路径最长只拷这么多：内核给的路径 ≤ PATH_MAX，截断只为控制栈占用。
         constexpr size_t kMaxPathBytes = 256;
@@ -207,7 +214,16 @@ namespace box::syscall_hook::hooks
             const int limit = g_log_limit.load(std::memory_order_relaxed);
             if (limit == 0)
             {
-                LOGI("open: file open logging disabled by BOX_VM_LOG_OPEN=0");
+                // 默认路径：不登记观察者，openat 的 svc 站点因此不会被插桩
+                // （见 hook_syscall_site 的“按消费者选择”）。
+                //
+                // 默认静默：模块正常时不该在 logcat 留字（AGENTS_MEMORY §2）。
+                // 只有显式设了 BOX_VM_LOG_OPEN=0 的人才是主动关闭，那种情况回一行。
+                const char *value = getenv("BOX_VM_LOG_OPEN");
+                if (value != nullptr && value[0] != '\0')
+                {
+                    LOGI("open: file open logging disabled by BOX_VM_LOG_OPEN");
+                }
                 return;
             }
 

@@ -19,37 +19,42 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
         return n;
     }
 
-    char target[PATH_MAX];
+    // 线程局部而不是栈上：readlink 在每个 so 加载、每个 /proc 查询里都会走到，
+    // 而 hook 线程栈可能很小（AGENTS_MEMORY §5.4）。这里只用纯字符串操作，
+    // 不会递归回本函数。
+    thread_local char target[PATH_MAX];
+    thread_local char reversed[PATH_MAX];
     memcpy(target, buf, static_cast<size_t>(n));
     target[n] = '\0';
 
-    char reversed[PATH_MAX];
     if (!reverse_redirect_into(target, reversed, sizeof(reversed))) {
         return n;
     }
 
-    size_t length = strlen(reversed);
-    if (length > bufsiz) {
-        length = bufsiz;
+    const size_t length = strlen(reversed);
+    if (length >= PATH_MAX) {
+        return n;
     }
-    memcpy(buf, reversed, length);
-    return static_cast<ssize_t>(length);
+    // bionic 的语义是截断但不补 NUL、不置 errno，这里保持一致。
+    const size_t copied = length > bufsiz ? bufsiz : length;
+    memcpy(buf, reversed, copied);
+    return static_cast<ssize_t>(copied);
 }
 
-const char *redirect_symlink_target(const char *target, std::string &storage) {
+const char *redirect_symlink_target_buf(const char *target) {
+    // 相对目标的语义是“相对链接所在目录”，内核会自己处理，不需要也不该映射。
     if (target == nullptr || target[0] != '/') {
         return target;
     }
-    return apply_redirect(target, storage);
+    return apply_redirect_buf(target);
 }
 
 }  // namespace
 
 int hooked_link(const char *oldpath, const char *newpath) {
-    std::string old_storage;
-    std::string new_storage;
-    const char *old_final = apply_redirect(oldpath, old_storage);
-    const char *new_final = apply_redirect(newpath, new_storage);
+    // 两个路径各占一个环形槽位（见 apply_redirect_buf），互不覆盖。
+    const char *old_final = apply_redirect_buf(oldpath);
+    const char *new_final = apply_redirect_buf(newpath);
 
     if (auto original = g_link.get()) {
         return original(old_final, new_final);
@@ -59,8 +64,8 @@ int hooked_link(const char *oldpath, const char *newpath) {
 
 int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
                   const char *newpath, int flags) {
-    const AtPath old_at = redirect_at_path(olddirfd, oldpath);
-    const AtPath new_at = redirect_at_path(newdirfd, newpath);
+    const AtPathView old_at = redirect_at_path_buf(olddirfd, oldpath);
+    const AtPathView new_at = redirect_at_path_buf(newdirfd, newpath);
 
     if (auto original = g_linkat.get()) {
         return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(),
@@ -70,10 +75,8 @@ int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
 }
 
 int hooked_symlink(const char *target, const char *linkpath) {
-    std::string target_storage;
-    std::string link_storage;
-    const char *final_target = redirect_symlink_target(target, target_storage);
-    const char *final_link = apply_redirect(linkpath, link_storage);
+    const char *final_target = redirect_symlink_target_buf(target);
+    const char *final_link = apply_redirect_buf(linkpath);
 
     if (auto original = g_symlink.get()) {
         return original(final_target, final_link);
@@ -82,9 +85,8 @@ int hooked_symlink(const char *target, const char *linkpath) {
 }
 
 int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
-    std::string target_storage;
-    const char *final_target = redirect_symlink_target(target, target_storage);
-    const AtPath link_at = redirect_at_path(newdirfd, linkpath);
+    const char *final_target = redirect_symlink_target_buf(target);
+    const AtPathView link_at = redirect_at_path_buf(newdirfd, linkpath);
 
     if (auto original = g_symlinkat.get()) {
         return original(final_target, link_at.dirfd, link_at.path());
@@ -93,8 +95,7 @@ int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
 }
 
 ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     ssize_t n;
     if (auto original = g_readlink.get()) {
@@ -106,7 +107,7 @@ ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
 }
 
 ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     ssize_t n;
     if (auto original = g_readlinkat.get()) {
@@ -119,8 +120,7 @@ ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t buf
 
 ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
                             size_t buflen) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     // buflen 是 FORTIFY 给的对象真实大小，bufsiz 是调用者想写的长度。bionic 的
     // __readlink_chk 在 bufsiz > buflen 时会 __fortify_fatal；这里至少不能写得
@@ -139,7 +139,7 @@ ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
 
 ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
                               size_t bufsiz, size_t buflen) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     const size_t limit = bufsiz < buflen ? bufsiz : buflen;
 

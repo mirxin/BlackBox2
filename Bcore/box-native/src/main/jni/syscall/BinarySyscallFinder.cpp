@@ -96,6 +96,39 @@ namespace
         return false;
     }
 
+    // 函数内部站点用的终止指令表：只保留 ret / br / b。
+    // bl 与 blr 调用后还会回来，b.cond / cbz / cbnz / tbz / tbnz 分支后还会落到
+    // 下一条，都属于正常函数体，不能当成「函数在这里结束」。
+    constexpr struct
+    {
+        uint32_t mask;
+        uint32_t value;
+    } kTerminator[] = {
+        {0xFFFFFC1Fu, 0xD65F0000u}, // ret
+        {0xFFFFFC1Fu, 0xD61F0000u}, // br
+        {0x7C000000u, 0x14000000u}, // b / bl
+    };
+
+    // b / bl 共用一条掩码，这里单独排除 bl（bit31..26 == 100101，op 位 bit31）。
+    bool is_branch_link(uint32_t insn)
+    {
+        return (insn & 0xFC000000u) == 0x94000000u;
+    }
+
+    bool is_terminator(uint32_t insn)
+    {
+        for (const auto &pattern : kTerminator)
+        {
+            if ((insn & pattern.mask) != pattern.value)
+                continue;
+            // 只有 b / bl 这一项需要再区分：bl 不是终止指令。
+            if (pattern.value == 0x14000000u && is_branch_link(insn))
+                return false;
+            return true;
+        }
+        return false;
+    }
+
     // 未知指令是否可能写 x8/w8（Rd，或 LDP/STP 的 Rt）。写 x8 就停止回溯，
     // 否则会把更早的 movz 误当成 syscall 号。
     bool may_write_x8(uint32_t insn)
@@ -227,6 +260,11 @@ extern "C" bool is_control_flow_instruction(uint32_t insn)
     return is_control_flow(insn);
 }
 
+extern "C" bool is_function_terminator(uint32_t insn)
+{
+    return is_terminator(insn);
+}
+
 extern "C" bool is_short_function_head(const uint32_t head[4])
 {
     if (head == nullptr)
@@ -236,6 +274,19 @@ extern "C" bool is_short_function_head(const uint32_t head[4])
     for (int i = 0; i < 3; ++i)
     {
         if (is_control_flow(head[i]))
+            return true;
+    }
+    return false;
+}
+
+extern "C" bool has_terminator_in_head(const uint32_t head[4])
+{
+    if (head == nullptr)
+        return true; // 同上：读不到就不插桩
+    // 函数内部站点：条件分支与调用都允许，只挡真正的出口。
+    for (int i = 0; i < 3; ++i)
+    {
+        if (is_terminator(head[i]))
             return true;
     }
     return false;

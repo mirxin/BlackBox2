@@ -116,8 +116,12 @@ ExecScratch g_scratch{};
 std::atomic<bool> g_scratch_busy{false};
 
 // 失败轨迹：只在需要时打开一次（O_CLOEXEC 保证不会泄漏给访客进程）。
-int g_trace_fd = -1;
-int g_trace_lines = 0;
+//
+// trace_exec_failure 会在任意线程上被调用（execve 不属于任何特定线程模型），
+// 所以这两个计数器必须是原子的：普通 int 的 ++ 与 fd 的重复赋值是数据竞争，
+// 并发失败时既可能把行数计错，也可能让两个线程各自 open 一次而丢掉前一个 fd。
+std::atomic<int> g_trace_fd{-1};
+std::atomic<int> g_trace_lines{0};
 
 // 冒号分隔的路径列表（LD_LIBRARY_PATH），支持去重追加。
 struct ColonList {
@@ -208,31 +212,67 @@ bool is_shim_native_path(const char *item) {
     return item[length] == '\0' || item[length] == '/';
 }
 
+// LD_PRELOAD 列表里是否已经有某个完整条目（按空白/冒号分隔）。
+//
+// 不能用 strstr 判断：shim 路径是 .../files/.shim/libvmpreload.so，而列表里可能
+// 存在 ".../files/.shim/libvmpreload.so.bak" 或 ".../sub/libvmpreload.so" 这种
+// 以它为子串的**别的**库；一旦误判成“已经有了”，真正的 shim 就不会被注入，
+// 访客进程整个路径 hook 失效（表现为 bash 找不到命令）。必须按条目全等比较。
+bool preload_list_has(const char *list, const char *entry) {
+    if (list == nullptr || entry == nullptr || entry[0] == '\0') {
+        return false;
+    }
+    const size_t entry_length = strlen(entry);
+    const char *cursor = list;
+    while (*cursor != '\0') {
+        while (*cursor == ':' || *cursor == ' ' || *cursor == '\t' ||
+               *cursor == '\n' || *cursor == '\r') {
+            ++cursor;
+        }
+        const char *start = cursor;
+        while (*cursor != '\0' && *cursor != ':' && *cursor != ' ' &&
+               *cursor != '\t' && *cursor != '\n' && *cursor != '\r') {
+            ++cursor;
+        }
+        const size_t length = static_cast<size_t>(cursor - start);
+        if (length == entry_length && memcmp(start, entry, length) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 冒号分隔的路径列表逐项重定向，结果总会被写进 out（映射后可能变长）。
-// 有任何一项发生变化时返回 true；writer 溢出时返回 false 且 out 内容不可用。
+// 有任何一项发生变化时返回 true；writer 溢出或条目超长时返回 false 且 out 不可用。
 bool map_path_list_into(const char *value, char separator, char *out, size_t capacity) {
     FixedBuffer writer{out, capacity};
     size_t start = 0;
     bool changed = false;
+    // 单条目超过 PATH_MAX 时无法安全映射。以前的做法是截断成 PATH_MAX-1 个字符
+    // **照样写出去**，于是 LD_LIBRARY_PATH 里会出现一条既不是原路径也不是映射
+    // 路径的垃圾目录；只要这次列表里恰好还有别的条目被改写，changed 为真，调用
+    // 方就会采用这份含垃圾的表。整表放弃（返回 false）才是安全行为。
+    bool entry_too_long = false;
     while (true) {
         const char *cursor = value + start;
         const char *end = strchr(cursor, separator);
         const size_t length = (end != nullptr) ? static_cast<size_t>(end - cursor)
                                                : strlen(cursor);
 
-        // 静态缓冲：本函数只被 hooked_execve 调用，而那里由 g_scratch_busy
-        // 单飞，所以不存在并发（见 ExecScratch 的注释）。
-        static char item[PATH_MAX];
-        size_t count = length;
-        if (count >= sizeof(item)) {
-            count = sizeof(item) - 1;
+        // 线程局部：本函数只被 hooked_execve 调用，那里虽然由 g_scratch_busy
+        // 单飞，但 vfork 子进程里跑的这段代码与父进程其它线程共享 static；
+        // 用 thread_local 才能真正互不干扰，同时仍然不占调用方栈。
+        thread_local char item[PATH_MAX];
+        if (length >= sizeof(item)) {
+            entry_too_long = true;
+            break;
         }
-        memcpy(item, cursor, count);
-        item[count] = '\0';
+        memcpy(item, cursor, length);
+        item[length] = '\0';
 
         const char *mapped = item;
-        static char mapped_storage[PATH_MAX];
-        if (count != 0 && !is_shim_native_path(item)) {
+        thread_local char mapped_storage[PATH_MAX];
+        if (length != 0 && !is_shim_native_path(item)) {
             mapped = apply_redirect_into(item, mapped_storage, sizeof(mapped_storage));
             if (mapped != item) {
                 changed = true;
@@ -246,15 +286,19 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
         writer.append_char(separator);
         start += length + 1;
     }
+    if (entry_too_long) {
+        return false;
+    }
     return writer.ok && changed;
 }
 
 // LD_PRELOAD 允许用空白或冒号分隔，重定向后统一用空格重新拼接。
-// 返回“是否有条目被改写”；writer 溢出时返回 false 且 out 不可用。
+// 返回“是否有条目被改写”；writer 溢出或条目超长时返回 false 且 out 不可用。
 bool map_preload_list_into(const char *value, char *out, size_t capacity) {
     FixedBuffer writer{out, capacity};
     bool changed = false;
     bool first = true;
+    bool entry_too_long = false;
     const char *cursor = value;
     while (*cursor != '\0') {
         while (*cursor == ':' || *cursor == ' ' || *cursor == '\t' ||
@@ -271,16 +315,18 @@ bool map_preload_list_into(const char *value, char *out, size_t capacity) {
             continue;
         }
 
-        static char item[PATH_MAX];
-        size_t count = length;
-        if (count >= sizeof(item)) {
-            count = sizeof(item) - 1;
+        thread_local char item[PATH_MAX];
+        // 超长条目（>PATH_MAX）截断后会得到一个**别的**库名，链接器会去加载它
+        // 并失败，等于把一次正常的 exec 变成缺库。宁可整表放弃改写。
+        if (length >= sizeof(item)) {
+            entry_too_long = true;
+            break;
         }
-        memcpy(item, start, count);
-        item[count] = '\0';
+        memcpy(item, start, length);
+        item[length] = '\0';
 
         const char *mapped = item;
-        static char mapped_storage[PATH_MAX];
+        thread_local char mapped_storage[PATH_MAX];
         if (!is_shim_native_path(item)) {
             mapped = apply_redirect_into(item, mapped_storage, sizeof(mapped_storage));
             if (mapped != item) {
@@ -292,6 +338,9 @@ bool map_preload_list_into(const char *value, char *out, size_t capacity) {
         }
         writer.append(mapped);
         first = false;
+    }
+    if (entry_too_long) {
+        return false;
     }
     return writer.ok && changed;
 }
@@ -322,33 +371,46 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     if (!g_ready.load(std::memory_order_acquire)) {
         return;
     }
-    if (g_trace_lines >= kTraceLineLimit) {
+    if (g_trace_lines.load(std::memory_order_relaxed) >= kTraceLineLimit) {
         return;
     }
-    if (g_trace_fd < 0) {
+    int trace_fd = g_trace_fd.load(std::memory_order_acquire);
+    if (trace_fd < 0) {
         // 路径现场拼：配置可能在本进程里被 JNI 改过，甚至此刻才刚设置完成。
         const RedirectSnapshot *config = redirect_snapshot();
         if (config == nullptr || config->internal_prefix[0] == '\0') {
             return;
         }
-        // 静态缓冲：调用方可能只剩几 KB 栈，这里不能再要 4 KB。
-        // 本函数在 g_scratch_busy 释放之后才可能被调用，两个线程同时失败时日志行
-        // 会串行错乱——那只是轨迹文件，宁可写花也不能再拿调用方的栈。
-        static char trace_path[PATH_MAX];
+        // 线程局部缓冲：调用方可能只剩几 KB 栈，这里不能再要 4 KB；而本函数在
+        // g_scratch_busy 释放之后才被调用，用 static 会让并发失败的线程互相写花。
+        thread_local char trace_path[PATH_MAX];
         FixedBuffer path_writer{trace_path, sizeof(trace_path)};
         path_writer.append(config->internal_prefix);
         path_writer.append("/exec_trace.log");
         if (!path_writer.ok) {
             return;
         }
-        g_trace_fd = sys_open(trace_path,
-                              O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-        if (g_trace_fd < 0) {
+        trace_fd = sys_open(trace_path,
+                            O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (trace_fd < 0) {
+            // 记下失败，免得每次 exec 失败都重新 open 一遍。
+            g_trace_fd.store(trace_fd, std::memory_order_release);
             return;
+        }
+        // 两个线程同时到这里时只保留先发布的那一个 fd，后者的 fd 立刻关掉，
+        // 否则进程会持续泄漏描述符（exec 失败可能成百上千次）。
+        int expected = -1;
+        if (!g_trace_fd.compare_exchange_strong(expected, trace_fd,
+                                                std::memory_order_acq_rel,
+                                                std::memory_order_acquire)) {
+            if (expected >= 0) {
+                sys_close(trace_fd);
+                trace_fd = expected;
+            }
         }
     }
 
-    static char line[PATH_MAX + 160];
+    thread_local char line[PATH_MAX + 160];
     FixedBuffer writer{line, sizeof(line)};
     char number[24];
 
@@ -365,9 +427,9 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     writer.append_char('\n');
 
     if (writer.ok && writer.length > 0) {
-        const ssize_t ignored = write(g_trace_fd, line, writer.length);
+        const ssize_t ignored = write(trace_fd, line, writer.length);
         (void) ignored;
-        ++g_trace_lines;
+        g_trace_lines.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -1118,8 +1180,9 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
             env_usable = false;
         }
 
-        // LD_PRELOAD 里同样要带上 shim；已经带了就不重复。
-        if (strstr(ld_preload, g_state.shim_path) == nullptr) {
+        // LD_PRELOAD 里同样要带上 shim；已经带了就不重复（按条目全等判断，
+        // 不能按子串，原因见 preload_list_has）。
+        if (!preload_list_has(ld_preload, g_state.shim_path)) {
             char (&merged)[kPreloadCapacity] = s.merged_preload;
             FixedBuffer preload_writer{merged, sizeof(merged)};
             preload_writer.append(ld_preload);
@@ -1149,6 +1212,24 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     char (&box_user_entry)[64] = s.box_user_entry;
     char (&box_host_entry)[256 + 32] = s.box_host_entry;
 
+    // final_env 必须留一格给结尾的 nullptr，因此始终按 kMaxEnv - 1 这个上限来算。
+    // 以前只有 envp 遍历做了越界判断，后面追加 LD_LIBRARY_PATH / LD_PRELOAD 的
+    // 两处赋值**没有任何检查**：当 inject_guest_env 为 false（宿主自己 exec）而
+    // 调用方又恰好带上这两个变量时，envp 可以填到 511 项，随后两次 push 会写到
+    // final_env[511] 和 final_env[512] —— 数组只有 512 格，第 512 格是 .bss 里
+    // 紧邻 g_scratch 的其它字段，直接被两个指针覆盖。这是真实的越界写。
+    constexpr size_t kEnvCapacity = kMaxEnv - 1;
+
+    // 统一的追加入口：容量不足时置 overflow 并返回 false，调用方只需停止追加。
+    auto push_env = [&](char *entry) -> bool {
+        if (env_count >= kEnvCapacity) {
+            env_overflow = true;
+            return false;
+        }
+        final_env[env_count++] = entry;
+        return true;
+    };
+
     for (size_t i = 0; envp != nullptr && envp[i] != nullptr; ++i) {
         const char *entry = envp[i];
         const char *equals = strchr(entry, '=');
@@ -1169,37 +1250,35 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
             entry_name_is(entry, name_length, "LD_PRELOAD")) {
             continue;
         }
-        if (env_count + 1 >= kMaxEnv) {
-            env_overflow = true;
+        if (!push_env(const_cast<char *>(entry))) {
             break;
         }
-        final_env[env_count++] = const_cast<char *>(entry);
     }
 
     if (!env_overflow && inject_guest_env) {
         const RedirectSnapshot *config = redirect_snapshot();
         // 6 项 BOX_* + 后面的 LD_LIBRARY_PATH / LD_PRELOAD，共最多 8 项。
         constexpr size_t kInjectedEnvEntries = 8;
-        if (env_count + kInjectedEnvEntries >= kMaxEnv) {
+        if (env_count + kInjectedEnvEntries > kEnvCapacity) {
             env_overflow = true;
         } else {
-            final_env[env_count++] = const_cast<char *>("BOX_VM_PRELOAD=1");
+            push_env(const_cast<char *>("BOX_VM_PRELOAD=1"));
             if (g_state.syscall_hook_env[0] != '\0') {
-                final_env[env_count++] = g_state.syscall_hook_env;
+                push_env(g_state.syscall_hook_env);
             }
             if (config != nullptr) {
                 FixedBuffer internal_writer{box_internal_entry, sizeof(box_internal_entry)};
                 internal_writer.append("BOX_IO_INTERNAL_PREFIX=");
                 internal_writer.append(config->internal_prefix);
                 if (internal_writer.ok) {
-                    final_env[env_count++] = box_internal_entry;
+                    push_env(box_internal_entry);
                 }
 
                 FixedBuffer external_writer{box_external_entry, sizeof(box_external_entry)};
                 external_writer.append("BOX_IO_EXTERNAL_PREFIX=");
                 external_writer.append(config->external_prefix);
                 if (external_writer.ok) {
-                    final_env[env_count++] = box_external_entry;
+                    push_env(box_external_entry);
                 }
 
                 FixedBuffer user_writer{box_user_entry, sizeof(box_user_entry)};
@@ -1208,14 +1287,14 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
                 format_decimal(config->user_id, user_id, sizeof(user_id));
                 user_writer.append(user_id);
                 if (user_writer.ok) {
-                    final_env[env_count++] = box_user_entry;
+                    push_env(box_user_entry);
                 }
 
                 FixedBuffer host_writer{box_host_entry, sizeof(box_host_entry)};
                 host_writer.append("BOX_IO_HOST_PACKAGE=");
                 host_writer.append(config->host_package);
                 if (host_writer.ok) {
-                    final_env[env_count++] = box_host_entry;
+                    push_env(box_host_entry);
                 }
             }
         }
@@ -1226,7 +1305,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         writer.append("LD_LIBRARY_PATH=");
         writer.append(ld_library_path);
         if (writer.ok) {
-            final_env[env_count++] = ld_library_entry;
+            push_env(ld_library_entry);
         } else {
             env_overflow = true;
         }
@@ -1236,7 +1315,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         writer.append("LD_PRELOAD=");
         writer.append(ld_preload);
         if (writer.ok) {
-            final_env[env_count++] = ld_preload_entry;
+            push_env(ld_preload_entry);
         } else {
             env_overflow = true;
         }
@@ -1244,7 +1323,8 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
 
     char *const *effective_envp = envp;
     if (env_changed || inject_guest_env) {
-        if (env_overflow || !env_usable) {
+        // env_count 恒 <= kEnvCapacity，这一格一定在数组内。
+        if (env_overflow || !env_usable || env_count > kEnvCapacity) {
             trace_exec_failure("env-overflow", E2BIG, program_to_load);
             return finish(program_to_load, effective_argv, envp, entry_errno);
         }

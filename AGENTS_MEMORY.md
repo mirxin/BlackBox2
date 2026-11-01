@@ -489,6 +489,18 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 - 当前残留：**已清零**。`normalize_path_in_place`（`io_util.h`）改成真正的原地算法，
   不再开 `char normalized[PATH_MAX]`；`apply_redirect_into`（`redirect.cpp`）的映射结果直接写进
   调用方的 `out`，不再多开一份 `char mapped[PATH_MAX]`。两者合计省掉约 8KB/hook 调用。
+- **`0.8.3` 又把 io/syscall 里剩余的大栈缓冲全部改成 `thread_local`**（不是 `.bss` + 单飞）：
+  `io/redirect.cpp`（`resolved`/`mapped`）、`io/path_util.cpp`（`ResolveScratch{base,real}`、
+  `resolve_at_path` 的 `buffer`、`fallback_realpath` 的 `absolute`）、`io/hooks_cwd.cpp`
+  （`reversed`/`mapped`）、`io/hooks_link.cpp`（`target`/`reversed`）、`io/hooks_perm.cpp`（`reversed`）、
+  `io/hooks_temp.cpp`（`TemplateScratch`）、`io/hooks_exec.cpp`（`item`/`mapped_storage`/`trace_path`/`line`）、
+  `syscall/syscall_hook.cpp`（`record_pending_load` 的 `caller_path`）、`syscall/syscall_scan.cpp`
+  （`is_app_so_path`/`is_worth_scanning` 的 `normalized`）。
+  选 `thread_local` 而不是 `.bss` 三个理由：①这些函数都不重入（`hooks_exec` 的 `map_*_into` 除外，
+  那里本来就有 `g_scratch_busy` 单飞）；②vfork 子进程与调用线程共享 TLS，但父进程此时被挂起，
+  不存在并发写；③不需要引入新的锁（锁在 vfork 里会把父进程一起卡死）。
+  **注意** `io/hooks_temp.cpp` 是唯一需要运行时防重入的：`TemplateScratch::in_use` 为真时直接放弃映射
+  透传原模板（语义损失 = 那次临时文件不虚拟化，不会崩）。
 
 ### 5.5 其它待回归 / 待办
 1. **release 首次真正走 R8**（`0.8.00`）：需验证宿主启动、插件加载（boxplugin.json mainClass）、
@@ -499,6 +511,37 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    注意检测方的段级比对是 `crc32Of(region.start)` **直接解引用自身地址空间**，不经任何 syscall ——
    内存侧 hook 天生无效，唯一出路是让**磁盘侧**读到与活内存一致的字节（镜像 / 跳板改写）。
 4. `mprotect` hook 若将来要默认打开，先解决 `DobbyHook(mprotect)` 的地址 0 不确定性。
+4.1 **Dobby 会把目标页强制改成 r-x 且不还原**（`code-patch-tool-posix.cc::DobbyCodePatch`
+   里两次 mprotect 的返回值都不检查、`return kMemoryOperationSuccess` 恒定成功）。原本 rwx 的页
+   （JIT / 自解压 stub / Mod 的 direct-patch 代码）被降权后自写即 SIGSEGV。已在
+   `syscall_scan.cpp:capture_code_pages`/`restore_code_pages` 里按页记录并补回原权限，
+   `syscall_hook.cpp` 与 `crc_svcbrige.cpp` 的插桩点都在 `DobbyInstrument` 之后立刻调用
+   （**失败路径也要恢复**，DobbyInstrument 在查重前就已经降过权）。
+4.2 `is_short_function_head` 只能用于**函数入口**。svc 站点与调用返回点都在函数内部，
+   必须用 `has_terminator_in_head`（只认 ret/br/b）：svc 后面紧跟 `cmn x0,#-4095; b.hi; ret`
+   是 bionic 的常态，用严格判据会把绝大多数合法站点误判成短函数而全部跳过
+   （`0.7.96` 引入后启动日志里连续刷 ~200 行 skip 就是这个原因）。
+4.3 **`d89ec25..1783807` 区间闪退已定位到根因：svc 全量插桩改写了应用 SO 的代码字节**。
+   访客 `com.ChillyRoom.DungeonShooter`（Unity IL2CPP + Mod 的 `libYourSaviour.so` direct-patch）
+   崩在 `Main.StartRoot` 之后。决定性证据来自 Mod 自己的日志：
+   `E Mod_Menu: ProcessPurchase signature-call AOB expected 1 match, found 0` ——
+   Mod 在 `libil2cpp.so` 里按**字节特征（AOB）**扫描，期望命中 1 次实际 0 次，说明代码字节
+   已被改写。改写者是 `syscall_hook.cpp:hook_syscall_site` 的**全量插桩**：旧策略给应用 SO 里
+   **每一个** `svc #0` 都装 `DobbyInstrument`（含静态解不出号的 -1 站点），而 Dobby 会在站点处
+   写入跳板分支。于是 Mod 的特征扫描失败 → 后续 patch 落在错位置 → 数秒后 SIGSEGV
+   （第二轮回归日志里形态已从 SIGBUS 变成 `status=11(SIGSEGV)`，崩溃点从 ~300ms 后移到 ~5.8s）。
+   **已修**：改为“按消费者选择”——`hook_syscall_site` 只给 `g_intercepted_syscalls` 位图里有的号
+   装站点，-1 站点默认跳过；`install_hooks()` 不再无条件登记 `__NR_mprotect`，改为跟
+   `is_all_executive_mem_syscall_hook_enabled()` 走（`set_all_executive_mem_syscall_hook(true)` 时补登记）；
+   `open.cpp:kDefaultLogLimit` 从 200 改为 **0**（默认不登记 openat 观察者，否则 openat 站点仍会被
+   大面积插桩）；无消费者时四处整条链路短路：`preload_init`、`scan_after_load`、
+   `on_dlopen_enter`、`on_android_dlopen_ext_enter`（最后两个尤其重要 —— dlopen 的**返回点**
+   本身就落在应用 SO 的调用方里，照样会改写字节）。
+   A/B 开关：`BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧的全量插桩行为。
+   仍需注意：`hide/map_hider.cpp` 的锁序反转会让 ART 的 uffd 操作超时
+   （日志 `userfaultfd: MOVE ioctl seems unsupported: Connection timed out`），之后 uffd 托管页
+   被访问即 SIGBUS —— 这是**独立的第二诱因**，当前实现已做无锁分类 + 锁外 read，但任何新增的
+   “持锁 + 阻塞 syscall” 都会让它复发。
 5. ~~`ContentProviderDelegate.injectHook()` 仍是注释状态（`:65`），确认是否要恢复。~~
    **已结案**：确认不恢复。那段注释代码已被 `ContentProviderStub` / `SettingsProviderStub` 的
    `wrapper()` 方案取代，注释块连同 `mProvider` 字段一起删除；`init()` 里同样的
@@ -569,6 +612,8 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.3-W2 | 工作区 | io/ 二次加固（审查+修闪退）：**真实越界写修复**——`hooked_execve` 组装 envp 时遍历只查 `env_count+1>=kMaxEnv`，但随后追加 `LD_LIBRARY_PATH`/`LD_PRELOAD` 两处 `final_env[env_count++]` **完全无检查**，host 自己 exec（inject_guest_env=false）且调用方带这两个变量时可写穿 `final_env[512]` 踩坏 .bss 邻字段；改为统一 `push_env`（容量 `kMaxEnv-1`）。`g_trace_fd`/`g_trace_lines` 改 `std::atomic<int>`（原先多线程数据竞争+fd 泄漏）。`preload_list_has` 替换 shim 去重的 `strstr`（子串误判漏注入）。`map_path/preload_list_into` 条目 ≥PATH_MAX 整表放弃不再截断照写。**vfork 堆死锁**：open/openat/fopen/freopen/creat/chdir 及全部 dirfd/stat/fs/meta/xattr/dir/link hook 从 `std::string` 改为零分配 `apply_redirect_buf`/`redirect_at_path_buf`（线程局部 8 槽 `PathArena`，`_at_path_buf` 占 2 槽，抗 renameat 双路径与 open→filter→open 重入）；`redirect_at_path` 修"相对路径解析结果被丢弃"语义漏洞。`hooked_realpath` 例外保留 std::string（bionic realpath 逐组件调 lstat/readlink 会绕回槽位）。`hooked_freopen` 无 trampoline 不再返回 nullptr（sys_open+dup2 降级），`fopen/freopen` 校验空 mode 返回 EINVAL。`scandir_at` 比较器改真实转发函数（去函数指针 cast 的 UB）。`sys_getcwd(nullptr,size)` 加 1MB 分配上限 |
+| 0.8.3-W | 工作区 | 健壮性加固（对齐 §5.4/§5.5-4.x）：修 `hooked_mkdtemp`/`hooked_mktemp` 返回内部缓冲（悬垂指针，已改为返回入参）；`hooks_temp` 六个 hook 补裸 syscall 降级（不再 ENOSYS）；io/syscall 剩余大栈缓冲全改 `thread_local`；`apply_redirect_into` 所有失败路径 `out[0]='\0'`；`scandir_at` 入口清 `*name_list` 并保留 errno；`BinarySyscallFinder` 新增 `is_function_terminator`/`has_terminator_in_head`（svc 站点不再误判短函数）；`capture_code_pages`/`restore_code_pages` 修补 Dobby 的页权限降级；skip 日志限流 8 条；**闪退根因修复**：svc 插桩从“全量”改为“按消费者选择”（`hook_syscall_site` 只装位图里的号、-1 站点跳过），`install_hooks()` 不再无条件登记 `__NR_mprotect`，open 日志默认上限 200→0，无消费者时整条扫描链路短路，A/B 开关 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧行为（详见 §5.5-4.3） |
 | 0.8.1-W | `fa76a34` | crc 性能：镜像重建 250ms 节流、`ImageReader` 单开多读、`copy_file_range`、匿名跳板改 16KB 批量读、`site_already_patched` 尾部优先 |
 | 0.8.00 | `0b7954c` | proguard 规则收拢到 `gradle/consumer-rules.pro`（唯一）+ app release 首开 R8；io hook 表 79→97（新增 `hooks_temp`/`hooks_mnt`）、io 兜底全改裸 syscall、命名去重 |
 | 0.7.99 | `be04734` | box-client 去死代码（注解式 hook 四件套 `ProxyMethod`/`ProxyMethods`/`ScanClass`/`ResultStaticMethodProxy`、`onlyProxy`）；`isBadEnv` 收敛为 `default`；`BJobManager` 改继承 `BlackManager`；`ClientServiceManager`/`ClientJobServiceManager` 包名改到 `client.stub` |

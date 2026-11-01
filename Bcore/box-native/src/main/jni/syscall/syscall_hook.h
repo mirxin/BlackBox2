@@ -15,11 +15,16 @@
 // openat()/read() 这类 libc 封装时，svc 在 libc.so 里，不会命中本模块的回调；
 // 只有应用自己在 so 里内联（或自带 syscall 封装）的 svc #0 才会被看到。
 //
-// 安装策略是**全量插桩**：应用 SO 里每个 svc 站点都装 DobbyInstrument，不按号过滤
-// （静态解不出号的 -1 站点也装）。要不要为某个号做事推迟到运行期：先查 512 位消费者
-// 位图，没登记就立刻返回。登记来源是 register_svc_observer() 与 __NR_mprotect
-// （安装时无条件登记，是否真扫描由 exec-mem 监听开关决定）。
-// 需要 A/B 排查时可设 BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1，只跳过 -1 站点。
+// 安装策略是**按消费者选择**：只给“已经有模块登记”的 syscall 号装 DobbyInstrument，
+// 并且静态解不出号的站点（-1）默认跳过。
+//
+// 曾经的策略是“全量插桩”——应用 SO 里每个 svc 站点都装，理由是这样漏装之后补不
+// 回来（扫描按文件去重）。但这会改写应用 SO 的代码字节，破坏自带完整性校验或按字节
+// 特征（AOB / signature scan）定位函数的应用：实测 libil2cpp.so 被全量改写后，Mod
+// 打出 "AOB expected 1 match, found 0"，随后它的 patch 落在错位置，几秒后 SIGSEGV。
+// 所以改成默认只装消费者关心的号；要恢复老行为做 A/B 时设
+// BOX_VM_SYSCALL_INSTRUMENT_ALL=1，该模式下再设
+// BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1 可只排除 -1 站点。
 //
 // 由于会改写应用 SO 的代码页，补丁必须等库加载完成（linker 可见）之后再做；Dobby
 // 安装本身由 syscall_scan.h 的 PatchGuard 串行化。

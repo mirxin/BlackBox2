@@ -8,8 +8,7 @@
 namespace box::io {
 
 int hooked_access(const char *pathname, int mode) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_access.get()) {
         return original(final_path, mode);
@@ -18,7 +17,7 @@ int hooked_access(const char *pathname, int mode) {
 }
 
 int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_faccessat.get()) {
         return original(at.dirfd, at.path(), mode, flags);
@@ -27,8 +26,7 @@ int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags) {
 }
 
 int hooked_stat(const char *pathname, struct stat *buf) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_stat.get()) {
         return original(final_path, buf);
@@ -37,8 +35,7 @@ int hooked_stat(const char *pathname, struct stat *buf) {
 }
 
 int hooked_lstat(const char *pathname, struct stat *buf) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_lstat.get()) {
         return original(final_path, buf);
@@ -47,7 +44,7 @@ int hooked_lstat(const char *pathname, struct stat *buf) {
 }
 
 int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_fstatat.get()) {
         return original(at.dirfd, at.path(), buf, flags);
@@ -57,7 +54,7 @@ int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags)
 
 int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
                  struct statx *buf) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_statx.get()) {
         return original(at.dirfd, at.path(), flags, mask, buf);
@@ -66,8 +63,7 @@ int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
 }
 
 int hooked_statfs(const char *pathname, struct statfs *buf) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_statfs.get()) {
         return original(final_path, buf);
@@ -76,8 +72,7 @@ int hooked_statfs(const char *pathname, struct statfs *buf) {
 }
 
 int hooked_statvfs(const char *pathname, struct statvfs *buf) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_statvfs.get()) {
         return original(final_path, buf);
@@ -86,8 +81,7 @@ int hooked_statvfs(const char *pathname, struct statvfs *buf) {
 }
 
 long hooked_pathconf(const char *pathname, int name) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_pathconf.get()) {
         return original(final_path, name);

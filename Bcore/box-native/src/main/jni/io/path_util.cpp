@@ -14,13 +14,32 @@
 namespace box::io {
 namespace {
 
+// 超长时明确置空串而不是“什么都不写”：调用方随后会把它当路径读，
+// 留一个未初始化缓冲比读到空串糟得多。
 void copy_string(char *out, size_t capacity, const char *value) {
-    const size_t length = strlen(value);
+    if (out == nullptr || capacity == 0) {
+        return;
+    }
+    const size_t length = value == nullptr ? 0 : strlen(value);
     if (length >= capacity) {
+        out[0] = '\0';
         return;
     }
     memcpy(out, value, length + 1);
 }
+
+// 相对路径解析用的两块 PATH_MAX 缓冲。
+//
+// 放在线程局部而不是栈上：这些函数被每一个 io hook 间接调用，而 hook 可能跑在
+// 栈很小的线程里（Kotlin 协程 worker / Binder / vfork 子进程复用调用线程栈，
+// 见 AGENTS_MEMORY §5.4）。函数体内只用裸 syscall 与纯字符串操作，不会重入到
+// 自己，所以线程局部是安全的；省下的 8KB 栈就是实打实的余量。
+struct ResolveScratch {
+    char base[PATH_MAX];
+    char real[PATH_MAX];
+};
+
+thread_local ResolveScratch g_resolve_scratch;
 
 }  // namespace
 
@@ -44,17 +63,18 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
         return true;
     }
 
-    char base[PATH_MAX];
-    char real[PATH_MAX];
+    char *base = g_resolve_scratch.base;
+    char *real = g_resolve_scratch.real;
+    constexpr size_t kBufferSize = PATH_MAX;
     if (dirfd == AT_FDCWD) {
-        if (sys_getcwd(real, sizeof(real)) == nullptr) {
+        if (sys_getcwd(real, kBufferSize) == nullptr) {
             return false;
         }
     } else {
         char proc[64];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", dirfd);
-        const ssize_t length = sys_readlink(proc, real, sizeof(real) - 1);
-        if (length <= 0) {
+        const ssize_t length = sys_readlink(proc, real, kBufferSize - 1);
+        if (length <= 0 || static_cast<size_t>(length) >= kBufferSize) {
             return false;
         }
         real[length] = '\0';
@@ -69,8 +89,12 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
     }
 
     // 真实 cwd / fd 目标若位于虚拟根下，换回 guest 看到的逻辑路径。
-    if (!reverse_redirect_into(real, base, sizeof(base))) {
-        copy_string(base, sizeof(base), real);
+    if (!reverse_redirect_into(real, base, kBufferSize)) {
+        copy_string(base, kBufferSize, real);
+        if (base[0] == '\0') {
+            errno = ENAMETOOLONG;
+            return false;
+        }
     }
 
     const size_t base_length = strlen(base);
@@ -89,7 +113,7 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
 }
 
 std::string resolve_at_path(int dirfd, const char *pathname) {
-    char buffer[PATH_MAX];
+    thread_local char buffer[PATH_MAX];
     if (!resolve_at_path_into(dirfd, pathname, buffer, sizeof(buffer))) {
         return std::string();
     }
@@ -131,7 +155,7 @@ char *fallback_realpath(const char *path, char *resolved) {
         return nullptr;
     }
 
-    char absolute[PATH_MAX];
+    thread_local char absolute[PATH_MAX];
     if (path[0] == '/') {
         if (strlen(path) >= sizeof(absolute)) {
             errno = ENAMETOOLONG;
@@ -139,13 +163,17 @@ char *fallback_realpath(const char *path, char *resolved) {
         }
         copy_string(absolute, sizeof(absolute), path);
     } else {
-        char real[PATH_MAX];
-        char base[PATH_MAX];
-        if (sys_getcwd(real, sizeof(real)) == nullptr) {
+        char *real = g_resolve_scratch.real;
+        char *base = g_resolve_scratch.base;
+        if (sys_getcwd(real, PATH_MAX) == nullptr) {
             return nullptr;
         }
-        if (!reverse_redirect_into(real, base, sizeof(base))) {
-            copy_string(base, sizeof(base), real);
+        if (!reverse_redirect_into(real, base, PATH_MAX)) {
+            copy_string(base, PATH_MAX, real);
+            if (base[0] == '\0') {
+                errno = ENAMETOOLONG;
+                return nullptr;
+            }
         }
         const size_t base_length = strlen(base);
         const size_t path_length = strlen(path);
@@ -167,12 +195,16 @@ char *fallback_realpath(const char *path, char *resolved) {
         errno = ENOENT;
         return nullptr;
     }
-    if (strlen(absolute) >= PATH_MAX) {
+    const size_t length = strlen(absolute);
+    if (length >= PATH_MAX) {
         errno = ENAMETOOLONG;
         return nullptr;
     }
     if (resolved != nullptr) {
-        return strcpy(resolved, absolute);
+        // libc 契约：调用方给的缓冲至少 PATH_MAX。这里仍按已知长度显式拷贝，
+        // 不用 strcpy，避免将来有人在上面再套一层更小的缓冲。
+        memcpy(resolved, absolute, length + 1);
+        return resolved;
     }
     return strdup(absolute);
 }

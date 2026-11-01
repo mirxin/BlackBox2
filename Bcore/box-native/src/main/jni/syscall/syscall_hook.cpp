@@ -35,7 +35,8 @@ namespace box::syscall_hook
         // svc 消费者位图 / 观察者表
         // ---------------------------------------------------------------------------
 
-        // 安装是全量的，这里才是唯一的决策点：没登记的号一条位图查询就返回。
+        // 消费者位图：“哪些 syscall 号有模块关心”。hook_syscall_site 只给位图里
+        // 有的号装站点，运行期分派也先查这一位。
         std::atomic<uint64_t> g_intercepted_syscalls[kSyscallMaskBits / 64] = {};
 
         struct SvcObserverEntry
@@ -58,6 +59,9 @@ namespace box::syscall_hook
         // 字节）。站点所在的这 16 字节必须落在同一个可执行映射里。
         constexpr size_t kInstrumentPatchSize = 16;
 
+        // 16 字节最多跨两页（站点距页尾不足 16 字节时），留 2 个名额。
+        constexpr size_t kMaxPatchedPages = 2;
+
         // 诊断开关：只跳过“静态解不出号”的站点（-1）。默认关闭：-1 站点正是应用
         // 内联封装 syscall 时唯一能覆盖到的部分。留着只用于 A/B 定位补丁副作用。
         bool skip_unknown_sites_enabled()
@@ -68,6 +72,38 @@ namespace box::syscall_hook
                 return value != nullptr && value[0] == '1' && value[1] == '\0';
             }();
             return enabled;
+        }
+
+        // 诊断开关：恢复“全量插桩”老行为（每个 svc 站点都装，不管有没有消费者）。
+        //
+        // 默认关闭，也就是只插桩“有消费者登记”的号（见 hook_syscall_site）。这不是
+        // 性能优化，而是正确性问题：DobbyInstrument 会在站点处改写指令字节，而很多
+        // 应用 SO 自带完整性校验或按字节特征（AOB/signature scan）定位函数。把
+        // libil2cpp.so 里所有 svc #0 都改成跳板之后，这些扫描会直接找不到特征——实测
+        // 表现就是 Mod 的 "AOB expected 1 match, found 0"，随后它的后续 patch 打在
+        // 错位置，几秒后 SIGSEGV。
+        bool instrument_all_sites_enabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *value = getenv("BOX_VM_SYSCALL_INSTRUMENT_ALL");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return enabled;
+        }
+
+        // 是否登记过任何消费者。为 false 时整条扫描 / 插桩链路都可以直接跳过：
+        // 装了也没有回调会跑，却要改写应用 SO 的代码字节（见 hook_syscall_site）。
+        bool any_intercepted_syscall()
+        {
+            if (instrument_all_sites_enabled())
+                return true;
+            for (int i = 0; i < kSyscallMaskBits / 64; ++i)
+            {
+                if (g_intercepted_syscalls[i].load(std::memory_order_acquire) != 0)
+                    return true;
+            }
+            return false;
         }
 
         std::mutex g_hook_mutex;
@@ -147,15 +183,35 @@ namespace box::syscall_hook
             return ok;
         }
 
+        // 跳过的站点在启动时会成百上千，全量 LOGW 会把 logd 与主线程一起拖慢。
+        // 只留前几条，之后的失败静默（生产环境要求模块正常时不出声）。
+        constexpr int kSkipLogBudget = 8;
+        std::atomic<int> g_skip_log_budget{kSkipLogBudget};
+
+        bool may_log_skip()
+        {
+            int remaining = g_skip_log_budget.load(std::memory_order_relaxed);
+            while (remaining > 0)
+            {
+                if (g_skip_log_budget.compare_exchange_weak(remaining, remaining - 1,
+                                                            std::memory_order_relaxed))
+                    return true;
+            }
+            return false;
+        }
+
         // 所有 DobbyInstrument 的唯一入口。
         //
         // 目标并不可信：svc 站点来自扫描快照，返回点/入口来自运行期寄存器。这里逐层
         // 验证，任何一层不过就放弃 —— 绝不让 Dobby 往“不可写 / 已消失”的页 memcpy
         // （它不检查 mprotect 与 memcpy 的返回值）。
         //
+        // entry_symbol 区分目标的性质：函数入口按“短函数”严格判据（条件分支也算
+        // 结束），函数内部的 svc 站点与调用返回点只挡真正的终止指令。
+        //
         // 返回 true 表示调用后该地址已装好（含“本来就装过”）。
         bool instrument_with_checks(void *target, dobby_instrument_callback_t handler,
-                                    const char *what)
+                                    const char *what, bool entry_symbol)
         {
             if (target == nullptr || handler == nullptr)
                 return false;
@@ -163,7 +219,8 @@ namespace box::syscall_hook
             const uintptr_t address = reinterpret_cast<uintptr_t>(target);
             if ((address & (sizeof(uint32_t) - 1u)) != 0)
             {
-                LOGW("syscall hook: skip %s at %p (unaligned)", what, target);
+                if (may_log_skip())
+                    LOGW("syscall hook: skip %s at %p (unaligned)", what, target);
                 return false;
             }
 
@@ -182,21 +239,26 @@ namespace box::syscall_hook
                 return false;
             }
 
-            // 2. 函数本身必须够 16 字节：前 3 条指令内出现 ret/br/b 等控制流，说明
-            //    函数在 16 字节内结束，Dobby 的 inline patch 会改写相邻函数（典型：
+            // 2. patch 不能越出当前函数。入口地址与函数内部站点要用不同判据：
+            //    入口处前 3 条出现任何控制流都说明函数很短（典型：
             //    tee_arm64_read_cntvct 只有 isb;mrs;ret 共 12 字节，patch 会吃掉
-            //    tee_arm64_read_cntfrq 的 isb，执行到入口即 SIGILL）。
+            //    tee_arm64_read_cntfrq 的 isb，执行到入口即 SIGILL）；而 svc 站点后面
+            //    紧跟 cmn x0,#-4095; b.hi; ret 这种错误处理尾是常态，那里只挡 ret/br/b。
             uint32_t head[4] = {};
             if (read_self_memory(address, head, sizeof(head)) != sizeof(head))
             {
                 release_instrument_target(target);
                 return false;
             }
-            if (is_short_function_head(head))
+            const bool too_short =
+                entry_symbol ? is_short_function_head(head) : has_terminator_in_head(head);
+            if (too_short)
             {
-                LOGW("syscall hook: skip %s at %p (function shorter than %u bytes; "
-                     "would clobber neighbour)",
-                     what, target, static_cast<unsigned>(kInstrumentPatchSize));
+                if (may_log_skip())
+                    LOGW("syscall hook: skip %s at %p (%s within %u bytes; "
+                         "would clobber neighbour)",
+                         what, target, entry_symbol ? "control flow" : "terminator",
+                         static_cast<unsigned>(kInstrumentPatchSize));
                 release_instrument_target(target);
                 return false;
             }
@@ -208,16 +270,28 @@ namespace box::syscall_hook
                 return false;
             }
 
-            // 4. 记下补丁前的首指令，装完对比；Dobby 静默失败时至少留日志并允许重试。
+            // 4. 记下补丁前的首指令与页权限。前者用于事后确认 Dobby 真的写了补丁，
+            //    后者用于抵消 Dobby 把页强制改成 r-x（见第 5 步）。
             uint32_t before = 0;
             const bool have_before =
                 read_self_memory(address, &before, sizeof(before)) == sizeof(before);
+            // 16 字节补丁可能跨页：Dobby 会把改写到的每一页都降成 r-x。
+            CodePageProtection pages[kMaxPatchedPages] = {};
+            const size_t page_count =
+                capture_code_pages(address, kInstrumentPatchSize, pages, kMaxPatchedPages);
 
             int result = RT_FAILED;
             {
                 PatchGuard guard;
                 result = DobbyInstrument(target, handler);
             }
+            // 5. Dobby 的 DobbyCodePatch 无论成败都返回成功，并且会把目标页强行改成
+            //    r-x。原来就是 rwx 的页（JIT、自解压、Mod 的 direct-patch 代码）被
+            //    降权后，自己再写回去就是 SIGSEGV。这里用插桩前记录的权限补回去。
+            //    失败路径也要恢复：DobbyInstrument 在查重之前就把页降过权了。
+            if (page_count != 0)
+                restore_code_pages(pages, page_count);
+
             if (result != RT_SUCCESS)
             {
                 LOGW("syscall hook: DobbyInstrument failed for %s at %p", what, target);
@@ -230,7 +304,9 @@ namespace box::syscall_hook
                 read_self_memory(address, &after, sizeof(after)) == sizeof(after) &&
                 after == before)
             {
-                LOGW("syscall hook: %s at %p looks unpatched after DobbyInstrument", what, target);
+                if (may_log_skip())
+                    LOGW("syscall hook: %s at %p looks unpatched after DobbyInstrument",
+                         what, target);
                 release_instrument_target(target);
                 return false;
             }
@@ -243,18 +319,31 @@ namespace box::syscall_hook
             if (site == nullptr)
                 return true;
 
-            // 安装阶段不做号过滤：应用常把 syscall 封装成内联汇编或自定义调用约定，
-            // 号要么只能运行期从 x8 读（-1），要么虽然可解但当前没人登记。现在漏装
-            // 之后也补不回来（扫描按文件去重），所以统一装上，运行期再查位图。
-            if (syscall_number < 0 && skip_unknown_sites_enabled())
+            // 只插桩“现在就有消费者”的号。理由见 instrument_all_sites_enabled()：
+            // 改写站点字节会破坏应用 SO 自带的完整性校验与特征码扫描，而被改写的
+            // 那些号如果没有模块关心，运行期也是立刻返回 —— 纯收益为负。
+            //
+            // -1（静态解不出号）同样默认跳过：它连“现在有没有消费者”都无法判断。
+            if (!instrument_all_sites_enabled())
+            {
+                if (syscall_number < 0)
+                    return true;
+                if (!is_syscall_intercepted(syscall_number))
+                    return true;
+            }
+            else if (syscall_number < 0 && skip_unknown_sites_enabled())
+            {
+                // 全量模式下仍可按需排除 -1 站点（A/B 定位补丁副作用）。
                 return true;
+            }
 
             // 扫描到安装之间站点可能被改写（别的框架先装、或页被重映射）：
             // 首指令仍是 svc #0 才值得 patch。
             if (!is_syscall_instruction(reinterpret_cast<uintptr_t>(site)))
                 return true;
 
-            instrument_with_checks(site, on_syscall_instruction, "svc site");
+            instrument_with_checks(site, on_syscall_instruction, "svc site",
+                                  /*entry_symbol=*/false);
             return true;
         }
 
@@ -341,7 +430,8 @@ namespace box::syscall_hook
             if (site == nullptr)
                 return false;
             // 同一个 `bl dlopen` 只装一次由 instrument_with_checks 的登记表保证。
-            return instrument_with_checks(site, on_load_return, "loader return site");
+            return instrument_with_checks(site, on_load_return, "loader return site",
+                                          /*entry_symbol=*/false);
         }
 
         void scan_after_load(const char *filename)
@@ -350,6 +440,10 @@ namespace box::syscall_hook
                 return;
             const SyscallSiteVisitor visitor = g_visitor.load(std::memory_order_acquire);
             if (visitor == nullptr)
+                return;
+            // 没有任何消费者登记时，扫描只会消耗启动时间（每个应用 SO 都要读一遍
+            // 代码段），装出来的站点也不会有回调跑 —— 直接跳过。
+            if (!any_intercepted_syscall())
                 return;
             g_in_scan = true;
             reset_patch_page_cache();
@@ -555,7 +649,10 @@ namespace box::syscall_hook
             }
 
             bool mapped = false;
-            char caller_path[PATH_MAX] = {};
+            // 线程局部而不是栈上：本函数跑在 dlopen 入口回调里，而 dlopen 可能由
+            // 栈很小的线程发起（AGENTS_MEMORY §5.4）。
+            thread_local char caller_path[PATH_MAX];
+            caller_path[0] = '\0';
             for_each_maps_entry([&](const MapsEntry &entry)
                                 {
                 if (caller < entry.start || caller >= entry.end) return true;
@@ -614,6 +711,10 @@ namespace box::syscall_hook
             (void)address;
             if (context == nullptr || suspended())
                 return;
+            // 没有消费者时不需要知道加载结果：返回点插桩会改写调用方（应用 SO）
+            // 的代码字节，而扫描出来的站点也不会有回调跑。
+            if (!any_intercepted_syscall())
+                return;
             drain_deferred();
             record_pending_load("dlopen",
                                 reinterpret_cast<const char *>(context->general.regs.x0),
@@ -624,6 +725,9 @@ namespace box::syscall_hook
         {
             (void)address;
             if (context == nullptr || suspended())
+                return;
+            // 同 on_dlopen_enter：没有消费者就不碰返回点。
+            if (!any_intercepted_syscall())
                 return;
             drain_deferred();
             record_pending_load("android_dlopen_ext",
@@ -714,7 +818,7 @@ namespace box::syscall_hook
                 return false;
             }
 
-            return instrument_with_checks(target, handler, symbol);
+            return instrument_with_checks(target, handler, symbol, /*entry_symbol=*/true);
         }
 
         int install_loader_watch()
@@ -868,6 +972,11 @@ namespace box::syscall_hook
             LOGW("syscall hook: BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1: svc sites whose number "
                  "cannot be decoded statically are NOT instrumented (diagnostic mode)");
         }
+        if (instrument_all_sites_enabled())
+        {
+            LOGW("syscall hook: BOX_VM_SYSCALL_INSTRUMENT_ALL=1: every svc site in application "
+                 "SO files is instrumented (diagnostic mode; rewrites application code bytes)");
+        }
 
         return installed;
     }
@@ -877,6 +986,11 @@ namespace box::syscall_hook
         load_all_executive_mem_syscall_hook_from_env();
 
         install_raw_syscall_hook();
+
+        // 没有任何消费者登记时不必扫描：扫描只会在应用 SO 的代码段上白跑一遍，
+        // 装出来的站点也永远不会被回调（见 scan_after_load 的同名判断）。
+        if (!any_intercepted_syscall())
+            return;
 
         if (is_android_java_process())
         {

@@ -356,7 +356,9 @@ bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
 
     // Dobby 的 16 字节补丁会整段吃掉页内代码，装之前必须确认：
     //   1. 这 16 字节确实落在一个可读可执行的映射里；
-    //   2. 函数本身不短于 16 字节（前 3 条指令内就出现控制流 = 会吃掉邻居）；
+    //   2. patch 不会越过当前函数（svc 站点在函数内部，只有 ret/br/b 才算结束；
+    //      这里不能用 is_short_function_head：svc 后面紧跟 cmn/b.hi/ret 是常态，
+    //      用它会把绝大多数站点误判成短函数而全部跳过）；
     //   3. 这一页能被 mprotect 成可写（MAP_SHARED 只读文件映射会 EACCES，而 Dobby
     //      的 memcpy 不检查返回值，硬写就是 SIGSEGV）。
     box::syscall_hook::MemoryRangeState window;
@@ -368,12 +370,16 @@ bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
     if (box::syscall_hook::read_self_memory(address, head, sizeof(head)) != sizeof(head)) {
         return true;
     }
-    if (is_short_function_head(head)) {
+    if (has_terminator_in_head(head)) {
         return true;
     }
     if (!box::syscall_hook::prepare_code_page_for_patch(address)) {
         return true;
     }
+    // Dobby 之后会把改写到的每一页强行改成 r-x 且不还原；先记下原权限，装完补回去。
+    // 16 字节补丁可能跨页，所以按页记而不是只记站点所在的那一页。
+    box::syscall_hook::CodePageProtection pages[2] = {};
+    const size_t page_count = box::syscall_hook::capture_code_pages(address, 16, pages, 2);
 
     // 框架可能已经装过（我们的观察者照样会被调用），Dobby 会返回失败。
     // 无论成功失败都记下来：成功的不必重装，失败的每轮重试也只会白刷日志
@@ -383,6 +389,11 @@ bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
         // Dobby 的补丁内存池不是线程安全的，必须和框架的安装路径共用同一把锁。
         box::syscall_hook::PatchGuard guard;
         result = DobbyInstrument(site, on_probe_svc_site);
+    }
+    // Dobby 会把目标页强行改成 r-x 且不还原：原本可写的页（JIT / Mod 的
+    // direct-patch 代码）之后自写就会崩，这里补回插桩前的原权限。
+    if (page_count != 0) {
+        box::syscall_hook::restore_code_pages(pages, page_count);
     }
     remember_patched_site(address);
     if (result == RT_SUCCESS) {

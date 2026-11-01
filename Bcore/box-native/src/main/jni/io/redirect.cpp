@@ -33,6 +33,28 @@ std::string g_config_external;
 std::string g_config_host;
 std::atomic<const RedirectSnapshot *> g_snapshot{nullptr};
 
+// 零分配路径缓冲池。
+//
+// open/openat 等 vfork 文件动作不能 malloc，也不能让返回的路径指向一块会被后续
+// 调用覆盖的单例缓冲。这里给每个线程准备一组 PATH_MAX 槽位，按顺序取用：
+//   - apply_redirect_buf 占 1 槽；
+//   - redirect_at_path_buf 占 2 槽（full / mapped）。
+// 8 槽可以覆盖 open -> filter -> open -> ... 以及 renameat 双路径等常见嵌套。
+// 如果嵌套超过槽数，最外层的路径可能被覆盖，因此**不能把槽位指针跨过一次会
+// 深入 libc 的调用长期保存**（realpath 就是这种场景，它改用 std::string）。
+struct PathArena {
+    char slots[8][PATH_MAX];
+    size_t next = 0;
+};
+
+thread_local PathArena g_path_arena;
+
+char *acquire_path_slot() {
+    char *slot = g_path_arena.slots[g_path_arena.next];
+    g_path_arena.next = (g_path_arena.next + 1) % 8;
+    return slot;
+}
+
 std::string trim_trailing_slashes(const std::string &value) {
     std::string result = value;
     while (result.size() > 1 && result.back() == '/') {
@@ -284,13 +306,16 @@ const char *apply_redirect(const char *path, std::string &storage) {
         return path;
     }
 
-    char resolved[PATH_MAX];
+    // 这两块缓冲放线程局部而不是栈上：apply_redirect 是每个 io hook 的必经之路，
+    // 而 hook 可能跑在栈很小的线程里（AGENTS_MEMORY §5.4）。函数体只在解析路径时
+    // 用到它们，且不会递归调用自己，线程局部安全；省下的 8KB 栈比一次 TLS 访问值钱。
+    thread_local char resolved[PATH_MAX];
+    thread_local char mapped[PATH_MAX];
     const char *absolute = resolve_absolute(path, resolved);
     if (absolute == nullptr) {
         return path;
     }
 
-    char mapped[PATH_MAX];
     if (map_with_config(absolute, *config, mapped, sizeof(mapped))) {
         normalize_path_in_place(mapped);
         if (strcmp(mapped, path) == 0) {
@@ -317,12 +342,16 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     if (path == nullptr || out == nullptr || out_size == 0) {
         return path;
     }
+    // 每个退出路径都保证 out 是空串或完整结果，调用方永远不需要分辨“没写”。
+    out[0] = '\0';
     const RedirectSnapshot *config = redirect_snapshot();
     if (config == nullptr) {
         return path;
     }
 
-    char resolved[PATH_MAX];
+    // 线程局部：apply_redirect_into 是每个 io hook 的必经之路，hook 线程栈可能
+    // 很小（AGENTS_MEMORY §5.4）。这里只用于相对路径解析，不重入。
+    thread_local char resolved[PATH_MAX];
     const char *absolute = resolve_absolute(path, resolved);
     if (absolute == nullptr) {
         return path;
@@ -340,6 +369,10 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
         result = out;
     } else {
         if (path[0] == '/') {
+            // map_with_config 是边拼边写 out 的（FixedBuffer），中途失败会留下半截
+            // 内容。调用方按契约必须只用返回值，但留个明确的空串，免得有人顺手
+            // 读了 out 拿到半条路径。
+            out[0] = '\0';
             return path;
         }
         // 相对路径即使没有命中映射也要解析成绝对路径，execve 依赖这一点
@@ -353,6 +386,7 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     }
     const size_t length = strlen(result);
     if (length >= out_size) {
+        out[0] = '\0';
         return path;
     }
     if (result != out) {
@@ -407,11 +441,68 @@ AtPath redirect_at_path(int dirfd, const char *pathname) {
     if (pathname == nullptr) {
         return at;
     }
+    // 相对路径要先按 dirfd 解析成 guest 视角的绝对路径，否则内核会基于真实 dirfd
+    // 解析，绕过虚拟根。注意这里的 full 是局部临时对象，只能在本函数内使用。
     const std::string full = resolve_at_path(dirfd, pathname);
     if (full.empty()) {
         return at;
     }
     if (apply_redirect(full.c_str(), at.storage) != full.c_str()) {
+        at.dirfd = AT_FDCWD;
+        return at;
+    }
+
+    // 没有命中映射（例如 dirfd 本来就在虚拟根里，路径已经是真实路径）。
+    // 旧实现直接返回，于是 at.storage 为空、at.dirfd 仍是调用方的 dirfd，
+    // path() 退回**原始相对路径** —— 上面费力解析出来的绝对路径被丢掉，
+    // dirfd 重新参与解析。这里把解析结果留下来，把 dirfd 归一成 AT_FDCWD，
+    // 保证下发的一定是刚才解析好的那一条路径。
+    if (full != pathname) {
+        at.storage = full;
+        at.dirfd = AT_FDCWD;
+    }
+    return at;
+}
+
+const char *apply_redirect_buf(const char *path) {
+    if (path == nullptr) {
+        return path;
+    }
+    // 线程局部：vfork 子进程里不能分配内存，而这里给每个 io hook 用。
+    //
+    // 用多个槽位而不是单独一块，是为了扛住重入：open 家族在拿到映射结果后会
+    // 再经过 filter_open_path（crc 的文件替换器），回调内部若再次进入 open，
+    // 就会再次调用本函数。每次调用占一个新槽，外层正在用的路径不会被覆盖。
+    char *slot = acquire_path_slot();
+    return apply_redirect_into(path, slot, PATH_MAX);
+}
+
+AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
+    AtPathView at;
+    at.dirfd = dirfd;
+    at.original = pathname;
+    if (pathname == nullptr) {
+        return at;
+    }
+
+    // full 与 mapped 必须是两块独立缓冲：map_with_config 边读 path 边写 out，
+    // 别名会让输入被自己的输出覆盖。两个槽都来自同一 arena，因此 renameat/linkat
+    // 连续解析两条路径时也不会互相覆盖。
+    char *full = acquire_path_slot();
+    char *mapped = acquire_path_slot();
+
+    if (!resolve_at_path_into(dirfd, pathname, full, PATH_MAX)) {
+        return at;
+    }
+
+    const char *result = apply_redirect_into(full, mapped, PATH_MAX);
+    if (result == mapped) {
+        at.mapped = mapped;
+        at.dirfd = AT_FDCWD;
+    } else if (full[0] != '\0' && strcmp(full, pathname) != 0) {
+        // 没有命中映射，但 full 仍然是解析出来的绝对路径：直接下发给内核，
+        // 并把 dirfd 归一成 AT_FDCWD，避免内核基于真实 dirfd 重新解析。
+        at.mapped = full;
         at.dirfd = AT_FDCWD;
     }
     return at;

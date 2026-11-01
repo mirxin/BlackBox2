@@ -282,6 +282,13 @@ char *sys_getcwd(char *buf, size_t size) {
         if (size == 0) {
             size = 4096;
         }
+        // 内核把路径长度硬限在 PATH_MAX 以内，超过这个量级的 size 只可能来自
+        // 调用方的坏参数（例如把 -1 当 size 传进来）。直接按上限截断分配，
+        // 避免一次 malloc 几十 GB 把整个进程拖进 OOM/地址空间碎片。
+        constexpr size_t kMaxGetcwdAllocation = 1u << 20;
+        if (size > kMaxGetcwdAllocation) {
+            size = kMaxGetcwdAllocation;
+        }
         char *allocated = static_cast<char *>(malloc(size));
         if (allocated == nullptr) {
             errno = ENOMEM;

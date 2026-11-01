@@ -26,6 +26,7 @@
 
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "syscall_hook.h" // set_all_executive_mem_syscall_hook() 要补登记 __NR_mprotect
 
 namespace box::syscall_hook
 {
@@ -340,7 +341,13 @@ namespace box::syscall_hook
             return false;
         }
 
-        char line[kMapsLineSize];
+        // 线程局部：本函数会被 dlopen 入口回调 / 后台扫描线程调用，调用方栈可能很小
+        // （AGENTS_MEMORY §5.4），4KB 定长数组就是要省掉的部分。
+        //
+        // 回调 fn 里可能再进本函数（crc 的巡检会在扫描回调里再查一次 maps），
+        // 但那样也安全：line_length 是栈上的局部量，内层返回后外层从 0 重新 append，
+        // 内层写进去的内容会被完整覆盖。
+        thread_local char line[kMapsLineSize];
         size_t line_length = 0;
         bool line_truncated = false; // 超长行整体丢弃，等换行再复位
         bool keep_going = true;
@@ -377,6 +384,8 @@ namespace box::syscall_hook
             return want_more;
         };
 
+        // chunk 必须留在栈上：回调 fn() 里可能再次调用本函数（crc 的巡检就叠在里面），
+        // 而那层内层调用会重写同一份缓冲，外层循环正在按 cursor 消费它。
         char chunk[4096];
         while (keep_going)
         {
@@ -490,7 +499,9 @@ namespace box::syscall_hook
         if (path == nullptr || path[0] != '/')
             return false; // 解析成绝对路径之后才能判断
 
-        char normalized[PATH_MAX];
+        // 线程局部：本函数会被 dlopen 入口回调调用（见 record_pending_load），
+        // 那里跑在发起加载的线程上，栈可能很小（AGENTS_MEMORY §5.4）。
+        thread_local char normalized[PATH_MAX];
         strip_deleted_into(path, normalized, sizeof(normalized));
         if (normalized[0] == '\0')
             return false;
@@ -518,7 +529,8 @@ namespace box::syscall_hook
         if (requested_path[0] != '/')
             return true; // 裸名交给 linker，真实路径以 maps 为准
 
-        char normalized[PATH_MAX];
+        // 同上：也会在 dlopen 入口回调里执行。
+        thread_local char normalized[PATH_MAX];
         strip_deleted_into(requested_path, normalized, sizeof(normalized));
         if (is_system_library_path(normalized) || is_framework_owned_directory(normalized))
             return false;
@@ -780,6 +792,10 @@ namespace box::syscall_hook
         // 标志本身，下次 set(true) 会再试。
         if (enabled)
         {
+            // 补登记 226：hook_syscall_site 只给位图里有的号装站点，不补登记就等于
+            // svc 级监听永远收不到 mprotect。
+            mark_syscall_intercepted(static_cast<int>(__NR_mprotect));
+
             ExecMemHookInstaller installer =
                 g_exec_mem_hook_installer.load(std::memory_order_acquire);
             if (installer != nullptr)
@@ -891,6 +907,90 @@ namespace box::syscall_hook
             return false;
         }
         return true;
+    }
+
+    namespace
+    {
+        // 单页权限查询：页完整落在一个映射里才返回 true。
+        bool single_page_protection(uintptr_t page_base, size_t page, int *protection)
+        {
+            if (protection == nullptr)
+                return false;
+            const uintptr_t page_end = page_base + page;
+            if (page_end <= page_base)
+                return false;
+
+            bool found = false;
+            int prot = 0;
+            for_each_maps_entry([&](const MapsEntry &entry)
+            {
+                if (page_base < entry.start || page_base >= entry.end)
+                    return true;
+                // 页跨两个映射时权限不是一个整体，放弃这一页。
+                if (page_end > entry.end)
+                    return false;
+                found = true;
+                prot = 0;
+                if (perm_readable(entry.perm)) prot |= PROT_READ;
+                if (perm_has(entry.perm, 'w')) prot |= PROT_WRITE;
+                if (perm_executable(entry.perm)) prot |= PROT_EXEC;
+                return false; });
+
+            if (!found || prot == 0)
+                return false;
+            *protection = prot;
+            return true;
+        }
+    } // namespace
+
+    size_t capture_code_pages(uintptr_t address, size_t length,
+                              CodePageProtection *out, size_t capacity)
+    {
+        if (address == 0 || length == 0 || out == nullptr || capacity == 0)
+            return 0;
+
+        const size_t page = page_size_bytes();
+        if (page == 0 || (page & (page - 1)) != 0)
+            return 0;
+
+        const uintptr_t first_page = address & ~(uintptr_t)(page - 1);
+        const uintptr_t last_offset = length - 1;
+        if (address > UINTPTR_MAX - last_offset)
+            return 0;
+        const uintptr_t last_page = (address + last_offset) & ~(uintptr_t)(page - 1);
+
+        size_t captured = 0;
+        for (uintptr_t current = first_page; captured < capacity; current += page)
+        {
+            int prot = 0;
+            if (single_page_protection(current, page, &prot))
+            {
+                out[captured].page = current;
+                out[captured].protection = prot;
+                ++captured;
+            }
+            if (current >= last_page)
+                break;
+        }
+        return captured;
+    }
+
+    void restore_code_pages(const CodePageProtection *pages, size_t count)
+    {
+        if (pages == nullptr)
+            return;
+        const size_t page = page_size_bytes();
+        for (size_t i = 0; i < count; ++i)
+        {
+            // 原本就不可写的页（普通代码段）：Dobby 留下的 r-x 正是原样，不必再动。
+            if ((pages[i].protection & PROT_WRITE) == 0)
+                continue;
+            if (syscall(__NR_mprotect, pages[i].page, page, pages[i].protection) != 0)
+            {
+                LOGE("syscall scan: failed to restore write permission at %p: errno=%d",
+                     reinterpret_cast<void *>(pages[i].page), errno);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------

@@ -107,6 +107,31 @@ namespace box::syscall_hook
     // Dobby 的 memcpy 不检查返回值，直接写会 SIGSEGV。内部会恢复原权限。
     bool prepare_code_page_for_patch(uintptr_t address);
 
+    // 一页在补丁之前的访问权限。
+    struct CodePageProtection
+    {
+        uintptr_t page = 0;   // 页基地址
+        int protection = 0;   // PROT_READ / PROT_WRITE / PROT_EXEC 的组合
+    };
+
+    // 记录 [address, address + length) 覆盖到的每一页的当前权限。
+    //
+    // DobbyInstrument 的补丁可能跨页（站点落在页尾附近时，16 字节会压到下一页），
+    // 而 Dobby 的 DobbyCodePatch 会把改写到的每一页都强制设成 r-x 且不还原，
+    // 所以在 patch 之前要把这些页的权限都记下来 —— 事后看 maps 已经晚了。
+    //
+    // 返回实际记录到的页数（最多 capacity 页）。某页跨映射、找不到或权限全无时
+    // 跳过它，返回的数量可能小于实际覆盖的页数；调用方按返回值恢复即可。
+    size_t capture_code_pages(uintptr_t address, size_t length,
+                              CodePageProtection *out, size_t capacity);
+
+    // 把 capture_code_pages 记录的页权限恢复回去。
+    //
+    // 原本就不含 PROT_WRITE 的页（普通代码段）不动：Dobby 留下的 r-x 正是原样。
+    // 原本可写的页（JIT、自解压 stub、Mod 的 direct-patch 代码）必须补回写权限，
+    // 否则它之后的自改写会直接 SIGSEGV。
+    void restore_code_pages(const CodePageProtection *pages, size_t count);
+
     // ---------------------------------------------------------------------------
     // 当前可执行区间（ELF PT_LOAD|PF_X ∩ maps 的 r+x 映射）
     // ---------------------------------------------------------------------------

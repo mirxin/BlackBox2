@@ -17,19 +17,26 @@ namespace box::syscall_hook::hooks
 
     void install_hooks()
     {
-        // 226 永远算“已登记”：exec-mem 监听可能是 preload 之后才打开的，而 svc 级
-        // 分派一旦装好就不再回头补登记。真正扫不扫描由 scan_before_exec_grant 内部
-        // 的 is_all_executive_mem_syscall_hook_enabled() 决定（默认关闭时一条判断返回）。
-        mark_syscall_intercepted(static_cast<int>(__NR_mprotect));
-
-        // libc mprotect 的 inline hook 按需安装：监听打开时（含运行期打开）才补装。
+        // 226 只在 exec-mem 监听打开时才登记。
+        //
+        // 到这里登记等于“允许给这个号插桩”（hook_syscall_site 只装有消费者的号），
+        // 而插桩会改写应用 SO 的代码字节。监听从 preload 到进程结束都关闭时，为
+        // 226 装站点没有任何运行期收益，却可能破坏应用自带的完整性校验与按字节
+        // 特征定位函数的逻辑（实测 Mod 的 AOB 扫描会找不到特征码）。所以这里跟
+        // 开关走，不再无条件登记。
+        //
+        // 监听可以在 preload 之后由 JNI 打开（set_all_executive_mem_syscall_hook），
+        // 那时补登记并补装 libc hook；已经扫过的库不会回头补装 svc 站点，这是已知
+        // 且可接受的边界（那时 svc 级监听只覆盖之后加载的库）。
         set_exec_mem_hook_installer(&install_mprotect_hook);
         if (is_all_executive_mem_syscall_hook_enabled())
         {
+            mark_syscall_intercepted(static_cast<int>(__NR_mprotect));
             install_mprotect_hook();
         }
 
-        // 打开文件的打印：始终装（svc 级观察者，自带打印上限）。
+        // 打开文件的打印：默认关闭（kDefaultLogLimit = 0）。打开时会登记 openat
+        // 观察者，从而允许 openat 站点被插桩 —— 那是诊断行为，不是生产行为。
         install_open_log();
     }
 

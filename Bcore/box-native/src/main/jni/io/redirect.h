@@ -33,7 +33,18 @@ const RedirectSnapshot *redirect_snapshot();
 void refresh_redirect_snapshot();
 
 // 把 guest 路径映射到真实路径；命中时写 storage 并返回其内容，否则返回原指针。
+//
+// 注意：storage 是 std::string，命中长路径时会 malloc。**不能在 vfork 子进程里用**
+// （posix_spawn 的子进程会调 open/openat 做文件动作，那时父进程的其它线程还活着，
+// 分配器锁可能被它们持有 → 死锁或堆损坏）。vfork 场景请用下面的 *_buf 版本。
 const char *apply_redirect(const char *path, std::string &storage);
+
+// vfork 安全版本：结果放在线程局部缓冲池里，全程零分配、零加锁。
+// 每次调用占一个新槽，因此 renameat 这类一次解析两条路径的函数也安全。
+// 注意：槽位有限（8 个），深层 libc 重入会绕回旧槽。凡是需要把路径指针
+// 跨过一次可能大量重入的 libc 调用长期保存的场景（例如 realpath），
+// 请改用上面的 std::string 版本。
+const char *apply_redirect_buf(const char *path);
 
 // dirfd 相关调用（openat/fstatat/...）的路径解析结果。
 struct AtPath {
@@ -46,6 +57,18 @@ struct AtPath {
 };
 
 AtPath redirect_at_path(int dirfd, const char *pathname);
+
+// vfork 安全版本：与 redirect_at_path 语义一致，但结果指向线程局部缓冲池，
+// 有效范围与 apply_redirect_buf 相同（见上方注释）。
+struct AtPathView {
+    int dirfd = AT_FDCWD;
+    const char *original = nullptr;
+    const char *mapped = nullptr;
+
+    const char *path() const { return mapped != nullptr ? mapped : original; }
+};
+
+AtPathView redirect_at_path_buf(int dirfd, const char *pathname);
 
 // 以下 *_into 版本只使用调用方提供的栈缓冲，可在 vfork 子进程中安全调用。
 const char *apply_redirect_into(const char *path, char *out, size_t out_size);

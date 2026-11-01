@@ -37,8 +37,7 @@ bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
 }  // namespace
 
 int hooked_chown(const char *pathname, uid_t owner, gid_t group) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_chown.get()) {
         return original(final_path, owner, group);
@@ -47,8 +46,7 @@ int hooked_chown(const char *pathname, uid_t owner, gid_t group) {
 }
 
 int hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_lchown.get()) {
         return original(final_path, owner, group);
@@ -58,7 +56,7 @@ int hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
 
 int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
                     int flags) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_fchownat.get()) {
         return original(at.dirfd, at.path(), owner, group, flags);
@@ -67,8 +65,7 @@ int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
 }
 
 int hooked_utime(const char *pathname, const struct utimbuf *times) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_utime.get()) {
         return original(final_path, times);
@@ -84,8 +81,7 @@ int hooked_utime(const char *pathname, const struct utimbuf *times) {
 }
 
 int hooked_utimes(const char *pathname, const struct timeval times[2]) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_utimes.get()) {
         return original(final_path, times);
@@ -99,8 +95,7 @@ int hooked_utimes(const char *pathname, const struct timeval times[2]) {
 }
 
 int hooked_lutimes(const char *pathname, const struct timeval times[2]) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     if (auto original = g_lutimes.get()) {
         return original(final_path, times);
@@ -116,7 +111,7 @@ int hooked_lutimes(const char *pathname, const struct timeval times[2]) {
 
 int hooked_futimesat(int dirfd, const char *pathname,
                      const struct timeval times[2]) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_futimesat.get()) {
         return original(at.dirfd, at.path(), times);
@@ -131,7 +126,7 @@ int hooked_futimesat(int dirfd, const char *pathname,
 
 int hooked_utimensat(int dirfd, const char *pathname,
                      const struct timespec times[2], int flags) {
-    const AtPath at = redirect_at_path(dirfd, pathname);
+    const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
     if (auto original = g_utimensat.get()) {
         return original(at.dirfd, at.path(), times, flags);
@@ -140,8 +135,7 @@ int hooked_utimensat(int dirfd, const char *pathname,
 }
 
 int hooked_truncate(const char *pathname, off64_t length) {
-    std::string storage;
-    const char *final_path = apply_redirect(pathname, storage);
+    const char *final_path = apply_redirect_buf(pathname);
 
     // truncate 与 truncate64 是两个独立符号，任一槽已发布就优先用它。
     if (auto original = g_truncate.get()) {

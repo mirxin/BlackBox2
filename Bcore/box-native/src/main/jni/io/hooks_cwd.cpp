@@ -15,7 +15,7 @@
 // 反向映射回逻辑路径，保证“逻辑 -> 虚拟 -> 逻辑”往返一致。
 //
 // vfork 安全：chdir 是 ProcessBuilder/posix_spawn 的 vfork 子进程在 execve 前调用
-// 的最后一个函数，与父进程其它线程共享堆。这里只允许“栈缓冲 + 裸 syscall”，
+// 的最后一个函数，与父进程其它线程共享堆。这里只允许“线程局部缓冲 + 裸 syscall”，
 // 不能 std::string、不能 malloc、不能取锁；也不碰 Dobby trampoline——重定位出错
 // 会把垃圾值写进 TLS 的 errno 槽（即 error=943031040 的形态）。
 namespace box::io {
@@ -29,7 +29,10 @@ char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
         return nullptr;
     }
 
-    char reversed[PATH_MAX];
+    // 线程局部而不是栈上：getcwd 也会被 vfork 子进程路径调用，而 hook 线程栈可能
+    // 只有几十 KB（AGENTS_MEMORY §5.4）。vfork 子进程与本调用线程共享 TLS，
+    // 父进程在此期间被挂起，不存在并发写同一份缓冲。
+    thread_local char reversed[PATH_MAX];
     if (!reverse_redirect_into(raw, reversed, sizeof(reversed))) {
         return raw;
     }
@@ -59,8 +62,9 @@ int hooked_chdir(const char *pathname) {
         return sys_chdir(pathname);
     }
 
-    char mapped[PATH_MAX];
-    const char *final_path = apply_redirect_into(pathname, mapped, sizeof(mapped));
+    // chdir 是 posix_spawn 的 POSIX_SPAWN_CHDIR 文件动作，跑在 vfork 子进程里，
+    // 那里不能分配内存。apply_redirect_buf 用的就是线程局部 + 裸 syscall。
+    const char *final_path = apply_redirect_buf(pathname);
     int result = sys_chdir(final_path);
 
     // 只有虚拟目录尚未建立（ENOENT）时才回退到原始路径；其它错误必须如实返回，
