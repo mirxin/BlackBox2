@@ -9,12 +9,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_subdirectory(../../../Dobby-latest dobby_build)
 
 
-# libc hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，
-# 以及两条可选的后端（Dobby inline / ByteHook PLT-GOT）。
+# hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，以及三个
+# 互相独立的后端实现（见 hook/hook_config.h）：
+#   * hook/dobby/      inline，DobbyHook
+#   * hook/shadowhook/ inline，ShadowHook（multi 模式）
+#   * hook/bytehook/   PLT/GOT，ByteHook（MANUAL 模式）
 # 只提供机制，不绑定具体业务符号；IO / hide / syscall 等模块复用它（见 hook/）。
+#
+# 三个后端都编进来，哪个真的下 hook 由 hook/hook_config.h 的 constexpr 决定 ——
+# 因此下面三个第三方库也必须无条件链接，不能按配置裁剪。
 set(BOX_HOOK_SOURCES
         hook/hook_backend.cpp
         hook/dobby/dobby_backend.cpp
+        hook/shadowhook/shadowhook_backend.cpp
         hook/bytehook/bytehook_backend.cpp
         hook/libc/libc_hook.cpp
 )
@@ -181,7 +188,8 @@ find_package(bytehook REQUIRED CONFIG)
 # shim 只需要这几个库和系统库，保持最小依赖，方便 LD_PRELOAD 进 guest 进程。
 #
 # ByteHook 本身不调用 shadowhook_init()（Java 层的 ByteHook.init() 才会），
-# 纯 native 场景由 hook/bytehook/bytehook_backend.cpp 负责调用，见那里的注释。
+# 纯 native 场景由 hook/bytehook/bytehook_backend.cpp 负责调用；inline 后端选了
+# ShadowHook 时也走同一个 box::hook::shadowhook_prepare()（幂等），见那里的注释。
 target_link_libraries(vmpreload
         PRIVATE
         dobby

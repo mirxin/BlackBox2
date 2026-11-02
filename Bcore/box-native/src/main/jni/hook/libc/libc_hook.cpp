@@ -10,6 +10,15 @@
 namespace box::hook::libc {
 namespace {
 
+bool contains_address(const std::vector<void *> &addresses, const void *target) {
+    for (const void *address : addresses) {
+        if (address == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // hook_raw 的落点。PLT 后端的长期任务在之后每次加载新 ELF 时还会回调一次，
 // 那时原始的 out 指针可能已经失效，因此把「写哪儿」和「写过没有」一起放进
 // 一个进程级的小对象里：只保留第一次写入，后续回调直接丢弃。
@@ -64,24 +73,18 @@ Installer::Resolved Installer::resolve(const char *name) {
     if constexpr (!uses_plt_hook()) {
         // 纯 inline 后端：inline 补丁改的是函数入口，同一地址只能补一次。
         // arm64 上 *64 变体（stat64/lstat64/creat64/scandir64/...）经常与基础
-        // 符号指向同一地址，重复 DobbyHook 会失败，所以这里直接当作不可安装。
-        for (const void *address : seen_) {
-            if (address == target) {
-                return {};
-            }
+        // 符号指向同一地址，重复下补丁必然失败，所以这里直接当作不可安装。
+        if (contains_address(seen_, target)) {
+            return {};
         }
         seen_.push_back(target);
     } else {
-        // 有 PLT 腿时不能按地址去重：别名在调用者 ELF 里是不同的 GOT 槽，
-        // 跳过就会漏掉一半调用点。这里只标记「inline 已装过」，让 inline 腿
-        // 跳过、PLT 腿照装。
-        for (const void *address : seen_) {
-            if (address == target) {
-                resolved.inline_installed = true;
-                return resolved;
-            }
+        // 有 PLT 腿时不能按地址去重：别名在调用者 ELF 里是不同的 GOT 槽，跳过
+        // 就会漏掉一半调用点。inline 侧会不会重复补由 hook_backend 自己记录
+        // （它知道哪个地址真的补成功了），这里只负责原样放行。
+        if (!contains_address(seen_, target)) {
+            seen_.push_back(target);
         }
-        seen_.push_back(target);
     }
     return resolved;
 }
@@ -101,7 +104,6 @@ bool Installer::install_one(const char *symbol, const Resolved &resolved,
         publish,
         context,
         force_inline,
-        resolved.inline_installed,
     };
     if (!box::hook::install(request).installed) {
         return false;
@@ -142,7 +144,6 @@ bool Installer::hook_raw(const char *name, dobby_dummy_func_t replacement,
         &publish_raw,
         sink,
         force_inline,
-        resolved.inline_installed,
     };
     if (!box::hook::install(request).installed) {
         // 安装失败后这条 sink 不会再被回调，可以放掉。

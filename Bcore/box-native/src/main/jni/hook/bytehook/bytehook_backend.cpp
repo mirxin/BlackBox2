@@ -12,6 +12,7 @@
 #include <shadowhook.h>
 
 #include "hook/self_libraries.h"
+#include "hook/shadowhook/shadowhook_backend.h"
 #include "log.h"
 
 namespace box::hook {
@@ -159,9 +160,15 @@ bool ensure_initialized() {
         // 加载的 ELF，而那些回调只有 sh_linker_init() 把 soinfo::call_constructors
         // / call_destructors 挂上之后才会真正触发。纯 native 场景下没有人替我们
         // 调它（只有 Java 层的 ByteHook.init() 会）。
-        const int sh = shadowhook_init(SHADOWHOOK_MODE_SHARED, debug);
-        if (sh != 0) {
-            LOGE("hook backend: shadowhook_init failed: %d", sh);
+        //
+        // 走 box::hook::shadowhook_prepare() 而不是直接 shadowhook_init()：inline
+        // 后端（hook/shadowhook/）也需要同一个初始化，两处共用一个 call_once，
+        // 谁先调用谁完成，另一边直接复用结果。ShadowHook 只认第一次 init，重复
+        // 调用是安全的。
+        //
+        // 这里不关心默认模式：ByteHook 只用它的 linker 监视，模式不影响。
+        if (!shadowhook_prepare()) {
+            LOGE("hook backend: shadowhook_init failed; PLT hook disabled");
             return;
         }
 

@@ -3,41 +3,70 @@
 
 // hook 后端的编译期开关。
 //
-// 这里全部是 constexpr 常量，**不走** CMake 缓存变量或 Gradle 属性：Dobby、
-// ByteHook、ShadowHook 三个库无条件编译并链接进 libvmpreload.so，切换后端只改
-// 这几个常量再重新编译。改常量不会改变链接结果，只改变哪条腿真的会下 hook。
+// 两个互相独立的槽位，各自选一个实现：
+//   inline   : 无 / Dobby / ShadowHook —— 改写函数入口，进程级生效（PLT 跳转、
+//              库内直接 bl、dlsym 指针都拦得住），代价是改代码页。
+//   PLT/GOT  : 无 / ByteHook —— 只改「调用者 ELF」的 GOT 槽，不改代码字节。
 //
-// 为什么不做成构建参数：
-//   * 访客进程的 shim 目录是按库名固定解包的（io/exec_shim.cpp 的
-//     kShimLibraries）。参数化之后一旦 Gradle 属性与 CMake 缓存不同步，就会出现
-//     「链接了却没解包」或「解包了却没链接」这类只在访客进程里才炸的静默失败，
-//     排查成本远高于收益；
-//   * 两个第三方库都是 prefab AAR，打包成本一次性付出；关掉某条腿只省下几十毫秒
-//     的初始化，收益很小。
-//
-// 三条腿的语义差异（业务层必须知道）：
-//   * inline 腿作用范围是进程级的：PLT 跳转、库内直接 bl、dlsym 得到的函数指针
-//     全部拦得住，代价是改系统库代码页；
-//   * PLT 腿只改「调用者 ELF」的 GOT 槽，不改任何代码字节，但拦不住库内直接调用
-//     （例如 libc 里 fopen 直接 call open）与 dlsym 指针；
-//   * 两条腿同时开时，PLT 负责访客 so（含之后才 dlopen 进来的），inline 补上剩下
-//     的调用点。此时 inline 腿已把函数入口改掉，PLT 腿**不能**再把 dlsym 出来的
-//     入口当原始实现发布（会无限递归），见 hook/hook_backend.cpp。
+// 全部是 constexpr 常量，不走 CMake/Gradle：三个库无条件链接进 libvmpreload.so，
+// 切换后端只改这几个常量重编。若不走构建参数是为了避免「链接了却没解包」之类的
+// 静默失败（shim 目录按库名固定解包），且关腿只省几十毫秒初始化，收益很小。
 namespace box::hook::config {
 
-// Dobby inline hook：改写目标函数入口的头几个字节，跳进替换实现。
-inline constexpr bool kEnableInlineHook = false;
-
-// ByteHook PLT/GOT hook：把「调用者 ELF」的 GOT 槽指向替换实现。
-// 依赖 ShadowHook 的 dl-init / dl-fini 回调监视新加载的 ELF，因此
-// hook/bytehook/bytehook_backend.cpp 会先调 shadowhook_init()。
-inline constexpr bool kEnablePltHook = true;
-
-// PLT 腿的作用范围：
-//   false（默认）只给应用 / 访客的 so 打补丁（/virtual/data/app/<pkg>/lib 等）；
-//   true        所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
+// ---------------------------------------------------------------------------
+// inline 槽位
+// ---------------------------------------------------------------------------
 //
-// 打开后系统库的 GOT 也会被改写，出问题时最难定位来源，默认关闭。
+// 同一进程只能启用一个 inline 框架：Dobby 与 ShadowHook 都改写函数入口头几个
+// 字节，同时开只会互相覆盖补丁。故为单选枚举。
+//   kDobby      : DobbyHook + 自生成 trampoline，本项目的既有实现。
+//   kShadowhook : shadowhook_hook_func_addr_2（multi 模式），自带 linker 监视；
+//                 arm64 入口只写一条 4 字节相对跳转，对被 hook 函数长度要求比
+//                 Dobby 宽松（Dobby 需 12/16 字节），但每个 ELF 的 island 空间
+//                 有限（4KB 页约 256 点、16KB 页约 1024 点），耗尽后安装失败。
+enum class InlineFramework {
+    kNone,
+    kDobby,
+    kShadowhook,
+};
+
+// 默认不启用 inline 腿（与拆分前的默认一致）。
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kNone;
+
+// ---------------------------------------------------------------------------
+// PLT/GOT 槽位
+// ---------------------------------------------------------------------------
+//
+// 只改「调用者 ELF」的 GOT 槽，不改代码字节；配合 ShadowHook 的 dl-init 监视
+// （ByteHook 内部注册），每个新 dlopen 进来的访客 so 在其 constructors 之前被
+// 逐个符号打上补丁。ByteHook 依赖 libshadowhook.so，但与 inline 选了哪个框架无关，
+// 两个库都无条件链接，这里只决定谁真的下 hook。
+enum class PltFramework {
+    kNone,
+    kBytehook,
+};
+
+inline constexpr PltFramework kPltFramework = PltFramework::kBytehook;
+
+// ---------------------------------------------------------------------------
+// 两条腿如何配合
+// ---------------------------------------------------------------------------
+//
+// 只配一个槽位：只有那条腿生效，装不上就装不上（不会改用另一个库）。
+//
+// 两个都配：两条腿都装，覆盖彼此空隙 —— PLT 负责新加载访客 so 的 GOT 槽，inline
+// 补上「库内直接调用 / dlsym 指针 / 宿主自身」。总是先装 inline：函数入口一旦被
+// 改写，PLT 就不能再把 dlsym 地址当原始实现发布（会无限递归），见 hook_backend.cpp。
+//
+// 例外：单次安装带 force_inline 时只走 inline、不装 PLT（见 HookInstall::force_inline）。
+
+// ---------------------------------------------------------------------------
+// PLT 腿的作用范围
+// ---------------------------------------------------------------------------
+//
+//   false（默认）：只给应用 / 访客的 so 打补丁；
+//   true         ：所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
+// 打开后系统库 GOT 也会被改写，出问题时最难定位来源，默认关闭。
 inline constexpr bool kPltScopeAll = false;
 
 }  // namespace box::hook::config

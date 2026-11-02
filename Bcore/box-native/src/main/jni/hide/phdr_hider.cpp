@@ -182,14 +182,16 @@ int install_phdr_hider(const char *own_directory) {
     //   b __loader_dl_iterate_phdr
     // 一条 4 字节跳转，装不下 Dobby 的 12/16 字节补丁，安装器会主动跳过。
     //
-    // 只在 inline 腿开启时走这条：纯 PLT 后端下这次安装只会登记一个长期任务并
-    // 返回「已安装」，把下面的保底路径挡掉，而 dl_iterate_phdr 的过滤必须进程级
-    // 生效（宿主进程、系统库、dlsym 指针都要拦住）。跳过它直接打 __loader_ 才
-    // 是纯 PLT 后端下正确的做法 —— libc 的那条 4 字节 b 仍然落到这里。
+    // 只在配了 inline 腿时走这条，并且用 force_inline 明确「不要落到 PLT 腿」：
+    // 如果让 PLT 腿接手，这次安装只会登记一个长期任务并返回「已安装」，把下面的
+    // 保底路径挡掉，而 dl_iterate_phdr 的过滤必须进程级生效（宿主进程、系统库、
+    // dlsym 指针都要拦住）。跳过它直接打 __loader_ 才是纯 PLT 配置下正确的做法
+    // —— libc 的那条 4 字节 b 仍然落到这里。
     if (box::hook::uses_inline_hook()) {
         box::hook::libc::Installer installer;
         if (installer.valid()) {
-            hooked = installer.hook("dl_iterate_phdr", &hooked_iterate, g_original);
+            hooked = installer.hook("dl_iterate_phdr", &hooked_iterate, g_original,
+                                    /*force_inline=*/true);
         }
     }
 

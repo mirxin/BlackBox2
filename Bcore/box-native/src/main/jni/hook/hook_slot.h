@@ -77,7 +77,6 @@ bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
         },
         &slot,
         force_inline,
-        false,
     };
     const InstallResult result = install(request);
     if (!result.installed) {

@@ -21,8 +21,8 @@
 //
 // 已知限制（MANUAL + PLT 的固有限制，不是实现缺陷）：
 //   * 只覆盖经由 GOT 跳转的调用点；libc 内部互相直接调用、调用方 dlsym 得到的
-//     函数指针都拦不住。需要全局覆盖时把 hook/hook_config.h 里的
-//     kEnableInlineHook 也打开（默认就是开的）。
+//     函数指针都拦不住。需要全局覆盖时把 hook/hook_config.h 的
+//     kInlineFramework 设成 kDobby 或 kShadowhook（两条腿会同时生效）。
 //   * 同一地址的别名（arm64 上 stat/stat64）在调用者 ELF 里是不同的 GOT 槽，
 //     必须按符号名分别安装，不能像 inline 后端那样按地址去重。
 namespace box::hook {

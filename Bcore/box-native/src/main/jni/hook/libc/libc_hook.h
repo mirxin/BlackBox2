@@ -15,7 +15,8 @@
 //   - 同一地址的别名（arm64 上 stat64/lstat64、creat64、scandir64 等与基础符号
 //     同址）只下补丁一次 —— 见 hook/hook_backend.h 里对两条腿差异的说明；
 //   - 函数过短时放弃 inline 补丁，避免写坏相邻函数；
-//   - 底层后端的选择（Dobby inline / ByteHook PLT）。
+//   - 底层后端的选择（inline 用 Dobby 还是 ShadowHook、要不要再叠 ByteHook 的
+//     PLT 腿）—— 见 hook/hook_config.h。
 //
 // 具体要 hook 哪些符号属于业务策略，仍留在各业务模块里（io/io_install.cpp、
 // hide/*），本文件只提供可复用的机制。
@@ -97,14 +98,16 @@ public:
     size_t install(const HookSpec *specs, size_t count);
 
 private:
-    // dlsym 的结果 + 该地址是否已经下过 inline 补丁。
+    // dlsym 的结果。
     //
-    // 别名（stat/stat64）在 inline 腿只能补一次，但 PLT 腿每个符号名都要装
-    // （它们对应调用者 ELF 里不同的 GOT 槽），所以这里只记「inline 已装过」，
-    // 不阻止后续 PLT 安装。
+    // 同地址别名（stat/stat64）的处理分两种情况：
+    //   * 纯 inline 配置：inline 补丁改的是函数入口，同一地址补第二次必然失败，
+    //     所以这里直接把重复的别名判为不可安装；
+    //   * 有 PLT 腿：别名在调用者 ELF 里是**不同的 GOT 槽**，必须逐个安装；
+    //     inline 侧会不会重复补由 hook_backend 自己记录（它知道哪个地址真的补
+    //     成功了），本层不再传任何提示。
     struct Resolved {
         void *address = nullptr;  // nullptr 表示不可安装
-        bool inline_installed = false;
     };
 
     Resolved resolve(const char *name);

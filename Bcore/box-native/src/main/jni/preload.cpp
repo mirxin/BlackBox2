@@ -119,12 +119,21 @@ int run() {
     // 了「装不上」到底意味着代码页太短还是 GOT 槽没找到）。
     box::hook::log_backend_config();
 
-    // PLT 后端要先把 ShadowHook / ByteHook 拉起来，否则第一条 hook 会在
-    // 各模块内部才触发初始化，失败原因埋在业务日志里。这里提前做，失败也只
-    // 影响 PLT 腿（各模块随后会看到 install 未生效并打自己的日志）。
+    // 后端的进程级初始化：PLT 腿要先把 ShadowHook / ByteHook 拉起来，否则第一条
+    // hook 会在各模块内部才触发初始化，失败原因埋在业务日志里。这里提前做，失败
+    // 也只影响 PLT 腿（各模块随后会看到 install 未生效并打自己的日志）。
+    //
+    // prepare() 的返回值只描述 PLT 腿是否就绪（没配 PLT 腿时恒为 true）。因此
+    // 这里不能再说「改用 inline 继续」——inline 腿完全可能没配。
     if (!box::hook::prepare()) {
-        LOGW("preload: PLT hook backend is unavailable; continuing with the "
-             "inline backend only");
+        if (box::hook::uses_inline_hook()) {
+            LOGW("preload: PLT hook backend is unavailable; continuing with the "
+                 "inline backend (%s) only",
+                 box::hook::inline_backend_name());
+        } else {
+            LOGW("preload: PLT hook backend is unavailable and no inline backend "
+                 "is configured; hooks will not be installed");
+        }
     }
 
     for (const ModuleEntry &module : modules) {

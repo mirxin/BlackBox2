@@ -29,8 +29,11 @@ constexpr size_t kZipChunkSize = 4096;
 // EOCD 固定 22 字节 + 最多 65535 字节注释。
 constexpr size_t kZipTailCapacity = 65557;
 
-// shim 需要的原生库。缺失的条目跳过即可（例如静态 STL 时没有 libc++_shared.so；
-// 后端是 dobby 时 bytehook/shadowhook 根本不进 APK）。
+// shim 需要的原生库。缺失的条目跳过即可（例如静态 STL 时没有 libc++_shared.so）。
+//
+// 三个 hook 库都无条件链接进 libvmpreload.so（见 hook/hook_config.h），所以这里也
+// 全部列出、全部解包 —— 不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT
+// 配置下同样会用到 libdobby.so。
 //
 // libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都必须落盘到同一目录，
 // 否则访客进程里 LD_PRELOAD 解析依赖会失败（dlopen 失败 -> 访客进程 exit 127）。
