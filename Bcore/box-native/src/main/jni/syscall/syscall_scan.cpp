@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "../log.h"
+#include "../hook/self_libraries.h"
 #include "BinarySyscallFinder.h"
 #include "syscall_hook.h" // set_all_executive_mem_syscall_hook() 要补登记 __NR_mprotect
 
@@ -105,20 +106,12 @@ namespace box::syscall_hook
         // ---------------------------------------------------------------------------
 
         // 本框架注入的 native 库：我们自己的执行体，不是应用 so。
+        //
+        // 名单放在 hook/self_libraries.h，与 PLT 后端的「不给自己打补丁」、
+        // hide 的 dl_iterate_phdr 过滤共用同一份，避免多处列表走样。
         bool is_injected_library_name(const char *name)
         {
-            static const char *const kInjectedNames[] = {
-                "libvmcore.so", "libvmpreload.so", "libdobby.so",
-                "liblsplant.so", "liblzma.so",
-            };
-            if (name == nullptr)
-                return false;
-            for (const char *injected : kInjectedNames)
-            {
-                if (strcmp(name, injected) == 0)
-                    return true;
-            }
-            return false;
+            return box::hook::is_self_library(name);
         }
 
         // 本框架自己加载的库所在目录：插件缓存、虚拟系统镜像、访客 shim。

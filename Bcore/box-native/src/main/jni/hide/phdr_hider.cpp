@@ -17,6 +17,7 @@
 
 #include "hook/hook_slot.h"
 #include "hook/libc/libc_hook.h"
+#include "hook/self_libraries.h"
 #include "log.h"
 
 namespace box::hide {
@@ -64,18 +65,10 @@ bool needs_disguise(const char *path) {
         return true;
     }
     // 宿主库有时按文件名被重新映射到别的目录（hide 的 replace_module_mappings），
-    // 这里再按 basename 兜底一次。
-    static const char *const kInjectedNames[] = {
-        "libvmcore.so", "libvmpreload.so", "libdobby.so", "liblsplant.so", "liblzma.so",
-    };
+    // 这里再按 basename 兜底一次。名单与 PLT 后端、syscall 扫描共用一份。
     const char *slash = strrchr(path, '/');
     const char *name = slash != nullptr ? slash + 1 : path;
-    for (const char *injected : kInjectedNames) {
-        if (strcmp(name, injected) == 0) {
-            return true;
-        }
-    }
-    return false;
+    return box::hook::is_self_library(name);
 }
 
 // 伪装成系统目录下的同名库：检测方只看路径前缀（/apex、/system、/vendor...）。
@@ -188,9 +181,16 @@ int install_phdr_hider(const char *own_directory) {
     // 首选 libc 导出的 dl_iterate_phdr。bionic 里它常常只是
     //   b __loader_dl_iterate_phdr
     // 一条 4 字节跳转，装不下 Dobby 的 12/16 字节补丁，安装器会主动跳过。
-    box::hook::libc::Installer installer;
-    if (installer.valid()) {
-        hooked = installer.hook("dl_iterate_phdr", &hooked_iterate, g_original);
+    //
+    // 只在 inline 腿开启时走这条：纯 PLT 后端下这次安装只会登记一个长期任务并
+    // 返回「已安装」，把下面的保底路径挡掉，而 dl_iterate_phdr 的过滤必须进程级
+    // 生效（宿主进程、系统库、dlsym 指针都要拦住）。跳过它直接打 __loader_ 才
+    // 是纯 PLT 后端下正确的做法 —— libc 的那条 4 字节 b 仍然落到这里。
+    if (box::hook::uses_inline_hook()) {
+        box::hook::libc::Installer installer;
+        if (installer.valid()) {
+            hooked = installer.hook("dl_iterate_phdr", &hooked_iterate, g_original);
+        }
     }
 
     // 退路：直接 hook linker 的真实实现 __loader_dl_iterate_phdr。libc 的那条
@@ -213,8 +213,17 @@ int install_phdr_hider(const char *own_directory) {
             }
         }
         if (target != nullptr) {
-            hooked = box::hook::install_hook_slot(
-                target, &hooked_iterate, g_original, "__loader_dl_iterate_phdr");
+            // 这个符号在 linker 里（ld-android.so），不是 libc 导出的，PLT 腿要按
+            // linker 限定 GOT 槽，否则一个都匹配不上。
+            //
+            // force_inline：dl_iterate_phdr 的过滤必须进程级生效 —— 检测方可能
+            // 是我们的宿主进程、也可能是还没被 PLT 覆盖的 ELF，甚至是通过
+            // dlsym 拿到指针后调用的。只改访客 so 的 GOT 槽会漏掉这些路径，
+            // 所以在纯 PLT 后端下也允许对这一个符号下 inline 补丁。
+            hooked = box::hook::install_hook_slot(target, &hooked_iterate, g_original,
+                                                  "__loader_dl_iterate_phdr",
+                                                  "ld-android.so",
+                                                  /*force_inline=*/true);
         }
     }
 

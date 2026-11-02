@@ -9,6 +9,7 @@
 
 #include "crc/crc_init.h"
 #include "hide/hide_init.h"
+#include "hook/hook_backend.h"
 #include "io/io_hook.h"
 #include "log.h"
 #include "preload.h"
@@ -113,6 +114,19 @@ int run() {
     LOGI("preload: running %zu module(s) in pid %d (mutex=%p registry=%p)",
          modules.size(), getpid(), static_cast<void *>(&registry_mutex()),
          static_cast<void *>(&registry()));
+
+    // 后端配置先打一行：后面各模块的安装日志要按它来读（inline 还是 PLT 决定
+    // 了「装不上」到底意味着代码页太短还是 GOT 槽没找到）。
+    box::hook::log_backend_config();
+
+    // PLT 后端要先把 ShadowHook / ByteHook 拉起来，否则第一条 hook 会在
+    // 各模块内部才触发初始化，失败原因埋在业务日志里。这里提前做，失败也只
+    // 影响 PLT 腿（各模块随后会看到 install 未生效并打自己的日志）。
+    if (!box::hook::prepare()) {
+        LOGW("preload: PLT hook backend is unavailable; continuing with the "
+             "inline backend only");
+    }
+
     for (const ModuleEntry &module : modules) {
         LOGI("preload: initializing module %s (priority=%d)", module.name, module.priority);
         module.callback();

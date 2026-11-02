@@ -1,7 +1,9 @@
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <iterator>
+#include <vector>
 
 #include "hook/hook_once.h"
 #include "hook/libc/libc_hook.h"
@@ -9,6 +11,7 @@
 #include "io_hooks.h"
 #include "io_state.h"
 #include "log.h"
+#include "path_trace.h"
 #include "redirect.h"
 
 namespace box::io {
@@ -157,8 +160,38 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     // ---- 进程加载 ----
     // execve 是路径交给内核加载可执行文件的最后一步，内核不认识虚拟根；
     // bionic 的 execv/execvp/execvpe/execl*/fexecl* 以及 posix_spawn 都汇聚到它。
-    box::hook::libc::make_hook_spec("execve", hooked_execve, g_execve),
+    //
+    // force_inline：这条是整张表里唯一强制走 inline 的项。它必须进程级生效 ——
+    // 除了访客 so 自己的调用，bionic 的 system()/popen() 是在 libc 内部直接调到
+    // 这里来的（不经过任何调用者的 GOT 槽），漏掉它会让访客通过 shell 启动的
+    // 子进程看到未翻译的虚拟路径。其余 96 项跟着后端走。
+    box::hook::libc::make_hook_spec("execve", hooked_execve, g_execve,
+                                    /*force_inline=*/true),
 };
+
+// 排查用：BOX_IO_HOOKS_OFF=open,stat,execve 可以跳过指定符号，
+// 不重编就能二分出是哪个 hook 引起的崩溃。
+bool symbol_disabled(const char *symbol, const char *list) {
+    if (symbol == nullptr || list == nullptr) {
+        return false;
+    }
+    const size_t symbol_length = strlen(symbol);
+    for (const char *cursor = list; *cursor != '\0';) {
+        while (*cursor == ',' || *cursor == ' ' || *cursor == '\t') {
+            ++cursor;
+        }
+        const char *end = cursor;
+        while (*end != '\0' && *end != ',' && *end != ' ' && *end != '\t') {
+            ++end;
+        }
+        const size_t length = static_cast<size_t>(end - cursor);
+        if (length == symbol_length && strncmp(cursor, symbol, length) == 0) {
+            return true;
+        }
+        cursor = end;
+    }
+    return false;
+}
 
 void install_all_hooks() {
     box::hook::libc::Installer installer("libc.so");
@@ -166,8 +199,23 @@ void install_all_hooks() {
         return;
     }
 
-    const size_t installed = installer.install(kPathHooks, std::size(kPathHooks));
-    LOGI("installed %zu path hooks", installed);
+    const char *disabled = getenv("BOX_IO_HOOKS_OFF");
+    if (disabled == nullptr || disabled[0] == '\0') {
+        const size_t installed = installer.install(kPathHooks, std::size(kPathHooks));
+        LOGI("installed %zu path hooks", installed);
+        return;
+    }
+
+    std::vector<box::hook::libc::HookSpec> kept;
+    kept.reserve(std::size(kPathHooks));
+    for (const box::hook::libc::HookSpec &spec : kPathHooks) {
+        if (!symbol_disabled(spec.symbol, disabled)) {
+            kept.push_back(spec);
+        }
+    }
+    const size_t installed = installer.install(kept.data(), kept.size());
+    LOGI("installed %zu path hooks (%zu skipped by BOX_IO_HOOKS_OFF)",
+         installed, std::size(kPathHooks) - kept.size());
 }
 
 }  // namespace
@@ -206,6 +254,12 @@ void preload_init() {
     }
     if (host_package != nullptr) {
         set_host_package_name(host_package);
+    }
+
+    // 排查用：设了 BOX_IO_PATH_TRACE 才记录映射轨迹，正常运行时为零开销。
+    const char *path_trace = getenv("BOX_IO_PATH_TRACE");
+    if (path_trace != nullptr && path_trace[0] != '\0' && path_trace[0] != '0') {
+        set_path_trace_enabled(true);
     }
 
     LOGI("io preload: installing path hooks in pid %d (uid=%s)", getpid(),

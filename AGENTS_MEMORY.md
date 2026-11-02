@@ -246,13 +246,91 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
   在 fork 出的父子进程里各跑一遍会触发 bionic FORTIFY
   `pthread_mutex_destroy called on a destroyed mutex` → 访客退出码 134。
 
-### 4.2 `hook/` 机制层（与业务无关的 inline hook 基础设施）
+### 4.2 `hook/` 机制层（与业务无关的 hook 基础设施）
 
 | 文件 | 内容 |
 |---|---|
-| `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，acquire/release 同步；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
+| `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，**单个 `std::atomic<Fn>`**（不再用「bool 已发布 + 指针」两变量，否则读者能读到 available 却拿到空指针）；`publish` 用 CAS 只认第一次（PLT 后端按 ELF 重复回调）；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
 | `hook/hook_once.h` | `InstallOnce`：`begin()`/`finish()`/`done()`/`started()`。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
+| `hook/hook_config.h` | **唯一的后端开关**：`config::kEnableInlineHook` / `kEnablePltHook` / `kPltScopeAll` 三个 constexpr，见 §4.2.1 |
+| `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿。`HookInstall{symbol,callee,target,replacement,publish,context,force_inline,inline_already_installed}`，`InstallResult{installed,inline_installed,plt_patched,plt_registered}` |
+| `hook/dobby/dobby_backend.{h,cpp}` | inline 腿：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
+| `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 腿：`shadowhook_init` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务，见 §4.2.1 |
+| `hook/self_libraries.h` | `kSelfLibraries[]` + `is_self_library(basename)`：注入库名单**唯一来源**，被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")`+`dlsym`、**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复 `DobbyHook` 会失败）、函数过短放弃、无 trampoline 回滚。业务侧只写 `HookSpec` 表 |
+
+#### 4.2.1 hook 后端：两条腿都编，用常量选择
+
+**没有构建参数**。Dobby / ByteHook / ShadowHook 三个库**无条件**编译并链接进
+`libvmpreload.so`；哪条腿真的下 hook 由 `hook/hook_config.h` 的三个 constexpr 决定：
+
+```cpp
+namespace box::hook::config {
+inline constexpr bool kEnableInlineHook = true;   // Dobby
+inline constexpr bool kEnablePltHook    = true;   // ByteHook + ShadowHook
+inline constexpr bool kPltScopeAll      = false;  // false: 只给访客 so 打补丁
+}
+```
+
+`hook/hook_backend.h` 把它们包装成 `backend()` / `uses_inline_hook()` /
+`uses_plt_hook()` / `plt_scope_all()`，业务层只读这几个函数。
+
+| 常量组合 | 行为 |
+|---|---|
+| 两个 `false` | 什么都不装（只剩 `force_inline` 的点，实际不可用） |
+| inline only | 老的 dobby 行为：进程级全拦截，改系统库代码页 |
+| plt only | 不改代码字节，只改访客 so 的 GOT 槽；拦不住库内直接调用与 dlsym 指针 |
+| 都 `true`（**默认**） | PLT 覆盖访客 so（含之后 dlopen 进来的），inline 补剩下的调用点 |
+
+**为什么不做成构建参数**：`io/exec_shim.cpp` 的 `kShimLibraries` 是固定清单，参数化后
+Gradle 属性与 CMake 缓存一旦不同步，就会出现「链接了却没解包」或「解包了却没链接」——
+这类失败只在访客进程里炸（`exit 127`），排查成本远高于收益；两个库都是 prefab AAR，
+打包成本一次性付出，关掉某条腿只省几十毫秒初始化。
+
+**依赖**：`com.bytedance:bytehook:1.1.2` + `com.bytedance.android:shadowhook:2.0.1`
+（AAR prefab，目标名 `bytehook::bytehook` / `shadowhook::shadowhook`），在
+`Bcore/box-native/build.gradle` 里无条件声明。CMake 里 `find_package` 两者都要显式写 ——
+两个 AAR 的 `prefab.json` 的 `dependencies` 都是空数组，`find_package(bytehook)` 不会带出
+shadowhook。**不能** `add_subdirectory` 编源码：两者 CMakeLists 都要求
+`cmake_minimum_required(VERSION 4.0.2)`（本项目 3.22.1）且用 `-Weverything -Werror`。
+
+**打包坑（必须保留的 `pickFirsts`）**：这两个 AAR 把同一个 ELF 装了两份 ——
+`jni/<abi>/lib{bytehook,shadowhook}.so`（strip 过）和
+`prefab/modules/<mod>/libs/android.<abi>/*.so`（带 debug_info、未 strip），两者 BuildID 相同。
+box-native 开了 `prefab = true` 且 `vmpreload` 通过 prefab 目标链接，AGP 的
+`copyDebugJniLibsProjectOnly` 会把 prefab 那一份复制进 `library_jni`，宿主 app 合并时
+就与 AAR 自带 `jni/` 目录撞成 `2 files found with path 'lib/arm64-v8a/lib….so'`。
+因此 `app/build.gradle` 的 `packagingOptions.jniLibs` 里必须同时 pickFirst
+`**/libbytehook.so` 与 `**/libshadowhook.so`（写法和 `libc++_shared.so` 一样用 `.add()`，
+AGP 9 的 `pickFirsts` 是只读 Set 属性无 setter）。**不要**改用 `packaging { excludes }`
+删掉 `jni/` 那一份：prefab 副本在 `library_jni` 里、由 CMake 运行时依赖决定是否入包，
+exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢。
+（ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳，prefab 里没有对应项，不冲突。）
+
+**新增任何注入库时必须一起改的三处**：
+1. `hook/self_libraries.h` 的 `kSelfLibraries[]`（so 全名）；
+2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`）；
+3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（短名，无 `lib`/`.so`）。
+`libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客
+`LD_PRELOAD` 解析依赖失败 → `exit 127`。
+
+**为什么用 MANUAL 而不是 AUTOMATIC**：AUTOMATIC 模式下 GOT 里写的是 hub trampoline，
+每个替换函数必须 `BYTEHOOK_STACK_SCOPE()` + `BYTEHOOK_CALL_PREV` 走它自己的 per-thread 帧栈
+（上限 16 帧），与本项目「从 `HookSlot` 取原始地址转发」的模型不兼容，帧栈满就 abort。
+MANUAL 下 GOT 直接写 `new_func`，`get_prev_func`/`pop_stack` 会 abort，原始实现只能从
+hooked 回调（`status_code == ORIG_ADDR`）拿 —— 但本实现改用**调用方 dlsym 的结果**，更可靠
+（GOT 旧值取决于链接器解析顺序，还可能被别的框架先改过）。
+
+**`force_inline` 的三处使用点**（PLT 腿覆盖不到）：`io_install.cpp` 的 execve
+（`system()`/`popen()` 在 libc 内部直接调）、`syscall/hooks/mprotect.cpp`（授可执行权限的调用
+可能来自任何 ELF）、`hide/phdr_hider.cpp` 的 `__loader_dl_iterate_phdr` 保底安装
+（`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。另外两条腿都开时若 inline 腿
+成功，**不能**把 dlsym 地址当原始实现发布 —— 入口已被改成跳替换实现，会无限递归。
+
+**已知行为**：`bytehook_add_ignore` 只有返回 0 才算成功（非 0 都是 IGNORE=25）；传 basename
+即可，64 位上 `bh_linker_elf_is_match` 对不含 `/` 的名字用 `ends_with`，同一份库解包到不同
+目录会被一起忽略。`bh_task_check_pre_hook` 在「callee 名字解析不到导出地址」时会把整个
+task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 0 修改」时会去掉 callee 限定重试一次。
 
 ### 4.3 `io/` 路径重定向（22 个 .cpp / 97 个 libc 符号）
 
@@ -462,6 +540,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 | `BOX_CRC_DISABLE` | 关闭 crc 模块 | 关 |
 | `BOX_CRC_MODULES` | crc 目标模块列表 | `libc.so,libart.so` |
 | `BOX_CRC_FILE_REDIRECT` | 关闭「磁盘→镜像」重定向 | 开 |
+| `BOX_HOOK_DEBUG` | PLT 腿把 bytehook/shadowhook 切到 debug 日志（含 `BYTEHOOK_CALL_PREV` 相关问题排查） | 关 |
 
 ---
 
@@ -634,6 +713,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.5-W | 工作区 | **hook 后端可切换 + 引入 ByteHook（PLT/GOT）**：`hook/` 新增 `hook_backend.{h,cpp}`（分发器）、`dobby/dobby_backend.{h,cpp}`（原 `hook_slot.h` 里的 inline 机制搬出）、`bytehook/bytehook_backend.{h,cpp}`（`shadowhook_init` + `bytehook_init(MANUAL)` + `bytehook_hook_partial` 长期任务，对每个新加载的访客 so 改 GOT 槽）、`self_libraries.h`（注入库名单唯一来源）。**编译参数改为常量**：Dobby / ByteHook / ShadowHook 三个库无条件编译链接，哪条腿真的下 hook 由 `hook/hook_config.h` 的 `config::kEnableInlineHook` / `kEnablePltHook` / `kPltScopeAll` 决定（没有 Gradle 属性、没有 CMake 缓存变量）。`HookSlot` 改单原子 CAS（消掉「已发布但指针为空」窗口）。`HookSpec`/`Installer` 增加 `force_inline`，execve / mprotect / `__loader_dl_iterate_phdr` 三处强制走 inline。PLT 腿的替换实现**不使用** `BYTEHOOK_CALL_PREV`（AUTOMATIC 帧栈模型与本项目不兼容），原始实现取 dlsym 结果发布。联动改动：`exec_shim.cpp` 的 `kShimLibraries`、`hide_init.cpp` 的 `kHiddenLibraries` 加 libbytehook/libshadowhook；`syscall_scan.cpp` 的 `is_injected_library_name` 与 `phdr_hider.cpp` 的 `needs_disguise` 改为复用 `is_self_library`。详见 §4.2.1 |
 | 0.8.4-W | 工作区 | **io/ 模块重构（职责拆分 + 安全化）**：`redirect.cpp` 511→269 行，映射规则抽到新 `redirect_map.{h,cpp}`（纯函数 `map_guest_path`/`path_is_virtual_under`/`reverse_map_path`，注释里点名与 `PathRedirect.java` 必须同步）；`hooks_exec.cpp` 1339→317 行，拆成 `exec_shim.{h,cpp}`（zip 解包/`resolve_guest_shim`/`ShimPaths`）与 `exec_env.{h,cpp}`（`build_exec_env(ExecEnvRequest)`），后者自带 `EnvScratch` 全 `.bss`；`open_filter` 实现从 `hooks_open.cpp` 独立成 `open_filter.cpp`；新增 `hook_call.h`（`pick_original` 多槽取第一个已发布 + `dispatch` 统一「trampoline / 裸 syscall」），12 个 `hooks_*.cpp` 全部改写成「映射 + dispatch」，删掉约 1600 行重复 if/else 与历史注释；`io_util.h` 新增 `base_name()`。**修掉的真 bug**：`hooks_open.cpp` 的 `__open_2`/`__openat_2`/`creat` 用 `dispatch` 转发时参数个数与 fallback 不符（编译期报错，改为显式分支）；`redirect_map.cpp` 的 `belongs_to_host` 对 `/data/data` 本身越界读 `path[12]`（改为要求 `/` 边界）。CMake `BOX_IO_SOURCES` 同步新增 4 个 .cpp |
 | 0.8.3-W2 | 工作区 | io/ 二次加固（审查+修闪退）：**真实越界写修复**——`hooked_execve` 组装 envp 时遍历只查 `env_count+1>=kMaxEnv`，但随后追加 `LD_LIBRARY_PATH`/`LD_PRELOAD` 两处 `final_env[env_count++]` **完全无检查**，host 自己 exec（inject_guest_env=false）且调用方带这两个变量时可写穿 `final_env[512]` 踩坏 .bss 邻字段；改为统一 `push_env`（容量 `kMaxEnv-1`）。`g_trace_fd`/`g_trace_lines` 改 `std::atomic<int>`（原先多线程数据竞争+fd 泄漏）。`preload_list_has` 替换 shim 去重的 `strstr`（子串误判漏注入）。`map_path/preload_list_into` 条目 ≥PATH_MAX 整表放弃不再截断照写。**vfork 堆死锁**：open/openat/fopen/freopen/creat/chdir 及全部 dirfd/stat/fs/meta/xattr/dir/link hook 从 `std::string` 改为零分配 `apply_redirect_buf`/`redirect_at_path_buf`（线程局部 8 槽 `PathArena`，`_at_path_buf` 占 2 槽，抗 renameat 双路径与 open→filter→open 重入）；`redirect_at_path` 修"相对路径解析结果被丢弃"语义漏洞。`hooked_realpath` 例外保留 std::string（bionic realpath 逐组件调 lstat/readlink 会绕回槽位）。`hooked_freopen` 无 trampoline 不再返回 nullptr（sys_open+dup2 降级），`fopen/freopen` 校验空 mode 返回 EINVAL。`scandir_at` 比较器改真实转发函数（去函数指针 cast 的 UB）。`sys_getcwd(nullptr,size)` 加 1MB 分配上限 |
 | 0.8.3-W | 工作区 | 健壮性加固（对齐 §5.4/§5.5-4.x）：修 `hooked_mkdtemp`/`hooked_mktemp` 返回内部缓冲（悬垂指针，已改为返回入参）；`hooks_temp` 六个 hook 补裸 syscall 降级（不再 ENOSYS）；io/syscall 剩余大栈缓冲全改 `thread_local`；`apply_redirect_into` 所有失败路径 `out[0]='\0'`；`scandir_at` 入口清 `*name_list` 并保留 errno；`BinarySyscallFinder` 新增 `is_function_terminator`/`has_terminator_in_head`（svc 站点不再误判短函数）；`capture_code_pages`/`restore_code_pages` 修补 Dobby 的页权限降级；skip 日志限流 8 条；**闪退根因修复**：svc 插桩从“全量”改为“按消费者选择”（`hook_syscall_site` 只装位图里的号、-1 站点跳过），`install_hooks()` 不再无条件登记 `__NR_mprotect`，open 日志默认上限 200→0，无消费者时整条扫描链路短路，A/B 开关 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧行为（详见 §5.5-4.3） |

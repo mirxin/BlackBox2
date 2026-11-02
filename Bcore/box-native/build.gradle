@@ -29,7 +29,7 @@ android {
                         "-DPlugin.ImportTableReplace=OFF",
                         "-DPlugin.Android.BionicLinkerUtil=OFF",
                         "-DDOBBY_BUILD_EXAMPLE=OFF",
-                        "-DDOBBY_BUILD_TEST=OFF"
+                        "-DDOBBY_BUILD_TEST=OFF",
                 ]
                 cppFlags = ["-fexceptions", "-frtti"]
             }
@@ -93,4 +93,10 @@ dependencies {
     }
     // DexKit 是 Kotlin 写的，运行期需要 kotlin-stdlib（宿主其它模块已引入 2.1.0）。
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$rootProject.ext.kotlinVersion"
+
+    // -----------------------------------------------------------------------
+    // PLT/GOT hook 后端：ByteHook + ShadowHook
+    // -----------------------------------------------------------------------
+    implementation 'com.bytedance:bytehook:1.1.2'          // prefab: bytehook::bytehook
+    implementation 'com.bytedance.android:shadowhook:2.0.1' // prefab: shadowhook::shadowhook
 }

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "io_util.h"
+#include "path_trace.h"
 #include "path_util.h"
 #include "redirect_map.h"
 
@@ -150,9 +151,11 @@ const char *apply_redirect(const char *path, std::string &storage) {
     thread_local char mapped[PATH_MAX];
     const char *result = redirect_path(mapped, sizeof(mapped), path, config);
     if (result == nullptr || strcmp(result, path) == 0) {
+        trace_path_map("redirect", path, nullptr);
         return path;
     }
     storage.assign(result);
+    trace_path_map("redirect", path, storage.c_str());
     return storage.c_str();
 }
 
@@ -171,20 +174,24 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     if (result == nullptr) {
         // 映射未命中；映射失败时 out 可能留下半截内容，明确清空。
         out[0] = '\0';
+        trace_path_map("redirect", path, nullptr);
         return path;
     }
     if (strcmp(result, path) == 0) {
         out[0] = '\0';
+        trace_path_map("redirect", path, nullptr);
         return path;
     }
     const size_t length = strlen(result);
     if (length >= out_size) {
         out[0] = '\0';
+        trace_path_map("redirect-overflow", path, nullptr);
         return path;
     }
     if (result != out) {
         memmove(out, result, length + 1);
     }
+    trace_path_map("redirect", path, out);
     return out;
 }
 

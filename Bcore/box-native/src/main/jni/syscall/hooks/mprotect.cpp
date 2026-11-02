@@ -148,8 +148,12 @@ namespace box::syscall_hook::hooks
 
         // 与后台扫描线程的 DobbyInstrument 串行：Dobby 的代码页管理器不是线程安全的。
         PatchGuard patch_guard;
+        // force_inline：这条 hook 必须进程级生效。它观察的是「谁在给页面授可执行
+        // 权限」，调用可能来自任何 ELF（访客 so、ART、我们自己的扫描线程），而
+        // PLT/GOT 腿只改调用者自己的 GOT 槽，覆盖不到这些直接调用。
         if (!box::hook::install_hook_slot<MprotectFunction>(target, hooked_mprotect,
-                                                            g_mprotect, "mprotect"))
+                                                            g_mprotect, "mprotect",
+                                                            "libc.so", /*force_inline=*/true))
         {
             return 0;
         }

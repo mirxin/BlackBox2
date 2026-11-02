@@ -42,7 +42,8 @@ constexpr int kTraceLineLimit = 200;
 
 struct ExecState {
     char syscall_hook_env[256];
-    bool ready = false;
+    // 由初始化线程发布，execve 可能在任何线程上读，必须原子。
+    std::atomic<bool> ready{false};
 };
 
 ExecState g_state{};
@@ -66,6 +67,10 @@ std::atomic<int> g_trace_lines{0};
 
 // 记录一次失败：“pid=.. stage=.. errno=.. path=..”。只用 write(2)，不分配内存。
 void trace_exec_failure(const char *stage, int error, const char *path) {
+    // 初始化完成前没有可用的内部目录，记不下任何东西。
+    if (!g_state.ready.load(std::memory_order_acquire)) {
+        return;
+    }
     if (g_trace_lines.load(std::memory_order_relaxed) >= kTraceLineLimit) {
         return;
     }
@@ -183,7 +188,7 @@ bool build_argv(const ExecFileInfo &info, const char *program,
 }  // namespace
 
 void prepare_exec_hook() {
-    if (g_state.ready) {
+    if (g_state.ready.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -205,7 +210,7 @@ void prepare_exec_hook() {
         writer.append(hook_switch);
     }
 
-    g_state.ready = true;
+    g_state.ready.store(true, std::memory_order_release);
 }
 
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {
@@ -216,7 +221,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         errno = EFAULT;
         return -1;
     }
-    if (!g_state.ready) {
+    if (!g_state.ready.load(std::memory_order_acquire)) {
         errno = entry_errno;
         return sys_execve(pathname, argv, envp);
     }

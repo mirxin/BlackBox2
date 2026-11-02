@@ -6,13 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # 添加 Dobby 子项目
-# 注意：Dobby 的主 CMakeLists.txt 在 ../../../Dobby 目录下
 add_subdirectory(../../../Dobby-latest dobby_build)
 
 
-# libc inline-hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩。
+# libc hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，
+# 以及两条可选的后端（Dobby inline / ByteHook PLT-GOT）。
 # 只提供机制，不绑定具体业务符号；IO / hide / syscall 等模块复用它（见 hook/）。
 set(BOX_HOOK_SOURCES
+        hook/hook_backend.cpp
+        hook/dobby/dobby_backend.cpp
+        hook/bytehook/bytehook_backend.cpp
         hook/libc/libc_hook.cpp
 )
 
@@ -27,6 +30,7 @@ set(BOX_IO_SOURCES
         io/exec_shim.cpp
         io/exec_env.cpp
         io/open_filter.cpp
+        io/path_trace.cpp
         io/hooks_open.cpp
         io/hooks_stat.cpp
         io/hooks_dir.cpp
@@ -97,7 +101,9 @@ set(BOX_PRELOAD_SOURCES
 # 把它注入 LD_PRELOAD；宿主进程自身也通过 libvmcore.so 的 DT_NEEDED 加载同一份实现。
 #
 # 注意：本库是 vmcore 的依赖，反向不成立（vmpreload 不依赖 vmcore/lsplant/xz），
-# 因此在 guest 进程里 LD_PRELOAD 它仍然是干净的最小依赖。
+# 因此在 guest 进程里 LD_PRELOAD 它仍然是干净的最小依赖。PLT 后端开启时
+# libbytehook.so / libshadowhook.so 会作为 DT_NEEDED 一起进来，它们同样是纯 C、
+# 不依赖 STL，对 guest 进程没有额外负担。
 add_library(vmpreload SHARED
         ${BOX_HOOK_SOURCES}
         ${BOX_HIDE_SOURCES}
@@ -140,6 +146,11 @@ message(STATUS "xz_FOUND = ${xz_FOUND}")
 message(STATUS "xz_DIR = ${xz_DIR}")
 message(STATUS "xz_TARGETS = ${xz_TARGETS}")
 target_compile_definitions(vmcore PRIVATE LSPLANT_HELPER_HAS_XZ)
+
+# vmcore 目前不 include hook/ 下的后端头文件（lsplant 自己直接调 DobbyHook，
+# 按 DEVELOPER.md 不纳入后端切换），也不需要那套常量 —— 留着这行只是提醒：
+# 如果以后 vmcore 要用 hook/ 的头文件，从这里加。
+
 # 链接 Dobby 库和 Android log 库
 # 现在 "dobby" 这个库目标通过 add_subdirectory 已经可用
 # vmcore 依赖 vmpreload：libvmpreload.so 随 libvmcore.so 一起加载，宿主进程的
@@ -153,15 +164,38 @@ target_link_libraries(vmcore
         ${log-lib}
 )
 
-# shim 只需要 Dobby 和系统库，保持最小依赖，方便 LD_PRELOAD 进 guest 进程。
+# bytehook / shadowhook 走 AAR 里发布的 prefab 包（见 Bcore/box-native/build.gradle），
+# 不在源码树里 add_subdirectory：
+#   - 两者的 CMakeLists 都要求 cmake_minimum_required(VERSION 4.0.2)，
+#     本项目用的是 3.22.1，直接引入会配置失败；
+#   - 两者都用 -Weverything -Werror 编译，跟着 NDK 升级容易炸。
+#
+# 依赖关系必须显式写出来：两个 AAR 的 prefab.json 里 dependencies 都是空的，
+# find_package(bytehook) 不会自动带出 shadowhook。libbytehook.so 的
+# DT_NEEDED 里有 libshadowhook.so，链接期不需要它的符号，但运行期必须能
+# 在同一目录（或 search path）里找到，因此 shadowhook 也必须被链接进来，
+# 由 Gradle 打包进 APK 的 jni 目录。
+find_package(shadowhook REQUIRED CONFIG)
+find_package(bytehook REQUIRED CONFIG)
+
+# shim 只需要这几个库和系统库，保持最小依赖，方便 LD_PRELOAD 进 guest 进程。
+#
+# ByteHook 本身不调用 shadowhook_init()（Java 层的 ByteHook.init() 才会），
+# 纯 native 场景由 hook/bytehook/bytehook_backend.cpp 负责调用，见那里的注释。
 target_link_libraries(vmpreload
         PRIVATE
         dobby
+        shadowhook::shadowhook
+        bytehook::bytehook
         ${log-lib}
 )
 
-# 兜底：shim 自身的 libc++_shared 优先从 guest 的 $PREFIX/lib（LD_LIBRARY_PATH）解析，
-# 找不到时再回退到本库所在目录（APK 的 nativeLibraryDir）。
+# 访客进程是 LD_PRELOAD 进 libvmpreload.so 的，DT_NEEDED 里的
+# libbytehook.so / libshadowhook.so 必须和它落在同一目录：
+#   - io/exec_shim.cpp 的 kShimLibraries 负责把这些库一起解包到 .shim；
+#   - $ORIGIN 让链接器优先在 libvmpreload.so 自己的目录里找，同时也是
+#     libc++_shared 的兜底（优先从 guest 的 $PREFIX/lib 解析，见
+#     io/exec_env.cpp 的 LD_LIBRARY_PATH）。
 set_target_properties(vmpreload PROPERTIES
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN"

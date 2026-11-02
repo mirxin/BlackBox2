@@ -1,150 +1,95 @@
 #ifndef BOX_HOOK_HOOK_SLOT_H
 #define BOX_HOOK_HOOK_SLOT_H
 
-#include <dlfcn.h>
-
 #include <atomic>
 #include <cstddef>
-#include <cstdint>
 
 #include "dobby.h"
+#include "hook/hook_backend.h"
 #include "log.h"
 
-// 通用 inline hook 基础设施。
+// 通用 hook 基础设施。
 //
-// 这里只关心“一个函数被 Dobby 替换后，原始实现如何安全地暴露给业务线程”，
-// 不关心被 hook 的是 libc / libart / 其它库。与具体目标库相关的符号解析放在
-// hook/libc/ 下（见 hook/libc/libc_hook.h），业务模块只依赖本文件即可复用。
+// 这里只关心「一个函数被替换后，原始实现如何安全地暴露给业务线程」，
+// 不关心被 hook 的是 libc / libart / 其它库，也不关心底层是 inline 补丁还是
+// PLT/GOT 改写（那是 hook/hook_backend.h 的事）。与具体目标库相关的符号解析
+// 放在 hook/libc/ 下（见 hook/libc/libc_hook.h），业务模块只依赖本文件即可。
 namespace box::hook {
 
-// 保存某个被 Hook 函数的原始实现（Dobby trampoline）。
+// 保存某个被 Hook 函数的原始实现。
 //
 // 线程模型：
-//   - 安装线程在 DobbyHook 成功后调用 publish()；
+//   - 安装线程在 hook 成功后调用 publish()；
 //   - 任意线程（包括安装期间其它线程）调用 get()；
 //   - get() 在 publish() 之前返回 nullptr，之后返回原始函数指针。
 //
-// 使用 acquire/release 语义，保证“指针写入”对读到 published=true 的线程可见，
-// 避免原先直接读写全局裸指针造成的数据竞争与空指针调用。
+// 只有一个原子指针：既表示「有没有发布」，也表示「发布的是谁」。这样不存在
+// 「标志已置位、指针还没写」的窗口 —— 分成两个变量时，读到 available() 为真的
+// 线程可能拿到空指针，替换函数就会跳进地址 0。
+//
+// PLT 后端会在每个新 ELF 被加载时再次发布同一个原始实现（它在每个 ELF 上
+// 单独改 GOT，回调按 ELF 触发），因此 publish() 必须是幂等的：只接受第一次。
 template <typename Fn>
 class HookSlot {
 public:
     Fn get() const noexcept {
-        if (!published_.load(std::memory_order_acquire)) {
-            return nullptr;
-        }
-        return fn_.load(std::memory_order_relaxed);
+        return fn_.load(std::memory_order_acquire);
     }
 
     void publish(Fn fn) noexcept {
-        fn_.store(fn, std::memory_order_relaxed);
-        published_.store(true, std::memory_order_release);
+        if (fn == nullptr) {
+            // 空指针表示「没有原始实现」，与「尚未发布」无法区分，直接丢弃。
+            return;
+        }
+        // 只认第一次：PLT 后端按 ELF 逐个回调，后续的重发不应改变已生效的指针。
+        Fn expected = nullptr;
+        fn_.compare_exchange_strong(expected, fn, std::memory_order_acq_rel);
     }
 
     bool available() const noexcept {
-        return published_.load(std::memory_order_acquire);
+        return fn_.load(std::memory_order_acquire) != nullptr;
     }
 
 private:
     std::atomic<Fn> fn_{nullptr};
-    std::atomic<bool> published_{false};
 };
 
-// Dobby arm64 普通 trampoline 会直接在函数入口写入这么多字节：
-//   |from - to| < 4GB -> [adrp, add, br]        = 12 字节
-//   否则              -> [ldr, br, literal]     = 16 字节
-// 此处必须与 Dobby GenerateNormalTrampolineBuffer 的判断保持一致。
-inline size_t trampoline_patch_size(const void *from, const void *to) {
-    const uintptr_t from_addr = reinterpret_cast<uintptr_t>(from);
-    const uintptr_t to_addr = reinterpret_cast<uintptr_t>(to);
-    const uintptr_t distance =
-        from_addr > to_addr ? from_addr - to_addr : to_addr - from_addr;
-    const uintptr_t kAdrpRange = static_cast<uintptr_t>(1) << 32;
-    return distance < kAdrpRange ? 12 : 16;
-}
-
-// 判断函数入口是否装得下 Dobby 的补丁。
+// 安装一个 hook，并在成功时把原始实现发布到 slot。
 //
-// Dobby 的无条件补丁会原样覆盖函数开头 patch_size 个字节；如果函数本身比补丁
-// 还短，就会连带写坏紧邻的下一个函数。真实案例（Android 16 bionic）：
-//     symlink  大小 12 字节，紧随其后就是 sysconf(860 字节)
-// 16 字节补丁会覆盖 sysconf 入口，导致下一次 DobbyHook 内部调用 sysconf 时 SIGILL。
+// target 必须已经解析好（dlsym 结果）；symbol 用于日志，PLT 后端另外用它定位
+// 调用者 ELF 的 GOT 槽，所以必须是真实的导出名。callee 是目标库的 pathname 或
+// basename，用来把 GOT 槽限定到「确实指向这个库」的那些。
 //
-// 用 dladdr 检查补丁最后一个字节是否仍落在同一个符号内：不是就说明会越界。
-inline bool has_room_for_patch(const void *target, size_t patch_size) {
-    Dl_info self{};
-    if (dladdr(target, &self) == 0 || self.dli_saddr == nullptr) {
-        return false;
-    }
-    if (self.dli_saddr != target) {
-        return false;  // 不是符号起点，保守放弃
-    }
-
-    Dl_info last{};
-    const char *last_byte = static_cast<const char *>(target) + patch_size - 1;
-    if (dladdr(last_byte, &last) == 0 || last.dli_saddr == nullptr) {
-        return false;
-    }
-    return last.dli_saddr == self.dli_saddr;
-}
-
-// 安装一个 inline Hook，并返回 trampoline（类型擦除版本）。
-//
-// 返回 false 的几种情形：
-//   1. 符号不存在 / DobbyHook 失败 —— hook 未生效，调用点走 syscall；
-//   2. 函数太短、补丁会覆盖邻居 —— 主动跳过，避免写坏其它函数；
-//   3. hook 生效但没有拿到 trampoline —— 回滚补丁。
-inline bool install_hook_raw(void *target, dobby_dummy_func_t hooked,
-                             dobby_dummy_func_t *trampoline, const char *name) {
-    if (trampoline != nullptr) {
-        *trampoline = nullptr;
-    }
-    if (target == nullptr) {
-        LOGE("hook %s: symbol not found", name);
-        return false;
-    }
-    if (hooked == nullptr) {
-        LOGE("hook %s: null replacement", name);
-        return false;
-    }
-
-    const size_t patch_size = trampoline_patch_size(
-        target, reinterpret_cast<const void *>(hooked));
-    if (!has_room_for_patch(target, patch_size)) {
-        LOGW("skip %s: function too small for a %zu-byte patch (would clobber neighbour)",
-             name, patch_size);
-        return false;
-    }
-
-    dobby_dummy_func_t original = nullptr;
-    const int ret = DobbyHook(target, hooked, &original);
-    if (ret != 0) {
-        LOGE("hook %s failed: %d", name, ret);
-        return false;
-    }
-    if (original == nullptr) {
-        // 没有 trampoline 就无法安全回退，撤销补丁，让函数恢复原状。
-        LOGW("hook %s installed without trampoline; rolling back", name);
-        DobbyDestroy(target);
-        return false;
-    }
-
-    if (trampoline != nullptr) {
-        *trampoline = original;
-    }
-    return true;
-}
-
-// 安装一个 inline Hook，并在成功时把 trampoline 发布到 slot。
+// force_inline 用于「单个地址、必须进程级生效」的安装点（见 hook_backend.h
+// 里 HookInstall::force_inline 的说明）。
 template <typename Fn, typename HookedFn>
 bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
-                       const char *name) {
-    dobby_dummy_func_t trampoline = nullptr;
-    if (!install_hook_raw(target, reinterpret_cast<dobby_dummy_func_t>(hooked),
-                          &trampoline, name)) {
+                       const char *name, const char *callee = "libc.so",
+                       bool force_inline = false) {
+    const HookInstall request{
+        name,
+        callee,
+        target,
+        reinterpret_cast<dobby_dummy_func_t>(hooked),
+        [](dobby_dummy_func_t original, void *context) {
+            static_cast<HookSlot<Fn> *>(context)->publish(
+                reinterpret_cast<Fn>(original));
+        },
+        &slot,
+        force_inline,
+        false,
+    };
+    const InstallResult result = install(request);
+    if (!result.installed) {
         return false;
     }
-    slot.publish(reinterpret_cast<Fn>(trampoline));
+    if (!slot.available()) {
+        // 装上了但没拿到原始实现：替换实现只能退回裸 syscall，语义上仍然
+        // 可用（io/hook_call.h 的 dispatch 就是这么写的），但要留痕。
+        LOGW("hook %s: installed without original implementation; "
+             "callers fall back to the raw syscall path",
+             name);
+    }
     return true;
 }
 
