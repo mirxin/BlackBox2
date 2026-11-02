@@ -3,12 +3,11 @@
 
 #include <atomic>
 
-// 可复用的“只安装一次”门闩。
-//
-// 与 std::call_once 的区别：安装过程可能被任意线程并发触发，且安装线程自己
-// 也可能在安装期间再次进入 hook（例如 Dobby 内部调用 dlsym/sysconf）。这里提供
-// 显式的 begin/finish，让安装函数可以在失败时仍然结束状态，并且后续调用能区分
-// “正在安装”和“已完成”。
+// 可复用的「只安装一次」门闩。
+// 与 std::call_once 的区别：安装过程可能被任意线程并发触发，且安装线程自己也可能在
+// 安装期间再次进入 hook（例如 Dobby 内部调用 dlsym/sysconf）。这里提供显式的
+// begin/finish，让安装函数可以在失败时仍然结束状态，且后续调用能区分「正在安装」和
+// 「已完成」。
 namespace box::hook {
 
 class InstallOnce {

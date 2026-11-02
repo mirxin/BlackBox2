@@ -11,29 +11,21 @@ namespace box::hook {
 namespace {
 
 // 已经真正被 inline 腿改写过的函数入口。
-//
-// 为什么需要自己记：inline 补丁改的是函数入口，同一地址只能补一次，而「补过
-// 没有」不能从配置推断 ——
-//   * 纯 PLT 配置下，force_inline 的安装点仍会用 Dobby 真的补上几个地址；
-//   * 反过来，libc::Installer 的「同地址别名」标记只表示**别重复打补丁**，在纯
-//     PLT 配置下那个地址其实一个字节都没被改过。
-//
-// 两者混淆的后果很实在：把「被补过」的地址误判成没补，会对同一入口再下一次
-// inline（必然失败）；把没补过的误判成补过，就会把 dlsym 得到的入口当原始实现
-// 发布出去 —— 替换实现转发时又跳回自己，无限递归。
-//
-// 容量：force_inline 的安装点是个位数量级（execve / mprotect /
-// __loader_dl_iterate_phdr + 少数 libc 符号），64 条绰绰有余。用固定数组而不是
-// std::vector：安装路径在 noexcept 函数里，不能因为 push_back 分配失败而
-// std::terminate。记满之后退化为「不再记录」，最坏结果只是重复尝试一次补丁。
+// 为什么自己记：同一地址只能补一次，而「补过没有」不能从配置推断 —— 纯 PLT 配置
+// 下 force_inline 点仍会用 Dobby 真的补上几个地址；反之 libc::Installer 的「同地址
+// 别名」标记只表示别重复打补丁，纯 PLT 下那个地址其实一个字节都没被改过。
+// 混淆的后果很实在：把「已补」误判成「没补」会对同一入口再下一次 inline（必失败）；
+// 把「没补」误判成「已补」会把 dlsym 入口当原始实现发布出去 —— 转发时又跳回自己，
+// 无限递归。
+// 容量：force_inline 点是个位数，64 条足够。用固定数组而非 std::vector：安装路径在
+// noexcept 函数里，不能因 push_back 分配失败而 terminate。记满退化为「不再记录」，
+// 最坏只是重复尝试一次补丁。
 constexpr size_t kInlinePatchCapacity = 64;
 std::atomic<size_t> g_inline_patch_reserved{0};
 
-// 每个槽位自己的就绪标志。不能只用「已用数量」一个计数器：那样必须先写槽位再
-// 前移计数，而多个线程并发安装不同地址时无法原子地同时做到这两件事 ——
-// 计数先动，后来者会读到还没写进去的槽（读到 nullptr，只是漏判）；
-// 计数后动，又会漏记已经写好的地址。逐槽标志把「写了」和「算数」合成一次
-// release 存储，读者用 acquire 读，顺序是确定的。
+// 每个槽位自己的就绪标志。不能只用「已用数量」一个计数器：多线程并发安装不同地址
+// 时无法原子地「先写槽位再前移计数」。逐槽标志把「写了」和「算数」合成一次 release
+// 存储，读者用 acquire 读，顺序确定。
 struct InlinePatchSlot {
     std::atomic<bool> ready{false};
     void *address = nullptr;  // 只在 ready 发布前写，之后只读
@@ -58,8 +50,8 @@ void mark_inline_patched(void *target) noexcept {
     if (was_inline_patched(target)) {
         return;
     }
-    // fetch_add 抢一个独占槽位：CAS 循环也能做，但这里只关心「不要两个人写同
-    // 一个槽」，fetch_add 就够了，而且不会被 ABA 干扰。
+    // fetch_add 抢一个独占槽位：只关心「不要两个人写同一个槽」，CAS 循环也能做但
+    // 没有额外收益。
     const size_t index = g_inline_patch_reserved.fetch_add(
         1, std::memory_order_acq_rel);
     if (index >= kInlinePatchCapacity) {
@@ -84,9 +76,8 @@ bool install_inline(config::InlineFramework framework,
             installed = dobby_install(request);
             break;
         case config::InlineFramework::kShadowhook:
-            // 幂等：ShadowHook 只认第一次 init，之后直接返回那次的结果。因此
-            // 即使 ByteHook 后端已经先把它拉起来（它也需要 ShadowHook 的
-            // linker 监视），这里也不会失败。
+            // 幂等：ShadowHook 只认第一次 init。即使 ByteHook 后端已先拉起它
+            // （ByteHook 也需要 linker 监视），这里也不会失败。
             installed = shadowhook_prepare() && shadowhook_install(request);
             break;
         case config::InlineFramework::kNone:
@@ -111,9 +102,8 @@ void install_plt(const HookInstall &request, bool entry_rewritten,
     result->plt_patched = bytehook_install(plt_request, &registered);
     result->plt_registered = registered;
     if (registered) {
-        // 登记成功即视为拦截生效：GOT 改写是真实发生的，替换实现能进来。
-        // 原始实现可能没拿到（target 未解析），此时业务侧的 dispatch() 会
-        // 退回裸 syscall，语义上仍然可用（见 io/hook_call.h）。
+        // 登记成功即视为拦截生效：GOT 改写真实发生，替换实现能进来。原始实现可能
+        // 没拿到（target 未解析），此时业务侧 dispatch() 退回裸 syscall，语义仍可用。
         result->installed = true;
     }
 }
@@ -190,35 +180,27 @@ InstallResult install(const HookInstall &request) noexcept {
         return result;
     }
     if (request.target == nullptr) {
-        // 两条腿都靠 dlsym 出来的地址工作。PLT 腿理论上只靠符号名也能改 GOT，
-        // 但那样发布不出原始实现，业务侧的替换函数没有可转发的目标，装上也只会
-        // 把调用打断。
+        // 两条腿都靠 dlsym 地址工作。PLT 腿理论上只靠符号名也能改 GOT，但那样发布
+        // 不出原始实现，替换函数没有可转发目标，装上也只会把调用打断。
         LOGE("hook %s: symbol not found", request.symbol);
         return result;
     }
 
-    // inline 腿用哪个框架：
-    //   * 正常情况：配置里的那个；
-    //   * force_inline 且配置里没开 inline：退回 Dobby（force_inline_framework()）。
-    //     这几个强制安装点（execve / mprotect / __loader_dl_iterate_phdr）的正确性
-    //     依赖「进程级生效」，静默跳过会让路径翻译和反检测悄悄失效，比多载入一份
-    //     Dobby 更糟。拆分前的实现就是这个语义（want_inline = force_inline || 配置）。
+    // inline 腿用哪个框架：正常是配置里的；force_inline 且没开 inline 时退回 Dobby。
+    // 这几个强制点（execve / mprotect / __loader_dl_iterate_phdr）的正确性依赖
+    // 「进程级生效」，静默跳过会让路径翻译和反检测悄悄失效，比多载入一份 Dobby 更糟。
     const config::InlineFramework inline_framework =
         request.force_inline ? force_inline_framework()
                              : config::kInlineFramework;
 
-    // 这个地址上的 inline 补丁是否真的已经生效 —— 只认本模块的记录。
-    // 不能用「调用方说这是别名」来推断：别名只说明两个符号指向同一入口，不代表
-    // 上一次安装成功了；纯 PLT 配置下更是从来没补过。
+    // 这个地址的 inline 补丁是否真的已生效 —— 只认本模块记录。不能用「调用方说这是
+    // 别名」推断：别名只说明两符号指向同一入口，不代表上次安装成功；纯 PLT 配置下
+    // 更是从来没补过。
     const bool already_patched = was_inline_patched(request.target);
 
-    // 1) inline 腿。
-    //
-    // 已经补过的地址跳过（同一入口不能再补一次）；没补过就补，不管调用方怎么
-    // 说 —— 上一次可能失败了，重试才对。
-    //
-    // force_inline 的安装点靠返回值决定是否启用保底路径，所以已经补过的地址直接
-    // 报成功。
+    // 1) inline 腿。已经补过的地址跳过（同一入口不能再补）；没补过就补，不管调用方
+    // 怎么说 —— 上次可能失败了，重试才对。force_inline 点靠返回值决定保底路径，所以
+    // 已补过的地址直接报成功。
     if (inline_framework != config::InlineFramework::kNone && !already_patched) {
         result.inline_installed = install_inline(inline_framework, request);
         result.installed = result.inline_installed;
@@ -228,16 +210,11 @@ InstallResult install(const HookInstall &request) noexcept {
         return result;
     }
 
-    // 2) PLT 腿。
-    //
-    // force_inline 的安装点**不装** PLT：这类点要求进程级生效，而且往往
-    // 「inline 失败就去做别的保底处理」（例如 phdr_hider 会改用 __loader_ 的
-    // 地址）。PLT 腿的部分覆盖会让 install() 报「已安装」，把保底路径挡掉。
-    //
-    // 其余情况只要配了 PLT 腿就装：即使这个符号是某次安装的别名、入口已经被
-    // 别的名字补过，别名对应的仍是**另一个 GOT 槽**，不补就漏。
-    //
-    // 入口真的被改写过时不能把 dlsym 出来的地址当原始实现发布（会无限递归）。
+    // 2) PLT 腿。force_inline 点**不装** PLT：这类点要求进程级生效，且往往「inline
+    // 失败就做别的保底」（例如 phdr_hider 改用 __loader_ 地址）。PLT 的部分覆盖会
+    // 让 install() 报「已安装」，挡掉保底路径。其余情况只要配了 PLT 就装：即使该
+    // 符号是别名、入口已补过，别名仍对应另一 GOT 槽，不补就漏。入口真被改写过时
+    // 不能把 dlsym 地址当原始实现发布（会无限递归）。
     const bool entry_rewritten = result.inline_installed || already_patched;
     if (uses_plt_hook() && !request.force_inline) {
         install_plt(request, entry_rewritten, &result);

@@ -4,14 +4,12 @@
 #include <string.h>
 
 // 框架自己注入到进程里的 native 库（按 basename 比较）。
-//
-// 这一份表被多处共用，凡是「按文件名区分我们自己的库和别人的库」的地方都应该
-// 查这里，避免各处列表不同步：
+// 这份表被多处共用，凡是「按文件名区分我们自己的库和别人的库」的地方都应查这里，
+// 避免各处列表不同步：
 //   - hook/bytehook/   PLT 后端不给自己打补丁（否则 hook 实现自己也会被绕一圈）；
 //   - syscall/         svc 扫描与访客 so 判定（syscall_scan.cpp）；
 //   - hide/            dl_iterate_phdr 过滤（phdr_hider.cpp）与内存映射替换
 //                      （hide_init.cpp，那里用的是去掉 lib/.so 的短名）。
-//
 // 新增注入库时改这里，并同步：
 //   - io/exec_shim.cpp 的 kShimLibraries（否则访客进程里解包不出这个 .so）；
 //   - hide/hide_init.cpp 的 kHiddenLibraries（短名，用于 maps 伪装）。

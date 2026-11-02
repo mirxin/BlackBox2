@@ -31,7 +31,7 @@ enum class InlineFramework {
 };
 
 // 默认不启用 inline 腿（与拆分前的默认一致）。
-inline constexpr InlineFramework kInlineFramework = InlineFramework::kNone;
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kDobby;
 
 // ---------------------------------------------------------------------------
 // PLT/GOT 槽位
@@ -46,7 +46,7 @@ enum class PltFramework {
     kBytehook,
 };
 
-inline constexpr PltFramework kPltFramework = PltFramework::kBytehook;
+inline constexpr PltFramework kPltFramework = PltFramework::kNone;
 
 // ---------------------------------------------------------------------------
 // 两条腿如何配合
@@ -67,7 +67,7 @@ inline constexpr PltFramework kPltFramework = PltFramework::kBytehook;
 //   false（默认）：只给应用 / 访客的 so 打补丁；
 //   true         ：所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
 // 打开后系统库 GOT 也会被改写，出问题时最难定位来源，默认关闭。
-inline constexpr bool kPltScopeAll = false;
+inline constexpr bool kPltScopeAll = true;
 
 }  // namespace box::hook::config
 

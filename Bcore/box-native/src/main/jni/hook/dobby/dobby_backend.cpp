@@ -20,6 +20,7 @@ bool has_room_for_patch(const void *target, size_t patch_size) {
     if (dladdr(last_byte, &last) == 0 || last.dli_saddr == nullptr) {
         return false;
     }
+    // 补丁最后一个字节仍落在同一符号内才算不越界。
     return last.dli_saddr == self.dli_saddr;
 }
 
@@ -48,7 +49,7 @@ bool dobby_install(const HookInstall &request) noexcept {
         return false;
     }
     if (original == nullptr) {
-        // 没有 trampoline 就无法安全回退，撤销补丁，让函数恢复原状。
+        // 没有 trampoline 就无法安全回退，撤销补丁让函数恢复原状。
         LOGW("hook %s installed without trampoline; rolling back", request.symbol);
         DobbyDestroy(request.target);
         return false;
