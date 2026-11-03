@@ -18,13 +18,20 @@ public:
     trampoline_target_ = 0;
   }
 
-  virtual void DispatchRouting() = 0;
+  // 返回值表示路由是否完整建立（trampoline + 重定位代码都成功）。
+  //
+  // 早前这里是 void，于是 GenerateRelocatedCode() 的失败被静默丢弃，
+  // DobbyHook 仍然返回 RS_SUCCESS，并把（未初始化的）relocated_addr 当作
+  // 「原始实现」交给调用方 —— 替换实现转发时跳进随机地址。
+  virtual bool DispatchRouting() = 0;
 
   virtual void Prepare();
 
-  virtual void Active();
+  // true 表示补丁已真的写进目标入口。
+  virtual bool Active();
 
-  void Commit();
+  // 真正提交：Active() 之后才把 entry 登记进 Interceptor。失败时不登记。
+  bool Commit();
 
   InterceptEntry *GetInterceptEntry();
 

@@ -30,7 +30,7 @@ enum class InlineFramework {
     kShadowhook,
 };
 
-// 默认不启用 inline 腿（与拆分前的默认一致）。
+// 默认启用 inline 腿。切换后端只改这一行：kNone / kDobby / kShadowhook。
 inline constexpr InlineFramework kInlineFramework = InlineFramework::kShadowhook;
 
 // ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ inline constexpr PltFramework kPltFramework = PltFramework::kNone;
 //
 //   false（默认）：只给应用 / 访客的 so 打补丁；
 //   true         ：所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
-// 打开后系统库 GOT 也会被改写，出问题时最难定位来源，默认关闭。
+// 当前值：全量（与 PLT 腿关闭时的进程级语义对齐）。
 inline constexpr bool kPltScopeAll = true;
 
 }  // namespace box::hook::config

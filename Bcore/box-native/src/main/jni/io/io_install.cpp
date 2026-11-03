@@ -49,6 +49,10 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("stat", hooked_stat, g_stat),
     box::hook::libc::make_hook_spec("lstat", hooked_lstat, g_lstat),
     box::hook::libc::make_hook_spec("fstatat", hooked_fstatat, g_fstatat),
+    // fstat 原先不在表里（io 的 stat 家族只覆盖按路径的入口）。crc 把模块的只读
+    // open 换成镜像文件后，fstat(fd) 是它最廉价的身份穿透点，必须盖住。
+    box::hook::libc::make_hook_spec("fstat", hooked_fstat, g_fstat),
+    box::hook::libc::make_hook_spec("fstat64", hooked_fstat, g_fstat64),
     box::hook::libc::make_hook_spec("stat64", hooked_stat, g_stat64),
     box::hook::libc::make_hook_spec("lstat64", hooked_lstat, g_lstat64),
     box::hook::libc::make_hook_spec("fstatat64", hooked_fstatat, g_fstatat64),
@@ -65,6 +69,10 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("scandir64", hooked_scandir, g_scandir64),
     box::hook::libc::make_hook_spec("scandirat", hooked_scandirat, g_scandirat),
     box::hook::libc::make_hook_spec("scandirat64", hooked_scandirat, g_scandirat64),
+    // getdents64 是 readdir 的实际后端：opendir/scandir 只能决定“打开哪个目录”，
+    // 决定不了“目录里能看到哪些条目”。要隐藏文件只能在这一层做。
+    // 强制 inline：它被 libc 内部的 readdir 直接调用，PLT 腿盖不到。
+    box::hook::libc::make_hook_spec("getdents64", hooked_getdents64, g_getdents64, true),
 
     // ---- 链接 ----
     box::hook::libc::make_hook_spec("link", hooked_link, g_link),

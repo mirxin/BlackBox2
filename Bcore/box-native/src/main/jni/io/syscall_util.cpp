@@ -26,6 +26,10 @@ ssize_t sys_read(int fd, void *buf, size_t count) {
     return syscall(SYS_read, fd, buf, count);
 }
 
+ssize_t sys_pread(int fd, void *buf, size_t count, off_t offset) {
+    return syscall(__NR_pread64, fd, buf, count, offset);
+}
+
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode) {
     return static_cast<int>(syscall(SYS_openat, dirfd, pathname, flags, mode));
 }

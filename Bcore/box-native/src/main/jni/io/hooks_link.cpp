@@ -6,6 +6,7 @@
 #include "io_state.h"
 #include "redirect.h"
 #include "syscall_util.h"
+#include "view_filter.h"
 
 // 链接与 readlink。
 // symlink 的绝对目标也映射进虚拟树，否则内核解析符号链接时会跳到真实路径；
@@ -33,6 +34,18 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
     thread_local char reversed[PATH_MAX];
     memcpy(target, buf, static_cast<size_t>(n));
     target[n] = '\0';
+
+    // 先问视图过滤器：crc 把模块的只读 open 换成镜像文件之后，
+    // readlink("/proc/self/fd/<n>") 会读到镜像路径（.art_cache_<pid>_<idx>.bin），
+    // 这是“这个 fd 不是它自称的那个文件”的最直接证据。过滤器把这类结果改回
+    // 真实模块路径，之后就与路径身份一致了。
+    const char *view = filter_path_view(target);
+    if (view != nullptr) {
+        const size_t view_length = strlen(view);
+        const size_t view_copied = view_length > bufsiz ? bufsiz : view_length;
+        memcpy(buf, view, view_copied);
+        return static_cast<ssize_t>(view_copied);
+    }
 
     if (!reverse_redirect_into(target, reversed, sizeof(reversed))) {
         return n;

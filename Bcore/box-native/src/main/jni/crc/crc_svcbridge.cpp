@@ -31,6 +31,7 @@
 #include "crc_filehook.h"
 #include "crc_image.h"
 #include "crc_snapshot.h"
+#include "io/view_filter.h"
 #include "log.h"
 #include "syscall/BinarySyscallFinder.h"
 #include "syscall/hooks/hooks.h"
@@ -48,6 +49,9 @@
 #endif
 #ifndef __NR_pkey_mprotect
 #define __NR_pkey_mprotect 288
+#endif
+#ifndef __NR_getdents64
+#define __NR_getdents64 61
 #endif
 
 // 匿名跳板的汇编入口（定义见本文件末尾）。
@@ -112,6 +116,21 @@ size_t resolve_fd_module(int fd) {
     }
     target[count] = '\0';
     return module_index_for_image_path(target);
+}
+
+// 取第 index 个模块的真实路径，供写进 syscall 参数寄存器用。
+//
+// 为什么必须拷一份：image_module_at() 返回的是活动表内部地址，而 add_image_module
+// 会在运行期整体替换表。观察者改完寄存器就返回，内核是在**之后**才去读那块内存
+// 的，中间完全可能插进一次发布——那时表里已经是新内容。线程局部缓冲在这条路径上
+// 足够安全：观察者返回后紧接着就是这条 svc 自己执行，同一线程上不会有第二次调用
+// 改写它。
+const char *register_module_path(size_t module) {
+    thread_local char path[PATH_MAX];
+    if (!copy_image_module_path(module, path, sizeof(path))) {
+        return nullptr;
+    }
+    return path;
 }
 
 // 把检测方的匿名跳板改接到本模块的 gate。
@@ -448,6 +467,22 @@ int instrument_probe_modules() {
         }
         // 记下来再扫：扫描期间可能又触发 dlopen，避免重入同一路径。
         g_scanned_libraries.push_back(path);
+
+        // 把自己插桩过的 so 也纳入镜像。
+        //
+        // 这是最容易被抓到的一处：我们对应用 so 的可执行段做了 Dobby 改写，
+        // 而检测方只要把「磁盘上的 so」与自己映射进来的活内存逐段比对，就能
+        // 直接报出「可执行段被改写」——它甚至不需要读 /proc/self/mem。唯一的
+        // 出路是让**磁盘侧也读到活内存的字节**，所以插桩之后必须把该 so 注册
+        // 进镜像表（add_image_module 会追加区间并发布新表），之后它被 open 时
+        // 就会被换成镜像文件。
+        //
+        // 必须在 scan_exec_ranges 之前注册：扫描期间（以及下一轮巡检之前）检测方
+        // 就可能来读文件，晚一步就漏一次。
+        if (add_image_module(path.c_str()) == SIZE_MAX) {
+            LOGD("crc: unable to mirror instrumented library %s", path.c_str());
+        }
+
         g_sites_instrumented = 0;
         box::syscall_hook::scan_exec_ranges(path.c_str(), ranges, &collect_svc_site);
         instrumented += g_sites_instrumented;
@@ -606,12 +641,12 @@ void on_svc_newfstatat(void *site, DobbyRegisterContext *context) {
     if (module == SIZE_MAX) {
         return;
     }
-    const ImageModule *image = image_module_at(module);
-    if (image == nullptr) {
+    const char *real = register_module_path(module);
+    if (real == nullptr) {
         return;
     }
 
-    context->general.regs.x1 = reinterpret_cast<uint64_t>(image->path);
+    context->general.regs.x1 = reinterpret_cast<uint64_t>(real);
     context->general.regs.x3 = 0;
 }
 
@@ -629,15 +664,15 @@ void on_svc_fstat(void *site, DobbyRegisterContext *context) {
     if (module == SIZE_MAX) {
         return;
     }
-    const ImageModule *image = image_module_at(module);
-    if (image == nullptr) {
+    const char *real = register_module_path(module);
+    if (real == nullptr) {
         return;
     }
 
     const uint64_t stat_buffer = context->general.regs.x1;
     context->general.regs.x8 = static_cast<uint64_t>(__NR_newfstatat);
     context->general.regs.x0 = static_cast<uint64_t>(AT_FDCWD);
-    context->general.regs.x1 = reinterpret_cast<uint64_t>(image->path);
+    context->general.regs.x1 = reinterpret_cast<uint64_t>(real);
     context->general.regs.x2 = stat_buffer;
     context->general.regs.x3 = 0;
 }
@@ -668,14 +703,14 @@ void on_svc_statx(void *site, DobbyRegisterContext *context) {
     if (module == SIZE_MAX) {
         return;
     }
-    const ImageModule *image = image_module_at(module);
-    if (image == nullptr) {
+    const char *real = register_module_path(module);
+    if (real == nullptr) {
         return;
     }
 
     // x2 是 flags（清掉，因为路径换成了绝对路径），x3（mask）原样保留。
     context->general.regs.x0 = static_cast<uint64_t>(AT_FDCWD);
-    context->general.regs.x1 = reinterpret_cast<uint64_t>(image->path);
+    context->general.regs.x1 = reinterpret_cast<uint64_t>(real);
     context->general.regs.x2 = 0;
 }
 
@@ -751,20 +786,20 @@ extern "C" long crc_syscall_gate_impl(long a0, long a1, long a2, long a3, long a
             (path == nullptr || path[0] == '\0')) {
             const size_t module = resolve_fd_module(static_cast<int>(a0));
             if (module != SIZE_MAX) {
-                const ImageModule *image = image_module_at(module);
-                if (image != nullptr) {
+                const char *real = register_module_path(module);
+                if (real != nullptr) {
                     return raw_syscall6(__NR_newfstatat, AT_FDCWD,
-                                        reinterpret_cast<long>(image->path), a2, 0, 0, 0);
+                                        reinterpret_cast<long>(real), a2, 0, 0, 0);
                 }
             }
         }
     } else if (nr == __NR_fstat) {
         const size_t module = resolve_fd_module(static_cast<int>(a0));
         if (module != SIZE_MAX) {
-            const ImageModule *image = image_module_at(module);
-            if (image != nullptr) {
+            const char *real = register_module_path(module);
+            if (real != nullptr) {
                 return raw_syscall6(__NR_newfstatat, AT_FDCWD,
-                                    reinterpret_cast<long>(image->path), a1, 0, 0, 0);
+                                    reinterpret_cast<long>(real), a1, 0, 0, 0);
             }
         }
     } else if (nr == __NR_statx) {
@@ -774,13 +809,39 @@ extern "C" long crc_syscall_gate_impl(long a0, long a1, long a2, long a3, long a
             (path == nullptr || path[0] == '\0')) {
             const size_t module = resolve_fd_module(static_cast<int>(a0));
             if (module != SIZE_MAX) {
-                const ImageModule *image = image_module_at(module);
-                if (image != nullptr) {
-                    return raw_syscall6(nr, AT_FDCWD,
-                                        reinterpret_cast<long>(image->path), 0, a3, a4, a5);
+                const char *real = register_module_path(module);
+                if (real != nullptr) {
+                    return raw_syscall6(nr, AT_FDCWD, reinterpret_cast<long>(real), 0,
+                                        a3, a4, a5);
                 }
             }
         }
+    } else if (nr == __NR_getdents64) {
+        // getdents64(fd, dirp, count)：先让内核把目录项写进调用方的缓冲，再把其中
+        // “镜像容器目录 / 镜像文件”的记录原地删掉。
+        //
+        // 这一步不能在 libc 层做：检测方用内联 svc 直接 syscall，libc 的
+        // getdents64 hook 完全看不到。而“递归枚举应用目录找可疑文件”是它最省事
+        // 的检出手法——不需要知道文件名，也不需要读内容，只看存在性。
+        //
+        // 整批全被隐藏时不能直接返回 0：那是 EOF 语义，调用方的目录枚举会就此
+        // 结束，后面的真实条目一起丢掉。补读几轮，用尽才当 EOF（理由同
+        // io/hooks_dir.cpp 的 hooked_getdents64）。
+        if (a1 == 0) {
+            return raw_syscall6(nr, a0, a1, a2, a3, a4, a5);
+        }
+        for (int attempt = 0; attempt <= box::io::kDirentFilterRetries; ++attempt) {
+            const long result = raw_syscall6(nr, a0, a1, a2, a3, a4, a5);
+            if (result <= 0) {
+                return result;
+            }
+            const size_t kept = box::io::filter_dirent_buffer(
+                reinterpret_cast<void *>(a1), static_cast<size_t>(result));
+            if (kept != 0) {
+                return static_cast<long>(kept);
+            }
+        }
+        return 0;
     }
 
     return raw_syscall6(nr, a0, a1, a2, a3, a4, a5);

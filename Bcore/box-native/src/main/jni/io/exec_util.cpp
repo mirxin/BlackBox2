@@ -10,8 +10,8 @@
 #include "io_util.h"
 #include "syscall_util.h"
 
-// 全部使用 sys_* / pread 等不经过本模块 hook 的入口，避免在 execve hook 内部
-// 再次触发 open/stat 重定向（也避免 trampoline 尚未发布时的递归）。
+// 全部使用 sys_* 等不经过本模块 hook 的入口，避免在 execve hook 内部
+// 再次触发 open/stat/pread 重定向（也避免 trampoline 尚未发布时的递归）。
 namespace box::io {
 namespace {
 
@@ -39,7 +39,7 @@ size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capacity) {
     uint64_t cursor = offset;
     char chunk[256];
     while (written + 1 < capacity) {
-        const ssize_t n = pread(fd, chunk, sizeof(chunk), cursor);
+        const ssize_t n = sys_pread(fd, chunk, sizeof(chunk), cursor);
         if (n <= 0) {
             break;
         }
@@ -72,7 +72,7 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
     }
 
     char buffer[256];
-    const ssize_t n = pread(fd, buffer, sizeof(buffer) - 1, 0);
+    const ssize_t n = sys_pread(fd, buffer, sizeof(buffer) - 1, 0);
     sys_close(fd);
     if (n < 4) {
         return;
@@ -127,7 +127,7 @@ bool is_elf_file_fast(const char *path) {
         return false;
     }
     unsigned char magic[4];
-    const ssize_t n = pread(fd, magic, sizeof(magic), 0);
+    const ssize_t n = sys_pread(fd, magic, sizeof(magic), 0);
     sys_close(fd);
     return n == static_cast<ssize_t>(sizeof(magic)) && magic[0] == 0x7f &&
            magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';

@@ -22,6 +22,8 @@ HookSlot<FaccessatFunc> g_faccessat;
 HookSlot<StatFunc> g_stat;
 HookSlot<LstatFunc> g_lstat;
 HookSlot<FstatatFunc> g_fstatat;
+HookSlot<FstatFunc> g_fstat;
+HookSlot<FstatFunc> g_fstat64;
 HookSlot<StatFunc> g_stat64;
 HookSlot<LstatFunc> g_lstat64;
 HookSlot<FstatatFunc> g_fstatat64;
@@ -38,6 +40,7 @@ HookSlot<ScandirFunc> g_scandir;
 HookSlot<ScandirFunc> g_scandir64;
 HookSlot<ScandiratFunc> g_scandirat;
 HookSlot<ScandiratFunc> g_scandirat64;
+HookSlot<Getdents64Func> g_getdents64;
 
 // ---- 链接 ----
 HookSlot<LinkFunc> g_link;

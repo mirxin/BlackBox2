@@ -1,7 +1,7 @@
 #include "dobby_internal.h"
 #include "InterceptRouting/Routing/FunctionInlineHook/FunctionInlineHookRouting.h"
 
-void FunctionInlineHookRouting::BuildRouting() {
+bool FunctionInlineHookRouting::BuildRouting() {
   SetTrampolineTarget((addr_t)replace_func);
 
   // generate trampoline buffer, run before GenerateRelocatedCode
@@ -11,12 +11,20 @@ void FunctionInlineHookRouting::BuildRouting() {
     from += 1;
 #endif
   addr_t to = GetTrampolineTarget();
-  GenerateTrampolineBuffer(from, to);
+
+  // 失败时不要把 null buffer 交给 GenerateRelocatedCode —— 它会连大小一起读。
+  if (!GenerateTrampolineBuffer(from, to)) {
+    return false;
+  }
+  return GetTrampolineBuffer() != nullptr;
 }
 
-void FunctionInlineHookRouting::DispatchRouting() {
-  BuildRouting();
+bool FunctionInlineHookRouting::DispatchRouting() {
+  if (!BuildRouting()) {
+    ERROR_LOG("[FunctionInlineHookRouting] build routing failed");
+    return false;
+  }
 
   // generate relocated code which size == trampoline size
-  GenerateRelocatedCode();
+  return GenerateRelocatedCode();
 }

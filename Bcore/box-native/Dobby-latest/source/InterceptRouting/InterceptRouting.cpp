@@ -18,7 +18,28 @@ void InterceptRouting::Prepare() {
 
 // generate relocated code
 bool InterceptRouting::GenerateRelocatedCode() {
-  uint32_t tramp_size = GetTrampolineBuffer()->GetBufferSize();
+  // trampoline buffer 必须先存在：GenerateTrampolineBuffer 可能失败（见那里的
+  // 注释），失败时这里是空指针。早前直接解引用，于是「分配不到 16 字节可执行
+  // 内存」这种可恢复的错误变成了 SIGSEGV。
+  CodeBufferBase *trampoline_buffer = GetTrampolineBuffer();
+  if (trampoline_buffer == nullptr) {
+    ERROR_LOG("[insn relocate] no trampoline buffer; abort routing");
+    return false;
+  }
+
+  uint32_t tramp_size = trampoline_buffer->GetBufferSize();
+  if (tramp_size == 0) {
+    ERROR_LOG("[insn relocate] empty trampoline buffer; abort routing");
+    return false;
+  }
+  // origin_insns 是定长 256 字节（见 InterceptEntry）。超长时 memcpy 会写坏
+  // entry 之后的结构体字段，必须在拷贝前挡住。
+  if (tramp_size > sizeof(entry_->origin_insns)) {
+    ERROR_LOG("[insn relocate] trampoline too large (%u > %zu); abort routing",
+              tramp_size, sizeof(entry_->origin_insns));
+    return false;
+  }
+
   origin_ = new CodeMemBlock(entry_->patched_addr, tramp_size);
   relocated_ = new CodeMemBlock();
 
@@ -62,25 +83,37 @@ bool InterceptRouting::GenerateTrampolineBuffer(addr_t src, addr_t dst) {
 
   if (GetTrampolineBuffer() == nullptr) {
     auto tramp_buffer = GenerateNormalTrampolineBuffer(src, dst);
+    if (tramp_buffer == nullptr) {
+      // 早前这里照样 SetTrampolineBuffer(nullptr) 然后 return true，把失败留给
+      // GenerateRelocatedCode() 去空指针解引用。现在如实上报。
+      ERROR_LOG("[trampoline] generate trampoline buffer failed");
+      return false;
+    }
     SetTrampolineBuffer(tramp_buffer);
   }
   return true;
 }
 
 // active routing, patch origin instructions as trampoline
-void InterceptRouting::Active() {
+bool InterceptRouting::Active() {
+  if (trampoline_buffer_ == nullptr) {
+    ERROR_LOG("[intercept routing] active without trampoline buffer");
+    return false;
+  }
+
   MemoryOperationError err;
   err = DobbyCodePatch((void *)entry_->patched_addr, trampoline_buffer_->GetBuffer(),
                        trampoline_buffer_->GetBufferSize());
   if (err != kMemoryOperationSuccess) {
     ERROR_LOG("[intercept routing] active failed");
-    return;
+    return false;
   }
   DLOG(0, "[intercept routing] active");
+  return true;
 }
 
-void InterceptRouting::Commit() {
-  this->Active();
+bool InterceptRouting::Commit() {
+  return this->Active();
 }
 
 #if 0

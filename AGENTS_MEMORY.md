@@ -550,16 +550,38 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 ### 4.6 `crc/`（对抗 libc/art 完整性校验）
 
 检测方套路：从 maps 找模块基址 → 读内存算 CRC →（或用 raw svc 读磁盘文件）→ 与磁盘逐字节比。
-本模块做两个方向，让两侧看到同一份内容：
 
-- **内存 → 磁盘**（`crc_image` + `crc_memread`）：拦截 `read(/proc/self/mem)`、`pread*`/`readv`、
-  `process_vm_readv`（仅 pid==self）、`ptrace(PEEKDATA/PEEKTEXT)`，把落在**只读 PT_LOAD**里的字节
-  换成磁盘原字节。可写段（`.got`/`.data`）不参与替换（运行期本就和磁盘不同）。
-- **磁盘 → 内存**（`crc_snapshot` + `crc_filehook`）：为每个被索引模块生成「内容 = 当前活内存」的
-  镜像文件，把对目标模块文件的只读打开重定向过去。先整份写磁盘文件（大小/ELF 头/程序头/节表不变），
-  再用活内存覆盖**所有** `PT_LOAD`（可写段也覆盖，检测方从文件读 GOT 才有意义），按 `p_filesz` 截断。
+> **0.8.9 起改为「磁盘侧为主」**，不再是双向对等。原因（必须理解，否则会改回去）：
+> 设某段可执行内存真实字节为 P（被 Dobby 打过补丁），磁盘上是 D。旧实现把
+> `/proc/self/mem` 的读数换成 D、镜像文件填成 P，检测方分别走两条通道各读一次就得到
+> D ≠ P——不需要任何额外信息就拿到了「内存与磁盘不一致」的结论，比不伪装还糟。
+> 而内存侧**根本挡不住**：检测方可以直接解引用 `region.start` 算 CRC
+> （`libvat_native.so` 的 `crc32Of` 就是这样），没有 syscall 可拦。所以内存事实只能承认是 P，
+> 唯一自洽的策略是让**磁盘侧也输出 P**。
+>
+> | 情况 | 磁盘侧 | 内存侧 |
+> |---|---|---|
+> | 镜像容器就绪 | 读到 P | 不改写，就是 P |
+> | 容器建不起来（memfd + 临时文件都失败） | 读到 D | 改写内存读数为 D |
+>
+> 判据是 `image_container_active()`（`crc_snapshot.h`），`sanitize_memory` 与
+> `touches_image` 共用它。**新代码若要判定「要不要伪装内存」，必须走这个函数。**
+
+**四条通道（按检出力从强到弱）**
+
+1. **磁盘 → 内存**（`crc_snapshot` + `crc_filehook`）：为每个被索引模块生成「内容 = 当前活内存」的
+   镜像文件，把对目标模块文件的只读打开重定向过去。先整份写磁盘文件（大小/ELF 头/程序头/节表不变），
+   再用活内存覆盖**所有** `PT_LOAD`（可写段也覆盖，检测方从文件读 GOT 才有意义），按 `p_filesz` 截断。
+2. **fd / 路径身份**（`crc_viewhook` + `io/view_filter`）：镜像 fd 的内核身份不是模块文件，
+   一次 `fstat` 或 `readlink` 就能拆穿。四条修正——`fstat`/`fstatat(AT_EMPTY_PATH)`/`statx` 归还
+   真实模块 stat、`readlink` 归还真实模块路径、`stat(镜像路径)` 同上、`getdents64` 藏掉
+   `.artwork` 与 `.art_cache_*`。判定分两级：先比 `size == file_size + kImageSlackBytes`
+   （一次整数比较，不发 syscall），命中才裸 `readlinkat` 确认。
+3. **raw svc 层**（`crc_svcbridge`）：应用 so 的 svc 站点 + 匿名跳板页改写 + gate 里换路径/伪造身份。
+4. **内存 → 磁盘**（`crc_image` + `crc_memread`，**仅兜底**）：只对容器建不起来的模块生效。
+
 - **刻意不做**：不映射影子 libc、不改 `link_map`/`DT_DEBUG`/`r_debug`、不改 maps 视图、
-  不伪造 libc.so 文件。只动「读到的字节」。原因见 `crc/README.md` 的对照表。
+  不伪造 libc.so 文件。只动「读到的字节」与「fd / 路径的身份」。原因见 `crc/README.md` 的对照表。
 
 **关键约束（踩过的）**
 - 默认目标模块 `BOX_CRC_MODULES` = **`libc.so,libart.so`**（`crc_image.cpp:78`）。
@@ -594,12 +616,44 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   - `remember_patched_site()` 对**失败也记**（框架已装时我们一直拿 `RS_FAILED`，不记就每轮白刷日志）；
     `kMaxPatchedSites = 256`：site 表从尾部往前扫（新站点总在尾部）。
 - 已注册 7 个 svc 观察者：`mprotect`、`pkey_mprotect`、`openat`、`openat2`、`newfstatat`、`fstat`、`statx`。
+  gate 还直连处理 `__NR_getdents64`（补读循环 + `io::filter_dirent_buffer`）。
 - `crc_filehook` 的 `match_module()` 只对 `via_map_files` 走 `newfstatat`，普通路径靠 basename + 精确路径
   两级判定（这是有意的省 syscall 设计，别顺手改）。相对路径先读
   `readlink("/proc/self/fd/<dirfd>")`（去 ` (deleted)`）拼绝对路径；`AT_FDCWD` 的相对路径不处理。
 - 镜像文件承载目录按可写性逐个尝试 `$TMPDIR/$TMP/$TEMP/$HOME/EXTERNAL_STORAGE`；preload 早期这些
   环境变量还没被 `ActivityThread` 设上时，从 `/proc/self/maps` 反推 `/data/data/<pkg>/{cache,files,code_cache}`。
-- 总开关 `BOX_CRC_DISABLE=1`、`BOX_CRC_FILE_REDIRECT=0`。
+- 总开关 `BOX_CRC_DISABLE=1`、`BOX_CRC_FILE_REDIRECT=0`（后者同时关掉视图修正）。
+
+**0.8.9 新增的结构（改动前先读这几条）**
+- **区间表是「三缓冲 + 每块独立读者计数」的不可变快照**（`crc_image.cpp` 的 `ImageTable` /
+  `std::atomic<uint32_t> g_reader_count[kTableCount]` / `TableRead` / `publish_table`）。
+  `prepare_images()` 与运行期 `add_image_module()` 都走「填草稿 → 挑一块非活动且计数为 0 的
+  缓冲 → 写完切活动下标」。热路径用 `TableRead` 护栏（自增计数 → 复查活动下标**与
+  `g_generation`** → 都没变才用；变了退回重来。只比下标有 ABA：写者连发三次发布会把下标
+  转回同一块）。表在 `.bss`，不动态分配。
+  ⚠️ 为什么必须是三块而不是两块：读者（`sanitize_memory`）持护栏期间要跑 `pread64`，几十 MB
+  的模块可能持续几十毫秒。双缓冲下写者等不到读者就只能二选一——长时间阻塞在 hook 路径上，
+  或带着未归零的计数覆盖（读者读到写了一半的表）。三块缓冲下写者总能挑到没人读的那块；
+  实在都被占着就让本次发布**失败**（`crc: no free index buffer, ...`），索引保持原样，
+  绝不让读者看到半张表。`publish_table()` 因此返回 `bool`。
+  ⚠️ `image_module_at()` / `image_ranges()` 返回**内部指针**，只在当前调用栈内有效；要交给内核、
+  要跨调用用、要进 `pthread` 都得先 `copy_image_module()` / `copy_image_module_path()` /
+  `copy_image_ranges()`。长期缓存靠 `image_generation()`（每次发布 +1）判断失效。
+- **`add_image_module()` 由 `crc_svcbridge` 在插桩应用 so 后调用**（`instrument_probe_modules` 里
+  `g_scanned_libraries.push_back` 之后、`scan_exec_ranges` 之前）。理由：Dobby 改写了那个 so 的
+  可执行段，检测方拿它的磁盘内容与活内存比 CRC 就能发现。注册完立刻
+  `ensure_image_container()`，让磁盘侧从第一刻起就能输出活内存字节。
+- **视图修正层**：`io/view_filter.{h,cpp}` 提供四个过滤器（`FdStatFilter` / `FdStatxFilter` /
+  `PathViewFilter` / `DirentHideFilter`），`crc_viewhook.cpp` 是唯一注册者。
+  `io/hooks_stat.cpp` 新增 `hooked_fstat`；`io/hooks_dir.cpp` 新增 `hooked_getdents64`
+  （`force_inline=true`，libc `readdir` 直接调它，PLT 腿盖不到）。
+- **`filter_dirent_buffer` 返回 0 不等于 EOF**：某一批可能全被隐藏。两处调用点
+  （`hooked_getdents64` 与 gate 的 `__NR_getdents64` 分支）都是**补读循环**，
+  `io::kDirentFilterRetries`（8）轮用尽才当 EOF。直接返回 0 会让应用自己的目录少一截——
+  这是副作用外泄，比不隐藏更容易被发现。读取文件名必须压在记录边界内（`d_reclen` 后的填充
+  未必是 NUL），超长名字老实当「不隐藏」，不为此上堆。
+- **`sanitize_memory` 读失败不再清零**（原来 `memset(out,0,...)`）。清零是自证：真实进程里
+  这段内存不可能整片是 0。保留原字节最坏只是这次没伪装成功。
 
 ### 4.7 环境变量总表
 
@@ -687,6 +741,11 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 3. `crc` 与检测方（`libvat_native.so`）是持续对抗：最近一次实测仍报 12 项「可执行段被改写」。
    注意检测方的段级比对是 `crc32Of(region.start)` **直接解引用自身地址空间**，不经任何 syscall ——
    内存侧 hook 天生无效，唯一出路是让**磁盘侧**读到与活内存一致的字节（镜像 / 跳板改写）。
+   **0.8.10 已按这个结论重构**（见 §4.6 开头）：内存侧不再改写、磁盘侧为主，并把 fd / 路径身份
+   （`fstat` / `readlink` / `getdents64`）补齐。下次实测重点看这几条新日志：
+   `crc: fd view filters installed`；`crc: self-test ... kernel=<镜像> view=<真实模块路径>
+   fstat_size=<真实大小>`（后两项没还原成真实值就说明视图层没接上）；
+   `crc: mirroring <so>`（被插桩的应用 so 也进了镜像索引）。
 4. `mprotect` hook 若将来要默认打开，先解决 `DobbyHook(mprotect)` 的地址 0 不确定性。
 4.1 **Dobby 会把目标页强制改成 r-x 且不还原**（`code-patch-tool-posix.cc::DobbyCodePatch`
    里两次 mprotect 的返回值都不检查、`return kMemoryOperationSuccess` 恒定成功）。原本 rwx 的页
@@ -806,6 +865,8 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ## 8. 变更记录（只记「改了什么 / 为什么」，过程不复述）
 
 | 版本 | commit | 内容 |
+| 0.8.11-W | 待提交 | **fix: libc 权限异常 rwxp（ShadowHook inline 补丁不还原页权限）**。根因：`hook_config.h` 的 inline 腿已切到 ShadowHook 2.0.1，其 arm64 补丁（`sh_inst_safe_rewrite`）把被 hook 函数入口页 mprotect 成 `PROT_READ|PROT_WRITE|PROT_EXEC`（rwxp）且**从不还原**；io 模块用它给 libc 的 ~100 个函数（open/stat/fstat/getdents64…）下 inline hook，libc 代码页永久 rwxp → 检测方报「可写可执行」。**不是 Dobby**（Dobby 的 `DobbyCodePatch` 自己恢复 RX），符合用户判断。**改**：`syscall_scan.h/.cpp` 新增 `restore_code_pages_strict()`（与 `restore_code_pages` 的区别——后者只补回「原本含 PROT_WRITE 的页」，本函数无条件对每页 mprotect 回 capture 记录的权限，因为 ShadowHook 把原本 r-x 的普通代码段也留在 rwxp）；`hook_backend.cpp` 的 `install_inline()` 在 kShadowhook 腿补丁前 `capture_code_pages(target,16,pages,2)`、补丁后无论成败 `restore_code_pages_strict()`；`install()` 主流程的 inline 分支拿 `PatchGuard`（capture→补丁→restore 是不可分割的页权限操作，与 DobbyInstrument 串行），但 `install_inline` 自身**不再拿锁**——`install_mprotect_hook()`（`syscall/hooks/mprotect.cpp:150`）在调 `install_hook_slot` 前已持有 PatchGuard，再拿会 std::mutex 二次加锁死锁。**注意**：ShadowHook 的 island（二级跳转）走 `mmap(PROT_READ|WRITE|EXEC, MAP_ANON)` 分配为匿名 rwxp，对应「Anonymous executable pages」告警，是独立问题、不在本次修复范围 |
+| 0.8.10-W | 待提交 | **feat: crc 升级为「磁盘侧为主」，补 fd/路径身份层与运行期模块追加**。原因见 §4.6 开头：旧的双向伪装自相矛盾（内存侧输出 D、磁盘侧输出 P，检测方各读一次就得到 D≠P），且内存侧对「直接解引用 `region.start`」天生无效。**新增** `crc/crc_viewhook.{h,cpp}`（fd/路径身份修正：`fstat`/`fstatat(AT_EMPTY_PATH)`/`statx` 归还真实模块 stat、`readlink` 归还真实模块路径、`stat(镜像路径)` 同上、`getdents64` 藏掉 `.artwork` 与 `.art_cache_*`；两级判定，先比 `size == file_size + kImageSlackBytes` 再裸 `readlinkat` 确认）；`io/view_filter.{h,cpp}`（四个过滤器 `FdStatFilter`/`FdStatxFilter`/`PathViewFilter`/`DirentHideFilter` + `filter_dirent_buffer` 原地压缩 + `kDirentFilterRetries=8`）；`io/hooks_stat.cpp` 新增 `hooked_fstat`，`fstatat`/`statx` 接上视图过滤器；`io/hooks_dir.cpp` 新增 `hooked_getdents64`（`force_inline=true`，libc `readdir` 直接调它）。**改** `crc_image.cpp`：区间表从静态数组改为**三缓冲不可变快照**（`ImageTable`/`g_reader_count[3]`/`TableRead`/`publish_table`，写者挑一块非活动且读者计数为 0 的缓冲写完再切换，抢不到就放弃本次发布），新增 `add_image_module()`（运行期追加模块）、`copy_image_module()`/`copy_image_module_path()`/`copy_image_ranges()`/`image_module_size_matches()`/`image_module_name_matches()`/`image_generation()`；`sanitize_memory` 对容器就绪的模块**不再改写**（判据 `image_container_active()`），并把「读失败清零」改成保留原字节。`crc_snapshot`：`kImageSlackBytes` 提到头文件、`module_index_for_image_path` 接受 `".bin (deleted)"`、`fill_image_locked` 的写入计划按 `image_generation()` 失效。`crc_svcbridge`：插桩 so 后调 `add_image_module`、gate 新增 `__NR_getdents64` 补读循环、观察者改用 `register_module_path()` 线程局部副本。**为什么 `filter_dirent_buffer` 返回 0 不能当 EOF**：某一批可能全被隐藏，直接返回 0 会让应用自己的目录少一截（副作用外泄比不隐藏更容易被发现），两处调用点都是补读循环，用尽才当 EOF |
 | 0.8.9-W | 待提交 | **feat: 访客内「所有文件访问权限」恒为已授予**（`MANAGE_EXTERNAL_STORAGE`，解决 MT 管理器一类 App 因 `Environment.isExternalStorageManager()` 返回 false 而禁用文件管理功能）。新增 `box-client` 的 `client/utils/AllFilesAccess.java`（op 92 / 权限名字面量 / `isSupported()` 门控 / `SyncNotedAppOp` 反射构造 / `disableFrameworkCaches()`）、`hook/base/AllFilesAccessAppOpHook.java`（按入口返回 int `MODE_ALLOWED`、`SyncNotedAppOp` 或直接吞掉 `finishOperation`）、`hook/base/AllFilesAccessPermissionHook.java`（按权限名放行）。改：`AppOpsManagerStub` 与 `SmtOpsManagerStub` 把原来的 `checkOperation`/`noteOperation`/`startOperation`/`finishOperation` 简单改写升级为上面这套（并补 `*ForDevice`/`*Raw`/`noteProxyOperationWithState`）；`ActivityManagerStub` 加 `checkPermission`/`checkPermissionForDevice`；`PermissionManagerStub` 加 `checkPermission`/`checkUidPermission` 并主动替换 `ActivityThread.sPermissionManager`；`LitePackageManagerStub` 补 `checkPermission`/`checkUidPermission`；`ActivityThread` mirror 新增 `sPermissionManager`；`PermissionCacheCompat` 追加关闭 package-name 与 app-op mode 两份缓存；`PackageManagerCompat` 给该权限的 `requestedPermissionsFlags` 打上 `REQUESTED_PERMISSION_GRANTED`。**为什么必须三处一起改**：见 §5.5-10 |
 | 0.8.7 | `f87b56b` | **split hook framework：hook 后端拆成三个独立实现 + 引入 ByteHook（PLT/GOT）/ ShadowHook（inline）**：`hook/` 新增 `hook_backend.{h,cpp}`（分发器）、`dobby/dobby_backend.{h,cpp}`（原 `hook_slot.h` 里的 inline 机制搬出）、`shadowhook/shadowhook_backend.{h,cpp}`（`shadowhook_init(MULTI)` + `shadowhook_hook_func_addr_2`，代理链为空时回滚）、`bytehook/bytehook_backend.{h,cpp}`（`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial` 长期任务，对每个新加载的访客 so 改 GOT 槽）、`self_libraries.h`（注入库名单唯一来源）。**配置改为「两个独立槽位各选一个实现」**：`hook/hook_config.h` 的 `config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook`，**单选**——两个 inline 框架都在改同一函数入口，不能并存）与 `config::kPltFramework`（`kNone`/`kBytehook`），另有 `kPltScopeAll`；默认 `kNone` + `kBytehook`，与拆分前行为等价。**没有** Gradle 属性 / CMake 缓存变量，三个库无条件编译链接。（中间草稿里曾出现 `kEnableInlineHook`/`kEnablePltHook` 两个 bool，已废弃。）`HookSlot` 改单原子 CAS（消掉「已发布但指针为空」窗口）。`HookSpec`/`Installer` 增加 `force_inline`，execve / mprotect / `__loader_dl_iterate_phdr` 三处强制走 inline；inline 槽位为 `kNone` 时 `force_inline_framework()` 退回 Dobby，不静默跳过。PLT 腿的替换实现**不使用** `BYTEHOOK_CALL_PREV`（AUTOMATIC 帧栈模型与本项目不兼容），原始实现取 dlsym 结果发布；inline 腿已改写入口时清空 `publish` 防无限递归，但**仍然装 PLT**（别名对应不同 GOT 槽）。联动改动：`exec_shim.cpp` 的 `kShimLibraries`、`hide_init.cpp` 的 `kHiddenLibraries` 加 libbytehook/libshadowhook；`syscall_scan.cpp` 的 `is_injected_library_name` 与 `phdr_hider.cpp` 的 `needs_disguise` 改为复用 `is_self_library`。详见 §4.2.1 |
 | 0.8.6-W | `b97b8c0` | **首次引入 bytehook / dobby / shadowhook 后端（初版，`0.8.7` 完成拆分）+ io/ 诊断开关 + exec 原子性修复**：`hook/` 新增 `bytehook_backend.{h,cpp}`、`dobby_backend.{h,cpp}`、`hook_backend.{h,cpp}`（初版分发器）、`self_libraries.h`（注入库名单唯一来源）；`hook_config.h` 初版为 `kEnableInlineHook`/`kEnablePltHook` 两个 bool（`0.8.7` 改成单选枚举）；`HookSlot` 改单原子 CAS；`HookSpec`/`Installer` 增加 `force_inline`。io/ 新增 `io/path_trace.{h,cpp}`（`BOX_IO_PATH_TRACE=1` 记录每次映射决策到 `<internal_prefix>/path_trace.log`，关闭时只有一次原子读；`.bss` 缓冲 + `g_scratch_busy` 单飞 + 保存/恢复 errno）；`io_install.cpp` 新增 `BOX_IO_HOOKS_OFF=a,b,c`，安装时跳过指定符号（不重编就能二分是哪个 hook 引起崩溃）。**修回 `hooks_exec.cpp` 的 `ExecState::ready`**：重构时从 `std::atomic<bool>` 退化成普通 `bool`（跨线程无同步，UB），改回原子并在 `trace_exec_failure` 开头补回 `!ready` 守卫。CMake `BOX_IO_SOURCES` 加 `io/path_trace.cpp` |

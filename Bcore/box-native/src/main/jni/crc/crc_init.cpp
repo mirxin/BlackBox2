@@ -37,7 +37,7 @@ void preload_init() {
         return;
     }
 
-    // 1. 把目标模块的磁盘镜像建立成“只读段 -> 文件偏移”的索引。
+    // 1. 把目标模块的磁盘镜像建立成“PT_LOAD -> 文件偏移”的索引。
     //    必须在装 hook 之前完成：索引过程本身要用 open/mmap，装完 hook 后
     //    这些调用还会经过我们自己（虽然用的是裸系统调用，顺序清楚一点更稳妥）。
     const size_t ranges = prepare_images();
@@ -49,6 +49,11 @@ void preload_init() {
     LOGI("crc: %zu PT_LOAD range(s) ready", ranges);
 
     // 2. 安装内存读取 hook：read(/proc/<pid>/mem)、pread*、process_vm_readv、ptrace。
+    //
+    //    注意这一层现在只对“镜像容器没建起来的模块”生效（见 sanitize_memory 的
+    //    说明）：两个方向的伪装必须讲同一个故事，而检测方可以直接解引用自己的
+    //    地址空间，内存侧的事实只能是活内存。容器就绪的模块一律以磁盘侧镜像为准，
+    //    内存侧不再改写。
     install_memory_hooks();
 
     // 3. 安装“磁盘侧”重定向：把对目标模块文件的只读打开导向活内存镜像。

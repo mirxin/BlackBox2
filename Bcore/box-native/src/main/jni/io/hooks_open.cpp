@@ -34,7 +34,7 @@ FILE *reopen_without_trampoline(const char *pathname, const char *mode, FILE *st
     if (stream == nullptr) {
         FILE *file = fdopen(fd, mode);
         if (file == nullptr) {
-            close(fd);
+            sys_close(fd);
         }
         return file;
     }
@@ -42,18 +42,18 @@ FILE *reopen_without_trampoline(const char *pathname, const char *mode, FILE *st
     fflush(stream);
     const int target = fileno(stream);
     if (target < 0) {
-        close(fd);
+        sys_close(fd);
         errno = EBADF;
         return nullptr;
     }
     if (target != fd) {
         if (dup2(fd, target) < 0) {
             const int error = errno;
-            close(fd);
+            sys_close(fd);
             errno = error;
             return nullptr;
         }
-        close(fd);
+        sys_close(fd);
     }
     clearerr(stream);
     return stream;
@@ -119,7 +119,7 @@ FILE *hooked_fopen(const char *pathname, const char *mode) {
     }
     FILE *file = fdopen(fd, mode);
     if (file == nullptr) {
-        close(fd);
+        sys_close(fd);
     }
     return file;
 }

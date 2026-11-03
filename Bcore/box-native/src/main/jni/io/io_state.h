@@ -33,6 +33,9 @@ extern HookSlot<FaccessatFunc> g_faccessat;
 extern HookSlot<StatFunc> g_stat;
 extern HookSlot<LstatFunc> g_lstat;
 extern HookSlot<FstatatFunc> g_fstatat;
+// arm64 上 fstat64 与 fstat 同址，由安装器去重。
+extern HookSlot<FstatFunc> g_fstat;
+extern HookSlot<FstatFunc> g_fstat64;
 extern HookSlot<StatFunc> g_stat64;
 extern HookSlot<LstatFunc> g_lstat64;
 extern HookSlot<FstatatFunc> g_fstatat64;
@@ -49,6 +52,7 @@ extern HookSlot<ScandirFunc> g_scandir;
 extern HookSlot<ScandirFunc> g_scandir64;
 extern HookSlot<ScandiratFunc> g_scandirat;
 extern HookSlot<ScandiratFunc> g_scandirat64;
+extern HookSlot<Getdents64Func> g_getdents64;
 
 // ---- 链接 ----
 extern HookSlot<LinkFunc> g_link;

@@ -35,6 +35,9 @@ using FaccessatFunc = int (*)(int, const char *, int, int);
 using StatFunc = int (*)(const char *, struct stat *);
 using LstatFunc = int (*)(const char *, struct stat *);
 using FstatatFunc = int (*)(int, const char *, struct stat *, int);
+// 按 fd 查身份。原表里一直没有它：io 的 stat 家族当初只覆盖了"按路径"的入口，
+// 而 crc 把 open 换成镜像文件后，fstat(fd) 是最直接的穿透点。
+using FstatFunc = int (*)(int, struct stat *);
 using StatxFunc = int (*)(int, const char *, int, unsigned int, struct statx *);
 using StatfsFunc = int (*)(const char *, struct statfs *);
 using StatvfsFunc = int (*)(const char *, struct statvfs *);
@@ -48,6 +51,12 @@ using ScandirFunc = int (*)(const char *, struct dirent ***,
 using ScandiratFunc = int (*)(int, const char *, struct dirent ***,
                               int (*)(const struct dirent *),
                               int (*)(const struct dirent **, const struct dirent **));
+
+// readdir/opendir/scandir 底下都落到 getdents64。上面三个入口只管"打开哪个
+// 目录"，管不到"目录里有哪些条目"：进程里任何一次 readdir 最终都会经过它，
+// 所以想从枚举结果里拿掉某些文件只能在这里做（见 io/view_filter.h 的
+// DirentHideFilter）。
+using Getdents64Func = ssize_t (*)(int, void *, size_t);
 
 // ---- 链接 ----
 using LinkFunc = int (*)(const char *, const char *);

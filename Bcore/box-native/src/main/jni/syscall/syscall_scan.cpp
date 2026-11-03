@@ -986,6 +986,24 @@ namespace box::syscall_hook
         }
     }
 
+    void restore_code_pages_strict(const CodePageProtection *pages, size_t count)
+    {
+        if (pages == nullptr)
+            return;
+        const size_t page = page_size_bytes();
+        for (size_t i = 0; i < count; ++i)
+        {
+            // 无条件恢复：ShadowHook 的 arm64 补丁把普通代码段（原 r-x）也留在
+            // rwxp，不 mprotect 回去的话 /proc/self/maps 里的 libc 代码页就是
+            // 「可写可执行」。protection 由 capture 时从 maps 读出，可信。
+            if (syscall(__NR_mprotect, pages[i].page, page, pages[i].protection) != 0)
+            {
+                LOGE("syscall scan: failed to restore protection at %p: errno=%d",
+                     reinterpret_cast<void *>(pages[i].page), errno);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------
     // 区间扫描
     // ---------------------------------------------------------------------------

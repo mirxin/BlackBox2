@@ -22,6 +22,9 @@ int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags);
 int hooked_stat(const char *pathname, struct stat *buf);
 int hooked_lstat(const char *pathname, struct stat *buf);
 int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
+// 按 fd 查身份：crc 把模块的只读 open 换成镜像文件后，fstat(fd) 会直接暴露
+// “大小不同 / inode 不同”，必须修正成真实模块文件的 stat。
+int hooked_fstat(int fd, struct stat *buf);
 int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
                  struct statx *buf);
 int hooked_statfs(const char *pathname, struct statfs *buf);
@@ -36,6 +39,8 @@ int hooked_scandir(const char *pathname, struct dirent ***name_list,
 int hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
                      int (*filter)(const struct dirent *),
                      int (*compar)(const struct dirent **, const struct dirent **));
+// 目录项内容的最后一道关口：readdir 底下就是它，隐藏某些文件名只能在这里做。
+ssize_t hooked_getdents64(int fd, void *dirp, size_t count);
 
 // ---- hooks_link.cpp ----
 int hooked_link(const char *oldpath, const char *newpath);

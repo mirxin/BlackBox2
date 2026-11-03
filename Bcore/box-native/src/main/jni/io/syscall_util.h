@@ -25,6 +25,9 @@ inline int unsupported() {
 int sys_open(const char *pathname, int flags, mode_t mode);
 int sys_close(int fd);
 ssize_t sys_read(int fd, void *buf, size_t count);
+// pread 的裸 syscall 降级。inline 配置下 libc 的 pread/pread64 会被 crc 的
+// 内存读 hook 拦下，execve 检查可执行文件的整条路径都必须绕开它。
+ssize_t sys_pread(int fd, void *buf, size_t count, off_t offset);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 
 int sys_access(const char *pathname, int mode);

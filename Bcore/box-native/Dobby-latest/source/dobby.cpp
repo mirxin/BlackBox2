@@ -1,5 +1,6 @@
 #include "dobby_internal.h"
 #include "Interceptor.h"
+#include "dobby_patch_lock.h"
 
 __attribute__((constructor)) static void ctor() {
   DLOG(-1, "================================");
@@ -14,6 +15,10 @@ PUBLIC const char *DobbyGetVersion() {
 }
 
 PUBLIC int DobbyDestroy(void *address) {
+  // 与 DobbyHook / DobbyInstrument 共用同一把锁，否则 destroy 与 install 并发时
+  // 会一边 patch 一边擦除 Interceptor::entries。
+  dobby_lock::PatchGuard patch_guard;
+
 #if defined(TARGET_ARCH_ARM)
   if ((addr_t)address % 2) {
     address = (void *)((addr_t)address - 1);

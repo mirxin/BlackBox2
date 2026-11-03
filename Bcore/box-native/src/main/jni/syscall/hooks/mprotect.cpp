@@ -146,8 +146,10 @@ namespace box::syscall_hook::hooks
             return 0;
         }
 
-        // 与后台扫描线程的 DobbyInstrument 串行：Dobby 的代码页管理器不是线程安全的。
-        PatchGuard patch_guard;
+        // 与后台扫描线程的 DobbyInstrument / 其它 inline 补丁串行。这里不再自己拿
+        // PatchGuard：box::hook::install() 已经在 inline 分支里拿锁，把 capture →
+        // 补丁 → restore 作为一个整体串行化了。若这里再拿，同一线程会对 patch_mutex
+        // （std::mutex，不可重入）二次加锁，死锁。
         // force_inline：这条 hook 必须进程级生效。它观察的是「谁在给页面授可执行
         // 权限」，调用可能来自任何 ELF（访客 so、ART、我们自己的扫描线程），而
         // PLT/GOT 腿只改调用者自己的 GOT 槽，覆盖不到这些直接调用。

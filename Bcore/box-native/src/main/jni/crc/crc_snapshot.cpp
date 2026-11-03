@@ -61,10 +61,11 @@ int64_t monotonic_ns() {
 // 检测方枚举 /proc/self/fd 和应用目录时，常用“大小正好等于 libc”作为判据；
 // 多出来的 slack 让 st_size 与真实模块文件不一致，同时不影响按文件偏移读取
 // 任何 PT_LOAD 区间（读到的仍是同样的字节）。
-constexpr off_t kImageSlackBytes = 4096;
-
+//
+// 常量本身在头文件里（kImageSlackBytes）：fd 视图过滤器要用它做“这个 fd 的大小
+// 是不是镜像容器”的初筛，两边一旦不同步，初筛会永远不命中。
 off_t image_container_size(const ImageModule *module) {
-    return static_cast<off_t>(module->file_size) + kImageSlackBytes;
+    return static_cast<off_t>(module->file_size) + static_cast<off_t>(kImageSlackBytes);
 }
 
 // memfd 与磁盘镜像用同一套命名，便于 module_index_for_image_path 反查。
@@ -169,10 +170,13 @@ bool copy_range_all(int dst_fd, int src_fd, uint64_t length) {
 // 会被“活内存”覆盖；.got/.data 这类可写段也必须覆盖成活内存——检测方从镜像
 // 文件里读 GOT 时，看到的是已经重定位过的指针，而不是磁盘上的旧值。
 bool fill_image_locked(size_t module_index, int fd) {
-    const ImageModule *module = image_module_at(module_index);
-    if (module == nullptr || fd < 0) {
+    // 拷一份再干活：整个填充流程要连续用 file_size 好几轮（ftruncate、分块拷贝、
+    // 尾部裁剪），中途若插进一次 add_image_module 的发布，模块表就换了内容。
+    ImageModule module_copy {};
+    if (fd < 0 || !copy_image_module(module_index, &module_copy)) {
         return false;
     }
+    const ImageModule *module = &module_copy;
     if (syscall(__NR_ftruncate, fd, image_container_size(module)) != 0) {
         return false;
     }
@@ -209,15 +213,21 @@ bool fill_image_locked(size_t module_index, int fd) {
         }
     }
 
-    size_t range_count = 0;
-    const ImageRange *ranges = image_ranges(&range_count);
-    if (ranges == nullptr) {
-        return true;
-    }
+    // 区间表在运行期会被追加（crc_svcbridge 每插桩一个应用 so 就注册一个），
+    // 追加后整张表换新。这里先拷一份再用：整个填充流程要按区间表逐段 pwrite，
+    // 而 add_image_module 那边持的是 g_table_mutex，与本流程的 g_slot_mutex 互不
+    // 相干——直接用活动表内部指针，中途被发布打断就会读到新旧混合的内容。
+    //
+    // 版本号必须在**拷贝之前**取：若拷贝之后又发生一次发布，缓存的 generation
+    // 就落后于表，下一次调用会重建计划，而不是拿旧计划配新表。
+    const size_t generation = image_generation();
 
-    // 2) PT_LOAD 活内存覆盖。镜像文件的写入完全由 range 表决定，而 range 表在
-    //    prepare_images() 之后不再变化，所以“每个模块要写哪几段、写到哪个偏移”
-    //    可以算一次就缓存下来，之后每次刷新只按计划 pwrite。
+    // 2) PT_LOAD 活内存覆盖。镜像文件的写入完全由 range 表决定，所以“每个模块
+    //    要写哪几段、写到哪个偏移”可以算一次就缓存下来，之后每次刷新只按计划
+    //    pwrite。
+    //
+    //    缓存必须跟着 image_generation() 走，否则新模块的段永远进不了写入计划，
+    //    镜像里就没有它的活内存字节。
     //
     //    用一张按模块切片的扁平表：一次把所有模块的计划都建好（总量不超过
     //    kMaxImageRanges），这样 libc / libart 交替刷新时也不必反复重建。
@@ -227,8 +237,14 @@ bool fill_image_locked(size_t module_index, int fd) {
     static size_t s_plan_begin[kMaxImageModules];
     static size_t s_plan_end[kMaxImageModules];
     static bool s_plan_built = false;
+    static size_t s_plan_generation = SIZE_MAX;
 
-    if (!s_plan_built) {
+    if (!s_plan_built || s_plan_generation != generation) {
+        // 只有要重建计划时才拷区间表：稳态下的每次刷新只按已有计划走，不必为
+        // 30KB 的表白搬一遍内存。
+        static ImageRange s_range_copy[kMaxImageRanges];
+        const size_t range_count = copy_image_ranges(s_range_copy, kMaxImageRanges);
+        const ImageRange *ranges = s_range_copy;
         size_t cursor = 0;
         const size_t module_total = image_module_count();
         for (size_t index = 0; index < module_total && index < kMaxImageModules; ++index) {
@@ -253,7 +269,13 @@ bool fill_image_locked(size_t module_index, int fd) {
             }
             s_plan_end[index] = cursor;
         }
+        // 表变短时（理论上不会，但要防）把余下的模块计划清成空区间。
+        for (size_t index = module_total; index < kMaxImageModules; ++index) {
+            s_plan_begin[index] = cursor;
+            s_plan_end[index] = cursor;
+        }
         s_plan_built = true;
+        s_plan_generation = generation;
     }
 
     const size_t plan_begin = module_index < kMaxImageModules ? s_plan_begin[module_index] : 0;
@@ -270,10 +292,14 @@ bool fill_image_locked(size_t module_index, int fd) {
     // 区分“镜像没生成对”和“检测方读到的根本不是镜像”这两种情况。
     static std::atomic<int> verify_logs{0};
     if (verify_logs.fetch_add(1, std::memory_order_relaxed) < 3) {
+        // 这里重新拿一份区间表：上面那份只活在重建计划的分支里（稳态刷新不拓
+        // 拷贝），而抽查本身是前几次才做的稀罕事，多拷一次 30KB 无所谓。
+        static ImageRange s_verify_ranges[kMaxImageRanges];
+        const size_t verify_count = copy_image_ranges(s_verify_ranges, kMaxImageRanges);
         size_t verified = 0;
         size_t mismatched = 0;
-        for (size_t i = 0; i < range_count; ++i) {
-            const ImageRange &range = ranges[i];
+        for (size_t i = 0; i < verify_count; ++i) {
+            const ImageRange &range = s_verify_ranges[i];
             if (range.module != module_index || range.file_size < 16) {
                 continue;
             }
@@ -287,7 +313,7 @@ bool fill_image_locked(size_t module_index, int fd) {
             if (memcmp(in_file, reinterpret_cast<const void *>(range.begin),
                        sizeof(in_file)) != 0) {
                 ++mismatched;
-                LOGW("crc: image mismatch for %s at file offset %lx" ,module->name, range.file_offset);
+                LOGW("crc: image mismatch for %s at file offset %lx", module->name, range.file_offset);
             }
         }
         LOGI("crc: image verify for %s: %zu range(s) sampled, %zu mismatched",
@@ -320,8 +346,8 @@ bool path_is_openable(const char *path) {
 // libart.so 这类模块可能有几十 MB，进程启动时就整份复制一遍太浪费。
 bool create_memfd_slot_locked(size_t index) {
     SnapshotSlot &slot = g_slots[index];
-    const ImageModule *module = image_module_at(index);
-    if (module == nullptr) {
+    ImageModule module_copy {};
+    if (!copy_image_module(index, &module_copy)) {
         return false;
     }
     char name[64];
@@ -330,7 +356,7 @@ bool create_memfd_slot_locked(size_t index) {
     if (fd < 0) {
         return false;
     }
-    if (syscall(__NR_ftruncate, fd, image_container_size(module)) != 0) {
+    if (syscall(__NR_ftruncate, fd, image_container_size(&module_copy)) != 0) {
         syscall(__NR_close, fd);
         return false;
     }
@@ -405,13 +431,16 @@ bool is_directory(const char *dir) {
 
 bool try_file_slot_locked(size_t index, const char *dir) {
     SnapshotSlot &slot = g_slots[index];
-    const ImageModule *module = image_module_at(index);
-    if (module == nullptr) {
+    ImageModule module_copy {};
+    if (!copy_image_module(index, &module_copy)) {
         return false;
     }
     // 镜像放在 cache/ 下的一个子目录里：完整性检测常见做法是 getdents64 只扫
     // 一层目录，遇到子目录（不是 regular file）就跳过；同时文件名刻意不含任何
     // 与“crc / 镜像”相关的字样。
+    //
+    // 子目录名与文件名还要在枚举结果里被隐藏（crc_viewhook 的 DirentHideFilter），
+    // 否则上面这条假设就只是“检测方大概不会递归”——那不是防护，是运气。
     char subdir[PATH_MAX];
     snprintf(subdir, sizeof(subdir), "%s/.artwork", dir);
     if (syscall(__NR_mkdirat, AT_FDCWD, subdir, 0700) != 0 && errno != EEXIST) {
@@ -434,7 +463,7 @@ bool try_file_slot_locked(size_t index, const char *dir) {
         slot.temp_path[0] = '\0';
         return false;
     }
-    const bool sized = syscall(__NR_ftruncate, fd, image_container_size(module)) == 0;
+    const bool sized = syscall(__NR_ftruncate, fd, image_container_size(&module_copy)) == 0;
     syscall(__NR_close, fd);
     if (!sized) {
         syscall(__NR_unlinkat, AT_FDCWD, slot.path, 0);
@@ -662,7 +691,15 @@ size_t module_index_for_image_path(const char *path) {
         index = index * 10 + digit;
         ++p;
     }
-    if (strcmp(p, ".bin") != 0) {
+    // 磁盘镜像是 "<dir>/.art_cache_<pid>_<idx>.bin"；memfd 的镜像路径来自
+    // readlink("/proc/self/fd/N")，内核一定给它加上 " (deleted)" 后缀
+    // （"/memfd:.art_cache_<pid>_<idx>.bin (deleted)"）。两种都要认，否则所有
+    // memfd 槽在下游（fd 身份修正、gate 的 fstat 改写）一律被当成"不是镜像"。
+    if (strcmp(p, ".bin") == 0) {
+        // 磁盘镜像：路径到此为止。
+    } else if (strcmp(p, ".bin (deleted)") == 0) {
+        // memfd 镜像：后面还有 " (deleted)"。
+    } else {
         return SIZE_MAX;
     }
     if (index >= image_module_count()) {
@@ -690,6 +727,28 @@ size_t prepare_image_files() {
 size_t ready_image_file_count() {
     std::lock_guard<std::mutex> lock(g_slot_mutex);
     return g_ready_count;
+}
+
+bool image_container_active(size_t module_index) {
+    if (module_index >= kMaxSlots) {
+        return false;
+    }
+    // 只读 ready 这个原子量，不取锁：判据要在内存读取热路径上被调用。
+    // path 在 ready 发布之前写好、之后不再改写，所以这里看到的 ready 一定
+    // 配得上一个可用的路径。
+    const SnapshotSlot &slot = g_slots[module_index];
+    return slot.ready.load(std::memory_order_acquire);
+}
+
+bool ensure_image_container(size_t module_index) {
+    if (module_index >= kMaxSlots || module_index >= image_module_count()) {
+        return false;
+    }
+    if (g_slots[module_index].ready.load(std::memory_order_acquire)) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    return init_slot_locked(module_index);
 }
 
 }  // namespace box::crc

@@ -132,6 +132,16 @@ namespace box::syscall_hook
     // 否则它之后的自改写会直接 SIGSEGV。
     void restore_code_pages(const CodePageProtection *pages, size_t count);
 
+    // 严格恢复：对 capture 记录的每一页都无条件 mprotect 回原权限。
+    //
+    // 与 restore_code_pages 的区别：后者只补回「原本含 PROT_WRITE 的页」，因为它
+    // 假设补丁框架会把普通代码段留在 r-x（Dobby 的 DobbyCodePatch 确实如此）。
+    // 但 ShadowHook 的 arm64 inline 补丁把被 hook 函数入口页 mprotect 成 rwxp 且
+    // 从不还原 —— 普通代码段（原本 r-x、不含 W）也被留在 rwxp，/proc/self/maps 里
+    // 的 libc 代码页因此变成「可写可执行」，被检测方报权限异常。这种情况下必须
+    // 对不含 W 的页也 mprotect 回原权限，故不能用 restore_code_pages，用本函数。
+    void restore_code_pages_strict(const CodePageProtection *pages, size_t count);
+
     // ---------------------------------------------------------------------------
     // 当前可执行区间（ELF PT_LOAD|PF_X ∩ maps 的 r+x 映射）
     // ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ set(BOX_IO_SOURCES
         io/exec_shim.cpp
         io/exec_env.cpp
         io/open_filter.cpp
+        io/view_filter.cpp
         io/path_trace.cpp
         io/hooks_open.cpp
         io/hooks_stat.cpp
@@ -92,6 +93,7 @@ set(BOX_CRC_SOURCES
         crc/crc_filehook.cpp
         crc/crc_svcbridge.cpp
         crc/crc_memread.cpp
+        crc/crc_viewhook.cpp
         crc/crc_init.cpp
 )
 

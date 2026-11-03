@@ -7,6 +7,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "syscall_util.h"
+
 namespace box::io {
 
 // 把整数写成十进制到定长缓冲区，负数按 0 处理，总是以 '\0' 结尾。
@@ -141,12 +143,14 @@ struct FixedBuffer {
 };
 
 // 从 fd 的 offset 处读满 count 字节，EOF 或出错返回 false。
+// 必须走裸 syscall：inline 配置下 libc 的 pread/pread64 是 crc 内存读 hook 的目标，
+// execve 检查可执行文件的路径里不能重入它们。
 inline bool pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     char *out = static_cast<char *>(buffer);
     size_t done = 0;
     while (done < count) {
-        const ssize_t n = pread(fd, out + done, count - done,
-                                offset + static_cast<off_t>(done));
+        const ssize_t n = sys_pread(fd, out + done, count - done,
+                                    offset + static_cast<off_t>(done));
         if (n <= 0) {
             return false;
         }

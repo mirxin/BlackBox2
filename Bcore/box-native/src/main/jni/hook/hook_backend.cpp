@@ -6,6 +6,7 @@
 #include "hook/dobby/dobby_backend.h"
 #include "hook/shadowhook/shadowhook_backend.h"
 #include "log.h"
+#include "syscall/syscall_scan.h"
 
 namespace box::hook {
 namespace {
@@ -68,8 +69,27 @@ void mark_inline_patched(void *target) noexcept {
 // 真正下一次 inline 补丁。framework 由调用方给：正常情况下是
 // config::kInlineFramework；配置里没开 inline 时，force_inline 的安装点会指定
 // kDobby（见 force_inline_framework()）。
+//
+// 注意：本函数**假定调用方已经持有 PatchGuard**（见 install()）：capture → 补丁 →
+// restore 是一段不可分割的页权限操作，必须在调用方与 DobbyInstrument 串行化。这里
+// 不能再拿锁，否则 install_mprotect_hook 那种外层已拿锁的调用点会死锁。
 bool install_inline(config::InlineFramework framework,
                     const HookInstall &request) noexcept {
+    // ShadowHook 的 arm64 补丁（sh_inst_safe_rewrite）把被 hook 函数入口页
+    // mprotect 成 PROT_READ|PROT_WRITE|PROT_EXEC 且从不还原，导致 /proc/self/maps
+    // 里 libc 代码页变成「可写可执行」，被检测方报权限异常。Dobby 的
+    // DobbyCodePatch 会自己恢复成 r-x，所以只需对 ShadowHook 这条腿做补丁前后
+    // 的页权限记录 + 严格还原。
+    //
+    // 用 16 字节覆盖（arm64 上 ShadowHook 只写一条 4 字节相对跳转、Dobby 写
+    // 12/16 字节），最多跨 2 页，容量给 2 足够。
+    box::syscall_hook::CodePageProtection pages[2] = {};
+    size_t page_count = 0;
+    if (framework == config::InlineFramework::kShadowhook) {
+        page_count = box::syscall_hook::capture_code_pages(
+            reinterpret_cast<uintptr_t>(request.target), 16, pages, 2);
+    }
+
     bool installed = false;
     switch (framework) {
         case config::InlineFramework::kDobby:
@@ -83,6 +103,14 @@ bool install_inline(config::InlineFramework framework,
         case config::InlineFramework::kNone:
             break;
     }
+
+    if (framework == config::InlineFramework::kShadowhook && page_count != 0) {
+        // 无论成败都还原：ShadowHook 在查重 / 失败路径也可能已经把入口页降过权。
+        // restore_code_pages_strict 对不含 W 的普通代码段也 mprotect 回原权限
+        // （restore_code_pages 只补含 W 的页，此处不适用）。
+        box::syscall_hook::restore_code_pages_strict(pages, page_count);
+    }
+
     if (installed) {
         mark_inline_patched(request.target);
     }
@@ -202,6 +230,10 @@ InstallResult install(const HookInstall &request) noexcept {
     // 怎么说 —— 上次可能失败了，重试才对。force_inline 点靠返回值决定保底路径，所以
     // 已补过的地址直接报成功。
     if (inline_framework != config::InlineFramework::kNone && !already_patched) {
+        // capture → 补丁 → restore 是一段不可分割的页权限操作：两个线程对同一页并发
+        // 时，交错会导致页权限留在对方的中间态（见 install_inline 的注释）。锁只包
+        // inline 腿（唯一改写代码页权限的腿），PLT 腿不改页，无需串行。
+        box::syscall_hook::PatchGuard guard;
         result.inline_installed = install_inline(inline_framework, request);
         result.installed = result.inline_installed;
     } else if (request.force_inline && already_patched) {

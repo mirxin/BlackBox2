@@ -20,6 +20,7 @@
 #include "crc_image.h"
 #include "crc_snapshot.h"
 #include "crc_svcbridge.h"
+#include "crc_viewhook.h"
 #include "io/open_filter.h"
 #include "log.h"
 #include "syscall/syscall_hook.h"
@@ -58,17 +59,10 @@ bool is_plain_read(int flags) {
 
 bool basename_is_module_name(const char *base) {
     // 这是进程里每一次 open 都要走的判断，所以刻意不做 strlen(base)：那是一次
-    // 与模块名无关的全串扫描。先比首字符，绝大多数路径在第一个字符上就被排除，
-    // 之后才轮到 strcmp（它在第一个不同的字节处就返回）。
-    const char first = base[0];
-    const size_t count = image_module_count();
-    for (size_t i = 0; i < count; ++i) {
-        const ImageModule *module = image_module_at(i);
-        if (module != nullptr && module->name[0] == first && strcmp(module->name, base) == 0) {
-            return true;
-        }
-    }
-    return false;
+    // 与模块名无关的全串扫描。image_module_name_matches 内部先比首字符，绝大多数
+    // 路径在第一个字符上就被排除，之后才轮到 strcmp（它在第一个不同的字节处就
+    // 返回）。整轮扫描在一次读者护栏内完成，不会读到发布中途的混合视图。
+    return image_module_name_matches(base);
 }
 
 // 检测方除了直接打开 maps 里的路径，还可能打开 /proc/<pid>/map_files/<a>-<b>
@@ -265,38 +259,66 @@ void install_file_hooks() {
     // 2. libc 层。
     box::io::set_open_path_filter(&on_open_path);
 
+    // 2b. fd 身份修正。open 被换成镜像之后，返回值是一个指向镜像的 fd：只要一次
+    //     fstat 或 readlink("/proc/self/fd/N") 就能看穿（大小差 slack、inode
+    //     不同、链接指向 .art_cache_*.bin）。这里接管 io 的三个过滤挂点，把这类
+    //     fd 的 stat 与 readlink 结果还原成真实模块。
+    install_view_filters();
+
     g_installed.store(true, std::memory_order_release);
-    LOGI("crc: file redirect installed (%zu module image file(s), raw svc=%s)",
-         ready_image_file_count(), svc_ready ? "on" : "off");
+    LOGI("crc: file redirect installed (%zu module image file(s), raw svc=%s, fd view=%s)",
+         ready_image_file_count(), svc_ready ? "on" : "off",
+         view_filters_installed() ? "on" : "off");
     // 把被索引的模块路径打出来：观察者/hook 只认这些路径（或同 dev+ino 的别名），
     // 日志里对不上时就能立刻看出是“路径不一致”还是“根本没触发”。
     for (size_t i = 0; i < image_module_count(); ++i) {
-        const ImageModule *module = image_module_at(i);
-        if (module != nullptr) {
-            LOGI("crc: target module [%zu] %s", i, module->path);
+        // 用拷贝而不是 image_module_at()：活动表可能在日志这几次调用之间被整体
+        // 替换（巡检线程插桩新 so 时就会），指向内部地址的指针到时已经过期。
+        char module_path[PATH_MAX];
+        if (copy_image_module_path(i, module_path, sizeof(module_path))) {
+            LOGI("crc: target module [%zu] %s", i, module_path);
         }
     }
 
-    // 自检：走 libc 的 open 打开目标模块，确认 open 过滤器真的把路径换成了镜像。
+    // 自检：走 libc 的 open 打开目标模块，确认 open 过滤器真的把路径换成了镜像，
+    // 并且 fd 身份修正把 readlink / fstat 又还原成了真实模块。
     // 这里只能验证 libc 层；raw svc 层要看下面的 "crc: <source>(path) -> image" 日志。
     {
-        const ImageModule *module = image_module_at(0);
-        if (module != nullptr) {
-            const int fd = open(module->path, O_RDONLY | O_CLOEXEC);
+        // 拷一份再用：运行期追加模块会整体替换活动表，而下面这几步要连续把路径
+        // 交给 open/日志，中间一旦插进一次发布，指针就指向旧内容了。
+        char module_path[PATH_MAX];
+        if (copy_image_module_path(0, module_path, sizeof(module_path))) {
+            const int fd = open(module_path, O_RDONLY | O_CLOEXEC);
             if (fd >= 0) {
+                // readlink 走裸 syscall：libc 的 readlink 已经被视图过滤器改回真实
+                // 路径了，这里要看的恰恰是内核里那个镜像路径。
                 char link_path[64];
-                char target[PATH_MAX];
+                char raw_target[PATH_MAX];
                 snprintf(link_path, sizeof(link_path), "/proc/self/fd/%d", fd);
-                const ssize_t n = readlink(link_path, target, sizeof(target) - 1);
-                if (n > 0) {
-                    target[n] = '\0';
+                const long raw = ::syscall(__NR_readlinkat, AT_FDCWD, link_path, raw_target,
+                                           static_cast<long>(sizeof(raw_target) - 1));
+                if (raw > 0) {
+                    raw_target[raw] = '\0';
                 } else {
-                    target[0] = '\0';
+                    raw_target[0] = '\0';
                 }
-                LOGI("crc: self-test open(%s) -> fd=%d target=%s", module->path, fd, target);
+
+                char view_target[PATH_MAX];
+                const ssize_t n = readlink(link_path, view_target, sizeof(view_target) - 1);
+                if (n > 0) {
+                    view_target[n] = '\0';
+                } else {
+                    view_target[0] = '\0';
+                }
+
+                struct stat st {};
+                const int stat_ok = fstat(fd, &st) == 0;
+                LOGI("crc: self-test open(%s) -> fd=%d kernel=%s view=%s fstat_size=%lld",
+                     module_path, fd, raw_target, view_target,
+                     stat_ok ? static_cast<long long>(st.st_size) : -1LL);
                 close(fd);
             } else {
-                LOGW("crc: self-test open(%s) failed: %s", module->path, strerror(errno));
+                LOGW("crc: self-test open(%s) failed: %s", module_path, strerror(errno));
             }
         }
     }
