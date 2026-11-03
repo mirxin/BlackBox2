@@ -10,6 +10,7 @@ import java.lang.reflect.Method;
 import mirror.android.os.ServiceManager;
 import mirror.com.android.internal.app.IAppOpsService;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
+import xin.micro.blackbox.client.hook.base.AllFilesAccessAppOpHook;
 import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceUidAndPackageMethodHook;
 import xin.micro.blackbox.client.hook.base.StaticMethodHook;
@@ -55,17 +56,9 @@ public class AppOpsManagerStub extends BinderInvocationStub {
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceUidAndPackageMethodHook("checkAudioOperation", 3));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("checkOperation", 2));
         addMethodHook(new ReplaceUidAndPackageMethodHook("checkPackage", 1));
         addMethodHook(new ReplaceUidAndPackageMethodHook("getOpsForPackage", 1));
         addMethodHook(new StaticMethodHook("getPackagesForOps"));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("noteOperation", 2));
-        addMethodHook(new StaticMethodHook("noteProxyOperation") {
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                return 0;
-            }
-        });
         addMethodHook(new StaticMethodHook("resetAllModes") {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
@@ -80,8 +73,35 @@ public class AppOpsManagerStub extends BinderInvocationStub {
                 return super.hook(who, method, args);
             }
         });
-        addMethodHook(new ReplaceUidAndPackageMethodHook("startOperation", 3));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("finishOperation", 3));
+
+        // 「所有文件访问」：op 在 args[1]、包名在 args[3] 的入口（start/finish 族）。
+        addMethodHook(new AllFilesAccessAppOpHook("startOperation",
+                1, 3, AllFilesAccessAppOpHook.KIND_NOTE));
+        addMethodHook(new AllFilesAccessAppOpHook("startOperationForDevice",
+                1, 3, AllFilesAccessAppOpHook.KIND_NOTE));
+        addMethodHook(new AllFilesAccessAppOpHook("finishOperation",
+                1, 3, AllFilesAccessAppOpHook.KIND_FINISH));
+        addMethodHook(new AllFilesAccessAppOpHook("finishOperationForDevice",
+                1, 3, AllFilesAccessAppOpHook.KIND_FINISH));
+
+        // op 在 args[0]、包名在 args[2] 的入口（check/note 族）。
+        for (String name : new String[]{
+                "checkOperation", "checkOperationForDevice",
+                "checkOperationRaw", "checkOperationRawForDevice"}) {
+            addMethodHook(new AllFilesAccessAppOpHook(name,
+                    0, 2, AllFilesAccessAppOpHook.KIND_CHECK));
+        }
+        for (String name : new String[]{
+                "noteOperation", "noteOperationForDevice"}) {
+            addMethodHook(new AllFilesAccessAppOpHook(name,
+                    0, 2, AllFilesAccessAppOpHook.KIND_NOTE));
+        }
+
+        // 代理 op 一律回答「已允许」（原有策略），但返回值按声明类型适配 R+ 的 SyncNotedAppOp。
+        addMethodHook(new AllFilesAccessAppOpHook("noteProxyOperation",
+                0, 2, AllFilesAccessAppOpHook.KIND_NOTE_ALWAYS));
+        addMethodHook(new AllFilesAccessAppOpHook("noteProxyOperationWithState",
+                0, 2, AllFilesAccessAppOpHook.KIND_NOTE_ALWAYS));
 
         if (BuildCompat.isR()) {
             addMethodHook(new ReplaceCallingPkgMethodHook("reportRuntimeAppOpAccessMessageAndGetConfig"));

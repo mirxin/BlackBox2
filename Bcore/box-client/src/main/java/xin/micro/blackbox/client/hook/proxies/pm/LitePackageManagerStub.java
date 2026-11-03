@@ -19,6 +19,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderInvocationStubX;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
@@ -113,6 +114,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             addMethodHook("setPackageStoppedState", new ReplaceFirstPkgBinderHook());
             addMethodHook("canRequestPackageInstalls", new ReplaceFirstPkgBinderHook());
             addMethodHook("canForwardTo", new CanForwardToBinderHook());
+            // 老 ROM 上「所有文件访问」的权限判定走 IPackageManager.checkPermission /
+            // checkUidPermission（R+ 才挪到 IPermissionManager），这里兜一层底。
+            addMethodHook("checkPermission", new AllFilesAccessPermissionBinderHook());
+            addMethodHook("checkUidPermission", new AllFilesAccessPermissionBinderHook());
             if (BuildCompat.isOreo()) {
                 addMethodHook("notifyDexLoad", new ConstantBinderHook(0));
                 addMethodHook("notifyPackageUse", new ConstantBinderHook(0));
@@ -145,6 +150,23 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceFirstAppPkg(args);
+            return null;
+        }
+    }
+
+    /**
+     * 「所有文件访问」在旧版 IPackageManager 上的放行。
+     *
+     * <p>{@code checkPermission(perm, pkg)} 与 {@code checkUidPermission(uid, perm)} 的参数顺序
+     * 不同，但权限名唯一，所以扫参数而不是写死下标；命中才返回 GRANTED，其它权限原样透传。</p>
+     */
+    static class AllFilesAccessPermissionBinderHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (AllFilesAccess.isSupported()
+                    && AllFilesAccess.hasManageExternalStoragePermission(args)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
             return null;
         }
     }

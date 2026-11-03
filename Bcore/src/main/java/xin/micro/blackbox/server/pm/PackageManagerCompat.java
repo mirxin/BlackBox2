@@ -25,6 +25,7 @@ import mirror.android.content.pm.ApplicationInfoN;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
+import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 import xin.micro.blackbox.utils.Slog;
@@ -204,6 +205,13 @@ public class PackageManagerCompat {
 //                    if (grantedPermissions != null && grantedPermissions.contains(perm)) {
 //                        pi.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
 //                    }
+                    // 「所有文件访问」是特例：系统永远不会给访客授予（它按访客包名去查），
+                    // 而 MT管理器这类 App 会直接读 requestedPermissionsFlags 判断自己
+                    // 有没有 MANAGE_EXTERNAL_STORAGE，读到未授予就把整个文件管理功能禁用。
+                    // 虚拟环境里这个能力由宿主统一持有，所以这里直接标成已授予。
+                    if (AllFilesAccess.isSupported() && AllFilesAccess.PERMISSION.equals(perm)) {
+                        pi.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
+                    }
                 }
             }
         }

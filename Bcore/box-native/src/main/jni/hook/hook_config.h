@@ -31,7 +31,7 @@ enum class InlineFramework {
 };
 
 // 默认不启用 inline 腿（与拆分前的默认一致）。
-inline constexpr InlineFramework kInlineFramework = InlineFramework::kDobby;
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kShadowhook;
 
 // ---------------------------------------------------------------------------
 // PLT/GOT 槽位

@@ -46,6 +46,12 @@ public class ActivityThread {
     @MethodParams({IBinder.class, List.class})
     public static RefMethod<Void> performNewIntents;
     public static RefStaticObject<IInterface> sPackageManager;
+    /**
+     * Android 11+：{@code ActivityThread.getPermissionManager()} 的静态缓存。不换掉它，
+     * 任何在 hook 安装前已经取过一次 IPermissionManager 的进程都会继续用真 binder。
+     * 老 ROM 上没有这个字段，RefClass 解析失败时保持 null（见 RefClass.load 的 try/catch）。
+     */
+    public static RefStaticObject<IInterface> sPermissionManager;
     @MethodParams({IBinder.class, String.class, int.class, int.class, Intent.class})
     public static RefMethod<Void> sendActivityResult;
     public static RefMethod<IBinder> getApplicationThread;

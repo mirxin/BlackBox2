@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
+import xin.micro.blackbox.client.hook.base.AllFilesAccessAppOpHook;
 import xin.micro.blackbox.client.hook.base.ReplaceUidAndPackageMethodHook;
 import xin.micro.blackbox.client.hook.base.StaticMethodHook;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -39,17 +40,9 @@ public class SmtOpsManagerStub extends BinderInvocationStub {
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ReplaceUidAndPackageMethodHook("checkAudioOperation", 3));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("checkOperation", 2));
         addMethodHook(new ReplaceUidAndPackageMethodHook("checkPackage", 1));
         addMethodHook(new ReplaceUidAndPackageMethodHook("getOpsForPackage", 1));
         addMethodHook(new StaticMethodHook("getPackagesForOps"));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("noteOperation", 2));
-        addMethodHook(new StaticMethodHook("noteProxyOperation") {
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                return 0;
-            }
-        });
         addMethodHook(new StaticMethodHook("resetAllModes") {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
@@ -64,7 +57,32 @@ public class SmtOpsManagerStub extends BinderInvocationStub {
                 return super.hook(who, method, args);
             }
         });
-        addMethodHook(new ReplaceUidAndPackageMethodHook("startOperation", 3));
-        addMethodHook(new ReplaceUidAndPackageMethodHook("finishOperation", 3));
+
+        // 与 AppOpsManagerStub 保持同一套「所有文件访问」放行策略（见 AllFilesAccessAppOpHook）。
+        addMethodHook(new AllFilesAccessAppOpHook("startOperation",
+                1, 3, AllFilesAccessAppOpHook.KIND_NOTE));
+        addMethodHook(new AllFilesAccessAppOpHook("startOperationForDevice",
+                1, 3, AllFilesAccessAppOpHook.KIND_NOTE));
+        addMethodHook(new AllFilesAccessAppOpHook("finishOperation",
+                1, 3, AllFilesAccessAppOpHook.KIND_FINISH));
+        addMethodHook(new AllFilesAccessAppOpHook("finishOperationForDevice",
+                1, 3, AllFilesAccessAppOpHook.KIND_FINISH));
+
+        for (String name : new String[]{
+                "checkOperation", "checkOperationForDevice",
+                "checkOperationRaw", "checkOperationRawForDevice"}) {
+            addMethodHook(new AllFilesAccessAppOpHook(name,
+                    0, 2, AllFilesAccessAppOpHook.KIND_CHECK));
+        }
+        for (String name : new String[]{
+                "noteOperation", "noteOperationForDevice"}) {
+            addMethodHook(new AllFilesAccessAppOpHook(name,
+                    0, 2, AllFilesAccessAppOpHook.KIND_NOTE));
+        }
+
+        addMethodHook(new AllFilesAccessAppOpHook("noteProxyOperation",
+                0, 2, AllFilesAccessAppOpHook.KIND_NOTE_ALWAYS));
+        addMethodHook(new AllFilesAccessAppOpHook("noteProxyOperationWithState",
+                0, 2, AllFilesAccessAppOpHook.KIND_NOTE_ALWAYS));
     }
 }

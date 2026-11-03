@@ -28,6 +28,7 @@ import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.client.hook.InvocationBridgeBinder;
 import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.base.AllFilesAccessPermissionHook;
 import xin.micro.blackbox.client.hook.base.AutoResultStaticMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
@@ -168,6 +169,11 @@ public class ActivityManagerStub extends ClassInvocationStub {
                 return PackageManager.PERMISSION_GRANTED;
             }
         });
+        // 「所有文件访问」：ActivityManager.checkComponentPermission / checkUidPermission、
+        // 以及 PermissionManager 的静态缓存未命中，最后都落到 IActivityManager 的这两个入口。
+        // 只对 MANAGE_EXTERNAL_STORAGE 放行，其它权限保持原样。
+        addMethodHook(new AllFilesAccessPermissionHook("checkPermission"));
+        addMethodHook(new AllFilesAccessPermissionHook("checkPermissionForDevice"));
         if (BuildCompat.isR()) {
             addMethodHook(new ReplaceCallingPkgMethodHook("isTopActivityInFreeform"));
         }

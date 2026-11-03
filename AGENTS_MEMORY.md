@@ -729,6 +729,24 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    说明这两个模块及其"绕过门控"的特例都已移除。
 8. 根目录空文件 `TODO`（0 字节，内容在 `0.7.80` 已清空）已删除；真实待办统一记在本文件 §5。
 9. `Bcore/module.md` 里 `<-main<-share //待实现` 指向一个从未存在的 `:main` 模块，已改写为实际分层。
+10. **「所有文件访问」(`MANAGE_EXTERNAL_STORAGE`) 是对访客一律伪造为已授予的**（`AllFilesAccess`）。
+    访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
+    MT 管理器这类 App 会因此禁用整个文件管理功能。落点（全部只在 `isVirtualProcess()` 内生效）：
+    `Environment.isExternalStorageManager(File)` 先问 appops（`OP_MANAGE_EXTERNAL_STORAGE` = **92**，
+    R 之前是别的 op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到
+    `Context.checkPermission` → `IActivityManager.checkPermissionForDevice`。
+    因此三处同时放行：`AppOpsManagerStub`/`SmtOpsManagerStub`（`AllFilesAccessAppOpHook`）、
+    `ActivityManagerStub` + `PermissionManagerStub` + `LitePackageManagerStub`
+    （`AllFilesAccessPermissionHook`），外加 `PackageManagerCompat.generatePackageInfo` 把
+    `requestedPermissionsFlags` 的 `REQUESTED_PERMISSION_GRANTED` 位标上。
+    **返回值形态是这条链上最容易踩的坑**：`checkOperation*` 恒返回 int，但
+    `noteOperation*`/`startOperation*`/`noteProxyOperation*` 的返回类型在版本间变过
+    （早期是 int，较新版本是 `SyncNotedAppOp`，框架会立刻读 `getOpMode()`），写死任何一种都会在另一端
+    `ClassCastException`。`ActivityThread.sPermissionManager`（Android 11+，私有静态字段）必须主动
+    换掉，否则 `getPermissionManager()` 的静态缓存会让 hook 失效；该字段已补进
+    `mirror.android.app.ActivityThread`，老 ROM 上 `RefClass` 解析失败时保持 null。
+    `PermissionCacheCompat` 里额外关掉 `disablePackageNamePermissionCache` 与 `disableAppOpModeCache`
+    （两个独立缓存，只关 `sPermissionCache` 不够；后者 Android 16 才有，低版本静默失败可接受）。
 
 ---
 
@@ -788,6 +806,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ## 8. 变更记录（只记「改了什么 / 为什么」，过程不复述）
 
 | 版本 | commit | 内容 |
+| 0.8.9-W | 待提交 | **feat: 访客内「所有文件访问权限」恒为已授予**（`MANAGE_EXTERNAL_STORAGE`，解决 MT 管理器一类 App 因 `Environment.isExternalStorageManager()` 返回 false 而禁用文件管理功能）。新增 `box-client` 的 `client/utils/AllFilesAccess.java`（op 92 / 权限名字面量 / `isSupported()` 门控 / `SyncNotedAppOp` 反射构造 / `disableFrameworkCaches()`）、`hook/base/AllFilesAccessAppOpHook.java`（按入口返回 int `MODE_ALLOWED`、`SyncNotedAppOp` 或直接吞掉 `finishOperation`）、`hook/base/AllFilesAccessPermissionHook.java`（按权限名放行）。改：`AppOpsManagerStub` 与 `SmtOpsManagerStub` 把原来的 `checkOperation`/`noteOperation`/`startOperation`/`finishOperation` 简单改写升级为上面这套（并补 `*ForDevice`/`*Raw`/`noteProxyOperationWithState`）；`ActivityManagerStub` 加 `checkPermission`/`checkPermissionForDevice`；`PermissionManagerStub` 加 `checkPermission`/`checkUidPermission` 并主动替换 `ActivityThread.sPermissionManager`；`LitePackageManagerStub` 补 `checkPermission`/`checkUidPermission`；`ActivityThread` mirror 新增 `sPermissionManager`；`PermissionCacheCompat` 追加关闭 package-name 与 app-op mode 两份缓存；`PackageManagerCompat` 给该权限的 `requestedPermissionsFlags` 打上 `REQUESTED_PERMISSION_GRANTED`。**为什么必须三处一起改**：见 §5.5-10 |
 | 0.8.7 | `f87b56b` | **split hook framework：hook 后端拆成三个独立实现 + 引入 ByteHook（PLT/GOT）/ ShadowHook（inline）**：`hook/` 新增 `hook_backend.{h,cpp}`（分发器）、`dobby/dobby_backend.{h,cpp}`（原 `hook_slot.h` 里的 inline 机制搬出）、`shadowhook/shadowhook_backend.{h,cpp}`（`shadowhook_init(MULTI)` + `shadowhook_hook_func_addr_2`，代理链为空时回滚）、`bytehook/bytehook_backend.{h,cpp}`（`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial` 长期任务，对每个新加载的访客 so 改 GOT 槽）、`self_libraries.h`（注入库名单唯一来源）。**配置改为「两个独立槽位各选一个实现」**：`hook/hook_config.h` 的 `config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook`，**单选**——两个 inline 框架都在改同一函数入口，不能并存）与 `config::kPltFramework`（`kNone`/`kBytehook`），另有 `kPltScopeAll`；默认 `kNone` + `kBytehook`，与拆分前行为等价。**没有** Gradle 属性 / CMake 缓存变量，三个库无条件编译链接。（中间草稿里曾出现 `kEnableInlineHook`/`kEnablePltHook` 两个 bool，已废弃。）`HookSlot` 改单原子 CAS（消掉「已发布但指针为空」窗口）。`HookSpec`/`Installer` 增加 `force_inline`，execve / mprotect / `__loader_dl_iterate_phdr` 三处强制走 inline；inline 槽位为 `kNone` 时 `force_inline_framework()` 退回 Dobby，不静默跳过。PLT 腿的替换实现**不使用** `BYTEHOOK_CALL_PREV`（AUTOMATIC 帧栈模型与本项目不兼容），原始实现取 dlsym 结果发布；inline 腿已改写入口时清空 `publish` 防无限递归，但**仍然装 PLT**（别名对应不同 GOT 槽）。联动改动：`exec_shim.cpp` 的 `kShimLibraries`、`hide_init.cpp` 的 `kHiddenLibraries` 加 libbytehook/libshadowhook；`syscall_scan.cpp` 的 `is_injected_library_name` 与 `phdr_hider.cpp` 的 `needs_disguise` 改为复用 `is_self_library`。详见 §4.2.1 |
 | 0.8.6-W | `b97b8c0` | **首次引入 bytehook / dobby / shadowhook 后端（初版，`0.8.7` 完成拆分）+ io/ 诊断开关 + exec 原子性修复**：`hook/` 新增 `bytehook_backend.{h,cpp}`、`dobby_backend.{h,cpp}`、`hook_backend.{h,cpp}`（初版分发器）、`self_libraries.h`（注入库名单唯一来源）；`hook_config.h` 初版为 `kEnableInlineHook`/`kEnablePltHook` 两个 bool（`0.8.7` 改成单选枚举）；`HookSlot` 改单原子 CAS；`HookSpec`/`Installer` 增加 `force_inline`。io/ 新增 `io/path_trace.{h,cpp}`（`BOX_IO_PATH_TRACE=1` 记录每次映射决策到 `<internal_prefix>/path_trace.log`，关闭时只有一次原子读；`.bss` 缓冲 + `g_scratch_busy` 单飞 + 保存/恢复 errno）；`io_install.cpp` 新增 `BOX_IO_HOOKS_OFF=a,b,c`，安装时跳过指定符号（不重编就能二分是哪个 hook 引起崩溃）。**修回 `hooks_exec.cpp` 的 `ExecState::ready`**：重构时从 `std::atomic<bool>` 退化成普通 `bool`（跨线程无同步，UB），改回原子并在 `trace_exec_failure` 开头补回 `!ready` 守卫。CMake `BOX_IO_SOURCES` 加 `io/path_trace.cpp` |
 | 0.8.5-W | `8d7c603` | **improve native io（io/ 模块重构，职责拆分 + 安全化）**：`redirect.cpp` 511→269 行，映射规则抽到新 `redirect_map.{h,cpp}`（纯函数 `map_guest_path`/`path_is_virtual_under`/`reverse_map_path`，注释里点名与 `PathRedirect.java` 必须同步）；`hooks_exec.cpp` 1339→317 行，拆成 `exec_shim.{h,cpp}`（zip 解包/`resolve_guest_shim`/`ShimPaths`）与 `exec_env.{h,cpp}`（`build_exec_env(ExecEnvRequest)`），后者自带 `EnvScratch` 全 `.bss`；`open_filter` 实现从 `hooks_open.cpp` 独立成 `open_filter.cpp`；新增 `hook_call.h`（`pick_original` 多槽取第一个已发布 + `dispatch` 统一「trampoline / 裸 syscall」），12 个 `hooks_*.cpp` 全部改写成「映射 + dispatch」，删掉约 1600 行重复 if/else 与历史注释；`io_util.h` 新增 `base_name()`。**修掉的真 bug**：`hooks_open.cpp` 的 `__open_2`/`__openat_2`/`creat` 用 `dispatch` 转发时参数个数与 fallback 不符（编译期报错，改为显式分支）；`redirect_map.cpp` 的 `belongs_to_host` 对 `/data/data` 本身越界读 `path[12]`（改为要求 `/` 边界）。CMake `BOX_IO_SOURCES` 同步新增 4 个 .cpp |

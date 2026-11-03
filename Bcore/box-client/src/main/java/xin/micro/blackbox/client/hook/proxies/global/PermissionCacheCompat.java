@@ -5,6 +5,7 @@ import android.util.Log;
 import java.lang.reflect.Method;
 
 import xin.micro.blackbox.client.hook.IInjectHook;
+import xin.micro.blackbox.client.utils.AllFilesAccess;
 
 /**
  * Ported from the upstream snapshot's {@code service/NetworkPermissionCompat}.
@@ -40,12 +41,16 @@ public class PermissionCacheCompat implements IInjectHook {
                         permissionManager.getDeclaredMethod("disablePermissionCache");
                 disablePermissionCache.setAccessible(true);
                 disablePermissionCache.invoke(null);
-                sInstalled = true;
                 Log.d(TAG, "framework permission cache disabled");
             } catch (Throwable t) {
                 // Older ROMs simply do not have the method - nothing to do.
                 Log.d(TAG, "disablePermissionCache unavailable: " + t);
             }
+            // 上面只关掉 sPermissionCache；checkPackageNamePermission 与 app-op mode 各有一份
+            // 独立缓存，访客的「未授予」结论同样会被记住，一并关掉（失败静默）。
+            // 尤其是「所有文件访问」：hook 生效前 AppOpsManager 可能已经缓存了 MODE_DEFAULT。
+            AllFilesAccess.disableFrameworkCaches();
+            sInstalled = true;
         }
     }
 }
