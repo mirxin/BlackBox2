@@ -114,14 +114,14 @@ void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
     switch (status_code) {
         case BYTEHOOK_STATUS_CODE_OK:
             record->patched.fetch_add(1, std::memory_order_relaxed);
-            LOGD("hook plt: %s <- %s", sym_name,
-                 caller_path_name != nullptr ? caller_path_name : "?");
+            // LOGD("hook plt: %s <- %s", sym_name,
+            //      caller_path_name != nullptr ? caller_path_name : "?");
             break;
         case BYTEHOOK_STATUS_CODE_ORIG_ADDR:
             // MANUAL 模式下 ByteHook 在改写 GOT 之前把原地址递过来。本项目的原始实现
             // 来自调用方 dlsym 结果（更可靠，不依赖链接器次序），这里只记录。
-            LOGD("hook plt: %s orig=%p from %s", sym_name, prev_func,
-                 caller_path_name != nullptr ? caller_path_name : "?");
+            // LOGD("hook plt: %s orig=%p from %s", sym_name, prev_func,
+            //      caller_path_name != nullptr ? caller_path_name : "?");
             break;
         default:
             // NOSYM / READ_ELF 对 hook_all、hook_partial 是常态（该 ELF 没引用这个
@@ -283,25 +283,32 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
     }
 
     const size_t patched = record->patched.load(std::memory_order_relaxed);
-    if (patched == 0) {
-        // 很常见：访客 so 还没 dlopen 进来，长期任务会在加载时补上。
-        LOGD("hook plt: %s registered (%zu candidate caller(s), patched 0 so far)",
-             request.symbol, record->candidates.load(std::memory_order_relaxed));
-    } else {
-        LOGD("hook plt: %s patched %zu got slot(s)", request.symbol, patched);
-    }
+    // if (patched == 0) {
+    //     // 很常见：访客 so 还没 dlopen 进来，长期任务会在加载时补上。
+    //     LOGD("hook plt: %s registered (%zu candidate caller(s), patched 0 so far)",
+    //          request.symbol, record->candidates.load(std::memory_order_relaxed));
+    // } else {
+    //     LOGD("hook plt: %s patched %zu got slot(s)", request.symbol, patched);
+    // }
 
     // 原始实现由调用方 dlsym 得到（见 libc::Installer::resolve）：它就是这个库导出的
     // 入口，比从 GOT 里读旧值更可靠 —— 旧值取决于链接器解析顺序，且在「同一符号被
     // 别的框架先改过」时会指到别人的代理函数。
+    //
+    // 调用方在入口可能已被改写时会把 publish 置空（见 hook_backend.cpp 的 install_plt）。
+    // 这里再兜一层：发布结果等于替换实现本身就一定不是「原始实现」，转发即自递归。
     if (request.publish != nullptr) {
-        if (request.target != nullptr) {
-            request.publish(reinterpret_cast<dobby_dummy_func_t>(request.target),
-                            request.context);
-        } else {
+        if (request.target == nullptr) {
             LOGW("hook plt: %s has no resolved address; replacements fall back to "
                  "the raw syscall path",
                  request.symbol);
+        } else if (request.target == reinterpret_cast<void *>(request.replacement)) {
+            LOGE("hook plt: %s: refusing to publish the replacement itself as the "
+                 "original implementation",
+                 request.symbol);
+        } else {
+            request.publish(reinterpret_cast<dobby_dummy_func_t>(request.target),
+                            request.context);
         }
     }
 

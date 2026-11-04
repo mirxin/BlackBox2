@@ -253,7 +253,7 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 | `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，**单个 `std::atomic<Fn>`**（不再用「bool 已发布 + 指针」两变量，否则读者能读到 available 却拿到空指针）；`publish` 用 CAS 只认第一次（PLT 后端按 ELF 重复回调）；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
 | `hook/hook_once.h` | `InstallOnce`：`begin()`/`finish()`/`done()`/`started()`。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
 | `hook/hook_config.h` | **唯一的后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选）+ `config::kPltFramework`（`kNone`/`kBytehook`）+ `kPltScopeAll`，见 §4.2.1 |
-| `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿；inline 先、PLT 后。`HookInstall{symbol,callee,target,replacement,publish,context,force_inline}`（**7 个字段**；`inline_already_installed` 已删除，改由分发器内部的 `g_inline_patched` 精确记录谁补过入口），`InstallResult{installed,inline_installed,plt_patched,plt_registered}`。配置查询：`uses_inline_hook()` / `uses_plt_hook()` / `uses_both_legs()` / `plt_scope_all()` / `inline_backend_name()` / `plt_backend_name()` / `backend_name()` / `force_inline_framework()` |
+| `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底**（`force_inline` 只走 inline；普通符号只走 PLT，PLT 未起来才回退 inline）。`HookInstall{symbol,callee,target,replacement,publish,context,force_inline}`（**7 个字段**；`inline_already_installed` 已删除，改由分发器内部的 `g_inline_patched` 精确记录谁补过入口），`InstallResult{installed,inline_installed,plt_patched,plt_registered}`。配置查询：`uses_inline_hook()` / `uses_plt_hook()` / `uses_both_legs()` / `plt_scope_all()` / `inline_backend_name()` / `plt_backend_name()` / `backend_name()` / `force_inline_framework()` |
 | `hook/dobby/dobby_backend.{h,cpp}` | **inline 后端 A**：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
 | `hook/shadowhook/shadowhook_backend.{h,cpp}` | **inline 后端 B**：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；按 errno 分类打日志：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook/bytehook_backend.{h,cpp}` | **PLT/GOT 后端**：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务，见 §4.2.1 |
@@ -269,9 +269,9 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 namespace box::hook::config {
 enum class InlineFramework { kNone, kDobby, kShadowhook };  // 单选
 enum class PltFramework    { kNone, kBytehook };            // 单选
-inline constexpr InlineFramework kInlineFramework = InlineFramework::kNone;
-inline constexpr PltFramework    kPltFramework    = PltFramework::kBytehook;
-inline constexpr bool            kPltScopeAll     = false;  // false: 只给访客 so 打补丁
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kShadowhook;  // 当前值
+inline constexpr PltFramework    kPltFramework    = PltFramework::kBytehook;       // 当前值
+inline constexpr bool            kPltScopeAll     = true;  // 当前值: 全部 ELF
 }
 ```
 
@@ -289,8 +289,16 @@ inline constexpr bool            kPltScopeAll     = false;  // false: 只给访�
 | `kInlineFramework=kNone` + `kPltFramework=kNone` | 什么都不装 |
 | `kInlineFramework=kDobby`，PLT=`kNone` | 老的 dobby 行为：进程级全拦截，改系统库代码页 |
 | `kInlineFramework=kShadowhook`，PLT=`kNone` | 同上，换 ShadowHook：arm64 入口只写 4 字节，短函数也能打（`has_room_for_patch` 的 12/16 字节限制消失），但受 island 池上限（4KB 页约 256 点/ELF）约束 |
-| PLT=`kBytehook`，inline=`kNone`（**默认**） | 不改代码字节，只改访客 so 的 GOT 槽；拦不住库内直接调用与 dlsym 指针 |
-| inline 非 none + PLT=`kBytehook` | 两条腿都装：先 inline 后 PLT，PLT 覆盖访客 so（含之后 dlopen 进来的），inline 补剩下的调用点 |
+| PLT=`kBytehook`，inline=`kNone` | 不改代码字节，只改 GOT 槽；拦不住库内直接调用与 dlsym 指针；`force_inline` 点退回 Dobby |
+| inline 非 none + PLT=`kBytehook`（**当前默认**） | **PLT 为主、inline 兜底**（本次变更起）：普通符号只装 PLT，**不再**两条腿全量叠加；inline 只用于 `force_inline` 点，以及 PLT 腿未就绪（`bytehook_prepare` 失败 / 模式冲突 / 任务登记失败）时整张表回退 |
+
+**「PLT 优先」的含义（本次变更）**：`install()` 的顺序改为
+① `force_inline` → 只走 inline、直接返回；② 普通符号 → 先装 PLT，`plt_registered`
+为真即返回；③ 只有 PLT 未配置或登记失败，才落到 inline 兜底。旧行为（每个符号都
+inline + PLT）会让 io 那 ~100 个符号逐段改写 libc 代码页并吃掉 island 池（每 ELF
+约 256 点），而 PLT 已覆盖「访客 so 经 GOT 调用」的绝大多数场景。
+**代价**：libc 内部直接调用（`readdir`→`getdents64`、`system`/`popen`→`execve`）与
+dlsym 函数指针不再被自动覆盖，必须由调用方标 `force_inline`。
 
 **force_inline 的保底**：`execve` / `mprotect` / `__loader_dl_iterate_phdr` 三处必须
 进程级生效。inline 槽位为 `kNone` 时，这类安装会退回 **Dobby**（
@@ -360,45 +368,64 @@ island 内存池。池按 ELF 分配，4KB 页约 256 个 hook 点、16KB 页约
 ——它是库的容量上限，不是配置错误。好处是**短函数也能打**（不受 Dobby 的 12/16 字节
 `has_room_for_patch` 限制）。
 
-**`force_inline` 的三处使用点**（PLT 腿覆盖不到）：`io_install.cpp` 的 execve
-（`system()`/`popen()` 在 libc 内部直接调）、`syscall/hooks/mprotect.cpp`（授可执行权限的调用
-可能来自任何 ELF）、`hide/phdr_hider.cpp` 的 `__loader_dl_iterate_phdr` 保底安装
-（`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。另外两条腿都开时若 inline 腿
+**`force_inline` 的四类使用点**（PLT 腿覆盖不到）：`io_install.cpp` 的 `execve`
+（`system()`/`popen()` 在 libc 内部直接调）与 `getdents64`（`readdir` 在 libc 内部直接调）、
+`syscall/hooks/mprotect.cpp`（授可执行权限的调用可能来自任何 ELF）、`hide/phdr_hider.cpp`
+的 `dl_iterate_phdr` 与 `__loader_dl_iterate_phdr` 保底安装
+（`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。同类落地还在时若 inline 腿
 成功，**不能**把 dlsym 地址当原始实现发布 —— 入口已被改成跳替换实现，会无限递归。
 
-**`want_plt` 的判定（`hook_backend.cpp` 的 `install()`）**：只要配了 PLT 腿且不是 `force_inline`
-就装 PLT。唯一随 inline 状态变化的只有「要不要发布原始实现」—— `entry_rewritten =
-result.inline_installed || already_patched`，为真时清空 `publish`。别写反成
-「inline 成功就不装 PLT」：同一地址的别名（`stat`/`stat64`）在调用者 ELF 里是**不同的 GOT
-槽**，不装就漏一半调用点。
+**`install()` 的判定（`hook_backend.cpp`，本次变更起）**：
+- `force_inline`：`apply_inline(force_inline_framework(), ...)`，不碰 PLT；
+- 普通符号：`uses_plt_hook()` 就 `install_plt()`，`plt_registered` 为真直接返回；
+- 否则（PLT 未配置 / 登记失败）才 `apply_inline(config::kInlineFramework, ...)`。
+`entry_rewritten = already_patched || (inline 腿开着 && !record_complete)`，为真时清空
+`publish`（不再含 `entry_may_be_rewritten(outcome)` 那一项 —— 普通符号根本不走 inline）。
+「PLT 退回 inline」的 LOGW 用 `g_plt_fallback_logged` 只打一次，否则 io 表 ~100 条会刷屏。
+若日后改成「同一次安装里两条腿都落地」，顺序上必须 inline 先行、且 PLT 不得发布 dlsym
+入口：`HookSlot::publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进
+槽 → 自递归。当前 PLT 优先的写法天然满足这条，因为两条腿不会在同一次安装里都生效。
 
-**`g_inline_patched`：谁补过入口，由分发器自己记**（`hook_backend.cpp` 的匿名命名空间，
-`constexpr size_t kInlinePatchCapacity = 64` 的定长数组，元素为
-`struct InlinePatchSlot { std::atomic<bool> ready; void *address; }`，配一个
-`std::atomic<size_t> g_inline_patch_reserved`；`was_inline_patched()` / `mark_inline_patched()`）。
+**`InlineOutcome`：把「装没装上」和「入口是不是原始字节」分开**（`hook_backend.h`）：
+`kFailed`（入口仍是原始字节）/ `kInstalled`（本次补上，已发布原始实现）/ `kAlreadyHooked`
+（入口已是改写状态、链上是我们自己，比如别名符号装了同一入口）/ `kHookedByOther`（入口已是
+改写状态但不是我们改的）。配套 `entry_may_be_rewritten(outcome)` = `outcome != kFailed`。
+**不要把它退回成 `bool`**：旧接口把「库报错」和「同一入口已装过、这次没拿到转发目标」混成
+同一个 `false`，`install()` 于是认为入口未改写，转头让 PLT 腿 `publish(dlsym 入口)` ——
+替换实现转发即跳回自己，无限递归（0.8.9 启动即 SIGSEGV 的实测成因）。各后端归约：
+ShadowHook 的 `HOOK_DUP`/`DUP`/`HOOK_MULTI_DUP`/`MODE_CONFLICT` 与「`orig_addr == target`
+（入口被原样回填）」一律 → `kHookedByOther`（DUP 只说明「入口已有代理」，无法证明链上那层
+就是我们自己的替换实现，所以不能让 `force_inline` 点据此跳过保底路径；真属于我们自己的重复
+安装由分发器的补丁记录判定为 `kAlreadyHooked`）；Dobby 的 `original == request.target` →
+`DobbyDestroy` + `kHookedByOther`；`bytehook_install()` 兜底拒绝 `target == replacement` 的发布。
+
+**`g_inline_patched`：谁补过入口，由分发器自己记**（`hook_backend.cpp` 的匿名命名空间）。
+现为**定长开地址哈希**：`constexpr size_t kInlinePatchCapacity = 1024`（必须是 2 的幂）、
+`constexpr size_t kInlineProbeLimit = 64`、`std::atomic<void *> g_inline_patched[1024]`
+（槽里直接存地址，`nullptr` = 空槽，从不删除），哈希为
+`value = (uintptr_t)target >> 2; value ^= value >> 17; value *= 0x9e3779b97f4a7c15ULL;
+index = (value >> 40) & 1023`。`was_inline_patched()` 线性探测，遇空槽即可判定不存在；
+`mark_inline_patched()` 用 `compare_exchange_strong(nullptr → target)` 抢槽。
 理由：「这个入口补过没有」**不能**从配置推断 —— 纯 PLT 配置下 `force_inline` 的安装点仍会用
 Dobby 真补几个地址；反过来 `libc::Installer::resolve()` 的「同地址别名」也只是「别重复打补丁」
-的提示。两者混淆的后果很实在：把补过的判成没补 → 对同一入口再补一次（必然失败）；把没补过的
+的提示。两者混淆的后果很实在：把补过的判成没补 → 对同一入口再补一次（DUP / 代理链）；把没补过的
 判成补过 → 把 dlsym 得到的入口当原始实现发布出去，替换实现转发时又跳回自己，无限递归。
 
-并发细节（别把它改回「一个计数器 + 裸数组」）：`mark` 先 `fetch_add` 预留独占槽位，再写
-`address`，最后 `ready.store(true, release)`。只用 `count` 一个计数器做不到原子地「写数据 + 前移
-计数」—— 计数先动会让后来者读到没写的槽（漏判），计数后动会漏记已写好的地址。`was` 用 acquire
-读 `reserved` 再逐槽 acquire 读 `ready`。用定长数组而不是 `std::vector`：安装路径在 `noexcept`
-函数里，不能因为 `push_back` 分配失败而 `std::terminate`；记满后只打一条 LOGW，最坏结果是重复
-尝试一次补丁（记满后 `address` 不再写、`ready` 也不再置位，读者不会看到脏槽）。
+**为什么从「64 槽定长数组」改成哈希（0.8.9 事故）**：旧版是 64 槽数组 + `g_inline_patch_reserved`
+计数器，注释断言「force_inline 点是个位数，64 足够；记满只是重复尝试一次补丁」。实际配置
+`kInlineFramework = kShadowhook` + `kPltFramework = kBytehook` 时，仅 `io/io_install.cpp` 一张表
+就有 ~100 个符号，64 槽必然溢出；而「记不住」的真实后果不是「重复补一次」，而是 PLT 腿发布入口
+地址 → `hooked_pread` 从 `g_pread` 拿到自己 → 512 帧后 sp 撞 guard page（SEGV_ACCERR）。
+现在的降级：探测链用尽时 `g_inline_record_complete.exchange(false)`（单调不可逆）+ 一条 LOGW，
+此后 `install()` 一律按「入口可能已改写」处理（不发布原始实现，转发退回裸 syscall）。
+**不要再加回「记满就静默 return」**——那正是这次崩溃的成因。
 
 **`HookInstall::inline_already_installed` 已删除**。它只能表达「这是别名」，表达不了「上次真的
 补成功了」，据此跳过会让失败过的补丁永不重试。现在 `install()` 无条件地在
-`inline_framework != kNone && !already_patched` 时尝试 inline；`libc::Installer::Resolved` 于是
-只剩 `address` 一个字段，`resolve()` 在纯 inline 配置下拒绝重复地址（`return {}`），有 PLT 腿时
-原样放行（`seen_` 只用来判重，不再传递任何提示）。
-
-**`HookInstall::inline_already_installed` 已删除**。它只能表达「这是别名」，表达不了「上次真的
-补成功了」，据此跳过会让失败过的补丁永不重试。现在 `install()` 无条件地在
-`inline_framework != kNone && !already_patched` 时尝试 inline；`libc::Installer::Resolved` 于是
-只剩 `address` 一个字段，`resolve()` 在纯 inline 配置下拒绝重复地址（`return {}`），有 PLT 腿时
-原样放行（`seen_` 只用来判重，不再传递任何提示）。
+`inline_framework != kNone && !already_patched` 时尝试 inline（已补过的地址直接归为
+`kAlreadyHooked`，不再重试）；`libc::Installer::Resolved` 于是只剩 `address` 一个字段，
+`resolve()` 在纯 inline 配置下拒绝重复地址（`return {}`），有 PLT 腿时原样放行
+（`seen_` 只用来判重，不再传递任何提示）。
 
 **已知行为**：`bytehook_add_ignore` 只有返回 0 才算成功（非 0 都是 IGNORE=25）；传 basename
 即可，64 位上 `bh_linker_elf_is_match` 对不含 `/` 的名字用 `ends_with`，同一份库解包到不同
@@ -865,6 +892,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ## 8. 变更记录（只记「改了什么 / 为什么」，过程不复述）
 
 | 版本 | commit | 内容 |
+| 0.8.12-W | 待提交 | **fix: 冷启动 SIGSEGV（inline 补丁记录溢出导致 PLT 腿把函数入口当原始实现发布，替换实现无限自递归）**。现象：`xin.micro.blackboxa64:p0` 在 `handleBindApplication` 之后立刻 `Fatal signal 11 (SIGSEGV), code 2 (SEGV_ACCERR)`，`Cause: stack pointer is not in a rw map; likely due to stack overflow.`，512 帧全部落在 `libvmpreload.so` 的 `hooked_pread`，`sp` 每帧减 0x50。根因：配置 `kInlineFramework = kShadowhook` + `kPltFramework = kBytehook` 后 `g_inline_patched` 只有 **64 槽**，而 io 一张表就 hook ~100 个 libc 符号，溢出后新地址一律「补过但没记住」；`install_inline()` 又只返回 `bool`，把「库报错」和「同一入口已装过、这次没拿到转发目标」混成 `false`，`install()` 因此得出 `entry_rewritten = false`，PLT 腿照常 `publish(dlsym 入口)` → `hooked_pread` 从 `g_pread.get()` 拿到自己 → `blr` 跳回自己。另有两处「入口原样回填」未判：`shadowhook_install()` / `dobby_install()` 只判 `original == nullptr`。**改**：`hook_backend.h` 新增 `enum class InlineOutcome{kFailed,kInstalled,kAlreadyHooked,kHookedByOther}` + `entry_may_be_rewritten()`；`hook_backend.cpp` 把记录换成定长开地址哈希（`kInlinePatchCapacity = 1024`、`kInlineProbeLimit = 64`、槽直接存地址、`g_inline_record_complete` 单调降级标志），`entry_rewritten` 改为 `already_patched \|\| (inline 腿开启 && !record_complete)`（初版写作 `entry_may_be_rewritten(outcome) \|\| …`，改为「PLT 优先」后普通符号根本不走 inline，该项已去掉）；`shadowhook_install()` 把 `HOOK_DUP`/`DUP`/`HOOK_MULTI_DUP`/`MODE_CONFLICT` 与 `orig_addr == target` 一律归为 `kHookedByOther`；`dobby_install()` 对 `original == request.target` 回滚并报 `kHookedByOther`；`bytehook_install()` 发布前拒绝 `target == replacement`。**同版本内的行为变更**：`install()` 从「每个符号 inline + PLT 全量叠加」改为 **PLT 优先、inline 兜底**（`force_inline` 点只走 inline；普通符号只装 PLT，`plt_registered` 为真即返回；PLT 未配置或登记失败才整表回退 inline，`g_plt_fallback_logged` 只打一次日志）。细节见 `hook/docs.md` §9/§11/§12 |
 | 0.8.11-W | 待提交 | **fix: libc 权限异常 rwxp（ShadowHook inline 补丁不还原页权限）**。根因：`hook_config.h` 的 inline 腿已切到 ShadowHook 2.0.1，其 arm64 补丁（`sh_inst_safe_rewrite`）把被 hook 函数入口页 mprotect 成 `PROT_READ|PROT_WRITE|PROT_EXEC`（rwxp）且**从不还原**；io 模块用它给 libc 的 ~100 个函数（open/stat/fstat/getdents64…）下 inline hook，libc 代码页永久 rwxp → 检测方报「可写可执行」。**不是 Dobby**（Dobby 的 `DobbyCodePatch` 自己恢复 RX），符合用户判断。**改**：`syscall_scan.h/.cpp` 新增 `restore_code_pages_strict()`（与 `restore_code_pages` 的区别——后者只补回「原本含 PROT_WRITE 的页」，本函数无条件对每页 mprotect 回 capture 记录的权限，因为 ShadowHook 把原本 r-x 的普通代码段也留在 rwxp）；`hook_backend.cpp` 的 `install_inline()` 在 kShadowhook 腿补丁前 `capture_code_pages(target,16,pages,2)`、补丁后无论成败 `restore_code_pages_strict()`；`install()` 主流程的 inline 分支拿 `PatchGuard`（capture→补丁→restore 是不可分割的页权限操作，与 DobbyInstrument 串行），但 `install_inline` 自身**不再拿锁**——`install_mprotect_hook()`（`syscall/hooks/mprotect.cpp:150`）在调 `install_hook_slot` 前已持有 PatchGuard，再拿会 std::mutex 二次加锁死锁。**注意**：ShadowHook 的 island（二级跳转）走 `mmap(PROT_READ|WRITE|EXEC, MAP_ANON)` 分配为匿名 rwxp，对应「Anonymous executable pages」告警，是独立问题、不在本次修复范围 |
 | 0.8.10-W | 待提交 | **feat: crc 升级为「磁盘侧为主」，补 fd/路径身份层与运行期模块追加**。原因见 §4.6 开头：旧的双向伪装自相矛盾（内存侧输出 D、磁盘侧输出 P，检测方各读一次就得到 D≠P），且内存侧对「直接解引用 `region.start`」天生无效。**新增** `crc/crc_viewhook.{h,cpp}`（fd/路径身份修正：`fstat`/`fstatat(AT_EMPTY_PATH)`/`statx` 归还真实模块 stat、`readlink` 归还真实模块路径、`stat(镜像路径)` 同上、`getdents64` 藏掉 `.artwork` 与 `.art_cache_*`；两级判定，先比 `size == file_size + kImageSlackBytes` 再裸 `readlinkat` 确认）；`io/view_filter.{h,cpp}`（四个过滤器 `FdStatFilter`/`FdStatxFilter`/`PathViewFilter`/`DirentHideFilter` + `filter_dirent_buffer` 原地压缩 + `kDirentFilterRetries=8`）；`io/hooks_stat.cpp` 新增 `hooked_fstat`，`fstatat`/`statx` 接上视图过滤器；`io/hooks_dir.cpp` 新增 `hooked_getdents64`（`force_inline=true`，libc `readdir` 直接调它）。**改** `crc_image.cpp`：区间表从静态数组改为**三缓冲不可变快照**（`ImageTable`/`g_reader_count[3]`/`TableRead`/`publish_table`，写者挑一块非活动且读者计数为 0 的缓冲写完再切换，抢不到就放弃本次发布），新增 `add_image_module()`（运行期追加模块）、`copy_image_module()`/`copy_image_module_path()`/`copy_image_ranges()`/`image_module_size_matches()`/`image_module_name_matches()`/`image_generation()`；`sanitize_memory` 对容器就绪的模块**不再改写**（判据 `image_container_active()`），并把「读失败清零」改成保留原字节。`crc_snapshot`：`kImageSlackBytes` 提到头文件、`module_index_for_image_path` 接受 `".bin (deleted)"`、`fill_image_locked` 的写入计划按 `image_generation()` 失效。`crc_svcbridge`：插桩 so 后调 `add_image_module`、gate 新增 `__NR_getdents64` 补读循环、观察者改用 `register_module_path()` 线程局部副本。**为什么 `filter_dirent_buffer` 返回 0 不能当 EOF**：某一批可能全被隐藏，直接返回 0 会让应用自己的目录少一截（副作用外泄比不隐藏更容易被发现），两处调用点都是补读循环，用尽才当 EOF |
 | 0.8.9-W | 待提交 | **feat: 访客内「所有文件访问权限」恒为已授予**（`MANAGE_EXTERNAL_STORAGE`，解决 MT 管理器一类 App 因 `Environment.isExternalStorageManager()` 返回 false 而禁用文件管理功能）。新增 `box-client` 的 `client/utils/AllFilesAccess.java`（op 92 / 权限名字面量 / `isSupported()` 门控 / `SyncNotedAppOp` 反射构造 / `disableFrameworkCaches()`）、`hook/base/AllFilesAccessAppOpHook.java`（按入口返回 int `MODE_ALLOWED`、`SyncNotedAppOp` 或直接吞掉 `finishOperation`）、`hook/base/AllFilesAccessPermissionHook.java`（按权限名放行）。改：`AppOpsManagerStub` 与 `SmtOpsManagerStub` 把原来的 `checkOperation`/`noteOperation`/`startOperation`/`finishOperation` 简单改写升级为上面这套（并补 `*ForDevice`/`*Raw`/`noteProxyOperationWithState`）；`ActivityManagerStub` 加 `checkPermission`/`checkPermissionForDevice`；`PermissionManagerStub` 加 `checkPermission`/`checkUidPermission` 并主动替换 `ActivityThread.sPermissionManager`；`LitePackageManagerStub` 补 `checkPermission`/`checkUidPermission`；`ActivityThread` mirror 新增 `sPermissionManager`；`PermissionCacheCompat` 追加关闭 package-name 与 app-op mode 两份缓存；`PackageManagerCompat` 给该权限的 `requestedPermissionsFlags` 打上 `REQUESTED_PERMISSION_GRANTED`。**为什么必须三处一起改**：见 §5.5-10 |

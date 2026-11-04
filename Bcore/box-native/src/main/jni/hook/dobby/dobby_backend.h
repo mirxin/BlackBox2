@@ -34,7 +34,11 @@ inline size_t trampoline_patch_size(const void *from, const void *to) {
 bool has_room_for_patch(const void *target, size_t patch_size);
 
 // 用 DobbyHook 安装一个 inline hook，成功时通过 request.publish 交回原始实现。
-bool dobby_install(const HookInstall &request) noexcept;
+//
+// 返回值区分「装上了」与「这个入口本来就已经是改写状态」：若 Dobby 把入口地址本身
+// 回填成 original（没有生成 trampoline），绝不能发布该指针 —— 入口已是跳转，转发会
+// 跳回替换实现自己，无限递归。
+InlineOutcome dobby_install(const HookInstall &request) noexcept;
 
 }  // namespace box::hook
 

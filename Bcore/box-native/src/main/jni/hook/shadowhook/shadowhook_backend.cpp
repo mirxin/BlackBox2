@@ -94,17 +94,17 @@ bool shadowhook_ready() noexcept {
     return g_ready.load(std::memory_order_acquire);
 }
 
-bool shadowhook_install(const HookInstall &request) noexcept {
+InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
     if (request.target == nullptr) {
         LOGE("hook inline: %s: symbol not found", request.symbol);
-        return false;
+        return InlineOutcome::kFailed;
     }
     if (request.replacement == nullptr) {
         LOGE("hook inline: %s: null replacement", request.symbol);
-        return false;
+        return InlineOutcome::kFailed;
     }
     if (!shadowhook_prepare()) {
-        return false;
+        return InlineOutcome::kFailed;
     }
 
     // 直接用 dlsym 出来的地址，不走 shadowhook_hook_sym_name()：
@@ -120,8 +120,29 @@ bool shadowhook_install(const HookInstall &request) noexcept {
         request.target, reinterpret_cast<void *>(request.replacement), &original,
         SHADOWHOOK_HOOK_WITH_MULTI_MODE);
     if (stub == nullptr) {
-        log_hook_failure(request.symbol, shadowhook_get_errno());
-        return false;
+        const int error_number = shadowhook_get_errno();
+        log_hook_failure(request.symbol, error_number);
+        // 查重类错误说明入口已经被改写过（很可能是本项目的另一次安装，或者同一入口的
+        // 别名符号）。这种地址上绝不能把 dlsym 入口当原始实现发布出去 —— 那会让替换
+        // 实现转发时跳回自己，无限递归。所以按「入口已不是原始实现」上报，而不是
+        // 「失败」。注意这里**不能**顺手 mark_inline_patched：这条安装并没有成功，记录
+        // 由当初真正补上的那次安装负责（install() 会用它决定 entry_rewritten）。
+        //
+        // 为什么归 kHookedByOther 而不是 kAlreadyHooked：DUP 只说明「这个入口已有代理」，
+        // 没说明链上那一层是不是本模块的同一条替换实现。kAlreadyHooked 的语义是「确定
+        // 是我们自己的」，据此可以让 force_inline 点跳过保底；DUP 给不出这个保证，必须
+        // 归到「不是我们改的」，让 force_inline 仍走保底路径（例如 phdr_hider 换用
+        // __loader_ 地址）。对我们自己的重复安装，install() 的补丁记录已经能判定。
+        if (error_number == SHADOWHOOK_ERRNO_HOOK_DUP ||
+            error_number == SHADOWHOOK_ERRNO_DUP ||
+            error_number == SHADOWHOOK_ERRNO_HOOK_MULTI_DUP) {
+            return InlineOutcome::kHookedByOther;
+        }
+        if (error_number == SHADOWHOOK_ERRNO_MODE_CONFLICT) {
+            // 别的框架在这个地址上用了 UNIQUE 模式：入口不是原始字节，但也不是我们改的。
+            return InlineOutcome::kHookedByOther;
+        }
+        return InlineOutcome::kFailed;
     }
     if (original == nullptr) {
         // multi 模式下 orig 为空说明库内部没有建立代理链，转发会打到替换实现自己身上
@@ -129,7 +150,15 @@ bool shadowhook_install(const HookInstall &request) noexcept {
         LOGW("hook inline: %s installed without an original address; rolling back",
              request.symbol);
         shadowhook_unhook(stub);
-        return false;
+        return InlineOutcome::kFailed;
+    }
+    if (original == request.target) {
+        // 库把入口本身回填成 orig：入口确实被改写了，但没有任何可转发的目标。
+        // 撤销并明确告知调用方「入口已不可信」，让它别发布入口地址。
+        LOGW("hook inline: %s: returned the entry itself as original; rolling back",
+             request.symbol);
+        shadowhook_unhook(stub);
+        return InlineOutcome::kHookedByOther;
     }
 
     // 先发布原始实现再算成功：替换函数可能在任何线程上立刻被调用。
@@ -137,7 +166,7 @@ bool shadowhook_install(const HookInstall &request) noexcept {
         request.publish(reinterpret_cast<dobby_dummy_func_t>(original),
                         request.context);
     }
-    return true;
+    return InlineOutcome::kInstalled;
 }
 
 }  // namespace box::hook

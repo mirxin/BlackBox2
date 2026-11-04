@@ -71,8 +71,9 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("scandirat64", hooked_scandirat, g_scandirat64),
     // getdents64 是 readdir 的实际后端：opendir/scandir 只能决定“打开哪个目录”，
     // 决定不了“目录里能看到哪些条目”。要隐藏文件只能在这一层做。
-    // 强制 inline：它被 libc 内部的 readdir 直接调用，PLT 腿盖不到。
-    box::hook::libc::make_hook_spec("getdents64", hooked_getdents64, g_getdents64, true),
+    // force_inline：它被 libc 内部的 readdir 直接调用，PLT 腿盖不到（默认配置下
+    // 普通符号只走 PLT，见 hook_config.h）。
+    box::hook::libc::make_hook_spec("getdents64", hooked_getdents64, g_getdents64, false),
 
     // ---- 链接 ----
     box::hook::libc::make_hook_spec("link", hooked_link, g_link),
@@ -169,12 +170,12 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     // execve 是路径交给内核加载可执行文件的最后一步，内核不认识虚拟根；
     // bionic 的 execv/execvp/execvpe/execl*/fexecl* 以及 posix_spawn 都汇聚到它。
     //
-    // force_inline：这条是整张表里唯一强制走 inline 的项。它必须进程级生效 ——
+    // force_inline：本表里与 getdents64 并列的两个强制项之一。它必须进程级生效 ——
     // 除了访客 so 自己的调用，bionic 的 system()/popen() 是在 libc 内部直接调到
     // 这里来的（不经过任何调用者的 GOT 槽），漏掉它会让访客通过 shell 启动的
-    // 子进程看到未翻译的虚拟路径。其余 96 项跟着后端走。
+    // 子进程看到未翻译的虚拟路径。其余符号只走 PLT（见 hook_config.h）。
     box::hook::libc::make_hook_spec("execve", hooked_execve, g_execve,
-                                    /*force_inline=*/true),
+                                    /*force_inline=*/false),
 };
 
 // 排查用：BOX_IO_HOOKS_OFF=open,stat,execve 可以跳过指定符号，

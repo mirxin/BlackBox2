@@ -31,7 +31,7 @@ enum class InlineFramework {
 };
 
 // 默认启用 inline 腿。切换后端只改这一行：kNone / kDobby / kShadowhook。
-inline constexpr InlineFramework kInlineFramework = InlineFramework::kShadowhook;
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kNone;
 
 // ---------------------------------------------------------------------------
 // PLT/GOT 槽位
@@ -46,27 +46,42 @@ enum class PltFramework {
     kBytehook,
 };
 
-inline constexpr PltFramework kPltFramework = PltFramework::kNone;
+inline constexpr PltFramework kPltFramework = PltFramework::kBytehook;
 
 // ---------------------------------------------------------------------------
-// 两条腿如何配合
+// 两条腿如何配合：PLT 优先，inline 兜底
 // ---------------------------------------------------------------------------
 //
 // 只配一个槽位：只有那条腿生效，装不上就装不上（不会改用另一个库）。
 //
-// 两个都配：两条腿都装，覆盖彼此空隙 —— PLT 负责新加载访客 so 的 GOT 槽，inline
-// 补上「库内直接调用 / dlsym 指针 / 宿主自身」。总是先装 inline：函数入口一旦被
-// 改写，PLT 就不能再把 dlsym 地址当原始实现发布（会无限递归），见 hook_backend.cpp。
+// 两个都配（当前默认）：**PLT 是主路径**，inline 只在下面两种情况下使用：
+//   1. 单次安装带 force_inline —— 该点必须进程级生效，只走 inline、不装 PLT
+//      （见 HookInstall::force_inline）；
+//   2. PLT 腿不可用 —— ByteHook 初始化失败、进程里已有人用别的模式 init、或任务
+//      登记失败。此时整张表退回 inline，避免「PLT 没起来 → 全部 hook 静默失效」。
 //
-// 例外：单次安装带 force_inline 时只走 inline、不装 PLT（见 HookInstall::force_inline）。
+// 为什么不再两条腿全量叠加：io 一张表就 ~100 个符号，全量 inline 会逐段改写 libc
+// 代码页，并吃掉 ShadowHook 每个 ELF 的 island 池（4KB 页约 256 点，见
+// InlineFramework::kShadowhook）。PLT 已经覆盖「访客 so 经 GOT 调用」这一绝大多数
+// 场景，剩下的进程级调用点由 force_inline 逐个点名即可。
+//
+// 已知取舍：PLT 腿盖不到「库内直接调用 / dlsym 得到的函数指针」，默认不再叠加 inline
+// 之后，这类调用点必须自己标 force_inline —— 例如 io_install.cpp 的 getdents64
+// （libc 的 readdir 在内部直接调）与 execve（system()/popen() 在 libc 内部直接调）、
+// syscall/hooks/mprotect.cpp、hide/phdr_hider.cpp。
+//
+// 顺序上的硬约束（只有退回计划里才可能遇到）：同一符号真的两条腿都落地时，inline
+// 必须先于 PLT 完成，且 PLT 不得把 dlsym 入口当原始实现发布（入口已被改成跳到替换
+// 实现，转发即无限递归）。现在默认配置下普通符号只装 PLT，不会撞上这条。
 
 // ---------------------------------------------------------------------------
 // PLT 腿的作用范围
 // ---------------------------------------------------------------------------
 //
-//   false（默认）：只给应用 / 访客的 so 打补丁；
-//   true         ：所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
-// 当前值：全量（与 PLT 腿关闭时的进程级语义对齐）。
+//   false：只给应用 / 访客的 so 打补丁；
+//   true ：所有已加载 + 之后加载的 ELF，包括系统库与宿主自身。
+// 当前值：全量。PLT 现在是唯一的主路径，范围收窄会直接丢掉「宿主进程 / 系统库
+// 发起的调用」那部分拦截（与 kPltScopeAll 的旧语义对齐）。
 inline constexpr bool kPltScopeAll = true;
 
 }  // namespace box::hook::config

@@ -36,7 +36,11 @@ bool shadowhook_prepare() noexcept;
 bool shadowhook_ready() noexcept;
 
 // 用 ShadowHook 安装一个 inline hook，成功时通过 request.publish 交回原始实现。
-bool shadowhook_install(const HookInstall &request) noexcept;
+//
+// 返回值区分「装上了」与「这个入口本来就已经是改写状态」：后者（multi 模式下的
+// DUP / MODE_CONFLICT、或库把入口地址本身回填成 orig_addr）绝对不能把 dlsym 地址当
+// 原始实现发布 —— 入口已是跳转，转发会跳回替换实现自己，无限递归。
+InlineOutcome shadowhook_install(const HookInstall &request) noexcept;
 
 }  // namespace box::hook
 

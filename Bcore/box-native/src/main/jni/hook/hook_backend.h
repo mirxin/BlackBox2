@@ -17,9 +17,9 @@
 // PLT 后端由 kPltFramework 独立开关。三个库无条件链接进 libvmpreload.so，常量只
 // 决定谁真的下 hook。
 //
-// 默认只开 PLT 腿：访客 so 的 GOT 槽全部覆盖，代价是拦不住库内直接调用与 dlsym
-// 指针 —— 这类点由调用方用 HookInstall::force_inline 单独标记（execve、mprotect、
-// __loader_dl_iterate_phdr）。
+// 默认：PLT 腿为主、inline 腿兜底 —— 普通符号只装 PLT/GOT；需要进程级生效的点
+// 由调用方用 HookInstall::force_inline 单独点名（execve、mprotect、
+// __loader_dl_iterate_phdr、getdents64）；PLT 腿没起来时整张表退回 inline。
 namespace box::hook {
 
 // 当前实际可用的腿（由 hook_config.h 推出，编译期常量）。
@@ -31,7 +31,8 @@ constexpr bool uses_plt_hook() noexcept {
     return config::kPltFramework != config::PltFramework::kNone;
 }
 
-// 两条腿都配置了：两条都装（inline 先，PLT 后）。
+// 两条腿都配置了。注意这不等于「每个符号都装两条腿」：普通符号只走 PLT，inline 仅
+// 用于 force_inline 点与 PLT 不可用时的整表兜底（见 install()）。
 constexpr bool uses_both_legs() noexcept {
     return uses_inline_hook() && uses_plt_hook();
 }
@@ -85,7 +86,8 @@ constexpr const char *plt_backend_name() noexcept {
 }
 
 // 当前配置的组合名：inline_backend_name() / plt_backend_name() 用 '+' 连起来，
-// 例如 "bytehook"（默认）、"dobby+bytehook"、"shadowhook"、"none"。日志用。
+// 例如 "shadowhook+bytehook"（当前默认）、"dobby+bytehook"、"shadowhook"、
+// "bytehook"、"none"。日志用。
 const char *backend_name() noexcept;
 
 // 把编译期后端配置打一行日志，preload 启动时调用一次。
@@ -108,12 +110,14 @@ bool prepare() noexcept;
 //   publish      : 原始实现发布回调，成功后至少调用一次；PLT 腿在后续每个新 ELF
 //                   加载时还会再调用。
 //   context      : publish 的自定义参数。
-//   force_inline : 只走 inline 腿、不回退 PLT（即使 PLT 也开着）。用于「已知单个
-//                   地址、必须进程级生效」的点：mprotect（访客授予可执行页时立刻
-//                   扫一遍）、__loader_dl_iterate_phdr 的保底（libc 里只是一条 4
-//                   字节 b，装不下补丁也没有 GOT 槽）。若 kInlineFramework 为 kNone
-//                   会退回 Dobby —— 这几个点依赖进程级补丁，不能因默认只开 PLT 而
-//                   静默失效。
+//   force_inline : 只走 inline 腿、不装 PLT。用于「已知单个地址、必须进程级生效」
+//                   的点：mprotect（访客授予可执行页时立刻扫一遍）、
+//                   __loader_dl_iterate_phdr 的保底（libc 里只是一条 4 字节 b，装不下
+//                   补丁也没有 GOT 槽）、execve（system()/popen() 在 libc 内部直接调）、
+//                   getdents64（readdir 在 libc 内部直接调）。若 kInlineFramework 为
+//                   kNone 会退回 Dobby —— 这几个点依赖进程级补丁，不能因 inline 槽位
+//                   没开而静默失效。
+// 普通符号（force_inline == false）：只装 PLT；PLT 腿未配置或登记失败时才退回 inline。
 // 「同一地址只补一次」由 install() 自己记录（g_inline_patched），调用方无需也不能
 // 告诉它「补过了」—— 旧 inline_already_installed 标志只能表达「这是别名」、表达
 // 不了「上次真补成功」，据此跳过会让失败过的补丁永不重试。
@@ -127,14 +131,43 @@ struct HookInstall {
     bool force_inline = false;
 };
 
+// 一次 inline 安装的结局。
+//
+// 必须与「函数入口当前是不是原始实现」分开表达。旧接口只返回 bool，把「库报错」
+// 和「同一入口已经装过、只是这次没拿到转发目标」混成同一个 false，调用方于是认为
+// 入口还没被改写，转头让 PLT 腿把 dlsym 得到的入口当原始实现发布 —— 而那个入口
+// 已经是一条跳向替换实现的跳转，替换实现一转发就跳回自己，无限递归（0.8.9 启动即
+// SIGSEGV 的实测成因，见 hook_backend.cpp 里 g_inline_patched 的注释）。
+enum class InlineOutcome {
+    // 没改写成功。入口按「仍是原始字节」处理。
+    kFailed,
+    // 本次改写成功，原始实现已通过 request.publish 交回。
+    kInstalled,
+    // 入口**已经是**改写状态，且链上是我们自己：同一地址 + 同一替换实现重复安装
+    // （别名符号指向同一入口，或不同模块装了同一个点）。没有新的原始实现可发布，
+    // 但入口确实已不是原始字节。
+    kAlreadyHooked,
+    // 入口已被改写，但改写者不是这次这条请求（别的框架，或本项目另一条替换实现）。
+    // 我们既没改写、也没有可转发的目标，调用方必须当作「入口已不是原始实现」。
+    kHookedByOther,
+};
+
+// 结论是否表示「入口已经不是原始字节」。
+constexpr bool entry_may_be_rewritten(InlineOutcome outcome) noexcept {
+    return outcome != InlineOutcome::kFailed;
+}
+
 struct InstallResult {
-    bool installed = false;        // 至少一个调用点被换掉，且原始实现已通过 publish 交出去。
+    bool installed = false;        // 至少一条腿生效，且原始实现已通过 publish 交出去。
     bool inline_installed = false; // inline 腿在该地址上是否生效（本次装或复用既有补丁，都表示入口已是跳转）。
     size_t plt_patched = 0;        // PLT 腿本次改写掉的 GOT 项数量（之后加载的 ELF 不计入）。
     bool plt_registered = false;   // PLT 腿是否登记了长期任务（继续覆盖未来加载的访客 so）。
 };
 
 // 按当前编译期配置安装一个 hook。
+//
+// 顺序：force_inline 点只走 inline；普通符号先走 PLT，PLT 未配置或登记失败才退回
+// inline（见 hook_config.h「两条腿如何配合」）。
 //
 // 线程模型：可并发调用。PLT 腿由 ByteHook 串行化，inline 腿由 syscall 模块的
 // PatchGuard 串行化，ShadowHook 内部有自己的锁。PLT 首次调用会做一次进程级初始化

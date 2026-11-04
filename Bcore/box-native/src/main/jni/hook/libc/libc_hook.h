@@ -13,10 +13,11 @@
 // 原始实现放到哪个槽」，不需要重复处理：
 //   - dlopen("libc.so") + dlsym；
 //   - 同一地址的别名（arm64 上 stat64/lstat64、creat64、scandir64 等与基础符号同址）
-//     只下补丁一次 —— 见 hook_backend.h 对两条腿差异的说明；
+//     的去重 —— 纯 inline 配置下重复补丁必然失败，故按地址去重；有 PLT 腿时别名对应
+//     不同的 GOT 槽，必须逐个安装，去重交给 hook_backend 自己的补丁记录；
 //   - 函数过短时放弃 inline 补丁，避免写坏相邻函数；
-//   - 底层后端的选择（inline 用 Dobby 还是 ShadowHook、要不要再叠 ByteHook 的 PLT 腿）
-//     —— 见 hook_config.h。
+//   - 底层后端的选择 —— 见 hook_config.h：PLT 为主、inline 只为 force_inline 点与
+//     PLT 不可用时的整表兜底。
 // 具体要 hook 哪些符号属于业务策略，仍留在各业务模块里（io/io_install.cpp、hide/*），
 // 本文件只提供可复用的机制。
 namespace box::hook::libc {
@@ -31,10 +32,11 @@ struct HookSpec {
     void (*publish)(dobby_dummy_func_t original, void *context) = nullptr;
     dobby_dummy_func_t replacement = nullptr;
     void *context = nullptr;
-    // 强制走 inline 补丁（即使当前后端是纯 bytehook）。
+    // 强制走 inline 补丁：即使 PLT 腿开着也只用 inline，不装 PLT。
     // 只用于「必须进程级生效」的符号：例如 execve —— 容器启动访客进程由宿主进程发起，
-    // 调用点位于系统库里、不经过任何访客 so 的 GOT 槽，纯 PLT 后端拦不到。批量表里
-    // 绝大多数符号不应置位，否则等于把 bytehook 后端退化成 dobby。
+    // 调用点位于系统库里、不经过任何访客 so 的 GOT 槽，PLT 腿拦不到；getdents64 被
+    // libc 的 readdir 在内部直接调用，同理。批量表里绝大多数符号不应置位，否则等于
+    // 把默认配置（PLT 为主）退化成全量 inline。
     bool force_inline = false;
 };
 
