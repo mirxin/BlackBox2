@@ -352,6 +352,75 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 - `MethodParameterUtils` 里已有可复用工具：`replaceFirstAppPkg`(:32)、`replaceLastUserId`(:64)、
   `replaceBroadcastUserId`(:85)、`replaceGuestCallingPackage(Object[])`(:159) 与
   `replaceGuestCallingPackage(Method, Object[])`(:169)（后者只处理签名里声明为 `String` 的位置）。
+- **`INotificationManager` 有两套完全不同的语义，混起来就会崩**（`hook/proxies/notification/NotificationManagerStub.java`）：
+  - 渠道/分组**读写**全部走 BlackBox 自己的服务端存储（`BNotificationManagerService`），**绝不落到真实
+    NotificationManagerService**；只有 toast/zen/policy 一类留在真实服务上，用
+    `ReplaceCallingPkgMethodHook` 把包名换成宿主。
+  - **服务端存储的桶 key 是「访客包名」**（`packageName + "#" + userId`，写入时取调用进程的
+    `ProcessRecord.getPackageName()`），而 AIDL 里的 `callingPkg` 参数常常是
+    `Context#getOpPackageName()`——它已被 `ContextFixer` 改写成**宿主包名**。所以
+    `getNotificationChannels(callingPkg, targetPkg, userId)` 不能直接把 `args[0]` 当桶 key，
+    必须先挑「已安装的访客包名」：`NotificationManagerStub.resolveGuestPackage(Object[])`。
+  - `getNotificationChannelGroupsWithoutChannels(String pkg)` 是 Android 16 新增的
+    **IpcDataCache 专用**接口（`NotificationManager$2.apply` →
+    `NotificationManager.getNotificationChannelGroups()` 走 `mNotificationChannelGroupsCache`）。
+    它以前没 hook，带着访客包名落到真实服务 → `checkCallerIsSameApp` 抛
+    `SecurityException: Package <guest> is not owned by uid <host>`，崩在 `QQ_COMMON` 线程
+    （`NotificationHandler.<init>`），访客进程直接被杀。**只要客户端升级到走缓存分支，
+    任何没 hook 的 `...WithoutChannels` 都是必崩点**，加新 hook 时先确认 AIDL 里有几个变体。
+  - 该接口约定「只回分组头、不带渠道」（客户端随后按 groupId 从渠道缓存挂回来），而服务端
+    `handleNotificationGroup` 存的是带 `mChannels` 的分组；返回前要用
+    `mirror.android.app.NotificationChannelGroup.mChannels` 把渠道清空
+    （`setChannels` 是 @hide，编译期不可见），否则渠道会挂两遍。
+  - `createNotificationChannels`/`createNotificationChannelGroups` 的第二个参数在 Android 11+
+    是 **`ParceledListSlice` 而不是 `List`**，`arg instanceof List` 永远为 false，
+    必须用 `ParceledListSliceCompat.getList(arg)` 解包（`ParceledListSliceCompat` 原来没有
+    `getList(Object)`，本次新加）。不解包的话渠道/分组创建被**静默丢弃**，没有任何报错。
+  - `getConversationNotificationChannel(callingPkg, userId, pkg, channelId, returnParent, conversationId)`
+    的渠道 id 是 **args[3]**，不是最后一个 String（最后一个是 conversationId）；服务端用
+    `canNotifyAsPackage` 判定，访客调用必抛 `Pkg <guest> cannot read channels for ...`，
+    已在客户端直接降级成普通渠道查询。
+  - 其余同样会抛「not owned by uid」的入口（都是 `checkCallerIsSameApp(pkg)`）：
+    `isPackagePaused` / `areBubblesAllowed` / `shouldHideSilentStatusIcons` /
+    `setNotificationDelegate` / `getNotificationDelegate` / `canNotifyAsPackage` /
+    `getPackageImportance` / `canBePromoted` / `getAppActiveNotifications`，
+    全部用 `ReplaceCallingPkgMethodHook`；`getBubblePreferenceForPackage(String pkg,int uid)` 用
+    `ReplaceUidAndPackageMethodHook(name, 0)` 成对改写包名+uid。
+  - **守卫分三类，处理方式不同**（逐个到 `NMS16.java` 核过）：
+    1. `checkCallerIsSameApp/checkCallerIsSystemOrSameApp(pkg)` → 换宿主包名就能过（上面那些）。
+    2. `checkCallerIsSystem()` / `enforceSystemOrSystemUI()` / `checkCallerIsSystemOrSystemUiOrShell()`
+       → **只认 system，换包名无用**，只能拦下来给类型正确的默认值：`FixedResultHook(name, result)`。
+       典型：`getActiveNotifications*`（还叠加 `ACCESS_NOTIFICATIONS` 签名权限 + appops）、
+       `getHistoricalNotifications*`、`canShowBadge/setShowBadge/isImportanceLocked`、`clearData`、
+       `setHideSilentStatusIcons`、`silenceNotificationSound`、`deleteNotificationHistoryItem`、
+       `getEnabledNotificationListeners*`、`getAllowedAssistantAdjustments`、`get*NotificationAssistant`、
+       `getNumNotificationChannelsForPackage`/`getDeletedChannelCount`/`getBlockedChannelCount`/
+       `onlyHasDefaultChannel`（用 `CountChannelsHook` 实测服务端存储数量）、
+       `getRuleInstanceCount`、`matchesCallFilter`、`isInCall`、`getZenModeConfig`、`getDefaultZenPolicy`。
+       同类还有一整批启动期探测接口（QQ/TIM 会成片调用，**任何一次未捕获的 SecurityException 都会
+       杀掉访客进程**），本次一并拦成默认值：`hasSentValidMsg` / `isInInvalidMsgState` /
+       `hasUserDemotedInvalidMsgApp` / `setInvalidMsgAppDemoted` / `hasSentValidBubble` /
+       `allowAssistantAdjustment` / `disallowAssistantAdjustment` / `setBubblesAllowed` /
+       `areBubblesEnabled` / `isPermissionFixed` / `setNotificationPolicyAccessGrantedForUser` /
+       `getAllowedNotificationAssistantForUser` / `setNASMigrationDoneAndResetDefault` /
+       `isSystemConditionProviderEnabled` / `cleanUpCallersAfter` / `getEffectsSuppressor` /
+       `unlockNotificationChannel` / `unlockAllNotificationChannels` / `getPackagesBypassingDnd` /
+       `getNotificationHistory`。**返回值类型必须对得上**：`removeAutomaticZenRules` 返回 boolean，
+       给 null 会在访客侧自动拆箱 NPE；`getAutomaticZenRuleState` 返回 int；集合类返回
+       `emptyParceledListSlice()` 而不是 null（客户端普遍直接 `.getList()`）。
+    3. `enforcePolicyAccess(pkg|uid, method)`（NMS16.java:6449/6458）→ **先看 `MANAGE_NOTIFICATIONS`
+       权限，再查调用者是否为授权的 condition provider**，换包名完全救不了。勿扰/自动规则整族
+       （`get/setAutomaticZenRule*`、`getAutomaticZenRules`、`setInterruptionFilter`、
+       `setNotificationPolicy`、`setNotificationPolicyAccessGranted`、`setZenMode`、
+       `setManualZenRuleDeviceEffects`）统一 `FixedResultHook` 成空状态，**不要**再注册
+       `ReplaceCallingPkgMethodHook` 同名项——`ClassInvocationStub.addMethodHook` 是
+       `Map.put`，后注册的会静默覆盖先注册的（本次踩过：`setNotificationPolicy` 等 4 个名字重复注册）。
+  - 监听器/条件提供者那一族参数是 `ComponentName` 而不是包名：
+    `checkCallerIsSystemOrSameApp(component.getPackageName())` → `ReplaceComponentPkgHook`
+    把组件包名换成宿主（`isNotificationListenerAccessGranted` / `isNotificationAssistantAccessGranted`）；
+    但 `setNotificationListenerAccessGranted*` 换完包名还要过 `checkNotificationListenerAccess()`
+    （`MANAGE_NOTIFICATION_LISTENERS` 签名权限）或 `INTERACT_ACROSS_USERS`，
+    `requestBind*` 换完包名会去改**宿主**的监听器状态——这几类直接 `FixedResultHook` 成 null 空操作。
 
 ### 3.6 插件系统（`box-client/.../plugins/` + `plugins/` 源码目录）
 
@@ -1145,6 +1214,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.12-W | 待提交 | **fix: Android 16 通知分组缓存崩溃（`Package com.tencent.tim is not owned by uid <host>`）**。现象：TIM 访客启动即被 `SecurityException` 杀死在 `QQ_COMMON` 线程（`com.tencent.qqnt.notification.logic.NotificationHandler.<init>` → `NotificationManager.getNotificationChannelGroups()`）。根因：Android 16 给 `getNotificationChannelGroups()` 加了 IpcDataCache，缓存查询直接调 AIDL 的 `getNotificationChannelGroupsWithoutChannels(访客包名)`；`NotificationManagerStub` 只 hook 了 `getNotificationChannelGroups`，这个新变体漏网，带访客包名落到真实 NMS → `checkCallerIsSameApp` 抛异常。**改**：① 注册 `GetChannelsHook("getNotificationChannelGroupsWithoutChannels", true)`；`GetChannelsHook` 的 group 判定从「等于 `getNotificationChannelGroups`」改成 `startsWith("getNotificationChannelGroups")`；`...WithoutChannels` 用 `mirror.android.app.NotificationChannelGroup.mChannels` 清空子渠道（客户端会自己按 groupId 挂回来，否则重复）。② 新增 `resolveGuestPackage(Object[])`：服务端存储按<b>访客包名</b>分桶，而 `callingPkg` 参数常是被 `ContextFixer` 改成宿主包名的 `getOpPackageName()`，所以选第一个「已安装的访客包名」，否则退回 `BClient.getVPackageName()`。③ `CreateNotificationChannelsHook` 用新增的 `ParceledListSliceCompat.getList(Object)` 解包（Android 11+ AIDL 传 `ParceledListSlice`，原来的 `instanceof List` 从不命中，渠道创建一直是静默 no-op）。④ 新增 `GetChannelGroupHook`（分组改从服务端存储按 id 查，替换原来的 `ReplaceCallingPkgAndLastUserIdMethodHook`——真实服务里访客分组本就不存在，以前恒返回 null）与 `GetConversationChannelHook`（渠道 id 在 args[3]，不是最后一个 String；服务端 `canNotifyAsPackage` 对访客必抛 `Pkg X cannot read channels for Y`）。⑤ 补齐同一类崩溃入口：`isPackagePaused`/`areBubblesAllowed`/`shouldHideSilentStatusIcons`/`setNotificationDelegate`/`getNotificationDelegate`/`canNotifyAsPackage` 用 `ReplaceCallingPkgMethodHook`，`getBubblePreferenceForPackage` 用 `ReplaceUidAndPackageMethodHook(name,0)` 成对改写包名+uid。⑥ **补齐 @hide 的 `*ForPackage` 全族**（真实服务里是 `checkCallerIsSystem` / `enforceSystemOrSystemUI`，访客一调必抛）：`getNotificationChannelsForPackage`/`getNotificationChannelGroupsForPackage` 走存储；新增 `ChannelByIdHook(name, index, group)` 处理 `getNotificationChannelForPackage`(id 在 args[2])/`getNotificationChannelGroupForPackage`(args[0])/`getPopulatedNotificationChannelGroupForPackage`(args[2])；新增 `CountChannelsHook` 处理四个计数接口（按存储实际数量，boolean 返回类型转成 `count == 0`）；`createNotificationChannelsForPackage`/`updateNotificationChannelForPackage`/`updateNotificationChannelGroupForPackage`/`createConversationNotificationChannelForPackage` 也接了 `CreateNotificationChannelsHook`（同时支持裸对象参数与 `ParceledListSlice`）。⑦ **新增两个通用兜底 hook**：`ReplaceComponentPkgHook(name)`（把参数里的 `ComponentName` 包名换成宿主，用于监听器/条件提供者查询类）与 `FixedResultHook(name, result)`（直接返回类型正确的默认值，用于「只认 system」或「要求 MANAGE_NOTIFICATIONS / MANAGE_NOTIFICATION_LISTENERS / INTERSECT 权限」的接口）。勿扰/自动规则整族（`get/setAutomaticZenRule*`、`setInterruptionFilter`、`setNotificationPolicy`、`setNotificationPolicyAccessGranted`、`setZenMode`、`setManualZenRuleDeviceEffects`、`matchesCallFilter`、`isInCall`、`getZenModeConfig`、`getDefaultZenPolicy`、`notifyConditions`——它换包名也没用，真实服务第一句是 `mConditionProviders.checkServiceToken(provider)`，访客的 token 从未被系统绑定）全部固定返回值，否则 QQ/TIM 在启动路径上探测勿扰策略时会被未捕获的 `SecurityException` 打死。**注意 `addMethodHook` 是 `Map.put`，同名重复注册会静默覆盖**——本次已清掉 `setNotificationPolicy`/`setNotificationPolicyAccessGranted`/`removeAutomaticZenRules`/`addAutomaticZenRule` 四处重复。⑧ 再补一层「启动期探测」兜底：`hasSentValidMsg`/`isInInvalidMsgState`/`hasUserDemotedInvalidMsgApp`/`hasSentValidBubble`/`setInvalidMsgAppDemoted`/`allow|disallowAssistantAdjustment`/`setBubblesAllowed`/`areBubblesEnabled`/`isPermissionFixed`/`setNotificationPolicyAccessGrantedForUser`/`getAllowedNotificationAssistantForUser`/`setNASMigrationDoneAndResetDefault`/`isSystemConditionProviderEnabled`/`cleanUpCallersAfter`/`getEffectsSuppressor`/`unlockNotificationChannel`/`unlockAllNotificationChannels`/`getPackagesBypassingDnd`/`getNotificationHistory`/`notifyConditions`，全部 `FixedResultHook` 给类型正确的默认值（`removeAutomaticZenRules` 是 boolean 不能给 null，否则访客侧拆箱 NPE；集合类给 `emptyParceledListSlice()`）。`NotificationManagerStub` 的 hook 总数从 24 涨到 117。规则见 §3.5 |
 | 0.8.12-W | 待提交 | **perf: 构建提速（Gradle 配置 + native PCH）**。基线 `build/reports/profile/profile-2026-11-06-21-30-28.html`：总 2m23s，三块大耗时分别是 `buildCMakeDebug` 44.7s、`DexingWithClasspathTransform` 27.4s、库模块 javac 串行 8.2+11.7+5.9+4.0s，另有 Configure Projects 9.99s。**改**：① `gradle.properties` — `-Xmx2048m` → `-Xmx3072m -XX:MaxMetaspaceSize=768m`（2g 下 dexing 反复 Full GC）、开 `org.gradle.parallel` / `configuration-cache`（`problems=warn`）/ `caching`、**删掉 `configureondemand`**（与配置缓存不兼容且切碎 task graph）。② `settings.gradle` 新增 `dependencyResolutionManagement`（6 个仓库，aliyun 镜像在前，`RepositoriesMode.PREFER_SETTINGS`），root `build.gradle` 的 `allprojects{repositories{}}` 与 `app/build.gradle` 尾部那份**完全重复的第三份**一起删掉；`buildscript{}` 的仓库保留（早于 settings 生效）。③ `build.gradle` 的 `task clean` 改 `tasks.register('clean', Delete) { delete rootProject.layout.buildDirectory }`。④ 关掉无消费者的 buildFeatures：`app` 的 `buildConfig`、`Bcore` 的 `aidl`+`buildConfig`、`box-client` 的 `aidl`（grep 确认全仓库零 `BuildConfig` 引用、这三个模块零 `.aidl`）。⑤ **native PCH**：新增 `Bcore/box-native/src/main/jni/prefix.h`（纯 libc/NDK/STL，**不含项目头**，避免改一个头就整模块重编）与 `prefix_vmcore.h`（多一个 `jni.h`），`CMakeLists.txt` 里 `target_precompile_headers(vmpreload/vmcore)` + **`target_compile_definitions(... _GNU_SOURCE)`**（15 个 TU 自带 `#define _GNU_SOURCE`，命令行不定义的话宏状态与 PCH 不符，clang 会**静默丢弃 PCH**）；Dobby 子目录不加 PCH（`-std=c++11` 且 111 个 TU 多为 arch 空文件）。⑥ `gradle/package-plugin.gradle` 的 `doLast` 不再访问 `project.*`（属配置缓存违规），`buildDir`/`pluginJson` 在配置期取成 local；**`dependsOn` 的 `tasks.named('assembleRelease')` 必须留在 `tasks.register` 的配置闭包里**，提前到闭包外会因 AGP 尚未建任务而报 `Task with name 'assembleRelease' not found`。**明确动不了**：27.4s 的 classpath dexing 是 `minSdk 23 < 24` 强制的、`generateDebugGlobalSynthetics` 因 Java 21 已隐式开启、`dataBindingGenBaseClassesDebug` 是 viewBinding 的 codegen（不是 databinding，六个布局没有一个用 `<layout>` 根标签但也消不掉）。细节与「别再改回去」清单见 §2.2 |
 | 0.8.12-W | 待提交 | **refactor: 插件目录重构（`plugins/` + 公共构建脚本 + 插件模板）**。`examplePlugin/` → `plugins/plugin-kirito/`（顺带把 java 包从占位的 `com.example.plugin` 改成 `com.kirito.plugin`，同步 namespace / `boxplugin.json` 的 `mainClass` / JNI 符号 `Java_com_kirito_plugin_Entry_nativeHello` / native 库名 `libkirito.so`；`README.md` 重写为中文并修正仓库内已过期的产物名）、`boxdebug/` → `plugins/plugin-boxdebug/`（**只改构建脚本，包名 `com.boxdebug` 保持不动**，理由见 §5.5-10）；以 kirito 为蓝本重置 `plugins/plugin-example/`（只留 `Entry.java` + 最小 `native-lib.cpp`，`Entry` 把四个 `PluginEvent` 全部打印、native 只回一句 Hello）。**新增 `gradle/plugin-common.gradle`**：插件 `build.gradle` 收敛到 `plugins{}` + `ext.pluginId` + `namespace` + `apply from`，按有无 `src/main/cpp/CMakeLists.txt` 自动决定 native 构建与 `includeNativeLibraries`，统一 `arm64-v8a` / Java 21 / Dobby 开关 / `compileOnly` / `packagingOptions.jniLibs.pickFirsts`，并把 debug 与 release 的 `minifyEnabled` 都钉死 false（按 `mainClass` 字符串反射加载，混淆必炸）。`settings.gradle` 用 `project(':plugin-x').projectDir = new File(settingsDir, 'plugins/plugin-x')` 重定向，**模块路径仍是平铺的 `:plugin-kirito`**，不引入 `:plugins:` 前缀。同步修正的旧说法：`PluginManager.java:77` 的示例名、`DexKitCompat.java` / `box-native/build.gradle` 的注释、`Bcore/module.md` 的模块列表、`doc/plugin_ai.md` 的路径与示例 id |
 | 0.8.11 | `cad1ab5` | **chore: 注释压缩 + `InstallResult` 预留字段**。48 个文件几乎全是注释折行/精简（`hook/*`、`io/*`、`view_filter`），逻辑只多了一处：`hook_backend.h` 的 `InstallResult` 加 `duplicate` / `conflict` / `published` 三个字段。**注意这三个字段至今没有生产者** —— 同一处注释声称的去重表 `g_install_records` 在仓库里并不存在（见 §5.2.1），`duplicate`/`conflict` 恒为 false。读 `published` 是安全的（`install()` 里会按实际结果写），前两个别当契约用 |

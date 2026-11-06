@@ -20,6 +20,27 @@ public class ParceledListSliceCompat {
 		return obj != null && obj.getClass() == ParceledListSlice.TYPE;
 	}
 
+	/**
+	 * 取出 {@code ParceledListSlice} 内部真正的 List。
+	 *
+	 * <p>AIDL 里以 {@code ParceledListSlice} 传递的集合（例如
+	 * {@code INotificationManager#createNotificationChannels}）在进程内动态代理下不会被重新
+	 * 打包，代理方法拿到的就是切片对象本身；要遍历里面的元素必须走 {@code getList()}，
+	 * 否则 {@code arg instanceof List} 永远为 false，参数被静默忽略。</p>
+	 *
+	 * @return 切片内的 List；{@code obj} 不是切片或取不到时返回 {@code null}
+	 */
+	public static List<?> getList(Object obj) {
+		if (!isParceledListSlice(obj) || ParceledListSlice.getList == null) {
+			return null;
+		}
+		try {
+			return ParceledListSlice.getList.call(obj);
+		} catch (Throwable t) {
+			return null;
+		}
+	}
+
 	public static Object create(List list) {
 		if (ParceledListSliceJBMR2.ctor != null) {
 			return ParceledListSliceJBMR2.ctor.newInstance(list);
