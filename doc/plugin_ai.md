@@ -8,13 +8,13 @@
 7.eg: 删除xxx插件时 删除每个应用的 cache/plugins/xxx.zip cache/xxx
 
 完成一个插件模板
-实现在:examplePlugin这个新增加的子模块中
+实现在:plugin-example 这个子模块中（源码在 plugins/plugin-example/）
 包含一个打印Hello World的log 一个native模块 编译成so作为资源文件添加到zip中 在onLoad时加载
 
 boxplugin.json示例
 {
   "apiVersion": 1,
-  "id": "examplePlugin",
+  "id": "example",
   "name": "示例插件",
   "description": "打印 Hello World 并加载 so",
   "versionCode": 1,

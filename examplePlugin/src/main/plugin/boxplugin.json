@@ -1,9 +1,0 @@
-{
-  "apiVersion": 1,
-  "id": "kirito",
-  "name": "Kirito",
-  "description": "提供一些额外的检测修补(这是一个样板插件",
-  "versionCode": 2,
-  "dex": "classes.dex",
-  "mainClass": "com.example.plugin.Entry"
-}

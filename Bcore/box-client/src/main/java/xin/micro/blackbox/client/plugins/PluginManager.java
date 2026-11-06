@@ -74,7 +74,7 @@ public final class PluginManager {
         }
         String expectedId = fileName.substring(0, fileName.length() - 4);
         if (!isValidId(expectedId)) {
-            throw new IOException("插件文件名必须是英文 ID，例如 examplePlugin.zip");
+            throw new IOException("插件文件名必须是英文 ID，例如 kirito.zip");
         }
 
         File pluginFilesDir = getPluginFilesDir(context);

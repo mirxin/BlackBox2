@@ -2,5 +2,5 @@
 set -e
 
 # ./gradlew :boxdebug:assembleRelease
-./gradlew :boxdebug:packagePlugin
+./gradlew :plugin-boxdebug:packagePlugin
 adb push ./boxdebug/build/outputs/plugin/boxdebug.zip /sdcard

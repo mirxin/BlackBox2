@@ -1,3 +1,4 @@
+//TODO: 此处文档过时 待更新
 依赖严格按照
 core<-client<-share
 
@@ -10,7 +11,7 @@ core<-client<-share
 
 关于 `<-main<-share //待实现`：仓库里从来没有 `:main` 这个 gradle 模块
 （settings.gradle 只有 Bcore / android-mirror / lib-lsplant / box-share /
-box-client / box-native / app / examplePlugin / boxdebug），当年设想的
+box-client / box-native / app / plugin-kirito / plugin-boxdebug / plugin-example），当年设想的
 "main 只依赖 share" 这一层并不存在，各类入口直接落在 `:app` 与 `:Bcore` 里。
 这里不再保留一条永远无法满足的待办，按现状记录。
 

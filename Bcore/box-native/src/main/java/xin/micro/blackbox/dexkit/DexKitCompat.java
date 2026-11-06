@@ -11,7 +11,7 @@ import org.luckypray.dexkit.DexKitBridge;
  *
  * <h3>为什么放在 box-native</h3>
  * DexKit 的 Java 类和它的原生库 {@code libdexkit.so} 都由 {@code :Bcore:box-native} 提供。
- * box-native 是 box-client 的依赖，二者都会被打进宿主 APK；插件（examplePlugin）用
+ * box-native 是 box-client 的依赖，二者都会被打进宿主 APK；插件（plugins/ 下的插件模块）用
  * {@code compileOnly project(':Bcore:box-native')} 编译，运行时这些类由宿主的类加载器提供，
  * 所以插件里可以直接 {@code import org.luckypray.dexkit.*}。
  *

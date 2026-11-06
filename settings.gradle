@@ -1,4 +1,4 @@
-//Core Moudle
+// Core Module
 include ':Bcore'
 include ':Bcore:android-mirror'
 include ':Bcore:lib-lsplant'
@@ -6,7 +6,15 @@ include ':Bcore:box-share'
 include ':Bcore:box-client'
 include ':Bcore:box-native'
 include ':app'
-include ':examplePlugin'
-include ':boxdebug'
+
+// Plugins —— 源码统一放在 plugins/ 下，Gradle 路径仍保持平铺（:plugin-kirito），
+// 这样命令行/文档里不用写 :plugins:plugin-kirito。
+include ':plugin-kirito'
+include ':plugin-boxdebug'
+include ':plugin-example'
+
+project(':plugin-kirito').projectDir = new File(settingsDir, 'plugins/plugin-kirito')
+project(':plugin-boxdebug').projectDir = new File(settingsDir, 'plugins/plugin-boxdebug')
+project(':plugin-example').projectDir = new File(settingsDir, 'plugins/plugin-example')
 
 rootProject.name = "BlackBox"

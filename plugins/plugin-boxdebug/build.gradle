@@ -1,0 +1,14 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 插件 ID：必须与 src/main/plugin/boxplugin.json 的 "id" 和产物 zip 文件名一致。
+ext.pluginId = 'boxdebug'
+
+android {
+    namespace = 'com.boxdebug'
+}
+
+// 本模块是纯 Java 插件（没有 src/main/cpp），plugin-common.gradle 会自动跳过
+// native 编译与 native 打包。
+apply from: rootProject.file('gradle/plugin-common.gradle')

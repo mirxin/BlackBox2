@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "example",
+  "name": "Example",
+  "description": "插件模板：加载自带 native 库并打印全部 PluginEvent，复制本目录即可开新插件",
+  "versionCode": 1,
+  "dex": "classes.dex",
+  "mainClass": "com.example.plugin.Entry"
+}
