@@ -16,7 +16,7 @@ enum class InlineFramework {
     kShadowhook,
 };
 
-inline constexpr InlineFramework kInlineFramework = InlineFramework::kNone;
+inline constexpr InlineFramework kInlineFramework = InlineFramework::kDobby;
 
 // ByteHook 只改调用者 ELF 的 GOT，配合 ShadowHook 的 dl-init 监视覆盖之后加载的访客 so。
 enum class PltFramework {

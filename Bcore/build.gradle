@@ -30,8 +30,11 @@ android {
     }
 
     buildFeatures {
-        aidl = true
-        buildConfig = true
+        // 本模块没有任何 .aidl（AIDL 只在 android-mirror / box-share 里），
+        // 关掉后 compileDebugAidl 不再为空源建 task。
+        aidl = false
+        // 全仓库无 BuildConfig 引用，见 app/build.gradle 的同名注释。
+        buildConfig = false
         prefab = true
     }
 

@@ -14,34 +14,21 @@ buildscript {
     }
 }
 
-allprojects {
-    repositories {
-        maven { url = 'https://maven.aliyun.com/repository/google' }
-        maven { url = 'https://maven.aliyun.com/repository/central' }
-        maven { url = 'https://maven.aliyun.com/repository/public' }
-        google()
-        mavenCentral()
-        maven { url = 'https://jitpack.io' }
-    }
-    
-    // Lsplant提供
-    // afterEvaluate { project ->
-    //     if (project.hasProperty('android')) {
-    //         android {
-    //             packagingOptions {
-    //                 pickFirsts = ['**/libc++_shared.so']
-    //             }
-    //         }
-    //     }
-    // }
-}
+// 依赖仓库统一在 settings.gradle 的 dependencyResolutionManagement 里声明。
+// （曾经这里还有一份 allprojects { repositories { ... } } 的拷贝，与 app 里的
+//  第三份完全重复：每个 project 各建一套 RepositoryHandler，纯属配置浪费。）
+//
+// 注意 buildscript{} 的仓库不能搬过去 —— 它解析的是构建脚本自身的 classpath，
+// 早于 dependencyResolutionManagement 生效，只能留在上面的 buildscript 块里。
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
-task clean(type: Delete) {
-    delete rootProject.buildDir
+// 用 layout.buildDirectory（Provider）而不是 rootProject.buildDir：
+// 后者在 Gradle 9 已废弃，且在配置缓存下会在配置期被急切求值。
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
 }
 
 

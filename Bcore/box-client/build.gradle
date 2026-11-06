@@ -26,7 +26,8 @@ android {
     }
 
     buildFeatures {
-        aidl = true
+        // 本模块没有任何 .aidl（已确认），关掉免得 compileDebugAidl 空转。
+        aidl = false
         prefab = true
     }
 }

@@ -47,7 +47,9 @@ android {
 
     buildFeatures {
         viewBinding = true
-        buildConfig = true
+        // buildConfig = false：全仓库没有任何一处引用 BuildConfig（已 grep 确认），
+        // 关掉后 generateDebugBuildConfig / processDebugBuildConfig 直接 NO-SOURCE。
+        buildConfig = false
     }
 
     packagingOptions {
@@ -71,15 +73,8 @@ android {
     }
 }
 
-
-repositories {
-    maven { url = 'https://maven.aliyun.com/repository/google' }
-    maven { url = 'https://maven.aliyun.com/repository/central' }
-    maven { url = 'https://maven.aliyun.com/repository/public' }
-    google()
-    mavenCentral()
-    maven { url = 'https://jitpack.io' }
-}
+// 依赖仓库统一在 settings.gradle 的 dependencyResolutionManagement 里声明
+// （本模块曾重复声明第三份，已删除）。
 
 dependencies {
     // 本项目为纯 Java 工程，使用非 -ktx 制品，避免无谓地引入 Kotlin 扩展依赖。

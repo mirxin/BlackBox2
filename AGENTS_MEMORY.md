@@ -108,6 +108,91 @@ apply from: rootProject.file('gradle/plugin-common.gradle')
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../../Bcore/box-native/Dobby-latest" ABSOLUTE)` —— 从
   `plugins/plugin-x/src/main/cpp` 上溯 **4 级**才是仓库根（`plugin-x`→`plugins`→根… 逐级数清楚）。
 
+### 2.2 构建性能（`0.8.12-W` 做的优化，别再改回去）
+
+基线来自 `build/reports/profile/profile-2026-11-06-21-30-28.html`（`:app:assembleDebug`，
+总 2m23s）。真正的瓶颈只有三块，优化都对着它们做：
+
+| 瓶颈 | 基线耗时 | 处理 |
+|---|---|---|
+| `buildCMakeDebug[arm64-v8a]` | 44.7s | 加 PCH（见下） |
+| `DexingWithClasspathTransform`（box-client 的 `classes.jar`） | 27.4s | **动不了**，原因见下 |
+| 库模块 javac 串行 | 8.2 + 11.7 + 5.9 + 4.0s | `org.gradle.parallel=true` 后重叠 |
+| Configure Projects | 9.99s（`:app` 7.4s） | 配置缓存 |
+
+已落地的开关（`gradle.properties` 末尾有逐条注释，这里只记「为什么」）：
+
+- `-Xmx3072m -XX:MaxMetaspaceSize=768m`：10 个模块 + AGP 9 + D8 常驻，2g 时 dexing 阶段
+  反复 Full GC。**这台机器只有 4 核 10G 且 swap 常年满（§7），堆再往上加会开始换页。**
+- `org.gradle.parallel=true`：原来注释掉的理由是「decoupled projects」，本项目各模块
+  确实只靠 `project()` 依赖，安全。
+- `org.gradle.configuration-cache=true` + `.problems=warn`：`problems=warn` 是故意留的
+  —— AGP 万一有配置期不兼容，降级为「本次不复用」，不会让开发者的构建失败。
+- `org.gradle.caching=true`。
+- **`org.gradle.configureondemand` 已删除**：与配置缓存不兼容，且会切碎 task graph。
+  这是有意的，不要"顺手加回来"。
+- `gradle/package-plugin.gradle` 里 `doLast` 不再访问 `project.*`（`project.file` /
+  `project.layout` 都在配置期取值存进 local 变量）。任务执行期引用 `Project` 是配置
+  缓存违规，会让条目每次被丢弃。
+- **但 `dependsOn` 那一行的 `tasks.named('assembleRelease')` 必须留在 `tasks.register`
+  的配置闭包里，不能提前到闭包外**：本脚本是在项目 evaluate 期间被 apply 的，那时 AGP
+  还没注册 `assembleRelease`（要等 `afterEvaluate`），提前求值会直接
+  `Task with name 'assembleRelease' not found in project ':plugin-boxdebug'` 构建失败。
+  配置闭包是惰性的，执行时机才在 AGP 建完任务之后。
+
+**仓库声明收敛到 `settings.gradle` 的 `dependencyResolutionManagement`**（`PREFER_SETTINGS`）。
+原来 root `build.gradle` 的 `allprojects{}` 和 `app/build.gradle` 各写了一份完全相同的
+6 个仓库，10 个模块各建一套 `RepositoryHandler`。`buildscript{}` 的仓库**不能**搬 ——
+它解析的是构建脚本自身的 classpath。
+
+**关掉的 buildFeatures**（都已静态确认无消费者，不是猜的）：
+
+- `app`: `buildConfig = false`（全仓库 grep 无任何 `BuildConfig` 引用）。
+- `Bcore`: `aidl = false`（该模块 0 个 `.aidl`）、`buildConfig = false`。
+- `Bcore/box-client`: `aidl = false`（0 个 `.aidl`）。
+- **`viewBinding = true` 必须留着**，且 `dataBindingGenBaseClassesDebug`（1.3s）不是
+  databinding：`DataBindingGenBaseClassesTask` 带 `enableViewBinding` 字段，viewBinding
+  也走它。**没有任何布局用了 `<layout>` 根标签**，但那个 task 依然消不掉。
+
+#### native PCH（`Bcore/box-native/src/main/jni/prefix.h` / `prefix_vmcore.h`）
+
+59 个 TU 的时间几乎全花在反复解析 libc/NDK/STL 头（ninja 日志里 `map_hider.cpp`
+这种几百行的文件单次 8~9s）。`CMakeLists.txt` 里：
+
+```cmake
+target_precompile_headers(vmpreload PRIVATE .../prefix.h)
+target_precompile_headers(vmcore    PRIVATE .../prefix_vmcore.h)
+target_compile_definitions(vmpreload PRIVATE _GNU_SOURCE)
+target_compile_definitions(vmcore    PRIVATE _GNU_SOURCE)
+```
+
+三个**看起来可以删、删了就静默失效**的点：
+
+1. **`_GNU_SOURCE` 必须写在 `target_compile_definitions` 里**，不能只写在 `prefix.h` 里。
+   有 15 个 TU 在文件第一行自己 `#define _GNU_SOURCE`（都带 `#ifndef` 守卫，命令行再定义
+   一次是空操作）。如果命令行没有 `-D_GNU_SOURCE`，那些 TU 会在自己 define 之后进入
+   GNU 模式，与 PCH 记录的宏状态不符 → **clang 静默丢弃 PCH**，编译照常成功、只是完全
+   没加速。
+2. **PCH 里不要放项目自己的头**（`log.h`、`io_state.h` 之类）。那些文件改得勤，一改
+   PCH 就失效，等于整个模块全量重编，反而更慢。
+3. **Dobby 子目录不要加 PCH**：vendored 代码、`-std=c++11`，与 vmpreload 的
+   `-std=c++20 -fexceptions -frtti` 不兼容，且它 111 个 TU 大多是 arch 分支空文件。
+
+#### 明确「动不了」的事（别再花时间试）
+
+- **27.4s 的 `DexingWithClasspathTransform` 消不掉**：`minSdk 23 < 24` 时
+  `DexingRegistration...needsClasspath()` 为真，box-client 的 `classes.jar` 必须走
+  classpath desugaring。只有把 `minSdk` 提到 24 才能省掉它（产品决定，未做）。
+  `android.enableApiModelingAndGlobalSynthetics=false` 也不行 —— 会把这条必需的
+  classpath 一起打掉。
+- **`generateDebugGlobalSynthetics`（8.7s）关不掉**：`isGlobalSyntheticsEnabled()` 在
+  `debuggable && javaLevel >= 14`（本项目 Java 21）时已经为 true。
+- **`android.enableNativeCompilerSettingsCache` 是死开关**：AGP 9.2.1 里只有
+  `BooleanOption` 引用它，没有任何其它代码读。
+- **`.cxx` 目录会因 CMake `arguments` 变化而换 hash 目录**（`.cxx/Debug/` 下已积累 4 个，
+  136MB）。改 `Bcore/box-native/build.gradle` 的 `arguments` 列表 = 全新目录 + native
+  全量重编。改这些参数前先想清楚。
+
 ---
 
 ## 3. Java 侧
@@ -1060,6 +1145,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.12-W | 待提交 | **perf: 构建提速（Gradle 配置 + native PCH）**。基线 `build/reports/profile/profile-2026-11-06-21-30-28.html`：总 2m23s，三块大耗时分别是 `buildCMakeDebug` 44.7s、`DexingWithClasspathTransform` 27.4s、库模块 javac 串行 8.2+11.7+5.9+4.0s，另有 Configure Projects 9.99s。**改**：① `gradle.properties` — `-Xmx2048m` → `-Xmx3072m -XX:MaxMetaspaceSize=768m`（2g 下 dexing 反复 Full GC）、开 `org.gradle.parallel` / `configuration-cache`（`problems=warn`）/ `caching`、**删掉 `configureondemand`**（与配置缓存不兼容且切碎 task graph）。② `settings.gradle` 新增 `dependencyResolutionManagement`（6 个仓库，aliyun 镜像在前，`RepositoriesMode.PREFER_SETTINGS`），root `build.gradle` 的 `allprojects{repositories{}}` 与 `app/build.gradle` 尾部那份**完全重复的第三份**一起删掉；`buildscript{}` 的仓库保留（早于 settings 生效）。③ `build.gradle` 的 `task clean` 改 `tasks.register('clean', Delete) { delete rootProject.layout.buildDirectory }`。④ 关掉无消费者的 buildFeatures：`app` 的 `buildConfig`、`Bcore` 的 `aidl`+`buildConfig`、`box-client` 的 `aidl`（grep 确认全仓库零 `BuildConfig` 引用、这三个模块零 `.aidl`）。⑤ **native PCH**：新增 `Bcore/box-native/src/main/jni/prefix.h`（纯 libc/NDK/STL，**不含项目头**，避免改一个头就整模块重编）与 `prefix_vmcore.h`（多一个 `jni.h`），`CMakeLists.txt` 里 `target_precompile_headers(vmpreload/vmcore)` + **`target_compile_definitions(... _GNU_SOURCE)`**（15 个 TU 自带 `#define _GNU_SOURCE`，命令行不定义的话宏状态与 PCH 不符，clang 会**静默丢弃 PCH**）；Dobby 子目录不加 PCH（`-std=c++11` 且 111 个 TU 多为 arch 空文件）。⑥ `gradle/package-plugin.gradle` 的 `doLast` 不再访问 `project.*`（属配置缓存违规），`buildDir`/`pluginJson` 在配置期取成 local；**`dependsOn` 的 `tasks.named('assembleRelease')` 必须留在 `tasks.register` 的配置闭包里**，提前到闭包外会因 AGP 尚未建任务而报 `Task with name 'assembleRelease' not found`。**明确动不了**：27.4s 的 classpath dexing 是 `minSdk 23 < 24` 强制的、`generateDebugGlobalSynthetics` 因 Java 21 已隐式开启、`dataBindingGenBaseClassesDebug` 是 viewBinding 的 codegen（不是 databinding，六个布局没有一个用 `<layout>` 根标签但也消不掉）。细节与「别再改回去」清单见 §2.2 |
 | 0.8.12-W | 待提交 | **refactor: 插件目录重构（`plugins/` + 公共构建脚本 + 插件模板）**。`examplePlugin/` → `plugins/plugin-kirito/`（顺带把 java 包从占位的 `com.example.plugin` 改成 `com.kirito.plugin`，同步 namespace / `boxplugin.json` 的 `mainClass` / JNI 符号 `Java_com_kirito_plugin_Entry_nativeHello` / native 库名 `libkirito.so`；`README.md` 重写为中文并修正仓库内已过期的产物名）、`boxdebug/` → `plugins/plugin-boxdebug/`（**只改构建脚本，包名 `com.boxdebug` 保持不动**，理由见 §5.5-10）；以 kirito 为蓝本重置 `plugins/plugin-example/`（只留 `Entry.java` + 最小 `native-lib.cpp`，`Entry` 把四个 `PluginEvent` 全部打印、native 只回一句 Hello）。**新增 `gradle/plugin-common.gradle`**：插件 `build.gradle` 收敛到 `plugins{}` + `ext.pluginId` + `namespace` + `apply from`，按有无 `src/main/cpp/CMakeLists.txt` 自动决定 native 构建与 `includeNativeLibraries`，统一 `arm64-v8a` / Java 21 / Dobby 开关 / `compileOnly` / `packagingOptions.jniLibs.pickFirsts`，并把 debug 与 release 的 `minifyEnabled` 都钉死 false（按 `mainClass` 字符串反射加载，混淆必炸）。`settings.gradle` 用 `project(':plugin-x').projectDir = new File(settingsDir, 'plugins/plugin-x')` 重定向，**模块路径仍是平铺的 `:plugin-kirito`**，不引入 `:plugins:` 前缀。同步修正的旧说法：`PluginManager.java:77` 的示例名、`DexKitCompat.java` / `box-native/build.gradle` 的注释、`Bcore/module.md` 的模块列表、`doc/plugin_ai.md` 的路径与示例 id |
 | 0.8.11 | `cad1ab5` | **chore: 注释压缩 + `InstallResult` 预留字段**。48 个文件几乎全是注释折行/精简（`hook/*`、`io/*`、`view_filter`），逻辑只多了一处：`hook_backend.h` 的 `InstallResult` 加 `duplicate` / `conflict` / `published` 三个字段。**注意这三个字段至今没有生产者** —— 同一处注释声称的去重表 `g_install_records` 在仓库里并不存在（见 §5.2.1），`duplicate`/`conflict` 恒为 false。读 `published` 是安全的（`install()` 里会按实际结果写），前两个别当契约用 |
 | 0.8.10 | `6f692e0` | **refactor: hook 后端改为「PLT 优先、inline 只在两处兜底」+ 停用 crc + fix 冷启动 SIGSEGV**。① `hook_config.h` 把 `kInlineFramework` 从 `kShadowhook` 改回 **`kNone`**、`kPltFramework` 改回 `kBytehook`（`kPltScopeAll` 保持 true）——理由写在同一文件的长注释里：io 一张表 ~100 个符号全量 inline 会逐段改写 libc 代码页、吃掉 ShadowHook 每个 ELF 的 island 池，而 PLT 已覆盖「访客 so 经 GOT 调用」的绝大多数场景。② 因此 `io_install.cpp` 里 `getdents64` 与 `execve` 的 `force_inline` 双双改回 **false**（整张 io 表现在一条 force_inline 都没有，进程级调用点只剩 mprotect / `dl_iterate_phdr` / `__loader_dl_iterate_phdr`）。③ `preload.cpp:78` 把 `register_module("crc", ..., 400)` **注释掉**，crc 从此编进库但不初始化。**SIGSEGV 事故与修法**：现象是 `:p0` 在 `handleBindApplication` 后立刻 `SIGSEGV / SEGV_ACCERR`，512 帧全在 `hooked_pread`、`sp` 每帧减 0x50（栈溢出）。根因：旧配置 `kShadowhook`+`kBytehook` 下 `g_inline_patched` 只有 64 槽，io 表 ~100 个符号必溢出；`install_inline()` 又只返回 `bool`，把「库报错」与「同一入口已装过、这次没拿到转发目标」混成 `false`，`install()` 于是认定 `entry_rewritten = false`，PLT 腿照常 `publish(dlsym 入口)` → 替换实现转发即跳回自己。**改**：`hook_backend.h` 新增 `enum class InlineOutcome{kFailed,kInstalled,kAlreadyHooked,kHookedByOther}` + `entry_may_be_rewritten()`；补丁记录换成定长开地址哈希（`kInlinePatchCapacity = 1024`、`kInlineProbeLimit = 64`、`g_inline_record_complete` 单调降级标志）；`shadowhook_install()` 把 `HOOK_DUP`/`DUP`/`HOOK_MULTI_DUP`/`MODE_CONFLICT` 与 `orig_addr == target` 归为 `kHookedByOther`；`dobby_install()` 对 `original == request.target` 回滚并报 `kHookedByOther`；`bytehook_install()` 发布前拒绝 `target == replacement`。**同时** `install()` 从「每符号 inline + PLT 全量叠加」改为 **PLT 优先**（`force_inline` 只走 inline；普通符号只装 PLT，`plt_registered` 为真即返回；PLT 未配置/登记失败才整表回退 inline，`g_plt_fallback_logged` 只打一次）。细节见 `hook/docs.md` §9/§11/§12 |

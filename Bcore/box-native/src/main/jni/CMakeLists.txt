@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# _GNU_SOURCE 只加在 vmpreload / vmcore 上，不加给 Dobby 子目录（见下方
+# target_compile_definitions 与 target_precompile_headers 两处的说明）。
+
 # 添加 Dobby 子项目
 add_subdirectory(../../../Dobby-latest dobby_build)
 
@@ -145,6 +148,40 @@ target_include_directories(vmpreload PRIVATE
         ${CMAKE_SOURCE_DIR}/../../../Dobby-latest/include
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+# ---------------------------------------------------------------------------
+# 预编译头（PCH）
+#
+# 本目录 59 个 TU 的编译时间几乎全花在反复解析 libc / NDK / STL 头上：ninja 日志里
+# 连 map_hider.cpp 这种几百行的文件单次都要 8~9s，而这个模块是整次构建里最贵的一段
+# （buildCMakeDebug 44.7s）。PCH 把这批头的解析结果缓存一次，之后每个 TU 只剩映射。
+#
+# target_precompile_headers 会自动处理语言/标志差异：PCH 用与 TU 相同的编译参数
+# 构建（-std=c++20、-fexceptions -frtti、-D_GNU_SOURCE），不一致时 clang 会自行
+# 放弃复用而不是报错。
+#
+# 只给 vmpreload / vmcore 加，不给 Dobby：Dobby 是 vendored 代码，-std=c++11 且
+# 只有 10 个 .c + 92 个近乎空的 arch 分支 TU，加 PCH 反而多一次 PCH 构建。
+# ---------------------------------------------------------------------------
+target_precompile_headers(vmpreload PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/prefix.h
+)
+
+target_precompile_headers(vmcore PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/prefix_vmcore.h
+)
+
+# _GNU_SOURCE 全局定义（只给这两个 target，Dobby 不受影响）。
+#
+# 15 个 TU 在文件第一行自己 #define 它，且都带 #ifndef 守卫 —— 这里再定义一次只是
+# 把那些 #define 变成空操作，不会重复定义。
+#
+# 必须定义在 CMake 层、而不是只写进 prefix.h：clang 要求「PCH 的宏状态」与「TU 的
+# 宏状态」一致才复用。若命令行上没有 -D_GNU_SOURCE，那些 TU 会在自己 #define 之后
+# 进入 GNU 模式，与 PCH 记录的状态不符，clang 会静默丢弃 PCH —— 编译照常成功，
+# 只是完全没加速，这种问题很难发现。
+target_compile_definitions(vmpreload PRIVATE _GNU_SOURCE)
+target_compile_definitions(vmcore PRIVATE _GNU_SOURCE)
 
 # 查找并链接必要的库
 find_library(log-lib log)

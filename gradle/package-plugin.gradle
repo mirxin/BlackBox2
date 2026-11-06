@@ -12,6 +12,17 @@ ext.registerPluginPackageTask = { Map config = [:] ->
     def taskName = config.taskName ?: 'packagePlugin'
     def archiveName = config.archiveName ?: "${project.name}.zip"
     def includeNativeLibraries = config.includeNativeLibraries ?: false
+
+    // 配置期就把要用到的值取出来存成本地变量。
+    // 不能在 doLast 里访问 project（project.file / project.layout 等）：
+    // 那属于「任务执行期引用 Project」，配置缓存会判定为违规，每次构建都
+    // 放弃缓存条目（gradle.properties 里已开 build cache / configuration cache）。
+    //
+    // 注意：这里是「脚本求值期」，本脚本是在项目 evaluate 期间被 apply 的，
+    // 此刻 AGP 还没注册 assembleRelease（要等 afterEvaluate），所以
+    // tasks.named('assembleRelease') 只能放在下面 tasks.register 的配置闭包里
+    // —— 那个闭包是惰性的，执行时机才在 AGP 建完任务之后。
+    def buildDirProvider = project.layout.buildDirectory
     def pluginJsonFile = project.file(config.pluginJson ?: 'src/main/plugin/boxplugin.json')
 
     def copyZipEntry = { ZipFile zipIn, ZipEntry entry, ZipOutputStream zipOut ->
@@ -29,7 +40,7 @@ ext.registerPluginPackageTask = { Map config = [:] ->
         dependsOn project.tasks.named('assembleRelease')
 
         doLast {
-            File buildDir = project.layout.buildDirectory.get().asFile
+            File buildDir = buildDirProvider.get().asFile
             File apkDir = new File(buildDir, 'outputs/apk/release')
             File[] apkFiles = apkDir.listFiles()
             List<File> apks = (apkFiles == null ? [] : apkFiles.toList())

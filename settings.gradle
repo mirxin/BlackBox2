@@ -1,3 +1,9 @@
+// 仓库统一在这里声明，各模块不再各自重复一份。
+// 依赖解析的仓库列表是「项目级」重复出现的：旧写法在 root build.gradle 的
+// allprojects{} 里声明一次、app/build.gradle 里再声明一次，10 个模块各建一套
+// RepositoryHandler，纯属重复配置。收敛到这里之后 project 级不再有仓库声明。
+import org.gradle.api.initialization.resolve.RepositoriesMode
+
 // Core Module
 include ':Bcore'
 include ':Bcore:android-mirror'
@@ -16,5 +22,22 @@ include ':plugin-example'
 project(':plugin-kirito').projectDir = new File(settingsDir, 'plugins/plugin-kirito')
 project(':plugin-boxdebug').projectDir = new File(settingsDir, 'plugins/plugin-boxdebug')
 project(':plugin-example').projectDir = new File(settingsDir, 'plugins/plugin-example')
+
+dependencyResolutionManagement {
+    // PREFER_SETTINGS：以这里的仓库为准，project 里若还残留 repositories{}
+    // 只警告、不报错（多写一份不会让构建失败，但也不再生效）。
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+
+    repositories {
+        // 前三项是 aliyun 镜像，放前面可以让国内网络先命中镜像，避免
+        // 每个构件都先去 google()/mavenCentral() 超时一次。
+        maven { url = 'https://maven.aliyun.com/repository/google' }
+        maven { url = 'https://maven.aliyun.com/repository/central' }
+        maven { url = 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+        maven { url = 'https://jitpack.io' }
+    }
+}
 
 rootProject.name = "BlackBox"
