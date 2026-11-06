@@ -20,11 +20,8 @@ namespace {
 // 安装状态：并发调用时只有一个线程真正安装。
 box::hook::InstallOnce g_install_once;
 
-// libc hook 描述表。
-//
-// “哪个符号换成哪个实现、原始实现放进哪个槽”是 io 的重定向策略，因此留在 io
-// 模块；符号解析、同地址去重、补丁空间检查、trampoline 发布交给 hook/libc
-// 的安装器，其它模块可以用同一套设施描述自己的表。
+// libc hook 描述表。“哪个符号换成哪个实现、原始实现放哪个槽”是 io 的重定向策略，留在
+// io 模块；符号解析、同地址去重、补丁空间检查、trampoline 发布交给 hook/libc 安装器。
 const box::hook::libc::HookSpec kPathHooks[] = {
     // ---- 打开/创建 ----
     box::hook::libc::make_hook_spec("open", hooked_open, g_open),
@@ -35,8 +32,8 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("fopen", hooked_fopen, g_fopen),
     box::hook::libc::make_hook_spec("freopen", hooked_freopen, g_freopen),
     box::hook::libc::make_hook_spec("creat", hooked_creat, g_creat),
-    // *64 变体在 arm64 上与基础符号同地址或只是薄封装，复用同一实现；
-    // 同地址项由安装器按地址去重跳过。
+    // *64 变体在 arm64 上与基础符号同址或只是薄封装，复用同一实现；同址项由安装器
+    // 按地址去重跳过。
     box::hook::libc::make_hook_spec("open64", hooked_open, g_open64),
     box::hook::libc::make_hook_spec("openat64", hooked_openat, g_openat64),
     box::hook::libc::make_hook_spec("fopen64", hooked_fopen, g_fopen64),
@@ -49,8 +46,7 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("stat", hooked_stat, g_stat),
     box::hook::libc::make_hook_spec("lstat", hooked_lstat, g_lstat),
     box::hook::libc::make_hook_spec("fstatat", hooked_fstatat, g_fstatat),
-    // fstat 原先不在表里（io 的 stat 家族只覆盖按路径的入口）。crc 把模块的只读
-    // open 换成镜像文件后，fstat(fd) 是它最廉价的身份穿透点，必须盖住。
+    // crc 把模块只读 open 换成镜像文件后，fstat(fd) 是最廉价的身份穿透点。
     box::hook::libc::make_hook_spec("fstat", hooked_fstat, g_fstat),
     box::hook::libc::make_hook_spec("fstat64", hooked_fstat, g_fstat64),
     box::hook::libc::make_hook_spec("stat64", hooked_stat, g_stat64),
@@ -69,10 +65,8 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("scandir64", hooked_scandir, g_scandir64),
     box::hook::libc::make_hook_spec("scandirat", hooked_scandirat, g_scandirat),
     box::hook::libc::make_hook_spec("scandirat64", hooked_scandirat, g_scandirat64),
-    // getdents64 是 readdir 的实际后端：opendir/scandir 只能决定“打开哪个目录”，
-    // 决定不了“目录里能看到哪些条目”。要隐藏文件只能在这一层做。
-    // force_inline：它被 libc 内部的 readdir 直接调用，PLT 腿盖不到（默认配置下
-    // 普通符号只走 PLT，见 hook_config.h）。
+    // getdents64 是 readdir 的实际后端：opendir/scandir 只能决定打开哪个目录，决定不了
+    // 目录里能看到哪些条目，要隐藏文件只能在这一层做。
     box::hook::libc::make_hook_spec("getdents64", hooked_getdents64, g_getdents64, false),
 
     // ---- 链接 ----
@@ -96,8 +90,8 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("lutimes", hooked_lutimes, g_lutimes),
     box::hook::libc::make_hook_spec("utimensat", hooked_utimensat, g_utimensat),
     box::hook::libc::make_hook_spec("futimesat", hooked_futimesat, g_futimesat),
-    // bionic 用 __RENAME(truncate64) 让调用者引用 truncate64 符号，
-    // 但 truncate 符号仍然存在，两个都覆盖。
+    // bionic 用 __RENAME(truncate64) 让调用者引用 truncate64，但 truncate 符号仍在，
+    // 两个都覆盖。
     box::hook::libc::make_hook_spec("truncate64", hooked_truncate, g_truncate),
     box::hook::libc::make_hook_spec("truncate", hooked_truncate, g_truncate_legacy),
 
@@ -167,19 +161,14 @@ const box::hook::libc::HookSpec kPathHooks[] = {
                                     g_inotify_add_watch),
 
     // ---- 进程加载 ----
-    // execve 是路径交给内核加载可执行文件的最后一步，内核不认识虚拟根；
-    // bionic 的 execv/execvp/execvpe/execl*/fexecl* 以及 posix_spawn 都汇聚到它。
-    //
-    // force_inline：本表里与 getdents64 并列的两个强制项之一。它必须进程级生效 ——
-    // 除了访客 so 自己的调用，bionic 的 system()/popen() 是在 libc 内部直接调到
-    // 这里来的（不经过任何调用者的 GOT 槽），漏掉它会让访客通过 shell 启动的
-    // 子进程看到未翻译的虚拟路径。其余符号只走 PLT（见 hook_config.h）。
+    // execve 是路径交给内核加载可执行文件的最后一步，内核不认识虚拟根；bionic 的
+    // execv/execvp/execvpe/execl*/fexecl* 与 posix_spawn 都汇聚到它。
     box::hook::libc::make_hook_spec("execve", hooked_execve, g_execve,
                                     /*force_inline=*/false),
 };
 
-// 排查用：BOX_IO_HOOKS_OFF=open,stat,execve 可以跳过指定符号，
-// 不重编就能二分出是哪个 hook 引起的崩溃。
+// 排查用：BOX_IO_HOOKS_OFF=open,stat,execve 可以跳过指定符号，不重编就能二分出是
+// 哪个 hook 引起的崩溃。
 bool symbol_disabled(const char *symbol, const char *list) {
     if (symbol == nullptr || list == nullptr) {
         return false;
@@ -236,8 +225,8 @@ void init_file_redirect_hooks() {
     }
 
     LOGI("initializing file redirect hooks...");
-    // execve hook 依赖的外部信息（shim 路径、继承的 syscall 开关、快照）先准备
-    // 好，之后 hook 本体只读这些常量，避免在 vfork 子进程里做危险操作。
+    // execve hook 依赖的外部信息（shim 路径、继承的 syscall 开关、快照）先准备好，
+    // 之后 hook 本体只读这些常量，避免在 vfork 子进程里做危险操作。
     prepare_exec_hook();
     install_all_hooks();
     g_install_once.finish();
@@ -245,8 +234,8 @@ void init_file_redirect_hooks() {
 }
 
 void preload_init() {
-    // 访客进程的重定向配置通过环境变量下发；宿主进程没有这些变量，
-    // 配置由 JNI set* 接口另行写入。
+    // 访客进程的重定向配置通过环境变量下发；宿主进程没有这些变量，配置由 JNI set*
+    // 接口另行写入。
     const char *internal = getenv("BOX_IO_INTERNAL_PREFIX");
     const char *external = getenv("BOX_IO_EXTERNAL_PREFIX");
     const char *user_id = getenv("BOX_IO_USER_ID");

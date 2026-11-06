@@ -10,14 +10,14 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 映射轨迹实现。关闭时每条记录只花一次原子读；
-// 打开后写 <internal_prefix>/path_trace.log，失败也不影响被 hook 的调用。
+// 映射轨迹实现。关闭时每条记录只花一次原子读；打开后写
+// <internal_prefix>/path_trace.log，失败也不影响被 hook 的调用。
 namespace box::io {
 namespace {
 
 constexpr int kTraceLineLimit = 20000;
 
-// 缓冲放 .bss 而不是线程局部：这是纯诊断代码，不值得给每个线程多加十几 KB。
+// 缓冲放 .bss 而非线程局部：纯诊断代码，不值得给每个线程多加十几 KB。
 struct TraceScratch {
     char log_path[PATH_MAX];
     char line[PATH_MAX * 2 + 96];

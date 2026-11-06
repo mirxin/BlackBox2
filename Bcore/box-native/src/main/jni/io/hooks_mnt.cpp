@@ -8,9 +8,8 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 挂载、chroot、记账、交换、配额。
-// 这些路径直接进内核，中间没有 open/stat 可拦截，必须自己映射；都不在热点路径上，
-// 因此用 std::string 存储映射结果。
+// 挂载、chroot、记账、交换、配额：路径直接进内核，中间没有 open/stat 可拦截，
+// 必须自己映射。都不在热点路径上，因此用 std::string 存映射结果。
 namespace box::io {
 namespace {
 

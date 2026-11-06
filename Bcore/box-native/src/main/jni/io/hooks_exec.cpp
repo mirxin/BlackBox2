@@ -20,21 +20,20 @@
 
 // execve hook：把访客路径翻译成真实路径后交给内核。
 //
-// 内核不认识虚拟根，且有三处信息在进入 libc 之前就被消费，必须在这里补齐：
-//   1. shebang 解释器路径；
-//   2. DT_RUNPATH/RPATH（链接器直接走 syscall 找库）；
-//   3. 访客 ELF 受 SELinux 限制不能 execute，改用 /system/bin/linker64 代跑。
+// 内核不认识虚拟根，且三处信息在进入 libc 之前就被消费，必须在这里补齐：shebang
+// 解释器路径；DT_RUNPATH/RPATH（链接器直接走 syscall 找库）；访客 ELF 受 SELinux 限制
+// 不能 execute，改用 /system/bin/linker64 代跑。
 //
-// execve 常在 vfork 子进程里执行，因此这里只用原子读快照、.bss 缓冲和裸 syscall；
-// 需要分配的准备工作都在 prepare_exec_hook() 里完成。
+// execve 常在 vfork 子进程里执行，因此只用原子读快照、.bss 缓冲和裸 syscall；需要
+// 分配的准备工作都在 prepare_exec_hook() 里完成。
 namespace box::io {
 namespace {
 
-// bionic 的 linker64 支持直接调用：linker64 PROGRAM [ARGS...]。
-// 本库只构建 arm64-v8a，固定用 64 位链接器。
+// bionic 的 linker64 支持直接调用：linker64 PROGRAM [ARGS...]。本库只构建
+// arm64-v8a，固定用 64 位链接器。
 constexpr char kSystemLinkerPath[] = "/system/bin/linker64";
 
-// argv 定长上限：宁可放弃改写（回退原样 exec），也不越界。
+// argv 定长上限：宁可放弃改写（回退原样 exec）也不越界。
 constexpr size_t kMaxArgv = 256;
 
 // 失败轨迹最多写这么多行，避免异常情况下写满磁盘。
@@ -49,8 +48,8 @@ struct ExecState {
 ExecState g_state{};
 ShimPaths g_shim{};
 
-// argv 展开工作区：放 .bss 而不是栈，execve 可能跑在很小的线程栈上。
-// 进程内共享，用 g_argv_busy 单飞，并发 exec 时放弃改写。
+// argv 展开工作区：放 .bss 而非栈，execve 可能跑在很小的线程栈上。进程内共享，用
+// g_argv_busy 单飞，并发 exec 时放弃改写。
 struct ArgvScratch {
     char *final_argv[kMaxArgv];
     const char *source[kMaxArgv];
@@ -65,9 +64,8 @@ std::atomic<bool> g_argv_busy{false};
 std::atomic<int> g_trace_fd{-1};
 std::atomic<int> g_trace_lines{0};
 
-// 记录一次失败：“pid=.. stage=.. errno=.. path=..”。只用 write(2)，不分配内存。
+// 记录一次失败："pid=.. stage=.. errno=.. path=.."。只用 write(2)，不分配内存。
 void trace_exec_failure(const char *stage, int error, const char *path) {
-    // 初始化完成前没有可用的内部目录，记不下任何东西。
     if (!g_state.ready.load(std::memory_order_acquire)) {
         return;
     }
@@ -139,8 +137,7 @@ int exec_final(const char *path, char *const argv[], char *const envp[]) {
     return -1;
 }
 
-// 组装 shebang 展开 / 链接器包装后的 argv。
-// 返回 false 表示超出上限，调用方应回退到原 argv。
+// 组装 shebang 展开/链接器包装后的 argv。返回 false 表示超出上限，调用方回退原 argv。
 bool build_argv(const ExecFileInfo &info, const char *program,
                 const char *interpreter, bool expand_script, bool load_is_guest,
                 char *const argv[], const char **program_to_load) {
@@ -214,7 +211,7 @@ void prepare_exec_hook() {
 }
 
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {
-    // entry_errno：下面的探测会改写 errno，失败回退必须让调用方看到内核的真实错误。
+    // 下面的探测会改写 errno，失败回退必须让调用方看到内核的真实错误。
     const int entry_errno = errno;
 
     if (pathname == nullptr) {
@@ -260,8 +257,8 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         interpreter_is_elf = is_elf_file_fast(interpreter);
     }
 
-    // 脚本或解释器任一是访客路径就必须自行展开 shebang：内核既无法 exec
-    // 虚拟路径下的解释器，也会被 SELinux 拦住虚拟路径下的脚本。
+    // 脚本或解释器任一是访客路径就必须自行展开 shebang：内核无法 exec 虚拟路径下的
+    // 解释器，且会被 SELinux 拦住虚拟路径下的脚本。
     const bool expand_script =
             is_script && interpreter != nullptr && (program_is_guest || interpreter_is_guest);
 
@@ -289,8 +286,8 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_argv = g_argv.final_argv;
     }
 
-    // 3. 环境变量：涉及访客路径时注入 shim 与 BOX_IO_*，否则访客原生进程
-    // 完全没有路径 hook，会直接看到虚拟路径而失败。
+    // 3. 环境变量：涉及访客路径时注入 shim 与 BOX_IO_*，否则访客原生进程完全没有路径
+    // hook，会直接看到虚拟路径而失败。
     ExecEnvRequest request;
     request.envp = envp;
     request.guest_elf = guest_elf;

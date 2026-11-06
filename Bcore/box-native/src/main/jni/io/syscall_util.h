@@ -10,10 +10,8 @@
 #include <time.h>
 #include <unistd.h>
 
-// 裸 syscall 降级实现。
-//
-// 这些 libc 函数正在被 inline hook：trampoline 尚未发布时（安装窗口、hook 失败）
-// 再调 libc 同名函数会重入 hook 本体。走 syscall 完全绕开这条路径。
+// 裸 syscall 降级实现。这些 libc 函数正在被 inline hook：trampoline 尚未发布时
+// （安装窗口、hook 失败）再调 libc 同名函数会重入 hook 本体，走 syscall 绕开它。
 namespace box::io {
 
 // 没有等价 syscall 时的兜底（正常不会走到）。
@@ -25,8 +23,8 @@ inline int unsupported() {
 int sys_open(const char *pathname, int flags, mode_t mode);
 int sys_close(int fd);
 ssize_t sys_read(int fd, void *buf, size_t count);
-// pread 的裸 syscall 降级。inline 配置下 libc 的 pread/pread64 会被 crc 的
-// 内存读 hook 拦下，execve 检查可执行文件的整条路径都必须绕开它。
+// pread 的裸 syscall 降级。inline 配置下 libc 的 pread/pread64 被 crc 的内存读 hook
+// 拦下，execve 检查可执行文件的整条路径都必须绕开它。
 ssize_t sys_pread(int fd, void *buf, size_t count, off_t offset);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 
@@ -90,7 +88,7 @@ int sys_removexattr(const char *pathname, const char *name);
 int sys_lremovexattr(const char *pathname, const char *name);
 int sys_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
 
-// 挂载 / 命名空间 / 配额 / 记账：没有任何 libc 内部路径可依赖，只能直接下发。
+// 挂载 / 命名空间 / 配额 / 记账：没有 libc 内部路径可依赖，只能直接下发。
 int sys_mount(const char *source, const char *target, const char *filesystem_type,
               unsigned long flags, const void *data);
 int sys_umount2(const char *target, int flags);
@@ -104,7 +102,7 @@ int sys_chdir(const char *pathname);
 // 返回 buf（调用者提供）或 malloc 的缓冲区（buf == nullptr），失败返回 nullptr。
 char *sys_getcwd(char *buf, size_t size);
 
-// 无 trampoline 时的 execve 降级实现。成功不返回，失败返回 -1 并设置 errno。
+// 无 trampoline 时的 execve 降级：成功不返回，失败返回 -1 并设 errno。
 int sys_execve(const char *pathname, char *const argv[], char *const envp[]);
 
 }  // namespace box::io

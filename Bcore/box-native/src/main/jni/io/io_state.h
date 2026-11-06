@@ -4,8 +4,8 @@
 #include "hook/hook_slot.h"
 #include "io_types.h"
 
-// 全局 Hook 槽位：每个被 hook 的 libc 函数一个线程安全的 HookSlot。
-// 安装线程 publish，业务线程 get；未发布时 get() 返回 nullptr，调用方走裸 syscall。
+// 每个被 hook 的 libc 函数一个线程安全 HookSlot：安装线程 publish，业务线程 get；
+// 未发布时 get() 返回 nullptr，调用方走裸 syscall。
 namespace box::io {
 
 using box::hook::HookSlot;
@@ -20,7 +20,7 @@ extern HookSlot<FopenFunc> g_fopen;
 extern HookSlot<FreopenFunc> g_freopen;
 extern HookSlot<CreatFunc> g_creat;
 
-// arm64(LP64) 上 *64 符号与基础符号同地址，复用同一实现，由安装器去重。
+// arm64(LP64) 上 *64 符号与基础符号同址，复用同一实现，由安装器去重。
 extern HookSlot<OpenFunc> g_open64;
 extern HookSlot<OpenAtFunc> g_openat64;
 extern HookSlot<FopenFunc> g_fopen64;
@@ -74,7 +74,7 @@ extern HookSlot<LutimesFunc> g_lutimes;
 extern HookSlot<FutimesatFunc> g_futimesat;
 extern HookSlot<UtimensatFunc> g_utimensat;
 extern HookSlot<TruncateFunc> g_truncate;
-// bionic 在 LP64 把 truncate() __RENAME 成 truncate64()，但 truncate 符号仍存在。
+// bionic 在 LP64 把 truncate() __RENAME 成 truncate64()，但 truncate 符号仍在。
 extern HookSlot<TruncateFunc> g_truncate_legacy;
 
 // ---- 删除/重命名/目录/特殊文件 ----

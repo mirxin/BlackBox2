@@ -46,8 +46,8 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
     const int ret = DobbyHook(request.target, request.replacement, &original);
     if (ret != 0) {
         // 同一地址重复 DobbyHook 是这里最常见的失败。究竟是「入口本来就装着我们的
-        // 补丁」还是「这条请求本身有问题」，只有分发器手里的补丁记录能回答，所以这里
-        // 一律报 kFailed，由 install() 结合 was_inline_patched() 再定性。
+        // 补丁」还是「这条请求本身有问题」，只有分发器手里的补丁记录能回答，所以一律
+        // 报 kFailed，由 install() 结合 was_inline_patched() 再定性。
         LOGW("hook %s failed: %d", request.symbol, ret);
         return InlineOutcome::kFailed;
     }
@@ -58,8 +58,7 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
         return InlineOutcome::kFailed;
     }
     if (original == request.target) {
-        // Dobby 把入口本身回填成 original：这不是 trampoline，入口已经被改写，
-        // 转发就是跳回自己。撤销并明确告知调用方入口已不可信。
+        // Dobby 把入口本身回填成 original：入口已被改写，转发就是跳回自己。
         LOGW("hook %s: returned the entry itself as original; rolling back",
              request.symbol);
         DobbyDestroy(request.target);

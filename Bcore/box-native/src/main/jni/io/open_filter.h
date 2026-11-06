@@ -1,10 +1,9 @@
 #ifndef BOX_IO_OPEN_FILTER_H
 #define BOX_IO_OPEN_FILTER_H
 
-// open 家族的最后一道路径改写：映射之后、下发内核之前替换路径。
-// stat/access/chmod 等入口不需要它，所以不放进 redirect。
-//
-// 用途：crc 模块把对 libc.so / libart.so 的只读打开换成按活内存生成的镜像文件。
+// open 家族的最后一道路径改写：映射之后、下发内核之前替换路径。stat/access/chmod
+// 等入口不需要它，所以不放进 redirect。用途：crc 模块把对 libc.so / libart.so 的
+// 只读打开换成按活内存生成的镜像文件。
 namespace box::io {
 
 // path 是映射之后、即将下发给内核的路径；flags 是等价 open 标志。

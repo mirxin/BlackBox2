@@ -11,10 +11,8 @@
 #include "path_util.h"
 #include "redirect_map.h"
 
-// 重定向状态与映射入口。
-//
-// 映射规则本身在 redirect_map.cpp（纯函数），这里只负责配置发布、快照读取，
-// 以及给 hook 用的零分配路径缓冲。
+// 重定向状态与映射入口。映射规则本身在 redirect_map.cpp（纯函数），这里只负责配置
+// 发布、快照读取，以及给 hook 用的零分配路径缓冲。
 namespace box::io {
 namespace {
 
@@ -25,10 +23,9 @@ std::string g_config_external;
 std::string g_config_host;
 std::atomic<const RedirectSnapshot *> g_snapshot{nullptr};
 
-// 零分配路径槽池：每个线程 8 个 PATH_MAX 槽位，按顺序取用。
-//   apply_redirect_buf 占 1 槽，redirect_at_path_buf 占 2 槽。
-// 槽位会被后续调用覆盖，因此不能把槽指针跨过一次深层 libc 调用保存
-// （realpath 这类场景改用 std::string 版本）。
+// 零分配路径槽池：每个线程 8 个 PATH_MAX 槽位，按顺序循环取用
+// （apply_redirect_buf 占 1 槽，redirect_at_path_buf 占 2 槽）。槽位会被后续调用
+// 覆盖，故不能把槽指针跨过一次深层 libc 调用保存（realpath 之类改用 std::string 版）。
 struct PathArena {
     char slots[8][PATH_MAX];
     size_t next = 0;
@@ -216,8 +213,8 @@ AtPath redirect_at_path(int dirfd, const char *pathname) {
         return at;
     }
 
-    // 相对路径必须先按 dirfd 解析成 guest 视角的绝对路径，否则内核会基于真实
-    // dirfd 解析，绕过虚拟根。
+    // 相对路径必须先按 dirfd 解析成 guest 视角的绝对路径，否则内核会基于真实 dirfd
+    // 解析，绕过虚拟根。
     const std::string full = resolve_at_path(dirfd, pathname);
     if (full.empty()) {
         return at;
@@ -227,8 +224,8 @@ AtPath redirect_at_path(int dirfd, const char *pathname) {
         return at;
     }
 
-    // 没命中映射但路径已被解析成绝对路径：保留它并把 dirfd 归一成 AT_FDCWD，
-    // 保证下发的一定是刚解析好的那条路径。
+    // 没命中映射但路径已被解析成绝对路径：保留它并把 dirfd 归一成 AT_FDCWD，保证
+    // 下发的一定是刚解析好的那条路径。
     if (full != pathname) {
         at.storage = full;
         at.dirfd = AT_FDCWD;
@@ -240,8 +237,8 @@ const char *apply_redirect_buf(const char *path) {
     if (path == nullptr) {
         return path;
     }
-    // 每次调用占一个新槽：open 拿到映射结果后还会经过 open filter，
-    // 回调内部若再次进入 open，外层正在用的路径不会被覆盖。
+    // 每次调用占一个新槽：open 拿到映射结果后还会经过 open filter，回调内部若再次
+    // 进入 open，外层正在用的路径不会被覆盖。
     return apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
 }
 

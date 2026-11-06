@@ -14,11 +14,9 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 临时名字模板。
-//
-// libc 会反复重试同一个模板串，模板必须一开始就是虚拟路径，否则文件会落在真实
-// /data/data 或 /sdcard 下。映射后的真实路径与模板不等长，而调用方缓冲只装得下
-// 原模板，所以真实路径放在线程局部缓冲里，返回前只把随机化的尾部等长拷回。
+// 临时名字模板：libc 会反复重试同一个模板串，模板必须一开始就是虚拟路径，否则文件
+// 会落在真实 /data/data 或 /sdcard 下。映射后的真实路径与模板不等长，而调用方缓冲
+// 只装得下原模板，所以真实路径放线程局部缓冲，返回前只把随机化的尾部等长拷回。
 namespace box::io {
 namespace {
 
@@ -123,8 +121,8 @@ private:
     char *buffer_ = nullptr;
 };
 
-// 随机源：xorshift64，种子取时间 + pid + 线程地址。
-// 不用 rand()/random()——它们内部取锁，而这里可能在 vfork 子进程里执行。
+// 随机源：xorshift64，种子取时间 + pid + 线程地址。不用 rand()/random()——它们内部
+// 取锁，而这里可能在 vfork 子进程里执行。
 unsigned next_random() {
     struct timespec now{};
     syscall(__NR_clock_gettime, CLOCK_MONOTONIC, &now);

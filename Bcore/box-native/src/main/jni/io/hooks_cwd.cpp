@@ -8,17 +8,15 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 工作目录重定向：cwd 停在真实目录时，相对路径会由内核基于真实 cwd 解析而绕过
-// 虚拟化，因此 chdir 映射进虚拟树，getcwd 结果反向映射回逻辑路径。
-//
-// 两个函数都不走 trampoline：chdir/getcwd 是 posix_spawn 的 vfork 文件动作，
-// 那里不能分配内存、不能取锁。
+// 工作目录重定向：cwd 停在真实目录时，相对路径会被内核按真实 cwd 解析而绕过虚拟化，
+// 因此 chdir 映射进虚拟树、getcwd 结果反向映射回逻辑路径。两者都是 posix_spawn 的
+// vfork 文件动作，那里不能分配内存、不能取锁，所以都不走 trampoline。
 namespace box::io {
 namespace {
 
 // 把 getcwd 得到的内核路径还原成逻辑路径。
 //   buf != nullptr：写回调用者缓冲，长度不足返回 ERANGE；
-//   buf == nullptr：原函数分配过缓冲，换成本函数分配的一份。
+//   buf == nullptr：原函数分配过缓冲，换成本函数分配的。
 char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
     if (raw == nullptr) {
         return nullptr;

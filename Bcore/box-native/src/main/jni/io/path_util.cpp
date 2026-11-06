@@ -27,8 +27,8 @@ void copy_string(char *out, size_t capacity, const char *value) {
     memcpy(out, value, length + 1);
 }
 
-// 相对路径解析用的两块 PATH_MAX 缓冲：放线程局部而不是栈上，
-// 因为所有 io hook 都会间接走到这里，而 hook 线程栈可能很小。
+// 相对路径解析用的两块 PATH_MAX 缓冲放线程局部而不是栈上：所有 io hook 都会间接
+// 走到这里，而 hook 线程栈可能很小。
 struct ResolveScratch {
     char base[PATH_MAX];
     char real[PATH_MAX];
@@ -85,7 +85,7 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
             return false;
         }
         real[length] = '\0';
-        // 已删除的文件不能再作为相对路径基准。
+        // 已删除的文件不能作为相对路径基准。
         constexpr char kDeletedSuffix[] = " (deleted)";
         const size_t suffix_length = sizeof(kDeletedSuffix) - 1;
         const size_t real_length = static_cast<size_t>(length);

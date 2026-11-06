@@ -3,13 +3,13 @@
 
 #include "io_types.h"
 
-// 所有 Hook 本体的声明。安装代码只依赖本头文件，实现按类别拆到 hooks_*.cpp。
+// 所有 Hook 本体声明。安装代码只依赖本头文件，实现按类别拆到 hooks_*.cpp。
 namespace box::io {
 
 // ---- hooks_open.cpp ----
 int hooked_open(const char *pathname, int flags, ...);
 int hooked_openat(int dirfd, const char *pathname, int flags, ...);
-// FORTIFY 版：flags 含 O_CREAT/O_TMPFILE 时 libc 直接 __fortify_fatal，故无 mode 参数。
+// FORTIFY 版：flags 含 O_CREAT/O_TMPFILE 时 libc 直接 __fortify_fatal，故无 mode。
 int hooked_open_fortify(const char *pathname, int flags);
 int hooked_openat_fortify(int dirfd, const char *pathname, int flags);
 FILE *hooked_fopen(const char *pathname, const char *mode);
@@ -22,8 +22,8 @@ int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags);
 int hooked_stat(const char *pathname, struct stat *buf);
 int hooked_lstat(const char *pathname, struct stat *buf);
 int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
-// 按 fd 查身份：crc 把模块的只读 open 换成镜像文件后，fstat(fd) 会直接暴露
-// “大小不同 / inode 不同”，必须修正成真实模块文件的 stat。
+// 按 fd 查身份：crc 把模块只读 open 换成镜像文件后，fstat(fd) 会暴露“大小/inode
+// 不同”，必须修正成真实模块文件的 stat。
 int hooked_fstat(int fd, struct stat *buf);
 int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
                  struct statx *buf);
@@ -39,7 +39,7 @@ int hooked_scandir(const char *pathname, struct dirent ***name_list,
 int hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
                      int (*filter)(const struct dirent *),
                      int (*compar)(const struct dirent **, const struct dirent **));
-// 目录项内容的最后一道关口：readdir 底下就是它，隐藏某些文件名只能在这里做。
+// 目录项内容的最后一道关口：readdir 底下就是它，隐藏文件名只能在这里做。
 ssize_t hooked_getdents64(int fd, void *dirp, size_t count);
 
 // ---- hooks_link.cpp ----
@@ -93,8 +93,8 @@ int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
 char *hooked_realpath(const char *path, char *resolved);
 
 // ---- hooks_temp.cpp ----
-// 模板里的路径在 libc 内部被反复重试（O_EXCL 冲突时改字符），因此必须在进入
-// libc 之前就换成真实路径，映射结果原地写回调用方的模板缓冲。
+// 模板内的路径会在 libc 内部反复重试（O_EXCL 冲突时改字符），必须在进 libc 之前
+// 就换成真实路径；映射结果原地写回调用方的模板缓冲。
 int hooked_mkstemp(char *path_template);
 int hooked_mkostemp(char *path_template, int flags);
 int hooked_mkstemps(char *path_template, int suffix_length);
@@ -135,11 +135,11 @@ int hooked_lremovexattr(const char *pathname, const char *name);
 int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
 
 // ---- hooks_exec.cpp ----
-// 只 hook execve 一个符号：bionic 的 execv/execvp/execvpe/execl*/fexecve 以及
-// posix_spawn 最终都会调用它。
+// 只 hook execve：bionic 的 execv/execvp/execvpe/execl*/fexecve 与 posix_spawn
+// 最终都走它。
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
-// 安装 hook 之前调用一次：定位 shim、读环境变量、发布重定向快照。
-// execve hook 运行在 vfork 子进程里，不能分配内存/取锁，所以准备全部提前做。
+// 安装 hook 前调用一次：定位 shim、读环境变量、发布重定向快照。execve hook 跑在
+// vfork 子进程里不能分配内存/取锁，所以准备全部提前做。
 void prepare_exec_hook();
 
 }  // namespace box::io

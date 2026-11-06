@@ -100,8 +100,8 @@ int sys_remove(const char *pathname) {
     if (sys_unlink(pathname) == 0) {
         return 0;
     }
-    // 与 bionic 一致：只有 unlink 报 EISDIR 时才按目录重试，
-    // 否则会把 EACCES/ENOENT 等错误错误地覆盖成 ENOTDIR。
+    // 与 bionic 一致：只有 unlink 报 EISDIR 时才按目录重试，否则会把 EACCES/ENOENT
+    // 等错误覆盖成 ENOTDIR。
     if (errno != EISDIR) {
         return -1;
     }
@@ -286,9 +286,8 @@ char *sys_getcwd(char *buf, size_t size) {
         if (size == 0) {
             size = 4096;
         }
-        // 内核把路径长度硬限在 PATH_MAX 以内，超过这个量级的 size 只可能来自
-        // 调用方的坏参数（例如把 -1 当 size 传进来）。直接按上限截断分配，
-        // 避免一次 malloc 几十 GB 把整个进程拖进 OOM/地址空间碎片。
+        // 内核把路径长度硬限在 PATH_MAX 以内，更大的 size 只可能来自调用方的坏参数
+        // （例如把 -1 当 size）。按上限截断分配，避免一次 malloc 几十 GB 拖进 OOM。
         constexpr size_t kMaxGetcwdAllocation = 1u << 20;
         if (size > kMaxGetcwdAllocation) {
             size = kMaxGetcwdAllocation;

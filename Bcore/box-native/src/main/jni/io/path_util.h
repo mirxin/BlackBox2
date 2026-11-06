@@ -25,8 +25,8 @@ inline mode_t take_open_mode(int flags, va_list args) {
 // fopen 的 mode 字符串转 open flags，仅在拿不到原始 fopen 时使用。
 int open_flags_from_fopen_mode(const char *mode);
 
-// 无 trampoline 时 realpath 的降级实现：拼绝对路径并归一化，
-// 不解析符号链接、不校验存在性。
+// 无 trampoline 时 realpath 的降级实现：拼绝对路径并归一化，不解析符号链接、
+// 不校验存在性。
 char *fallback_realpath(const char *path, char *resolved);
 
 }  // namespace box::io

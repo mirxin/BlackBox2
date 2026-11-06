@@ -128,7 +128,7 @@ FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream) {
     if (!valid_mode(mode)) {
         return nullptr;
     }
-    // pathname 为 nullptr 表示只改 stream 的模式，不涉及路径映射。
+    // pathname 为 nullptr 表示只改 stream 模式，不涉及路径映射。
     if (pathname == nullptr) {
         if (auto original = pick_original(g_freopen, g_freopen64)) {
             return original(nullptr, mode, stream);

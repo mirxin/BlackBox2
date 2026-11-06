@@ -19,11 +19,9 @@ bool contains_address(const std::vector<void *> &addresses, const void *target) 
     return false;
 }
 
-// hook_raw 的落点。PLT 后端的长期任务在之后每次加载新 ELF 时还会回调一次，那时
-// 原始的 out 指针可能已经失效，故把「写哪儿」和「写过没有」放进一个进程级小对象：
-// 只保留第一次写入，后续回调直接丢弃。
-// 回调在 linker 加载新 ELF 的线程里发生（每个线程都可能），故 written 必须是原子的
-// —— 两个线程同时写同一个 out 会读到撕裂的指针。
+// hook_raw 的落点。PLT 后端的长期任务在之后每次加载新 ELF 时还会回调，那时原始的
+// out 指针可能已经失效，故把「写哪儿」和「写过没有」放进进程级对象：只保留第一次
+// 写入。回调发生在任意 linker 线程，written 必须是原子的，否则会读到撕裂的指针。
 struct RawSink {
     dobby_dummy_func_t *out = nullptr;
     std::atomic<bool> written{false};
@@ -52,7 +50,7 @@ Installer::Installer(const char *library)
 }
 
 Installer::~Installer() {
-    // 故意不 dlclose：hook 与进程同生命周期，关掉 handle 只会让库被提前卸载时的静态区
+    // 故意不 dlclose：hook 与进程同生命周期，关掉 handle 只会在库被提前卸载时让静态区
     // 更危险。libc 是常驻库，保留引用也不会造成额外内存占用。
 }
 
@@ -70,17 +68,15 @@ Installer::Resolved Installer::resolve(const char *name) {
     resolved.address = target;
 
     if constexpr (!uses_plt_hook()) {
-        // 纯 inline 后端：inline 补丁改的是函数入口，同一地址只能补一次。arm64 上 *64
-        // 变体（stat64/lstat64/creat64/scandir64/...）经常与基础符号指向同一地址，重复
-        // 下补丁必然失败，故这里直接当作不可安装。
+        // 纯 inline 后端：同一地址只能补一次。arm64 上 *64 变体（stat64/lstat64/
+        // creat64/scandir64/...）经常与基础符号同址，重复下补丁必然失败，故当不可安装。
         if (contains_address(seen_, target)) {
             return {};
         }
         seen_.push_back(target);
     } else {
         // 有 PLT 腿时不能按地址去重：别名在调用者 ELF 里是不同的 GOT 槽，跳过就会漏掉
-        // 一半调用点。inline 侧会不会重复补由 hook_backend 自己记录（它知道哪个地址真的
-        // 补成功了），这里只负责原样放行。
+        // 一半调用点。inline 侧是否重复补由 hook_backend 自己记录，这里只原样放行。
         if (!contains_address(seen_, target)) {
             seen_.push_back(target);
         }
@@ -122,10 +118,8 @@ bool Installer::hook_raw(const char *name, dobby_dummy_func_t replacement,
         return false;
     }
 
-    // sink 故意不释放：PLT 后端的长期任务在之后加载 ELF 时仍会用同一个 context 回调，
-    // 释放它就是 use-after-free。数量上等于 hook_raw 的调用次数（个位数），可以接受。
-    // 不用聚合初始化：RawSink 里有 std::atomic<bool>，逐成员赋值更不易被编译器按
-    // 「非平凡类型」拒绝。
+    // sink 故意不释放：PLT 后端的长期任务之后加载 ELF 时仍会用同一个 context 回调，
+    // 释放它就是 use-after-free。数量等于 hook_raw 的调用次数（个位数），可以接受。
     auto *sink = new (std::nothrow) RawSink();
     if (sink == nullptr) {
         LOGE("hook install: out of memory for %s", name);

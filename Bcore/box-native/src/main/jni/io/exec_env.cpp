@@ -9,11 +9,9 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// execve 的环境变量组装。
-//
-// 访客程序靠三样东西获得路径虚拟化：BOX_IO_* 配置、LD_PRELOAD 里的 shim、
-// LD_LIBRARY_PATH 里的 shim 目录。调用方原有的这两个变量里可能写着访客路径，
-// 必须先映射成真实路径再下发。
+// execve 的环境变量组装。访客程序靠三样东西获得路径虚拟化：BOX_IO_* 配置、
+// LD_PRELOAD 里的 shim、LD_LIBRARY_PATH 里的 shim 目录。调用方原有的这两个变量里
+// 可能写着访客路径，必须先映射成真实路径再下发。
 //
 // 所有缓冲放在 .bss 而不是栈上：execve 可能由 vfork 子进程在调用线程的栈上执行。
 namespace box::io {

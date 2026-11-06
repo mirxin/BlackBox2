@@ -5,8 +5,8 @@
 
 namespace box::io {
 
-// 组装 execve 的 envp：把调用方环境里指向访客路径的条目映射到真实路径，
-// 并按需注入 BOX_IO_* 与 LD_PRELOAD/LD_LIBRARY_PATH。
+// 组装 execve 的 envp：把调用方环境里指向访客路径的条目映射到真实路径，并按需注入
+// BOX_IO_* 与 LD_PRELOAD/LD_LIBRARY_PATH。
 struct ExecEnvRequest {
     char *const *envp;             // 调用方 envp，可为 nullptr
     const char *guest_elf;         // 要加载的访客 ELF，可为 nullptr

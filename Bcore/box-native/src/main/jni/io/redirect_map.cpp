@@ -7,7 +7,7 @@
 // guest 路径到真实路径的映射规则。
 //
 // 与 Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java 一一对应：
-// 两边的映射分支必须同步修改，否则访客进程里 Java 侧与 native 侧看到的路径会不一致。
+// 两边的映射分支必须同步修改，否则 Java 侧与 native 侧看到的路径不一致。
 namespace box::io {
 namespace {
 

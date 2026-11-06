@@ -14,10 +14,9 @@
 
 // 被 hook 的 libc 函数原型。
 //
-// arm64(LP64) 上 xxx64 变体多是基础符号的别名，同一地址重复 Hook 会失败，
-// 由安装器去重。truncate 例外：bionic 用 __RENAME 让调用者引用 truncate64。
-// libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/__getcwd）在 arm64
-// 不导出，不要放进安装表。
+// arm64(LP64) 上 xxx64 变体多是基础符号别名，同址重复 Hook 会失败，由安装器去重。
+// truncate 例外：bionic 用 __RENAME 让调用者引用 truncate64。libc.map.txt 里标
+// `# arm x86` 的符号（__open/__openat/__getcwd）在 arm64 不导出，别放进安装表。
 namespace box::io {
 
 // ---- 打开/创建 ----
@@ -35,8 +34,8 @@ using FaccessatFunc = int (*)(int, const char *, int, int);
 using StatFunc = int (*)(const char *, struct stat *);
 using LstatFunc = int (*)(const char *, struct stat *);
 using FstatatFunc = int (*)(int, const char *, struct stat *, int);
-// 按 fd 查身份。原表里一直没有它：io 的 stat 家族当初只覆盖了"按路径"的入口，
-// 而 crc 把 open 换成镜像文件后，fstat(fd) 是最直接的穿透点。
+// 按 fd 查身份。io 的 stat 家族最初只覆盖“按路径”入口，而 crc 把 open 换成镜像
+// 文件后 fstat(fd) 是最直接的穿透点。
 using FstatFunc = int (*)(int, struct stat *);
 using StatxFunc = int (*)(int, const char *, int, unsigned int, struct statx *);
 using StatfsFunc = int (*)(const char *, struct statfs *);
@@ -52,10 +51,9 @@ using ScandiratFunc = int (*)(int, const char *, struct dirent ***,
                               int (*)(const struct dirent *),
                               int (*)(const struct dirent **, const struct dirent **));
 
-// readdir/opendir/scandir 底下都落到 getdents64。上面三个入口只管"打开哪个
-// 目录"，管不到"目录里有哪些条目"：进程里任何一次 readdir 最终都会经过它，
-// 所以想从枚举结果里拿掉某些文件只能在这里做（见 io/view_filter.h 的
-// DirentHideFilter）。
+// readdir/opendir/scandir 底下都落到 getdents64。前三个入口只管“打开哪个目录”，
+// 管不到“目录里有哪些条目”：任何一次 readdir 最终都经过这里，所以想从枚举结果
+// 里拿掉文件只能在这做（见 io/view_filter.h 的 DirentHideFilter）。
 using Getdents64Func = ssize_t (*)(int, void *, size_t);
 
 // ---- 链接 ----
@@ -101,8 +99,8 @@ using FchmodatFunc = int (*)(int, const char *, mode_t, int);
 using RealpathFunc = char *(*)(const char *, char *);
 
 // ---- 临时文件模板 ----
-// mkstemp 家族在 O_EXCL 冲突时会反复重试同一个模板，模板本身必须是虚拟路径，
-// 否则重试会落回真实目录。
+// mkstemp 家族在 O_EXCL 冲突时会反复重试同一模板，模板本身必须是虚拟路径，否则
+// 重试会落回真实目录。
 using MkstempFunc = int (*)(char *);
 using MkostempFunc = int (*)(char *, int);
 using MkstempsFunc = int (*)(char *, int);

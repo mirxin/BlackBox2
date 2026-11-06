@@ -14,11 +14,10 @@
 #include "syscall_util.h"
 
 // shim 物化：把 libvmpreload.so 及其依赖落到磁盘上的真实路径。
-//
 // useLegacyPackaging=false 时原生库只在 base.apk 内，dladdr() 给出
 // ".../base.apk!/lib/arm64-v8a/libvmpreload.so"，而 LD_PRELOAD 必须是真实路径。
-// AGP 按 STORED（不压缩）写入，所以解包就是按 local header 偏移原样拷贝；
-// 遇到压缩条目直接放弃。
+// AGP 按 STORED（不压缩）写入，所以解包就是按 local header 偏移原样拷贝；遇到压缩
+// 条目直接放弃。
 namespace box::io {
 namespace {
 
@@ -29,14 +28,10 @@ constexpr size_t kZipChunkSize = 4096;
 // EOCD 固定 22 字节 + 最多 65535 字节注释。
 constexpr size_t kZipTailCapacity = 65557;
 
-// shim 需要的原生库。缺失的条目跳过即可（例如静态 STL 时没有 libc++_shared.so）。
-//
-// 三个 hook 库都无条件链接进 libvmpreload.so（见 hook/hook_config.h），所以这里也
-// 全部列出、全部解包 —— 不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT
-// 配置下同样会用到 libdobby.so。
-//
-// libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都必须落盘到同一目录，
-// 否则访客进程里 LD_PRELOAD 解析依赖会失败（dlopen 失败 -> 访客进程 exit 127）。
+// shim 需要的原生库，缺失条目跳过（例如静态 STL 时没有 libc++_shared.so）。
+// 三个 hook 库全部列出，不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT 配置下
+// 同样会用到 libdobby.so。libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都
+// 必须落盘到同一目录，否则 LD_PRELOAD 解析依赖失败（访客进程 exit 127）。
 const char *const kShimLibraries[] = {
         "libvmpreload.so",
         "libdobby.so",
@@ -340,8 +335,8 @@ bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     return true;
 }
 
-// shim 落地目录 <宿主私有目录>/files/.shim。必须是宿主真实目录：
-// 注入的 LD_PRELOAD 指向它，而宿主包自身路径不会被映射。
+// shim 落地目录 <宿主私有目录>/files/.shim。必须是宿主真实目录：注入的 LD_PRELOAD
+// 指向它，而宿主包自身路径不会被映射。
 bool resolve_shim_root(char *out, size_t capacity, const char *apk_path) {
     char package[256];
     if (!current_package_name(package, sizeof(package)) &&

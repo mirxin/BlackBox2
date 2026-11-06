@@ -27,7 +27,7 @@ bool timeval_to_timespec(const struct timeval *source, struct timespec *target) 
     return true;
 }
 
-// 转换时间对；times 为 nullptr 时保持 nullptr（表示"取当前时间"）。
+// times 为 nullptr 时保持 nullptr（表示“取当前时间”）。
 bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
     if (times == nullptr) {
         return true;
