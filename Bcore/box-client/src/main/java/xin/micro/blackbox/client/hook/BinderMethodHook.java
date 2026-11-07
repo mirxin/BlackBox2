@@ -22,6 +22,6 @@ public abstract class BinderMethodHook {
     }
 
     protected boolean isEnable() {
-        return ProcessCore.instance.isVirtualProcess();
+        return ProcessCore.getInstance().isVirtualProcess();
     }
 }

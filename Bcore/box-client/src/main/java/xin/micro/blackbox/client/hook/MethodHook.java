@@ -29,6 +29,6 @@ public abstract class MethodHook {
     protected abstract Object hook(Object who, Method method, Object[] args) throws Throwable;
 
     protected boolean isEnable() {
-        return ProcessCore.instance.isVirtualProcess();
+        return ProcessCore.getInstance().isVirtualProcess();
     }
 }

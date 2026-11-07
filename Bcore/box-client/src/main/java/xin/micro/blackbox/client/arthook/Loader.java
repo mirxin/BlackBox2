@@ -9,6 +9,11 @@ import xin.micro.blackbox.lsplant.HookCallback;
 import xin.micro.blackbox.lsplant.HookHandle;
 import xin.micro.blackbox.lsplant.LSPlantHook;
 
+//
+//
+// 这是一个lsplant的使用例子
+//
+//
 public final class Loader {
 
     private static final String TAG_PREFIX = "VA-";

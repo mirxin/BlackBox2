@@ -11,7 +11,7 @@ import xin.micro.blackbox.utils.Slog;
 //Micro
 //底层文件 不应依赖其他文件
 public class ProcessCore {
-    public static ProcessCore instance = new ProcessCore();
+    public static final ProcessCore INSTANCE = new ProcessCore();
     private ProcessType type;
     private Context selfContext;
     private Thread.UncaughtExceptionHandler mExceptionHandler;
@@ -35,7 +35,7 @@ public class ProcessCore {
     }
 
     public static ProcessCore getInstance() {
-        return instance;
+        return INSTANCE;
     }
 
     public Context getContext() {

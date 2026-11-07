@@ -102,7 +102,7 @@ import xin.micro.blackbox.utils.compat.StrictModeCompat;
 public class BClient extends IBClient.Stub {
     public static final String TAG = "BClient";
 
-    private static BClient sBClient;
+    private static final BClient INSTANCE = new BClient(); //自初始化
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private ClientConfig clientConfig;
@@ -138,13 +138,17 @@ public class BClient extends IBClient.Stub {
 
     private final Handler mH = new Handler(Looper.getMainLooper());
 
+    public static BClient getClient() {
+        return INSTANCE;
+    }
+
     public void initProcess(ClientConfig clientConfig) {
-        if (this.clientConfig != null) {
+        if (getClient().clientConfig != null) {
             // 该进程已被attach
             throw new RuntimeException("reject init process: " + clientConfig.processName + ", this process is : "
-                    + this.clientConfig.processName);
+                    + getClient().clientConfig.processName);
         }
-        this.clientConfig = clientConfig;
+        getClient().clientConfig = clientConfig;
 
         Log.e(TAG, "EVENT: Client Init Process");
 
@@ -911,7 +915,7 @@ public class BClient extends IBClient.Stub {
     @Override
     public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
         if (!isInit()) {
-            bindApplication(BClient.getClientConfig().packageName, BClient.getClientConfig().processName);
+            bindApplication(BClient.getClient().clientConfig.packageName, BClient.getClient().clientConfig.processName);
         }
         ContentProviderClient contentProviderClient = ProcessCore.getInstance().getContext()
                 .getContentResolver().acquireContentProviderClient(providerInfo.authority);
@@ -960,7 +964,7 @@ public class BClient extends IBClient.Stub {
         // The server asks us to hand the intent to an existing activity. If that activity is gone
         // (destroyed without the server noticing), posting here would silently swallow the launch
         // and the caller's click would do nothing at all. Tell the server instead so it can start
-        // a fresh instance.
+        // a fresh INSTANCE.
         if (token == null || !isActivityAlive(token)) {
             Log.w(TAG, "handleNewIntent: no live activity for the token, let the server start again");
             return false;
@@ -1026,17 +1030,6 @@ public class BClient extends IBClient.Stub {
         Object info;
     }
 
-    public static BClient getClient() {
-        if (sBClient == null) {
-            synchronized (BClient.class) {
-                if (sBClient == null) {
-                    sBClient = new BClient();
-                }
-            }
-        }
-        return sBClient;
-    }
-
     public static synchronized ClientConfig getClientConfig() {
         return getClient().clientConfig;
     }
@@ -1046,8 +1039,8 @@ public class BClient extends IBClient.Stub {
     }
 
     public static String getVProcessName() {
-        if (getClientConfig() != null) {
-            return getClientConfig().processName;
+        if (getClient().clientConfig != null) {
+            return getClient().clientConfig.processName;
         } else if (getClient().mBoundApplication != null) {
             return getClient().mBoundApplication.processName;
         } else {
@@ -1056,8 +1049,8 @@ public class BClient extends IBClient.Stub {
     }
 
     public static String getVPackageName() {
-        if (getClientConfig() != null) {
-            return getClientConfig().packageName;
+        if (getClient().clientConfig != null) {
+            return getClient().clientConfig.packageName;
         } else if (getClient().mInitialApplication != null) {
             return getClient().mInitialApplication.getPackageName();
         } else {
@@ -1070,23 +1063,23 @@ public class BClient extends IBClient.Stub {
     }
 
     public static int getVPid() {
-        return getClientConfig() == null ? -1 : getClientConfig().vpid;
+        return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
     }
 
     public static int getVUid() {
-        return getClientConfig() == null ? 10000 : getClientConfig().vuid;
+        return getClient().clientConfig == null ? 10000 : getClient().clientConfig.vuid;
     }
 
     public static int getBaseVUid() {
-        return getClientConfig() == null ? 10000 : getClientConfig().baseVUid;
+        return getClient().clientConfig == null ? 10000 : getClient().clientConfig.baseVUid;
     }
 
     public static int getUid() {
-        return getClientConfig() == null ? -1 : getClientConfig().uid;
+        return getClient().clientConfig == null ? -1 : getClient().clientConfig.uid;
     }
 
     public static int getUserId() {
-        return getClientConfig() == null ? 0 : getClientConfig().userId;
+        return getClient().clientConfig == null ? 0 : getClient().clientConfig.userId;
     }
 
     public static Object mainThread() {

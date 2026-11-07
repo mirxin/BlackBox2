@@ -42,7 +42,7 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
  * 已经被干掉的记录，{@code killAllByPackageName} 又按平表重建映射）。</p>
  */
 public class BProcessManager {
-    public static final String TAG = "VProcessManager";
+    public static final String TAG = "BProcessManager";
 
     private static final BProcessManager sInstance = new BProcessManager();
 
@@ -167,7 +167,7 @@ public class BProcessManager {
         ClientConfig clientConfig = record.getClientConfig();
         Bundle bundle = new Bundle();
         bundle.putParcelable("_VM_|_client_config_", clientConfig);
-        Bundle init = ProviderCall.callSafely(record.getProviderAuthority(), "_VM_|_init_process_", null, bundle);
+        Bundle init = ProviderCall.callSafely(record.getProviderAuthority(), "_VM_|_init_process_", null, bundle);//这个代码会直接触发vapp的attach
         IBinder client = BundleCompat.getBinder(init, "_VM_|_client_");
         if (client == null || !client.isBinderAlive()) {
             return false;

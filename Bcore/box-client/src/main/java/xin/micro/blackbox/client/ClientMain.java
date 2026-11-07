@@ -26,7 +26,6 @@ public class ClientMain {
         // 伪装设备信息：native 侧 hook 系统属性（ro.product.*），JNI 侧覆写
         // android.os.Build 的静态字段，供 guest 业务代码读取。
         VMCore.fakeBuild();
-        Loader.hookLog();
         // 让 BlackBox 生成的动态代理在 getClass().getName() 上伪装成系统原本的
         // Stub$Proxy（ActivityManager.getService()/NotificationManager 等入口的兜底，
         // PM 已在 LitePackageManagerStub 里换成真实 Stub$Proxy，不依赖此处）。

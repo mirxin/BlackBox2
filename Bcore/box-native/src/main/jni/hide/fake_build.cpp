@@ -63,7 +63,7 @@ bool apply_fake_build(JNIEnv *env) {
         // JNI 的 SetStatic*Field 不受 final 限制，也不需要反射的 hidden API 豁免。
         env->SetStaticObjectField(build, field, value);
         env->DeleteLocalRef(value);
-        LOGI("fake_build: Build.%s = %s", entry.field, entry.value);
+        // LOGI("fake_build: Build.%s = %s", entry.field, entry.value);
     }
 
     env->DeleteLocalRef(build);

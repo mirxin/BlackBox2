@@ -149,8 +149,8 @@ public class BlackBoxCore {
         }
         this.context = context;
         String processName = getProcessName(this.context);
-        ProcessCore.instance.init(context);
-        mProcessType = ProcessCore.instance.getProcessType();
+        ProcessCore.getInstance().init(context);
+        mProcessType = ProcessCore.getInstance().getProcessType();
 
         if (this.mProcessType == ProcessType.Main) {
             initJarEnv();
