@@ -91,8 +91,6 @@ dependencies {
         // -DANDROID_STL=c++_shared，所以这个包不需要，排除掉更干净。
         exclude group: 'dev.rikka.ndk.thirdparty', module: 'cxx'
     }
-    // DexKit 是 Kotlin 写的，运行期需要 kotlin-stdlib（宿主其它模块已引入 2.1.0）。
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:$rootProject.ext.kotlinVersion"
 
     // -----------------------------------------------------------------------
     // PLT/GOT hook 后端：ByteHook + ShadowHook

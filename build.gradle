@@ -8,8 +8,6 @@ buildscript {
         maven { url = 'https://jitpack.io' }
     }
     dependencies {
-        // AGP 9.x 内置 Kotlin 支持（android.builtInKotlin 默认开启），
-        // 不再需要单独引入 org.jetbrains.kotlin:kotlin-gradle-plugin。
         classpath 'com.android.tools.build:gradle:9.2.1'
     }
 }
@@ -44,8 +42,6 @@ ext {
     minSdk = 23 // 23 = Android 6
     minSdkVersion = minSdk  // 添加别名以保持兼容性
     buildToolsVersion = "37.0.0"
-    // AGP 9 内置 Kotlin 使用的 Kotlin 版本，保持 stdlib 版本一致
-    kotlinVersion = '2.2.10'
     ndkVersion = "28.2.13676358"
     cmakeVersion = "3.22.1"
 
