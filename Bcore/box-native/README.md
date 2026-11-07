@@ -1,3 +1,6 @@
+实际是box-client-native
+
+
 当前会指定cmakelist为src/jni/下的CMakeLists.txt(main)
 -> main这个包含Dobby的CMakeLists.txt(lib)
 以解决Android BuildGradle不能同时两个CMakeLists.txt的问题

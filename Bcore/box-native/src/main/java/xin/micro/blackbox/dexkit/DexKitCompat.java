@@ -52,11 +52,6 @@ public final class DexKitCompat {
     private DexKitCompat() {
     }
 
-    /** 原生库是否已经成功加载。 */
-    public static boolean isLibraryLoaded() {
-        return sLibraryLoaded;
-    }
-
     /**
      * 显式加载 {@code libdexkit.so}。幂等；失败后不再重试，直接返回 false。
      *
