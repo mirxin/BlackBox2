@@ -16,6 +16,11 @@
     <string name="plugin_imported">插件已添加：%1$s，重启虚拟应用后加载</string>
     <string name="plugin_deleted">插件已删除。已运行的虚拟进程需重启后完全卸载</string>
     <string name="plugin_import_failed">插件导入失败：%1$s</string>
+    <string name="plugin_state_enabled">已启用</string>
+    <string name="plugin_state_disabled">已禁用（文件名 %1$s.disable）</string>
+    <string name="plugin_enabled_toast">插件已启用：%1$s，重启虚拟应用后加载</string>
+    <string name="plugin_disabled_toast">插件已禁用：%1$s，文件名已改为 %2$s.disable</string>
+    <string name="plugin_toggle_failed">切换插件状态失败：%1$s</string>
     <string name="hider">伪装</string>
     <string name="hide_root">隐藏Root</string>
     <string name="save_log">保存日志到文件</string>

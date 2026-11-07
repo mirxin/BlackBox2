@@ -442,6 +442,16 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 - 加载：`DexClassLoader(dex, <pluginDir>/odex, nativePath, BlackBoxPlugin.class.getClassLoader())`
   → `loadClass(mainClass)` → `isAssignableFrom` 校验 → `onLoad(pluginDir)`；返回 `false` 即放弃
   （`Plugin declined loading`），**没有重试**。dex 与 `lib/**.so` 在加载前被 chmod 成只读（`:179`/`:233`）。
+- **启用 / 禁用 = 改文件名**（`PluginManager.DISABLED_SUFFIX = ".disable"`，
+  `setPluginEnabled(context, id, enabled)`）：禁用即 `<id>.zip` → `<id>.zip.disable`，启用反向改名。
+  **没有状态文件**，启用状态一律由文件名推导（`resolveId` / `isEnabledArchive`）。
+  - `getInstalledPlugins` 两种后缀都扫，`PluginDescriptor.enabled` 由文件名决定，所以 UI 能列出被禁用的插件；
+  - `loadPlugins` 只扫 `.zip`，禁用插件天然不加载；
+  - `syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache，且清理循环会删掉它残留的 cache 副本与
+    `<cache>/<id>` 解压目录 —— 这是「禁用后重启虚拟应用即不生效」的实现点；
+  - 禁用前已经在运行的进程不会卸载（见下条 no unload）。
+- 宿主侧 UI：`PluginManagerActivity` 用 `RecyclerView` + `PluginAdapter`（`item_plugin.xml`，右侧
+  `SwitchCompat`），滑动开关调 `setPluginEnabled`；切换失败会 `refreshPlugins()` 把开关拨回真实状态。
 - 事件（`PluginEvent`）：
   | 事件 | args |
   |---|---|

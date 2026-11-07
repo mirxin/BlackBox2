@@ -53,3 +53,7 @@ public class BPackageInstallerService extends IBPackageInstallerService.Stub{}
 现在在重新整理项目分散的doc
 然后留意到了 "前面吐槽的命名方法" 似乎是我错怪原作者了 骨骼Android Framework就是用这个框架的 :）
 现在大抵是很多应用勉强能跑起来了
+
+2026.11.7 v0.8.11
+今天突然发现mt管理器可以正常打开了
+这个问题最终也被解决了 (我都被这个兼容性震撼到了)

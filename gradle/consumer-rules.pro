@@ -20,6 +20,6 @@
 -keep class android.os.** { *; }
 -keep class com.android.internal.** { *; }
 
--keep class xin.micro.blackbox.server.** { *; }
+-keep class xin.micro.blackbox.BlackBoxCore { *; }
 -keep class xin.micro.blackbox.entity.** { *; }
 

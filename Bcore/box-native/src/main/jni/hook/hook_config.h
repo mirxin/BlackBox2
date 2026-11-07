@@ -24,7 +24,7 @@ enum class PltFramework {
     kBytehook,
 };
 
-inline constexpr PltFramework kPltFramework = PltFramework::kBytehook;
+inline constexpr PltFramework kPltFramework = PltFramework::kNone;
 
 // 两条腿的配合：PLT 优先，inline 兜底。
 // 只配一个槽位时就只有那条腿生效。两个都配（当前默认）时 inline 只用于两种情况：

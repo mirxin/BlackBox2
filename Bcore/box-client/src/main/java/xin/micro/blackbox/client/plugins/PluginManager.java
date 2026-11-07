@@ -24,7 +24,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -37,6 +39,16 @@ public final class PluginManager {
     public static final int API_VERSION = 1;
     private static final String TAG = "BlackBoxPlugin";
     private static final String CONFIG_FILE = "boxplugin.json";
+    private static final String ARCHIVE_SUFFIX = ".zip";
+    /**
+     * 禁用插件的做法：不改 zip 内容，只把文件名从 {@code <id>.zip} 改成
+     * {@code <id>.zip.disable}（即“插件名字末尾追加 .disable”）。
+     *
+     * <p>启用状态完全由文件名推导，不额外存状态：{@code loadPlugins} 只扫
+     * {@code .zip}，被禁用的不会进虚拟进程；{@code syncInstalledPlugins} 不会把
+     * 被禁用插件的归档同步进 cache 目录，并顺手清掉它残留的缓存副本与解压目录。</p>
+     */
+    public static final String DISABLED_SUFFIX = ".disable";
     private static final long MAX_ARCHIVE_SIZE = 128L * 1024L * 1024L;
     private static final long MAX_EXTRACTED_SIZE = 256L * 1024L * 1024L;
     private static final List<LoadedPlugin> LOADED_PLUGINS = new ArrayList<>();
@@ -50,29 +62,85 @@ public final class PluginManager {
 
     public static synchronized List<PluginDescriptor> getInstalledPlugins(Context context) {
         File pluginFilesDir = getPluginFilesDir(context);
-        File[] archives = pluginFilesDir.listFiles((dir, name) -> name.endsWith(".zip"));
+        File[] archives = pluginFilesDir.listFiles(
+                (dir, name) -> name.endsWith(ARCHIVE_SUFFIX) || name.endsWith(ARCHIVE_SUFFIX + DISABLED_SUFFIX));
         if (archives == null || archives.length == 0) {
             return Collections.emptyList();
         }
         List<PluginDescriptor> descriptors = new ArrayList<>();
+        // 极端情况（手工拷贝）下 <id>.zip 与 <id>.zip.disable 可能同时存在，
+        // 同一个 id 只保留启用状态为真的那份
+        Map<String, PluginDescriptor> byId = new LinkedHashMap<>();
         for (File archive : archives) {
-            String id = archive.getName().substring(0, archive.getName().length() - 4);
+            String id = resolveId(archive.getName());
+            if (id == null) {
+                continue;
+            }
             try {
-                descriptors.add(readDescriptor(archive, id));
+                PluginDescriptor descriptor = readDescriptor(archive, id, isEnabledArchive(archive.getName()));
+                PluginDescriptor existing = byId.get(id);
+                if (existing == null || (!existing.enabled && descriptor.enabled)) {
+                    byId.put(id, descriptor);
+                }
             } catch (Exception e) {
                 Log.w(TAG, "Ignoring invalid plugin archive " + archive.getName(), e);
             }
         }
+        descriptors.addAll(byId.values());
         Collections.sort(descriptors, Comparator.comparing(plugin -> plugin.id));
         return descriptors;
     }
 
+    /**
+     * 启用 / 禁用插件。只改文件名（{@code <id>.zip} &lt;-&gt; {@code <id>.zip.disable}），
+     * 不动 zip 内容；禁用后 {@code syncInstalledPlugins} 会把对应缓存与已解压目录清掉，
+     * 于是下次启动 {@code loadPlugins} 不会再加载它。
+     *
+     * @return 操作后的启用状态
+     */
+    public static synchronized boolean setPluginEnabled(Context context, String id, boolean enabled)
+            throws IOException {
+        if (!isValidId(id)) {
+            throw new IOException("无效的插件 ID");
+        }
+        File pluginFilesDir = getPluginFilesDir(context);
+        File enabledArchive = new File(pluginFilesDir, id + ARCHIVE_SUFFIX);
+        File disabledArchive = new File(pluginFilesDir, id + ARCHIVE_SUFFIX + DISABLED_SUFFIX);
+        if (enabled) {
+            if (enabledArchive.isFile()) {
+                return true;
+            }
+            if (!disabledArchive.isFile()) {
+                throw new IOException("插件不存在：" + id);
+            }
+            if (!disabledArchive.renameTo(enabledArchive)) {
+                throw new IOException("无法启用插件：" + id);
+            }
+            // 启用后重新推到应用缓存目录，下次启动即可加载
+            syncInstalledPlugins(context);
+            return true;
+        }
+        if (disabledArchive.isFile()) {
+            return false;
+        }
+        if (!enabledArchive.isFile()) {
+            throw new IOException("插件不存在：" + id);
+        }
+        if (!enabledArchive.renameTo(disabledArchive)) {
+            throw new IOException("无法禁用插件：" + id);
+        }
+        // 清掉应用缓存里的副本与已解压目录，避免正在运行的虚拟进程以为它还启用着
+        deleteCachedArchives(id);
+        deleteRecursively(new File(BEnvironmentX.PrivateRoot.Cache.getDir(), id));
+        return false;
+    }
+
     public static synchronized PluginDescriptor importPlugin(Context context, Uri uri) throws IOException {
         String fileName = getDisplayName(context.getContentResolver(), uri);
-        if (fileName == null || !fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+        if (fileName == null || !fileName.toLowerCase(java.util.Locale.ROOT).endsWith(ARCHIVE_SUFFIX)) {
             throw new IOException("插件文件必须使用 .zip 后缀");
         }
-        String expectedId = fileName.substring(0, fileName.length() - 4);
+        String expectedId = fileName.substring(0, fileName.length() - ARCHIVE_SUFFIX.length());
         if (!isValidId(expectedId)) {
             throw new IOException("插件文件名必须是英文 ID，例如 kirito.zip");
         }
@@ -81,8 +149,8 @@ public final class PluginManager {
         if (!pluginFilesDir.isDirectory() && !pluginFilesDir.mkdirs()) {
             throw new IOException("无法创建插件目录");
         }
-        File temporaryFile = new File(pluginFilesDir, expectedId + ".zip.importing");
-        File destination = new File(pluginFilesDir, expectedId + ".zip");
+        File temporaryFile = new File(pluginFilesDir, expectedId + ARCHIVE_SUFFIX + ".importing");
+        File destination = new File(pluginFilesDir, joinedName(expectedId, true));
         try {
             try (InputStream input = context.getContentResolver().openInputStream(uri)) {
                 if (input == null) {
@@ -90,10 +158,12 @@ public final class PluginManager {
                 }
                 copyLimited(input, temporaryFile, MAX_ARCHIVE_SIZE);
             }
-            PluginDescriptor descriptor = readDescriptor(temporaryFile, expectedId);
+            // 导入的插件默认启用，覆盖同名插件的旧版本（含已禁用的那份）
+            PluginDescriptor descriptor = readDescriptor(temporaryFile, expectedId, true);
+            deleteRecursively(new File(pluginFilesDir, joinedName(expectedId, false)));
             copyFile(temporaryFile, destination);
             deleteRecursively(new File(BEnvironmentX.PrivateRoot.Cache.getDir(), descriptor.id));
-            new File(getCachedPluginsDir(), descriptor.id + ".zip").delete();
+            deleteCachedArchives(descriptor.id);
             syncInstalledPlugins(context);
             return descriptor;
         } finally {
@@ -105,8 +175,10 @@ public final class PluginManager {
         if (!isValidId(id)) {
             throw new IOException("无效的插件 ID");
         }
-        deleteRecursively(new File(getPluginFilesDir(context), id + ".zip"));
-        deleteRecursively(new File(getCachedPluginsDir(), id + ".zip"));
+        File pluginFilesDir = getPluginFilesDir(context);
+        deleteRecursively(new File(pluginFilesDir, joinedName(id, true)));
+        deleteRecursively(new File(pluginFilesDir, joinedName(id, false)));
+        deleteCachedArchives(id);
         deleteRecursively(new File(BEnvironmentX.PrivateRoot.Cache.getDir(), id));
     }
 
@@ -117,13 +189,21 @@ public final class PluginManager {
             Log.e(TAG, "Unable to create plugin cache directory: " + cacheDir);
             return;
         }
-        File[] sourceArchives = sourceDir.listFiles((dir, name) -> name.endsWith(".zip"));
+        File[] sourceArchives = sourceDir.listFiles(
+                (dir, name) -> name.endsWith(ARCHIVE_SUFFIX) || name.endsWith(ARCHIVE_SUFFIX + DISABLED_SUFFIX));
         Set<String> activeIds = new HashSet<>();
         if (sourceArchives != null) {
             for (File source : sourceArchives) {
-                String id = source.getName().substring(0, source.getName().length() - 4);
+                String id = resolveId(source.getName());
+                if (id == null) {
+                    continue;
+                }
+                if (!isEnabledArchive(source.getName())) {
+                    // 被禁用的插件不同步；它残留的缓存副本会在下面的清理循环里被删掉
+                    continue;
+                }
                 try {
-                    readDescriptor(source, id);
+                    readDescriptor(source, id, true);
                     File cached = new File(cacheDir, source.getName());
                     copyFile(source, cached);
                     deleteRecursively(new File(BEnvironmentX.PrivateRoot.Cache.getDir(), id));
@@ -133,11 +213,12 @@ public final class PluginManager {
                 }
             }
         }
-        File[] cachedArchives = cacheDir.listFiles((dir, name) -> name.endsWith(".zip"));
+        File[] cachedArchives = cacheDir.listFiles((dir, name) -> name.endsWith(ARCHIVE_SUFFIX));
         if (cachedArchives != null) {
             for (File cached : cachedArchives) {
-                String id = cached.getName().substring(0, cached.getName().length() - 4);
+                String id = cached.getName().substring(0, cached.getName().length() - ARCHIVE_SUFFIX.length());
                 if (!activeIds.contains(id)) {
+                    // 源文件被删除或被禁用：清掉缓存副本和已解压目录
                     cached.delete();
                     if (isValidId(id)) {
                         deleteRecursively(new File(BEnvironmentX.PrivateRoot.Cache.getDir(), id));
@@ -149,7 +230,8 @@ public final class PluginManager {
 
     public static synchronized void loadPlugins(File cacheDir) {
         File archivesDir = new File(cacheDir, "plugins");
-        File[] archives = archivesDir.listFiles((dir, name) -> name.endsWith(".zip"));
+        // 只扫 .zip：被禁用的插件是 <id>.zip.disable，天然不会被加载
+        File[] archives = archivesDir.listFiles((dir, name) -> name.endsWith(ARCHIVE_SUFFIX));
         if (archives == null || archives.length == 0) {
             return;
         }
@@ -157,7 +239,7 @@ public final class PluginManager {
         Collections.addAll(orderedArchives, archives);
         Collections.sort(orderedArchives, Comparator.comparing(File::getName));
         for (File archive : orderedArchives) {
-            String id = archive.getName().substring(0, archive.getName().length() - 4);
+            String id = resolveId(archive.getName());
             if (!isValidId(id)) {
                 Log.w(TAG, "Ignoring plugin archive with invalid filename: " + archive.getName());
                 continue;
@@ -167,7 +249,7 @@ public final class PluginManager {
             }
             File pluginDir = new File(cacheDir, id);
             try {
-                PluginDescriptor descriptor = readDescriptor(archive, id);
+                PluginDescriptor descriptor = readDescriptor(archive, id, true);
                 deleteRecursively(pluginDir);
                 extractArchive(archive, pluginDir);
                 makePluginNativeLibrariesReadOnly(new File(pluginDir, "lib"));
@@ -221,6 +303,41 @@ public final class PluginManager {
         return new File(BEnvironmentX.PrivateRoot.Cache.getDir(), "plugins");
     }
 
+    /**
+     * 归档文件名 -> 插件 ID：去掉 {@code .zip}，被禁用的再去掉 {@code .disable}。
+     * 文件名不合法时返回 {@code null}。
+     */
+    private static String resolveId(String fileName) {
+        if (fileName == null) {
+            return null;
+        }
+        String name = fileName;
+        if (name.endsWith(ARCHIVE_SUFFIX + DISABLED_SUFFIX)) {
+            name = name.substring(0, name.length() - DISABLED_SUFFIX.length());
+        }
+        if (!name.endsWith(ARCHIVE_SUFFIX)) {
+            return null;
+        }
+        String id = name.substring(0, name.length() - ARCHIVE_SUFFIX.length());
+        return isValidId(id) ? id : null;
+    }
+
+    /** {@code <id>.zip} 或 {@code <id>.zip.disable} */
+    private static String joinedName(String id, boolean enabled) {
+        return enabled ? id + ARCHIVE_SUFFIX : id + ARCHIVE_SUFFIX + DISABLED_SUFFIX;
+    }
+
+    private static boolean isEnabledArchive(String fileName) {
+        return fileName != null && fileName.endsWith(ARCHIVE_SUFFIX);
+    }
+
+    /** 删除缓存目录里该插件的归档（兼容启用 / 禁用两种文件名）。 */
+    private static void deleteCachedArchives(String id) {
+        File cacheDir = getCachedPluginsDir();
+        new File(cacheDir, joinedName(id, true)).delete();
+        new File(cacheDir, joinedName(id, false)).delete();
+    }
+
     private static boolean containsLoaded(String id) {
         for (LoadedPlugin loadedPlugin : LOADED_PLUGINS) {
             if (loadedPlugin.id.equals(id)) {
@@ -257,7 +374,8 @@ public final class PluginManager {
         }
     }
 
-    private static PluginDescriptor readDescriptor(File archive, String expectedId) throws IOException {
+    private static PluginDescriptor readDescriptor(File archive, String expectedId, boolean enabled)
+            throws IOException {
         if (!isValidId(expectedId)) {
             throw new IOException("Invalid plugin ID: " + expectedId);
         }
@@ -289,7 +407,7 @@ public final class PluginManager {
             if (dexEntry == null || dexEntry.isDirectory()) {
                 throw new IOException("Plugin archive is missing dex file: " + dex);
             }
-            return new PluginDescriptor(apiVersion, id, name, description, versionCode, dex, mainClass);
+            return new PluginDescriptor(apiVersion, id, name, description, versionCode, dex, mainClass, enabled);
         } catch (org.json.JSONException e) {
             throw new IOException("Invalid plugin configuration", e);
         }
