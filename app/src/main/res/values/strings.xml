@@ -25,6 +25,9 @@
     <string name="hide_root">隐藏Root</string>
     <string name="save_log">保存日志到文件</string>
     <string name="save_log_summary">将虚拟应用日志保存到 /sdcard/blackbox/(name+pid).log</string>
+    <string name="perf_monitor">启用性能监测</string>
+    <string name="perf_monitor_summary">在屏幕顶部居中显示综合 CPU 占用与 CPU 温度，需要悬浮窗权限</string>
+    <string name="perf_monitor_no_overlay">未授予悬浮窗权限，无法显示性能监测</string>
     <string name="add_app">添加应用</string>
     <string name="search_hint">搜索应用</string>
     <string name="search_back">退出搜索</string>

@@ -6,6 +6,12 @@
             app:key="save_log"
             app:title="@string/save_log"
             app:summary="@string/save_log_summary" />
+
+        <SwitchPreferenceCompat
+            app:key="perf_monitor"
+            app:title="@string/perf_monitor"
+            app:summary="@string/perf_monitor_summary"
+            app:defaultValue="false" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/hider">

@@ -166,6 +166,8 @@ public class MainActivity extends BaseActivity {
     private void killSameUidProcesses() {
         int myUid = android.os.Process.myUid();
         int myPid = android.os.Process.myPid();
+        String daemonProcessName = getPackageName()
+            + getString(xin.micro.blackbox.R.string.black_box_service_name);
         File procDir = new File("/proc");
         File[] files = procDir.listFiles();
         if (files == null)
@@ -177,27 +179,43 @@ public class MainActivity extends BaseActivity {
                 int pid = Integer.parseInt(f.getName());
                 if (pid == myPid)
                     continue;
-                BufferedReader br = new BufferedReader(
-                        new FileReader(new File(f, "status")));
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (line.startsWith("Uid:")) {
-                        String[] parts = line.trim().split("\\s+");
-                        if (parts.length > 1 && Integer.parseInt(parts[1]) == myUid) {
-                            try {
-                                new ProcessBuilder("kill", "-9", String.valueOf(pid))
-                                        .redirectErrorStream(true)
-                                        .start()
-                                        .waitFor();
-                            } catch (Exception ignored) {
+                try (BufferedReader br = new BufferedReader(
+                        new FileReader(new File(f, "status")))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("Uid:")) {
+                            String[] parts = line.trim().split("\\s+");
+                            if (parts.length > 1 && Integer.parseInt(parts[1]) == myUid
+                                    && !isDaemonProcess(f, daemonProcessName)) {
+                                try {
+                                    new ProcessBuilder("kill", "-9", String.valueOf(pid))
+                                            .redirectErrorStream(true)
+                                            .start()
+                                            .waitFor();
+                                } catch (Exception ignored) {
+                                }
                             }
+                            break;
                         }
-                        break;
                     }
                 }
-                br.close();
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    private boolean isDaemonProcess(File processDir, String daemonProcessName) {
+        try (BufferedReader reader = new BufferedReader(
+                new FileReader(new File(processDir, "cmdline")))) {
+            String processName = reader.readLine();
+            if (processName == null)
+                return false;
+            int separator = processName.indexOf('\0');
+            if (separator >= 0)
+                processName = processName.substring(0, separator);
+            return daemonProcessName.equals(processName);
+        } catch (Exception ignored) {
+            return false;
         }
     }
 }
