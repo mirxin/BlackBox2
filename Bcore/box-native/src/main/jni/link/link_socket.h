@@ -49,25 +49,30 @@ namespace box::link::sock
     // 对端断开时回调（服务端用它清理注册表）。可为 nullptr。
     using PeerGone = void (*)(int32_t peer_pid);
 
-    // 注册成功后的回调：服务端当前生效的配置 + 需要隐藏的 so 名单（本进程从
-    // preload 起就要按它过滤 /proc/self/maps，所以由实现方应用，socket 层不关心
-    // 隐藏模块的存在）。在后台线程里执行，实现必须无锁、不做阻塞调用。
+    // 注册成功后的回调：service 按 vpid 下发的完整身份 + 运行期配置 + 需要隐藏的 so
+    // 名单（本进程从 preload 起就要按它过滤 /proc/self/maps，所以由实现方应用，
+    // socket 层不关心隐藏模块的存在）。在后台线程里执行，实现必须无锁、不做阻塞调用。
     // 可为 nullptr。
-    using Registered = void (*)(const RemoteConfig &config,
+    using Registered = void (*)(const ClientInfo &info, const RemoteConfig &config,
                                 const std::vector<std::string> &hidden_libraries);
 
     // ------------------------------------------------------------------
     // 客户端（访客进程侧，包括没有 ART 的 native 子进程）
     // ------------------------------------------------------------------
 
-    // 启动后台连接线程。本函数立即返回，不阻塞调用方（它会在 preload 的
-    // constructor 里被调用）：连不上服务端就按退避重试，直到进程消失，或者服务端
-    // 明确回答"你这个 pid 不属于任何虚拟应用"（见 link_protocol.h）。
+    // 启动后台连接线程。本函数立即返回，不阻塞调用方：连不上服务端就按退避重试，
+    // 直到进程消失，或者服务端明确回答"这个 vpid 不属于任何虚拟应用"。
     // 返回 false 只表示线程没起来。重复调用是幂等的。
     //
-    // seed 是本进程的身份，可以留空（全零）：身份本来就该由服务端按 pid 解析，
-    // 客户端上报的只是提示 —— exec 出来的 ls / sh 连提示都没有。
+    // seed 里只需要 vpid（pid/uid 由实现补齐）。身份与配置全部由 service 按 vpid
+    // 下发，客户端不再自报包名 / vuid 之类的提示。
     bool client_start(const ClientInfo &seed, Dispatch dispatch, Registered on_registered);
+
+    // 阻塞等待首次 clientconfig 下发（on_registered 已经执行完毕）。
+    //
+    // preload 用它在 link 模块里等 service 下发配置，拿到之后才继续安装其它 hook。
+    // 返回 false 表示超时或对端拒绝；调用方应降级继续（不能让进程永久卡住）。
+    bool client_wait_for_first_config(int timeout_ms);
 
     bool client_connected();
 

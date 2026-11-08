@@ -21,8 +21,9 @@ android {
         }
 
         // 宿主进程的 native link 服务端（src/main/jni/bmlink.cpp +
-        // box-native/src/main/jni/link/link_service.cpp），产物 libbmlink.so。
-        // 访客侧的客户端实现在 libvmpreload.so 里（见 box-native 模块）。
+        // src/main/jni/link/link_service.cpp + link_ancestry.cpp），产物 libbmlink.so。
+        // service 侧代码按工作范围放在本模块的 jni/link/ 下；两端共用的协议/传输/
+        // 数据面源码与访客侧客户端都在 libvmpreload.so（见 box-native 模块）。
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_STL=c++_shared"

@@ -536,14 +536,18 @@ namespace box::link::sock
             std::condition_variable cv;
             Connection *connection = nullptr;
 
-            // 本进程的身份。client_start 时可以只是种子（甚至全零），之后每次
-            // 再调 client_start 都会用新种子合并进来，并以新身份重新注册。
+            // 本进程的身份。seed.vpid 是注册时唯一要上报的东西；其余字段由 service
+            // 按 vpid 下发后回填（见 on_registered）。每次再调 client_start 都会用新
+            // 种子合并进来，并以新 vpid 重新注册。
             ClientInfo seed;
 
             Dispatch dispatch = nullptr;
             Registered on_registered = nullptr;
             bool running = false;
             bool connected = false;
+            // 首次 clientconfig 已下发（on_registered 执行完毕）。preload 的 link 模块
+            // 靠它阻塞等待，见 client_wait_for_first_config()。
+            bool first_config_ready = false;
             // 身份被补全后置位：连接线程看到它就用新身份重新注册一次。
             bool renegotiate = false;
             bool thread_started = false;
@@ -608,6 +612,8 @@ namespace box::link::sock
                 fresh->dispatch = old->dispatch;
                 fresh->on_registered = old->on_registered;
                 fresh->running = old->running;
+                // 子进程要自己重连、等新的一次注册回包，不能沿用父进程的"已就绪"。
+                fresh->first_config_ready = false;
                 Connection *inherited = old->connection;
                 if (inherited != nullptr && inherited->fd >= 0)
                 {
@@ -719,23 +725,17 @@ namespace box::link::sock
             kFailed,     // 网络/协议层失败：可以重连重试
         };
 
-        // 连接后立刻注册，顺便把服务端当前配置拿回来。
+        // 连接后立刻注册，顺便把 service 按 vpid 发放的 clientconfig 拿回来。
         //
-        // 身份是可选的：不知道自己是谁时（exec 出来的 ls / sh / toybox）只发一个
-        // has_identity=0，由服务端按 SO_PEERCRED 给出的 pid 沿祖先链推导；ART
-        // 进程补全身份后会重连并自报，服务端直接采信。
+        // 只上报 vpid：service 用它查出 ProcessRecord，回包带上完整身份（ClientInfo）
+        // 与运行期配置（RemoteConfig）。没有 vpid 的进程（宿主辅助进程）会被拒绝。
         RegisterResult client_register(Connection &conn, const ClientInfo &seed,
-                                       RemoteConfig *config, std::vector<std::string> *hidden)
+                                       ClientInfo *identity, RemoteConfig *config,
+                                       std::vector<std::string> *hidden)
         {
             wire::Writer writer;
-            // 身份已知时一起上报：ART 进程在 Java 起来后是知道自己是谁的，这样
-            // 服务端不用沿祖先链猜（zygote fork 出来的进程根本查不到虚拟祖先）。
-            const bool has_identity = seed.processName[0] != '\0';
-            writer.i32(has_identity ? 1 : 0);
-            if (has_identity)
-            {
-                writer.client_info(seed);
-            }
+            writer.i32(kProtocolVersion);
+            writer.i32(seed.vpid);
 
             std::vector<uint8_t> reply;
             if (!request(conn, kSockRegister, writer.data(), &reply, 800))
@@ -750,9 +750,8 @@ namespace box::link::sock
             }
             if (result == kErrPermission)
             {
-                // 服务端认不出这个 pid 属于哪个虚拟应用。可能是普通的系统进程
-                // （宿主自己 fork 的辅助进程），也可能是"身份还没被告诉"的访客进程
-                // （preload 阶段 Java 尚未起来）—— 由调用方决定是放弃还是放慢重试。
+                // service 认不出这个 vpid 属于哪个虚拟应用。可能是普通系统进程，也
+                // 可能是 service 的解析器还没装好 —— 由调用方决定是放弃还是放慢重试。
                 return RegisterResult::kRejected;
             }
             if (result != kOk)
@@ -761,11 +760,13 @@ namespace box::link::sock
                 return RegisterResult::kFailed;
             }
 
-            // 服务端在注册回包里直接带上当前生效的配置与隐藏名单（见
-            // link_service.cpp 的 kSockRegister），省掉额外的拉取往返。
+            // 回包：ClientInfo（解析好的身份）+ hasHidden + RemoteConfig（clientconfig）
+            // + [隐藏名单]。服务端在注册回包里一次给全，省掉额外的拉取往返。
+            ClientInfo loaded_info{};
             int32_t has_hidden = 0;
-            RemoteConfig loaded{};
-            if (!reader.i32(&has_hidden) || !reader.remote_config(&loaded))
+            RemoteConfig loaded_config{};
+            if (!reader.client_info(&loaded_info) || !reader.i32(&has_hidden) ||
+                !reader.remote_config(&loaded_config))
             {
                 return RegisterResult::kFailed;
             }
@@ -773,9 +774,13 @@ namespace box::link::sock
             {
                 return RegisterResult::kFailed;
             }
+            if (identity != nullptr)
+            {
+                *identity = loaded_info;
+            }
             if (config != nullptr)
             {
-                *config = loaded;
+                *config = loaded_config;
             }
             return RegisterResult::kOk;
         }
@@ -850,36 +855,24 @@ namespace box::link::sock
                     continue;
                 }
 
+                ClientInfo identity{};
                 RemoteConfig config{};
                 std::vector<std::string> hidden;
-                const RegisterResult registered = client_register(*conn, seed, &config, &hidden);
-                if (registered == RegisterResult::kRejected && seed.processName[0] != '\0')
-                {
-                    // 本进程明确知道自己属于哪个虚拟应用，服务端却否认（uid 之外没有
-                    // 可核对的依据）：说明这条连接不该存在，永久放弃，别每隔几秒
-                    // 重连一次。
-                    LOGI("link-sock: pid %d was rejected with a known identity; giving up",
-                         getpid());
-                    // 读线程已经在跑，必须走 close_connection 让它自己收尾；
-                    // 直接 close(fd) 会和读线程的关闭撞在一起（fd 被关两次）。
-                    close_connection(*conn);
-                    release_connection(conn);
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    state->running = false;
-                    state->thread_started = false;
-                    return nullptr;
-                }
+                const RegisterResult registered =
+                        client_register(*conn, seed, &identity, &config, &hidden);
                 if (registered != RegisterResult::kOk)
                 {
+                    // 被拒或网络/协议失败：一律放慢重试，不永久放弃。
+                    //
+                    // link 现在是必须组件，而引导面只有一个 vpid —— 带 BOX_VPID 的进程
+                    // 一定是虚拟进程，被拒基本只可能是时序问题（:black 的 Java 解析器
+                    // 还没装好 / ProcessRecord 尚未登记 / service 正在重启）。永久放弃
+                    // 会让这个进程再也拿不到 clientconfig。preload 侧另有
+                    // client_wait_for_first_config 的超时兜底，后台线程可以在那之后
+                    // 继续重试、等 service 就绪再补上配置。
                     close_connection(*conn);
                     release_connection(conn);
-                    if (registered == RegisterResult::kRejected)
-                    {
-                        // 身份未知且服务端认不出：可能本进程就是普通系统进程，也可能
-                        // Java 侧还没把身份告诉我们（有 ART 的访客进程在 preload
-                        // 阶段就是这样）。放慢重试节奏，别刷屏也别放弃。
-                        usleep(2000 * 1000);
-                    }
+                    usleep(2000 * 1000);
                     continue;
                 }
 
@@ -896,8 +889,14 @@ namespace box::link::sock
                 if (on_registered != nullptr)
                 {
                     // 回调在后台线程执行：实现只做发布式写入（换快照指针），不阻塞。
-                    on_registered(config, hidden);
+                    on_registered(identity, config, hidden);
                 }
+                {
+                    // 配置已经应用完，叫醒在 preload 里阻塞等待 clientconfig 的线程。
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->first_config_ready = true;
+                }
+                state->cv.notify_all();
 
                 // 守着这条连接直到读线程把它标记为 closed（或者身份被补全）。
                 while (true)
@@ -1183,8 +1182,7 @@ namespace box::link::sock
     {
 
         // 字段级合并：新值"有效"才覆盖旧值。身份信息是分几次告知的（preload 阶段
-        // 只知道 pid/uid，Java 起来之后才知道 vuid / 包名 / 进程名），直接赋值会
-        // 把先前填好的字段冲成空。
+        // 只知道 pid/uid，Java 起来之后才知道 vpid），直接赋值会把先前填好的字段冲成空。
         void merge_identity(ClientInfo &destination, const ClientInfo &source)
         {
             if (source.pid > 0)
@@ -1195,7 +1193,8 @@ namespace box::link::sock
             {
                 destination.uid = source.uid;
             }
-            if (source.vpid > 0)
+            // vpid 允许是 0（第一个虚拟进程槽位），只有 -1（未知）才不覆盖。
+            if (source.vpid >= 0)
             {
                 destination.vpid = source.vpid;
             }
@@ -1254,6 +1253,8 @@ namespace box::link::sock
             fresh->on_registered = old->on_registered;
             fresh->running = old->running;
             fresh->forked = true;
+            // 子进程要自己重连、等新的一次注册回包，不能沿用父进程的"已就绪"。
+            fresh->first_config_ready = false;
             Connection *inherited = old->connection;
             if (inherited != nullptr && inherited->fd >= 0)
             {
@@ -1292,13 +1293,20 @@ namespace box::link::sock
         ClientState &state = client_state();
         {
             std::lock_guard<std::mutex> lock(state.mutex);
+            const int32_t previous_vpid = state.seed.vpid;
             merge_identity(state.seed, seed);
+            // vpid 变了（例如 ART 进程在 VMCore.setVPID 之前是 -1，之后是真实槽位）：
+            // 旧配置可能属于另一个虚拟应用，必须等按新 vpid 重新注册后才算就绪。
+            if (state.seed.vpid != previous_vpid)
+            {
+                state.first_config_ready = false;
+            }
             state.dispatch = dispatch;
             state.on_registered = on_registered;
             state.running = true;
             if (state.thread_started)
             {
-                // 已经在跑：种子信息可能变了（例如 Java 侧刚补全了包名），
+                // 已经在跑：种子信息可能变了（例如 Java 侧刚补上了 vpid），
                 // 让后台线程用新身份重新注册一次。
                 if (state.connected)
                 {
@@ -1317,6 +1325,22 @@ namespace box::link::sock
         ClientState &state = client_state();
         std::lock_guard<std::mutex> lock(state.mutex);
         return state.connected && state.connection != nullptr && !state.connection->closed;
+    }
+
+    bool client_wait_for_first_config(int timeout_ms)
+    {
+        ClientState &state = client_state();
+        std::unique_lock<std::mutex> lock(state.mutex);
+        if (state.first_config_ready)
+        {
+            return true;
+        }
+        if (timeout_ms <= 0)
+        {
+            return false;
+        }
+        return state.cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                 [&state] { return state.first_config_ready; });
     }
 
     namespace

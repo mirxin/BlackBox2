@@ -7,6 +7,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -23,11 +24,16 @@
 #include "link_socket.h"
 #include "link_wire.h"
 #include "log.h"
+#include "vm_vpid.h"
 
 namespace box::link
 {
     namespace
     {
+
+        // preload 里 link 模块阻塞等待 clientconfig 的上限。service 正常会在一两个
+        // 往返内答复；超时只是兜底，绝不把进程永久卡在构造函数里。
+        constexpr int kBootstrapWaitMs = 3000;
 
         // 本进程侧的状态。容器 heap-new 且不析构：本库会被 LD_PRELOAD 进访客进程，
         // 静态析构器在 fork 出来的子进程里重复执行会踩 bionic 的 FORTIFY（同
@@ -130,6 +136,10 @@ namespace box::link
             if (config.userId >= 0)
             {
                 box::io::set_redirect_user_id(config.userId);
+            }
+            if (config.vpid >= 0)
+            {
+                box::io::set_vpid(config.vpid);
             }
             if (config.internalPrefix[0] != '\0')
             {
@@ -239,7 +249,8 @@ namespace box::link
         // socket 回调
         // ------------------------------------------------------------------
 
-        void on_registered(const RemoteConfig &config, const std::vector<std::string> &hidden)
+        void on_registered(const ClientInfo &info, const RemoteConfig &config,
+                           const std::vector<std::string> &hidden)
         {
             // 服务端名单是权威值：先应用它（maps 立刻按它过滤），再应用配置。
             if (!hidden.empty())
@@ -251,17 +262,20 @@ namespace box::link
             State &current = state();
             {
                 std::lock_guard<std::mutex> lock(current.mutex);
-                current.info.userId = config.userId;
-                current.info.vpid = config.vpid;
-                if (config.packageName[0] != '\0')
+                // service 按 vpid 解析出来的完整身份（vpid / vuid / userId / baseVUid /
+                // packageName / processName）。pid/uid 仍以本进程的为准。
+                current.info = info;
+                current.info.pid = static_cast<int32_t>(getpid());
+                current.info.uid = static_cast<int32_t>(getuid());
+                if (info.packageName[0] == '\0' && config.packageName[0] != '\0')
                 {
                     copy_truncated(current.info.packageName, sizeof(current.info.packageName),
                                    config.packageName);
                 }
             }
-            LOGI("link: registered as pid=%d (%s, userId=%d)", current.info.pid,
+            LOGI("link: registered as pid=%d (%s, userId=%d, vpid=%d)", current.info.pid,
                  current.info.processName[0] != '\0' ? current.info.processName : "unknown",
-                 current.info.userId);
+                 current.info.userId, current.info.vpid);
 
             // 把自己的发送区交给服务端：之后服务端调本进程的函数时，大载荷就写进这块
             // 内存而不是塞进 socket 消息里。
@@ -453,110 +467,37 @@ namespace box::link
             return false;
         }
 
-        // 首帧的隐藏名单：BOX_LINK_HIDDEN=libfoo,bar（逗号分隔，短名或带 lib 前缀
-        // 都可以，normalize 会统一）。这是兼容层：没有它也能工作，服务端连上后会
-        // 立刻下发权威名单。
-        void apply_environment_hidden_libraries()
-        {
-            const char *value = getenv("BOX_LINK_HIDDEN");
-            if (value == nullptr || value[0] == '\0')
-            {
-                return;
-            }
-            std::vector<std::string> libraries;
-            const char *cursor = value;
-            while (*cursor != '\0')
-            {
-                const char *comma = strchr(cursor, ',');
-                const size_t length = comma != nullptr ? static_cast<size_t>(comma - cursor)
-                                                       : strlen(cursor);
-                size_t begin = 0;
-                size_t end = length;
-                while (begin < end && (cursor[begin] == ' ' || cursor[begin] == '\t'))
-                {
-                    ++begin;
-                }
-                while (end > begin && (cursor[end - 1] == ' ' || cursor[end - 1] == '\t'))
-                {
-                    --end;
-                }
-                if (end > begin)
-                {
-                    libraries.emplace_back(cursor + begin, end - begin);
-                }
-                if (comma == nullptr)
-                {
-                    break;
-                }
-                cursor = comma + 1;
-            }
-            if (!libraries.empty())
-            {
-                set_hidden_libraries(libraries);
-            }
-        }
-
-        // 可选的本地身份提示：BOX_LINK_IDENTITY=vuid,userId,baseVUid,packageName,processName
-        //
-        // 兼容层，不是必需路径：服务端按 pid 就能解析出全部身份（见
-        // link_service.cpp 的解析器回调）。只有在服务端解析器没装起来（例如
-        // 插件形态单独使用）时才靠它。
-        void apply_environment_identity(ClientInfo *info)
-        {
-            const char *value = getenv("BOX_LINK_IDENTITY");
-            if (value == nullptr || value[0] == '\0' || info == nullptr)
-            {
-                return;
-            }
-            const char *fields[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-            size_t lengths[5] = {0, 0, 0, 0, 0};
-            const char *cursor = value;
-            for (size_t index = 0; index < 5 && cursor != nullptr; ++index)
-            {
-                const char *comma = strchr(cursor, ',');
-                fields[index] = cursor;
-                lengths[index] = comma != nullptr ? static_cast<size_t>(comma - cursor)
-                                                  : strlen(cursor);
-                cursor = comma != nullptr ? comma + 1 : nullptr;
-            }
-            if (fields[0] != nullptr && lengths[0] > 0)
-            {
-                info->vuid = atoi(std::string(fields[0], lengths[0]).c_str());
-            }
-            if (fields[1] != nullptr && lengths[1] > 0)
-            {
-                info->userId = atoi(std::string(fields[1], lengths[1]).c_str());
-            }
-            if (fields[2] != nullptr && lengths[2] > 0)
-            {
-                info->baseVUid = atoi(std::string(fields[2], lengths[2]).c_str());
-            }
-            if (fields[3] != nullptr && lengths[3] > 0)
-            {
-                copy_truncated_span(info->packageName, sizeof(info->packageName), fields[3],
-                                    lengths[3]);
-            }
-            if (fields[4] != nullptr && lengths[4] > 0)
-            {
-                copy_truncated_span(info->processName, sizeof(info->processName), fields[4],
-                                    lengths[4]);
-            }
-        }
-
     } // namespace
 
-    void preload_init()
+    // 环境变量 / 配置里解析出 vpid。只有 BOX_VPID（或 VMCore.setVPID 提前写入的
+    // 那个值）算数；解析失败返回 -1。
+    static int32_t resolve_vpid()
     {
-        // 1. 先按环境变量把首帧的隐藏名单应用上，让 maps 视图立刻安全；
-        // 2. 再用本地可得的身份起连接线程，服务端连上后会下发权威的名单与配置。
-        apply_environment_hidden_libraries();
-
-        ClientInfo seed{};
-        seed.pid = static_cast<int32_t>(getpid());
-        seed.uid = static_cast<int32_t>(getuid());
-        apply_environment_identity(&seed);
-
+        const char *value = getenv(box::kVpidEnvName);
+        if (value != nullptr && value[0] != '\0')
         {
+            char *end = nullptr;
+            const long parsed = strtol(value, &end, 10);
+            if (end != value && parsed >= 0 && parsed <= 0x7FFFFFFF)
+            {
+                return static_cast<int32_t>(parsed);
+            }
+        }
+        // ART 进程在 VMCore.setVPID 之前还没有 vpid。
+        return box::kVpidUnknown;
+    }
+
+    namespace
+    {
+        // 把身份/配置写进本进程状态，并确保发送区存在。两条入口（构造函数与
+        // VMCore.setVPID）共用。
+        void prepare_state(int32_t vpid)
+        {
+            ClientInfo seed{};
+            seed.pid = static_cast<int32_t>(getpid());
+            seed.uid = static_cast<int32_t>(getuid());
+            seed.vpid = vpid;
+
             State &current = state();
             std::lock_guard<std::mutex> lock(current.mutex);
             current.info = seed;
@@ -567,11 +508,77 @@ namespace box::link
                 current.outbox = shm::create();
             }
         }
+    } // namespace
 
+    void preload_init()
+    {
+        const int32_t vpid = resolve_vpid();
+
+        // ART 进程（zygote fork）在 VMCore.setVPID 之前没有 vpid：这时只把模块列表
+        // 跑起来（hide/io/syscall 先装 hook），link 的传输层等 set_vpid 再启动。
+        // 真正的注册与 clientconfig 等待由 set_vpid 负责。
+        if (vpid < 0)
+        {
+            prepare_state(box::kVpidUnknown);
+            return;
+        }
+
+        prepare_state(vpid);
+        ClientInfo seed{};
+        seed.pid = static_cast<int32_t>(getpid());
+        seed.uid = static_cast<int32_t>(getuid());
+        seed.vpid = vpid;
         if (!sock::client_start(seed, &dispatch, &on_registered))
         {
             LOGW("link: unable to start the socket transport");
+            return;
         }
+
+        // 必须组件：拿到 clientconfig 之后才继续 preload（preload.cpp 里 link 排在最前，
+        // 这里阻塞返回，hide/io/syscall 才会接着安装）。
+        if (sock::client_wait_for_first_config(kBootstrapWaitMs))
+        {
+            box::io::set_vpid(vpid);
+            LOGI("link: clientconfig received (vpid=%d); continuing preload", vpid);
+        }
+        else
+        {
+            // service 还没就绪 / 被拒绝。降级继续，别把进程永久卡在构造函数里；
+            // 后台线程会继续重试，配置到了再补上。
+            LOGW("link: clientconfig not received within %d ms (vpid=%d); continuing",
+                 kBootstrapWaitMs, vpid);
+        }
+    }
+
+    bool set_vpid(int32_t vpid, bool wait_for_config)
+    {
+        if (vpid < 0)
+        {
+            return false;
+        }
+        // 先落 vpid：即使注册失败，exec 子进程时也能把正确的 BOX_VPID 传下去。
+        box::io::set_vpid(vpid);
+        prepare_state(vpid);
+
+        ClientInfo seed{};
+        seed.pid = static_cast<int32_t>(getpid());
+        seed.uid = static_cast<int32_t>(getuid());
+        seed.vpid = vpid;
+        if (!sock::client_start(seed, &dispatch, &on_registered))
+        {
+            return false;
+        }
+        if (!wait_for_config)
+        {
+            return true;
+        }
+        const bool ready = sock::client_wait_for_first_config(kBootstrapWaitMs);
+        if (!ready)
+        {
+            LOGW("link: clientconfig not received within %d ms (vpid=%d)", kBootstrapWaitMs,
+                 vpid);
+        }
+        return ready;
     }
 
     bool client_invoke_service(int32_t function_id, const uint8_t *data, size_t size,

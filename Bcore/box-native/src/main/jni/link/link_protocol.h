@@ -26,14 +26,22 @@ namespace box::link
 {
 
     // 协议版本：两端不一致直接拒绝注册，避免线格式漂移后互相解读错位。
-    constexpr int32_t kProtocolVersion = 1;
+    //
+    // 2：注册请求从 "hasIdentity + [ClientInfo]" 改为单个 vpid，回包在 RemoteConfig
+    //    之前追加解析好的 ClientInfo（service 按 vpid 发放 clientconfig）。
+    constexpr int32_t kProtocolVersion = 2;
 
     // 事务码。方向由「谁发起」决定，因此同一个码在两个方向上含义一致
     // （例如 kSockInvoke 无论谁发都是"调对方函数"）。
     enum SockCode : uint32_t
     {
-        // 客户端 → 服务端，连接后的第一条消息。in: i32 hasIdentity, [ClientInfo]
-        // out: i32 result, i32 hasHidden, RemoteConfig, [string[] hidden]
+        // 客户端 → 服务端，连接后的第一条消息。
+        //   in : i32 version, i32 vpid
+        //   out: i32 result, ClientInfo, i32 hasHidden, RemoteConfig, [string[] hidden]
+        //
+        // vpid 是唯一的身份键：service 据此查出 ProcessRecord，把完整 clientconfig
+        // （身份 + 目录前缀 + user id + 宿主包名）一次性发回。客户端拿到之后才继续
+        // 后续的 preload 模块（见 preload.cpp / link_client.cpp）。
         //
         // 配置与隐藏名单刻意随这条回包一起返回，而不是注册成功后再单独推一次：
         // 本函数跑在对端连接的读线程上，再发同步请求没人会读回包（必然等满超时）。

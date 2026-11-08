@@ -234,25 +234,10 @@ void init_file_redirect_hooks() {
 }
 
 void preload_init() {
-    // 访客进程的重定向配置通过环境变量下发；宿主进程没有这些变量，配置由 JNI set*
-    // 接口另行写入。
-    const char *internal = getenv("BOX_IO_INTERNAL_PREFIX");
-    const char *external = getenv("BOX_IO_EXTERNAL_PREFIX");
-    const char *user_id = getenv("BOX_IO_USER_ID");
-    const char *host_package = getenv("BOX_IO_HOST_PACKAGE");
-
-    if (internal != nullptr) {
-        set_internal_directory_prefix(internal);
-    }
-    if (external != nullptr) {
-        set_external_directory_prefix(external);
-    }
-    if (user_id != nullptr) {
-        set_redirect_user_id(atoi(user_id));
-    }
-    if (host_package != nullptr) {
-        set_host_package_name(host_package);
-    }
+    // 重定向配置不再从环境变量读取：link 模块（priority=0，排在本模块之前）已经按
+    // vpid 从宿主 service 取回 clientconfig，并通过 set_redirect_user_id /
+    // set_*_directory_prefix / set_host_package_name 发布到快照里。这里只需要装 hook，
+    // 快照里的值随时可读。宿主进程的配置则由 JNI 入口（VMCore.setVPID → link）写入。
 
     // 排查用：设了 BOX_IO_PATH_TRACE 才记录映射轨迹，正常运行时为零开销。
     const char *path_trace = getenv("BOX_IO_PATH_TRACE");
@@ -260,8 +245,8 @@ void preload_init() {
         set_path_trace_enabled(true);
     }
 
-    LOGI("io preload: installing path hooks in pid %d (uid=%s)", getpid(),
-         user_id != nullptr ? user_id : "?");
+    LOGI("io preload: installing path hooks in pid %d (vpid=%d)", getpid(),
+         redirect_vpid());
     init_file_redirect_hooks();
 }
 

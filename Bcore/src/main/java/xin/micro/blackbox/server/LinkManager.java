@@ -256,6 +256,54 @@ public final class LinkManager {
         }
     }
 
+    /**
+     * vpid → 完整 clientconfig（身份 + 运行期配置）。
+     *
+     * <p>这是新注册协议的主路径：native 子进程只上报一个 vpid，这里按 vpid 查出
+     * {@link ProcessRecord}，把 identity 与目录前缀一次打包发回去，子进程因此不必再靠
+     * 一堆 `BOX_IO_*` 环境变量拿配置。</p>
+     *
+     * @return {@code {vuid, userId, baseVUid, packageName, processName, internalPrefix,
+     *         externalPrefix, hostPackage}}；vpid 不在进程表里时返回 {@code null}
+     */
+    @Keep
+    public static String[] resolveByVpid(int vpid) {
+        if (vpid < 0) {
+            return null;
+        }
+        final ProcessRecord record;
+        try {
+            record = BProcessManager.get().findProcessByVpid(vpid);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to look up vpid " + vpid, e);
+            return null;
+        }
+        if (record == null || record.info == null) {
+            return null;
+        }
+        try {
+            File internal = BEnvironmentX.getVirtualRoot();
+            File external = BEnvironmentX.getExternalVirtualRoot();
+            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            if (internal == null || external == null || TextUtils.isEmpty(hostPackage)) {
+                return null;
+            }
+            return new String[]{
+                    String.valueOf(record.vuid),
+                    String.valueOf(record.userId),
+                    String.valueOf(record.baseVUid),
+                    safe(record.info.packageName),
+                    safe(record.processName),
+                    internal.getAbsolutePath(),
+                    external.getAbsolutePath(),
+                    hostPackage
+            };
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to compute the link config for vpid " + vpid, e);
+            return null;
+        }
+    }
+
     private static String safe(String value) {
         return value == null ? "" : value;
     }

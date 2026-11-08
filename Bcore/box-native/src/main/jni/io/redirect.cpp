@@ -18,6 +18,7 @@ namespace {
 
 std::mutex g_config_mutex;
 int g_config_user_id = 0;
+int g_config_vpid = -1;
 std::string g_config_internal;
 std::string g_config_external;
 std::string g_config_host;
@@ -61,6 +62,7 @@ void copy_trimmed(char *out, size_t capacity, const std::string &value) {
 void publish_snapshot_locked() {
     auto *snapshot = new RedirectSnapshot{};
     snapshot->user_id = g_config_user_id < 0 ? 0 : g_config_user_id;
+    snapshot->vpid = g_config_vpid;
     copy_trimmed(snapshot->internal_prefix, sizeof(snapshot->internal_prefix),
                  g_config_internal);
     copy_trimmed(snapshot->external_prefix, sizeof(snapshot->external_prefix),
@@ -124,6 +126,16 @@ void set_host_package_name(const char *package) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_host = package == nullptr ? "" : package;
     publish_snapshot_locked();
+}
+
+void set_vpid(int vpid) {
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_config_vpid = vpid;
+    publish_snapshot_locked();
+}
+
+int redirect_vpid() {
+    return g_config_vpid;
 }
 
 const RedirectSnapshot *redirect_snapshot() {

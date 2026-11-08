@@ -223,6 +223,18 @@ public final class LinkNative {
         return LinkManager.resolveConfig(userId, vpid, packageName);
     }
 
+    /**
+     * vpid → 完整 clientconfig。native 侧在注册时按这个 vpid 一次性取回身份与运行期
+     * 配置，塞进注册回包下发给子进程（子进程因此不再需要一堆配置环境变量）。
+     *
+     * @return {@code {vuid, userId, baseVUid, packageName, processName, internalPrefix,
+     *         externalPrefix, hostPackage}}，vpid 不在注册表里时返回 {@code null}
+     */
+    @Keep
+    public static String[] resolveByVpid(int vpid) {
+        return LinkManager.resolveByVpid(vpid);
+    }
+
     private static native boolean nInstallResolvers();
 
     private static native boolean nStartSocketServer();

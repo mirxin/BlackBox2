@@ -316,6 +316,28 @@ public class BProcessManager {
         }
     }
 
+    /**
+     * 按 vpid（虚拟进程槽位号）查进程记录。
+     *
+     * <p>vpid 是 native 侧唯一的身份键：被 exec 的子孙进程没有自己的进程记录，但它们
+     * 继承同一个 vpid，所以 service 只要按 vpid 就能查到它属于哪个虚拟应用、该用哪套
+     * 目录前缀。同一时刻 vpid 在 {@link #mPidsSelfLocked} 里唯一（见
+     * {@link #getUsingVPidL()}）。</p>
+     */
+    public ProcessRecord findProcessByVpid(int vpid) {
+        if (vpid < 0) {
+            return null;
+        }
+        synchronized (mProcessLock) {
+            for (ProcessRecord processRecord : mPidsSelfLocked) {
+                if (processRecord.vpid == vpid) {
+                    return processRecord;
+                }
+            }
+            return null;
+        }
+    }
+
     private static String getProcessName(Context context, int pid) {
         String processName = null;
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);

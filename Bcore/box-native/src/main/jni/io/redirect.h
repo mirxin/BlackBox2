@@ -16,10 +16,15 @@ void set_redirect_user_id(int user_id);
 void set_internal_directory_prefix(const char *prefix);
 void set_external_directory_prefix(const char *prefix);
 void set_host_package_name(const char *package);
+// 本进程所属的虚拟进程槽位号。它不是路径重定向参数，但和上面几项一起从 link 的
+// clientconfig 下发；execve 时要把这个值写进子进程的唯一引导变量 BOX_VPID。
+void set_vpid(int vpid);
+int redirect_vpid();
 
 // 无堆分配、无加锁的只读快照，供 vfork 子进程使用。
 struct RedirectSnapshot {
     int user_id;
+    int vpid;
     char internal_prefix[PATH_MAX];
     char external_prefix[PATH_MAX];
     char host_package[256];

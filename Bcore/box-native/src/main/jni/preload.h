@@ -29,7 +29,8 @@ void register_module(const char *name, InitCallback callback, int priority = 100
 int run();
 
 // 当前进程是否被显式要求执行 preload 初始化。
-// 通用开关为 BOX_VM_PRELOAD=1，同时兼容旧的 BOX_IO_GUEST=1。
+// 判定依据是唯一的引导变量 BOX_VPID（一个十进制 vpid）：只有被 exec 注入它的虚拟进程
+// 才会在构造函数里自动跑 preload。宿主 / zygote fork 出来的进程改由 JNI 入口触发。
 bool is_enabled();
 
 }  // namespace box::preload

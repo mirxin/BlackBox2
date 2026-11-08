@@ -152,16 +152,17 @@ public class BClient extends IBClient.Stub {
 
         Log.e(TAG, "EVENT: Client Init Process");
 
-        VMCore.load();// wtf??? 这个应该不被加载的
-        VMCore.setUserId(clientConfig.userId);
-        VMCore.setInternalDirectoryPrefix(BEnvironmentX.getVirtualRoot().getAbsolutePath());
-        VMCore.setExternalDirectoryPrefix(BEnvironmentX.getExternalVirtualRoot().getAbsolutePath());
-        // 宿主的私有目录必须保持真实路径：native IO hook 不能把 /data/user_de/0/<host>
-        // 之类的路径重定向进虚拟树，否则 libEGL 等系统库会因为虚拟侧目录不存在而 ENOENT。
-        VMCore.setHostPackageName(ProcessCore.getInstance().getHostPackageName());
+        VMCore.load();
+        // 把 vpid 交给 native：link 会按它向宿主 :black 的 service 注册，并拿回完整
+        // clientconfig（目录前缀 / user id / 宿主包名 / 身份）。之后 io 重定向不再需要
+        // 单独下发 setUserId / set*DirectoryPrefix / setHostPackageName。
+        VMCore.setVPID(clientConfig.vpid);
         VMCore.initIORedirect();
 
         //java space的实现 见 DEVELPOER.md
+        // 与 native 的 RedirectSnapshot.vpid 同步（DEVELOPER.md 要求 PathRedirect 与
+        // redirect.cpp 的配置保持同构）：vpid 不参与路径映射，只是配置元数据。
+        PathRedirect.setVpid(clientConfig.vpid);
         PathRedirect.configure(clientConfig.userId,
                                  BEnvironmentX.getVirtualRoot().getAbsolutePath(),
                                  BEnvironmentX.getExternalVirtualRoot().getAbsolutePath(),

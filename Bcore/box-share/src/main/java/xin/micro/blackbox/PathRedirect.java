@@ -42,22 +42,29 @@ public final class PathRedirect {
     private static final Object CONFIG_LOCK = new Object();
 
     private static volatile int sUserId = 0;
+    // 本进程所属的虚拟进程槽位号。与 native box::io 的 RedirectSnapshot.vpid 同构：
+    // 它不参与路径映射，只是随 clientconfig 一起下发的配置元数据（native 侧用它给
+    // exec 出的子进程写 BOX_VPID）。按 DEVELOPER.md 的要求与 redirect.cpp 同步。
+    private static volatile int sVpid = -1;
     private static volatile String sInternalPrefix = "";
     private static volatile String sExternalPrefix = "";
     private static volatile String sHostPackage = "";
 
     /** 不可变快照：set* 时整体重建并原子发布，读方只做一次 get。 */
     private static final AtomicReference<Snapshot> SNAPSHOT =
-            new AtomicReference<>(new Snapshot(0, "", "", ""));
+            new AtomicReference<>(new Snapshot(0, -1, "", "", ""));
 
     private static final class Snapshot {
         final int userId;
+        final int vpid;
         final String internalPrefix;   // 已去掉尾部 '/'
         final String externalPrefix;   // 已去掉尾部 '/'
         final String hostPackage;
 
-        Snapshot(int userId, String internalPrefix, String externalPrefix, String hostPackage) {
+        Snapshot(int userId, int vpid, String internalPrefix, String externalPrefix,
+                 String hostPackage) {
             this.userId = Math.max(userId, 0);
+            this.vpid = vpid;
             this.internalPrefix = trimTrailingSlashes(internalPrefix);
             this.externalPrefix = trimTrailingSlashes(externalPrefix);
             this.hostPackage = hostPackage == null ? "" : hostPackage;
@@ -69,7 +76,21 @@ public final class PathRedirect {
     }
 
     private static void publishSnapshotLocked() {
-        SNAPSHOT.set(new Snapshot(sUserId, sInternalPrefix, sExternalPrefix, sHostPackage));
+        SNAPSHOT.set(new Snapshot(sUserId, sVpid, sInternalPrefix, sExternalPrefix,
+                                  sHostPackage));
+    }
+
+    /** 单独设置 vpid（clientconfig 到手后由 BClient.initProcess 调用）。 */
+    public static void setVpid(int vpid) {
+        synchronized (CONFIG_LOCK) {
+            sVpid = vpid;
+            publishSnapshotLocked();
+        }
+    }
+
+    /** 当前 vpid；-1 表示还不知道。 */
+    public static int vpid() {
+        return snapshot().vpid;
     }
 
     /** 一次性配置全部参数。 */

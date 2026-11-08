@@ -9,6 +9,7 @@
 #include "hide/map_hider.h"
 #include "io/io_hook.h"
 #include "io/redirect.h"
+#include "link/link_client.h"
 #include "preload.h"
 #include "syscall/syscall_hook.h"
 
@@ -92,68 +93,17 @@ Java_xin_micro_blackbox_client_VMCore_fakeBuild(JNIEnv *env, jclass clazz)
 }
 
 
+// 告诉 native 本进程的 vpid。这是 ART 进程的引导入口：zygote fork 出来的进程没有
+// BOX_VPID 环境变量，Java 侧在 ClientConfig 到手后调这里补上；native 会立刻用这个
+// vpid 向 link service 注册，并阻塞到 service 下发 clientconfig（目录前缀 / user id /
+// 宿主包名 / 身份）为止。之后 io 重定向所需的配置就全齐了，不再需要 setUserId /
+// setInternalDirectoryPrefix / setExternalDirectoryPrefix / setHostPackageName。
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setUserId(JNIEnv *env, jclass clazz, jint userId)
+Java_xin_micro_blackbox_client_VMCore_setVPID(JNIEnv *env, jclass clazz, jint vpid)
 {
-    // 配置由 io 模块加锁保护，避免 hook 线程读到写了一半的 std::string。
-    box::io::set_redirect_user_id(userId);
-}
-
-// /storage/emulated/*/Android/data/xin.micro.blackbox/virtual/
-JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setInternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
-{
-    if (prefix == nullptr) {
-        return;
-    }
-
-    const char *prefixChars = env->GetStringUTFChars(prefix, nullptr);
-    if (prefixChars == nullptr) {
-        return; // 内存不足
-    }
-
-    box::io::set_internal_directory_prefix(prefixChars);
-
-    // 用完必须释放！
-    env->ReleaseStringUTFChars(prefix, prefixChars);
-}
-
-// /data/data/xin.micro.blackbox/virtual/
-JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setExternalDirectoryPrefix(JNIEnv *env, jclass clazz, jstring prefix)
-{
-    if (prefix == nullptr) {
-        return;
-    }
-
-    const char *prefixChars = env->GetStringUTFChars(prefix, nullptr);
-    if (prefixChars == nullptr) {
-        return; // 内存不足
-    }
-
-    box::io::set_external_directory_prefix(prefixChars);
-
-    // 用完必须释放！
-    env->ReleaseStringUTFChars(prefix, prefixChars);
-}
-
-// 宿主包名：宿主自身的私有目录不能被重定向进虚拟根（见 io/redirect.h）。
-JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setHostPackageName(JNIEnv *env, jclass clazz, jstring packageName)
-{
-    if (packageName == nullptr) {
-        return;
-    }
-
-    const char *packageChars = env->GetStringUTFChars(packageName, nullptr);
-    if (packageChars == nullptr) {
-        return; // 内存不足
-    }
-
-    box::io::set_host_package_name(packageChars);
-
-    // 用完必须释放！
-    env->ReleaseStringUTFChars(packageName, packageChars);
+    (void) env;
+    (void) clazz;
+    box::link::set_vpid(static_cast<int32_t>(vpid), /*wait_for_config=*/true);
 }
 
 // 设置 hide 策略位掩码（见 hide/hide_policy.h）。只在宿主进程有意义：它同时会让

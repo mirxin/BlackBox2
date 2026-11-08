@@ -20,7 +20,7 @@ public class ClientMain {
     public void init() {
         Log.i("[CoreApp]", "EVENT: ClientMain");
 
-        VMCore.load();//自动调用initPreload
+        VMCore.load();// 只加载 native 库；link 注册在 setVPID(vpid) 时才真正开始
         VMCore.fakeBuild();
         PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir());
 

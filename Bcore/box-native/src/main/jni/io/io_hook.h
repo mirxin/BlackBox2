@@ -9,8 +9,8 @@ namespace box::io {
 // 初始化文件操作重定向 Hook。幂等，并发安全。
 void init_file_redirect_hooks();
 
-// preload 入口：先从环境变量 BOX_IO_INTERNAL_PREFIX / BOX_IO_EXTERNAL_PREFIX /
-// BOX_IO_USER_ID / BOX_IO_HOST_PACKAGE 读取配置，再安装 hook。幂等。
+// preload 入口：安装 hook。重定向配置（目录前缀 / user id / 宿主包名 / vpid）由 link
+// 模块先行从宿主 service 取回并发布到快照里，这里不再读任何 BOX_IO_* 环境变量。幂等。
 void preload_init();
 
 }  // namespace box::io

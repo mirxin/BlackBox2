@@ -15,6 +15,7 @@
 #include "log.h"
 #include "preload.h"
 #include "syscall/syscall_hook.h"
+#include "vm_vpid.h"
 
 // 通用 preload 入口（只编译进 libvmpreload.so）。
 //
@@ -25,12 +26,12 @@
 // 的 exec hook 通过 LD_PRELOAD 注入到每个访客进程；本库的构造函数在 main() 之前执行
 // 所有已注册模块的初始化，后续访客进程再依次继承 LD_PRELOAD，形成链式覆盖。
 //
-// 宿主进程：libvmcore.so 通过 DT_NEEDED 加载本库，但宿主不会 LD_PRELOAD 本库，所以
-// 业务模块（hide/io 等）仍由 BOX_VM_PRELOAD 开关控制，宿主改由 JNI 入口显式调用
-// box::preload::run()，与访客共用同一套回调（同一份代码，不再重复编译）。
+// 宿主进程 / zygote fork 出来的 ART 进程：libvmcore.so 通过 DT_NEEDED 加载本库，
+// 但它们没有 BOX_VPID，所以构造函数直接返回，改由 JNI 入口（VMCore.initPreload）
+// 显式调用 box::preload::run()，与访客共用同一套回调（同一份代码，不再重复编译）。
 //
 // 已移除的模块：早期还有 quit（终止广播接收者）与 fatal（致命信号接管），两者都
-// 属于“无条件安装、不受 BOX_VM_PRELOAD 门控”的特例。现在终止走的是宿主侧
+// 属于“无条件安装、不受门控”的特例。现在终止走的是宿主侧
 // ProcessCore 的常规 kill 路径，fatal 的职责由 io/crc 中的崩溃日志埋点承担，所以
 // 这两个模块连同它们的特例逻辑一起删掉了；本文件不再有任何绕过门控的入口。
 namespace box::preload {
@@ -64,16 +65,21 @@ bool &has_run() {
 }
 
 // 内置模块。priority 越小越先执行：
+//   link  是必须组件，排在最前：它拿 BOX_VPID 向宿主 link service 注册、阻塞到
+//         clientconfig（目录前缀 / user id / 宿主包名 / 身份）下发为止，之后才轮到
+//         其它模块。io 的路径重定向配置就来自这里，所以 link 必须先落定。
 //   hide 先装 /proc/self/maps 过滤，之后的 io/syscall 才能看到隐藏后的映射视图；
-//   io 依赖 hide 已就绪的映射视图；
+//   io 依赖 hide 已就绪的映射视图（配置由 link 提前注入，见上一段）；
 //   syscall 挂 vApp SO 加载监听；
-//   crc 依赖 hide 的 read hook 与 io/syscall 的既有 hook 布局，必须排在它们之后；
-//   link 只用 hide 的 maps 行过滤器做「运行期下发的 so 隐藏」，必须排在 hide 之后；
-//        它自己起一条 AF_UNIX 连接线程（不需要 ART、不需要环境变量），所以也排在
-//        最后，别拖慢前面几个模块的 hook 安装。
+//   crc 依赖 hide 的 read hook 与 io/syscall 的既有 hook 布局，必须排在它们之后。
+//
+// 以前 link 排在最后（500）是因为它要接管 hide 的 maps 行过滤器。现在提前到 0 也安全：
+// link 下发隐藏名单时只往 hide 的原子槽里写函数指针（见 link_hidden.cpp），hide 无论
+// 何时安装 read hook，读到的都是这份过滤器。
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
+        register_module("link", &box::link::preload_init, 0);
         // hide 只改“视图”，不碰真实内存布局；具体做哪几项由 hide_policy 决定
         // （默认不含 VMA 合并 / 内存替换 / 整条删模块，那三项会破坏扫描器看到的
         // 映射拓扑）。装完 map hider 之后它会自检视图一致性，不一致就自动降级。
@@ -83,9 +89,6 @@ void register_builtin_modules() {
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook
         // 布局，必须排在它们之后。
         // register_module("crc", &box::crc::preload_init, 400);
-        // link 排在最后：它接管 hide 的 maps 行过滤器，并且只起一个后台连接线程
-        // （不阻塞、不需要 ART、不依赖任何环境变量）。
-        register_module("link", &box::link::preload_init, 500);
     });
 }
 
@@ -154,8 +157,16 @@ int run() {
 }
 
 bool is_enabled() {
-    const char *enabled = getenv("BOX_VM_PRELOAD");
-    return enabled != nullptr && strcmp(enabled, "1") == 0;
+    // 引导开关与身份合并成一个变量：只有被 exec 注入 BOX_VPID 的虚拟进程才在构造函数
+    // 里自动跑 preload。宿主进程 / zygote fork 出来还没身份的进程没有这个变量，改由
+    // JNI 入口（VMCore 的 initPreload / setVPID）显式触发。
+    const char *value = getenv(box::kVpidEnvName);
+    if (value == nullptr || value[0] == '\0') {
+        return false;
+    }
+    char *end = nullptr;
+    const long parsed = strtol(value, &end, 10);
+    return end != value && parsed >= 0;
 }
 
 }  // namespace box::preload
@@ -163,9 +174,9 @@ bool is_enabled() {
 // 访客进程的 preload 入口。构造函数在 main() 之前运行，因此这里只做必须早于
 // guest 业务代码的安装动作。
 //
-// 全部模块都受 BOX_VM_PRELOAD 门控，没有例外（早期的 quit/fatal 曾要求无条件安装，
+// 全部模块都受 BOX_VPID 门控，没有例外（早期的 quit/fatal 曾要求无条件安装，
 // 那两个模块已删除，见文件开头注释）。宿主进程同样会执行到这里（它也是被
-// System.loadLibrary 加载的），但宿主不会设置 BOX_VM_PRELOAD，于是直接返回，
+// System.loadLibrary 加载的），但宿主没有 BOX_VPID，于是直接返回，
 // 改由 JNI 入口显式调用 box::preload::run()。
 extern "C" __attribute__((constructor)) void vm_preload_init() {
     if (!box::preload::is_enabled()) {

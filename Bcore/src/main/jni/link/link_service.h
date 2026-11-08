@@ -34,14 +34,25 @@ namespace box::link
     // 返回 false 表示这个 pid 不属于任何虚拟应用（宿主自己的辅助进程等）。
     using ClientResolver = bool (*)(int32_t pid, ClientInfo *info);
 
+    // 按 vpid 解析完整 clientconfig（身份 + 运行期配置）。vpid 是客户端在注册请求里
+    // 上报的唯一身份键；pid/uid 仍以 SO_PEERCRED 为准，由调用方覆盖。
+    //
+    // 返回 false 表示这个 vpid 不在注册表里（service 侧查不到 ProcessRecord），
+    // 此时退回按 pid 的三级解析 + 兜底配置。
+    using VpidResolver = bool (*)(int32_t vpid, ClientInfo *info, RemoteConfig *config);
+
     // 给一个已解析的身份构造运行时配置（虚拟根目录、外部虚拟根目录、宿主包名）。
     // 每个虚拟应用的前缀不同，所以必须逐个算，不能用一份全局配置。
     // 返回 false 表示算不出来，此时用 service_set_remote_config 的兜底值。
     using ConfigResolver = bool (*)(const ClientInfo &info, RemoteConfig *config);
 
     // 安装解析器（Java 侧在 LinkManager.init() 里装）。可为 nullptr：那样就只能靠
-    // 客户端自报身份或祖先链，配置退回到 service_set_remote_config 的兜底值。
+    // pid 解析 / 祖先链，配置退回到 service_set_remote_config 的兜底值。
     void service_set_resolver(ClientResolver client_resolver, ConfigResolver config_resolver);
+
+    // 安装按 vpid 的 clientconfig 解析器（Java 侧在 LinkManager.init() 里装）。
+    // 装了之后注册表优先用它：vpid → 完整身份 + 配置，一次到位。
+    void service_set_vpid_resolver(VpidResolver vpid_resolver);
 
     // 打开 socket 通道（AF_UNIX / SOCK_SEQPACKET 抽象命名空间 `\0blackbox.link.<uid>`）。
     // 地址只由 uid 推导，不需要任何环境变量。幂等。

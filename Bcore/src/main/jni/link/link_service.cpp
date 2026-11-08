@@ -1,5 +1,5 @@
-// 服务进程（宿主 :black）侧的 link 注册表与下发实现。协议见 link_protocol.h，
-// 传输见 link_socket.cpp，数据面见 link_shm.cpp。
+// 服务进程（宿主 :black）侧的 link 注册表与下发实现（service 侧专属，只编进
+// libbmlink.so；两端共用的协议/传输/数据面仍在 Bcore/box-native/src/main/jni/link/）。
 //
 // 设计要点：
 //   * 注册表按 pid 索引。身份优先问 Java 侧装的 ClientResolver（内部走
@@ -66,6 +66,7 @@ namespace box::link
             bool has_fallback_config = false;
             ClientResolver client_resolver = nullptr;
             ConfigResolver config_resolver = nullptr;
+            VpidResolver vpid_resolver = nullptr;
         };
 
         // 容器 heap-new 且不析构：本库在宿主进程里只活一份，进程退出由内核回收。
@@ -75,6 +76,39 @@ namespace box::link
             return *instance;
         }
 
+        // vpid → 完整身份 + 运行期配置。成功时 info/config 都填好（pid/uid 仍由调用方
+        // 以内核 SO_PEERCRED 为准覆盖）。解析器必须在锁外调用：它会回调 Java
+        // （BProcessManager），持锁调用必然自锁。
+        bool resolve_client_by_vpid(int32_t vpid, ClientInfo *info, RemoteConfig *config)
+        {
+            if (vpid < 0 || info == nullptr || config == nullptr)
+            {
+                return false;
+            }
+
+            VpidResolver resolver = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(state().mutex);
+                resolver = state().vpid_resolver;
+            }
+            if (resolver == nullptr)
+            {
+                return false;
+            }
+
+            ClientInfo resolved{};
+            RemoteConfig computed{};
+            if (!resolver(vpid, &resolved, &computed))
+            {
+                return false;
+            }
+            resolved.vpid = vpid;
+            *info = resolved;
+            *config = computed;
+            return true;
+        }
+
+        // 扫描已注册表里第一条匹配的 pid（仅用于按 pid 回退时判断重复注册）。
         bool is_registered_pid(int32_t pid, void *context)
         {
             (void) context;
@@ -426,29 +460,51 @@ namespace box::link
                              std::vector<uint8_t> *reply)
         {
             wire::Reader reader(body, size);
-            int32_t has_identity = 0;
-            if (!reader.i32(&has_identity))
+            int32_t version = 0;
+            int32_t vpid = -1;
+            if (!reader.i32(&version) || !reader.i32(&vpid))
             {
                 return false;
             }
-            ClientInfo reported{};
-            if (has_identity != 0 && !reader.client_info(&reported))
+            if (version != kProtocolVersion)
             {
-                return false;
-            }
-
-            ClientInfo info{};
-            if (!resolve_client(peer_pid, peer_uid, has_identity != 0 ? &reported : nullptr, &info))
-            {
-                // 认不出：可能是宿主自己的辅助进程，也可能是"身份还没被告诉"的
-                // 访客进程（preload 阶段 Java 尚未起来）。客户端会放慢重试。
+                LOGW("link: pid=%d speaks protocol %d, expected %d", peer_pid, version,
+                     kProtocolVersion);
                 wire::Writer writer;
-                writer.i32(kErrPermission);
+                writer.i32(kErrVersion);
                 *reply = std::move(writer.data());
                 return true;
             }
 
-            const RemoteConfig config = config_for(info);
+            ClientInfo info{};
+            RemoteConfig config{};
+            // 首选按 vpid 一次性拿全（Java 解析器里查 BProcessManager）。解析器必须
+            // 在锁外调用 —— 它会回调 Java，持锁必然自锁。
+            bool resolved = resolve_client_by_vpid(vpid, &info, &config);
+            if (!resolved)
+            {
+                // 回退：按 pid 的三级解析 + 兜底配置（兼容 vpid 未知 / 解析器未装）。
+                if (!resolve_client(peer_pid, peer_uid, nullptr, &info))
+                {
+                    // 认不出：可能是宿主自己的辅助进程，也可能是 vpid 还没被告诉的
+                    // 访客进程。客户端会放慢重试。
+                    wire::Writer writer;
+                    writer.i32(kErrPermission);
+                    *reply = std::move(writer.data());
+                    return true;
+                }
+                config = config_for(info);
+            }
+
+            // pid/uid 始终以内核 SO_PEERCRED 为准；vpid 用请求里那个（回退路径下
+            // resolve_client 不填它，config_for 也可能给 0）。
+            info.pid = peer_pid;
+            info.uid = peer_uid;
+            if (vpid >= 0)
+            {
+                info.vpid = vpid;
+                config.vpid = vpid;
+            }
 
             std::vector<std::string> hidden;
             bool reject_full = false;
@@ -476,6 +532,7 @@ namespace box::link
             }
 
             writer.i32(kOk);
+            writer.client_info(info);
             writer.i32(hidden.empty() ? 0 : 1);
             writer.remote_config(config);
             if (!hidden.empty())
@@ -483,8 +540,10 @@ namespace box::link
                 writer.strings(hidden);
             }
             *reply = std::move(writer.data());
-            LOGI("link: pid=%d registered (%s)", peer_pid,
-                 info.processName[0] != '\0' ? info.processName : "inherited");
+            LOGI("link: pid=%d registered (%s, vpid=%d)",
+                 peer_pid,
+                 info.processName[0] != '\0' ? info.processName : "inherited",
+                 info.vpid);
             return true;
         }
 
@@ -684,6 +743,13 @@ namespace box::link
         std::lock_guard<std::mutex> lock(s.mutex);
         s.client_resolver = client_resolver;
         s.config_resolver = config_resolver;
+    }
+
+    void service_set_vpid_resolver(VpidResolver vpid_resolver)
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.vpid_resolver = vpid_resolver;
     }
 
     bool service_socket_start(uint32_t uid)

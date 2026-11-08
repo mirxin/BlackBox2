@@ -40,7 +40,6 @@ constexpr size_t kMaxArgv = 256;
 constexpr int kTraceLineLimit = 200;
 
 struct ExecState {
-    char syscall_hook_env[256];
     // 由初始化线程发布，execve 可能在任何线程上读，必须原子。
     std::atomic<bool> ready{false};
 };
@@ -199,14 +198,6 @@ void prepare_exec_hook() {
         resolve_guest_shim(info.dli_fname, &g_shim);
     }
 
-    // syscall hook 开关随进程继承，提前读一次，之后不再 getenv。
-    const char *hook_switch = getenv("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK");
-    if (hook_switch != nullptr && hook_switch[0] != '\0') {
-        FixedBuffer writer{g_state.syscall_hook_env, sizeof(g_state.syscall_hook_env)};
-        writer.append("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=");
-        writer.append(hook_switch);
-    }
-
     g_state.ready.store(true, std::memory_order_release);
 }
 
@@ -299,8 +290,9 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     // （sh / logcat / grep / toybox……）路径不在虚拟树里，(a) 不会成立 ——
     // 于是这些进程拿不到 hook，既不会被重定向，也注册不到宿主（正是真机上
     // 「只显示了 4 个进程」的另一半原因）。
-    // 虚拟进程的子孙一律视为同一条链上的进程：继承 BOX_IO_*、继承 BOX_VM_PRELOAD，
-    // 于是 exec 之后构造函数会重新跑一遍模块、由 link 的 socket 通道重新注册。
+    // 虚拟进程的子孙一律视为同一条链上的进程：只继承一个 BOX_VPID（子进程凭它向
+    // link service 取回完整 clientconfig），于是 exec 之后构造函数会重新跑一遍模块、
+    // 由 link 的 socket 通道重新注册并按 vpid 拿回目录前缀等配置。
     const RedirectSnapshot *snapshot = redirect_snapshot();
     const bool virtual_process =
             snapshot != nullptr && snapshot->internal_prefix[0] != '\0';
@@ -308,7 +300,6 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     ExecEnvRequest request;
     request.envp = envp;
     request.guest_elf = guest_elf;
-    request.syscall_hook_env = g_state.syscall_hook_env;
     request.inject_guest = program_is_guest || interpreter_is_guest || virtual_process;
     request.shim = &g_shim;
 

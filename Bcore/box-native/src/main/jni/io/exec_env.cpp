@@ -5,14 +5,19 @@
 
 #include "exec_env.h"
 #include "exec_util.h"
-#include "hide/hide_policy.h"
 #include "io_util.h"
 #include "redirect.h"
 #include "syscall_util.h"
+#include "vm_vpid.h"
 
-// execve 的环境变量组装。访客程序靠三样东西获得路径虚拟化：BOX_IO_* 配置、
-// LD_PRELOAD 里的 shim、LD_LIBRARY_PATH 里的 shim 目录。调用方原有的这两个变量里
-// 可能写着访客路径，必须先映射成真实路径再下发。
+// execve 的环境变量组装。访客程序靠三样东西获得路径虚拟化：LD_PRELOAD 里的 shim、
+// LD_LIBRARY_PATH 里的 shim 目录，以及 shim 启动时凭 vpid 从宿主 link service 取回的
+// clientconfig。调用方原有的这两个变量里可能写着访客路径，必须先映射成真实路径再下发。
+//
+// 被 exec 的进程只需要知道自己属于哪个虚拟进程槽位（BOX_VPID），目录前缀 / user id /
+// 宿主包名这些配置一律不再通过环境变量传递 —— 它们由 service 按 vpid 下发，见
+// docs/link.md。这样父子之间的引导面只有一个整数，不会出现"旧环境变量没清干净"之类的
+// 错位，也不必为每个虚拟应用各维护一整套变量。
 //
 // 所有缓冲放在 .bss 而不是栈上：execve 可能由 vfork 子进程在调用线程的栈上执行。
 namespace box::io {
@@ -22,10 +27,8 @@ constexpr size_t kMaxEnv = 512;
 constexpr size_t kEnvCapacity = kMaxEnv - 1;  // 留一格给结尾 nullptr
 constexpr size_t kLibraryPathCapacity = 8192;
 constexpr size_t kPreloadCapacity = 4096;
-// 注入的 BOX_* 与 LD_* 条目上限，用于预留空间判断：
-//   BOX_VM_PRELOAD + syscall_hook_env + 4 个 BOX_IO_* + BOX_HIDE_FEATURES
-//   + LD_LIBRARY_PATH + LD_PRELOAD，再留一点余量。
-constexpr size_t kInjectedEnvEntries = 10;
+// 注入的条目上限（预留空间判断）：BOX_VPID + LD_LIBRARY_PATH + LD_PRELOAD，再留余量。
+constexpr size_t kInjectedEnvEntries = 4;
 
 struct EnvScratch {
     char *final_env[kMaxEnv];
@@ -41,11 +44,7 @@ struct EnvScratch {
     char merged_preload[kPreloadCapacity];
     char ld_library_entry[kLibraryPathCapacity + 32];
     char ld_preload_entry[kPreloadCapacity + 32];
-    char box_internal_entry[PATH_MAX + 32];
-    char box_external_entry[PATH_MAX + 32];
-    char box_user_entry[64];
-    char box_host_entry[288];
-    char box_hide_entry[64];
+    char box_vpid_entry[64];
 
     // 列表逐项映射的中转区，避免每次调用都要一段栈空间。
     char list_item[PATH_MAX];
@@ -419,23 +418,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return true;
     };
 
-    // 把当前 hide 策略编码成 BOX_HIDE_FEATURES 追加进 envp。
-    //
-    // 用十进制位掩码而不是名字列表：访客进程里的 hide_policy 两种都认，但掩码
-    // 不会因为版本之间的名字改动而失配；解析失败时访客会退回自己的默认值。
-    auto push_hide_features = [&]() {
-        char spec[24];
-        if (box::hide::hide_environment_spec(spec, sizeof(spec)) == 0) {
-            return;
-        }
-        FixedBuffer writer{s.box_hide_entry, sizeof(s.box_hide_entry)};
-        writer.append("BOX_HIDE_FEATURES=");
-        writer.append(spec);
-        if (writer.ok) {
-            push_env(s.box_hide_entry);
-        }
-    };
-
     for (size_t i = 0; request.envp != nullptr && request.envp[i] != nullptr; ++i) {
         const char *entry = request.envp[i];
         const char *equals = strchr(entry, '=');
@@ -444,12 +426,13 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
 
         // 这些变量由本模块统一下发，丢掉调用方的旧值。
         //
-        // BOX_HIDE_* 也必须丢掉：bionic 的 getenv 取的是第一个匹配项，若调用方
-        // 自己传了一个旧的 BOX_HIDE_FEATURES，我们后面追加的新值就会被它盖住。
+        // 尤其是 BOX_IO_ / BOX_VM_ / BOX_HIDE_ / BOX_VPID：bionic 的 getenv 取的是
+        // 第一个匹配项，调用方若还带着上一代流程遗留的旧值，会把我们新写的盖住。
         if (request.inject_guest && equals != nullptr &&
             (name_has_prefix(entry, name_length, "BOX_IO_") ||
              name_has_prefix(entry, name_length, "BOX_VM_") ||
-             name_has_prefix(entry, name_length, "BOX_HIDE_"))) {
+             name_has_prefix(entry, name_length, "BOX_HIDE_") ||
+             entry_name_is(entry, name_length, box::kVpidEnvName))) {
             continue;
         }
         if (equals != nullptr && has_ld_library_path &&
@@ -470,45 +453,17 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         if (env_count + kInjectedEnvEntries > kEnvCapacity) {
             overflow = true;
         } else {
-            push_env(const_cast<char *>("BOX_VM_PRELOAD=1"));
-            if (request.syscall_hook_env != nullptr &&
-                request.syscall_hook_env[0] != '\0') {
-                push_env(const_cast<char *>(request.syscall_hook_env));
-            }
-            // hide 策略随 exec 继承：访客进程的 libvmpreload 只靠这个环境变量
-            // 恢复宿主选定的隐藏档位，否则会退回自己的默认值，父子两套行为。
-            push_hide_features();
-            if (config != nullptr) {
-                FixedBuffer internal_writer{s.box_internal_entry,
-                                            sizeof(s.box_internal_entry)};
-                internal_writer.append("BOX_IO_INTERNAL_PREFIX=");
-                internal_writer.append(config->internal_prefix);
-                if (internal_writer.ok) {
-                    push_env(s.box_internal_entry);
-                }
-
-                FixedBuffer external_writer{s.box_external_entry,
-                                            sizeof(s.box_external_entry)};
-                external_writer.append("BOX_IO_EXTERNAL_PREFIX=");
-                external_writer.append(config->external_prefix);
-                if (external_writer.ok) {
-                    push_env(s.box_external_entry);
-                }
-
-                FixedBuffer user_writer{s.box_user_entry, sizeof(s.box_user_entry)};
-                user_writer.append("BOX_IO_USER_ID=");
-                char user_id[16];
-                format_decimal(config->user_id, user_id, sizeof(user_id));
-                user_writer.append(user_id);
-                if (user_writer.ok) {
-                    push_env(s.box_user_entry);
-                }
-
-                FixedBuffer host_writer{s.box_host_entry, sizeof(s.box_host_entry)};
-                host_writer.append("BOX_IO_HOST_PACKAGE=");
-                host_writer.append(config->host_package);
-                if (host_writer.ok) {
-                    push_env(s.box_host_entry);
+            // 唯一的引导变量：子进程凭这个 vpid 向 link service 注册并取回 clientconfig
+            // （目录前缀、user id、宿主包名、vuid、包名、进程名都在里面）。其余 BOX_*
+            // 配置变量一律不再下发。vpid 未知（-1）时不下发，子进程会按"非虚拟进程"处理。
+            const int vpid = config != nullptr ? config->vpid : box::kVpidUnknown;
+            if (vpid >= 0) {
+                FixedBuffer writer{s.box_vpid_entry, sizeof(s.box_vpid_entry)};
+                writer.append(box::kVpidEnvName);
+                writer.append_char('=');
+                writer.append_decimal(vpid);
+                if (writer.ok) {
+                    push_env(s.box_vpid_entry);
                 }
             }
         }

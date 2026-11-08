@@ -3,13 +3,15 @@
 
 // 沿 /proc/<pid>/stat 的 ppid 链找一个"已知身份"的祖先进程。
 //
-// 服务端用它给没有 ART 的 native 子进程归属身份：访客用 ProcessBuilder 起了一个
+// service 侧专属（Bcore/src/main/jni/link/，只编进 libbmlink.so，不进访客 shim）：
+// 服务端用它给没有 ART 的 native 子进程归属身份。访客用 ProcessBuilder 起了一个
 // `ls -la /`，这个 ls 进程既没有 JavaVM 也不认识环境变量里的虚拟路径，唯一能说明
 // "它属于哪个虚拟应用"的线索就是它的父进程链 —— 最终会走到那个有 ART 的访客进程，
-// 而后者已经用自己的 ClientInfo 注册过了。
+// 而后者已经用自己的 ClientInfo 注册过了。唯一调用方是 link_service.cpp 的
+// resolve_client（身份解析的第三级）。
 //
-// 只做只读的 /proc 解析：不 fork、不分配大缓冲区（预加载库跑在访客进程里时，
-// fork 和 glob 都可能踩到不可重入的坑）。
+// 只做只读的 /proc 解析：不 fork、不分配大缓冲区。它跑在服务进程的连接读线程上，
+// fork 和 glob 都可能踩到不可重入的坑，而且解析期间不能把整条连接堵住。
 
 #include <cstddef>
 #include <cstdint>

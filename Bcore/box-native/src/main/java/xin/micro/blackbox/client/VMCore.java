@@ -18,8 +18,10 @@ public class VMCore {
         try {
             System.loadLibrary("vmcore");
             loaded = true;
+            // 先把模块列表跑起来（hide / io / syscall 装 hook）。此时还不知道 vpid，
+            // link 只准备好状态、不注册；随后 setVPID(vpid) 再真正注册并阻塞等
+            // clientconfig，配置到了 io 层按快照自动生效。
             initPreload();
-
             Log.i(TAG, "vmcore library loaded successfully");
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "Failed to load vmcore library", e);
@@ -29,7 +31,18 @@ public class VMCore {
 
 
     /**
-     * 触发宿主进程的 preload 初始化（隐藏模块等）。
+     * 告诉 native 本进程的 vpid，并触发 link 注册。
+     *
+     * <p>zygote fork 出来的 ART 进程环境里没有 {@code BOX_VPID}，只能由 Java 在拿到
+     * {@code ClientConfig} 之后补上。native 侧会立刻用这个 vpid 向 link service 注册，
+     * 并阻塞到 service 下发 clientconfig（目录前缀 / user id / 宿主包名 / 身份）为止；
+     * 之后 io 重定向所需的配置就已齐全，不再需要 setUserId /
+     * setInternalDirectoryPrefix / setExternalDirectoryPrefix / setHostPackageName。</p>
+     */
+    public static native void setVPID(int vpid);
+
+    /**
+     * 触发 preload 初始化（隐藏 / io / syscall 等模块）。
      * 与访客 vmpreload.so 的构造函数共用同一套模块回调，幂等。
      */
     //private
@@ -44,11 +57,6 @@ public class VMCore {
      */
     public static native void fakeBuild();
 
-
-    public static native void setUserId(int userId);
-    public static native void setInternalDirectoryPrefix(String prefix);
-    public static native void setExternalDirectoryPrefix(String prefix);
-    public static native void setHostPackageName(String packageName);
 
     /**
      * hide 模块的策略位掩码，见 native 侧的 hide/hide_policy.h。
