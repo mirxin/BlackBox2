@@ -19,6 +19,23 @@ android {
             // 移除32位，仅支持64位
             abiFilters = ['arm64-v8a']
         }
+
+        // 宿主进程的 native link 服务端（src/main/jni/bmlink.cpp +
+        // box-native/src/main/jni/link/link_service.cpp），产物 libbmlink.so。
+        // 访客侧的客户端实现在 libvmpreload.so 里（见 box-native 模块）。
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_shared"
+                cppFlags "-fexceptions", "-frtti"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/jni/CMakeLists.txt")
+            version = rootProject.ext.cmakeVersion
+        }
     }
 
     buildTypes {
@@ -48,8 +65,10 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-client')
-    // server 侧终止流程要用 VMCore.broadcastQuit()（终止广播 -> 让访客进程树 native crash）。
-    // box-client 对 box-native 是 implementation 依赖，不会传递到本模块，因此这里显式声明。
+    // server 侧的 native link（src/main/jni，产物 libbmlink.so）只依赖 box-native 的
+    // link/ 源码，Java 层不需要它的任何类；但 box-client 对 box-native 是
+    // implementation 依赖、不会传递，CMake 里引用的源码路径也要求本模块能看到它，
+    // 因此这里显式声明。
     implementation project(':Bcore:box-native')
 
     implementation fileTree(dir: "libs", include: ["*.jar"])

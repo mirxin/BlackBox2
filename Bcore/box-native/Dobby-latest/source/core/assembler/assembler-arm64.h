@@ -380,6 +380,13 @@ public:
     LoadStore(OP_X(LDR), rt, src);
   }
 
+  // 上面那个入口把载入操作码写死成 OP_X(LDR)，只能做 64 位通用寄存器载入。
+  // LDR/PRFM (literal) 的重定位需要按原指令的 opc/V 复现出 LDRSW / PRFM /
+  // LDR S·D·Q，这里给出一个能显式指定操作码的入口（操作码自带宽度与寄存器堆）。
+  void load_store(LoadStoreOp op, const CPURegister &rt, const MemOperand &src) {
+    LoadStore(op, rt, src);
+  }
+
   void str(const CPURegister &rt, const MemOperand &src) {
     LoadStore(OP_X(STR), rt, src);
   }

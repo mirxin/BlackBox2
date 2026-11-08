@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -344,8 +345,11 @@ void remember_patched_site(uintptr_t site) {
 }
 
 // scan_exec_ranges 的 visitor 是裸函数指针、没有 userdata 透传，所以计数只能
-// 放在这里；巡检是单线程的（只有 watchdog 线程调用），普通 int 就够。
+// 放在这里。巡检线程与 dlopen 返回点线程都会走镜像/插桩这条路，因此这一族
+// 状态（去重表、计数、已patch站点表）统一由 g_instrument_mutex 串起来。
 int g_sites_instrumented = 0;
+
+std::recursive_mutex g_instrument_mutex;
 
 bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
     if (site == nullptr) {
@@ -426,7 +430,85 @@ bool collect_svc_site(const char * /*source*/, int syscall_number, void *site) {
 std::vector<std::string> g_scanned_libraries;
 
 size_t instrumented_library_count() {
+    std::lock_guard<std::recursive_mutex> lock(g_instrument_mutex);
     return g_scanned_libraries.size();
+}
+
+// 单个库的完整处理：先入镜像表，再把它的 svc 站点装上。返回装上的站点数。
+//
+// 顺序是硬性的：对应用 so 的可执行段做 Dobby 改写之后，检测方只要把「磁盘上的
+// so」与自己映射进来的活内存逐段比对，就能直接报出「可执行段被改写」——它甚至
+// 不需要读 /proc/self/mem。唯一的出路是让**磁盘侧也读到活内存的字节**，所以
+// 插桩之前必须先把该 so 注册进镜像表（add_image_module 追加区间并发布新表），
+// 之后它被 open 时就会被换成镜像文件。
+int instrument_library(const std::string &path) {
+    std::vector<box::syscall_hook::ExecRange> ranges;
+    if (!box::syscall_hook::collect_loaded_library_ranges(path, &ranges) || ranges.empty()) {
+        return 0;
+    }
+
+    // 巡检线程与 dlopen 返回点线程都会调到这里，去重表与计数都需要串行化。
+    std::lock_guard<std::recursive_mutex> lock(g_instrument_mutex);
+
+    // 记下来再扫：扫描期间可能又触发 dlopen，避免重入同一路径。
+    if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), path) ==
+        g_scanned_libraries.end()) {
+        g_scanned_libraries.push_back(path);
+    }
+
+    if (add_image_module(path.c_str()) == SIZE_MAX) {
+        LOGD("crc: unable to mirror instrumented library %s", path.c_str());
+    }
+
+    g_sites_instrumented = 0;
+    box::syscall_hook::scan_exec_ranges(path.c_str(), ranges, &collect_svc_site);
+    return g_sites_instrumented;
+}
+
+// 新库加载完成（dlopen 返回点，同步、在调用方线程上）时的处理。
+//
+// 检测方是 Java 侧 System.loadLibrary 进来的，它的检测入口是 JNI 方法。所以时间线
+// 是：linker 映射 so → 跑 so 的 constructor（Android 在 dlopen 内部做）→ dlopen
+// 返回到调用方 → JNI 注册 → Java 调 native 方法 → 检测开始。本函数就挂在第一步
+// 之后的那条返回点上，比起巡检线程（最早 5ms 一轮、还可能被调度推后）要确定得多，
+// 而且完全不赌调度：只要这里把 mprotect svc 站点装上，检测方后面建匿名跳板的那次
+// mprotect 就会在执行前同步把跳板页改写成 gate。
+void on_library_loaded(const char *path) {
+    if (path == nullptr || path[0] == '\0') {
+        return;
+    }
+    if (image_module_count() == 0) {
+        return;
+    }
+    const std::string module = box::syscall_hook::strip_deleted_suffix(path);
+    if (!box::syscall_hook::is_app_so_path(module.c_str())) {
+        return;
+    }
+
+    // 去重表与巡检线程共用，先查一遍再交给 instrument_library（那里会再查一次，
+    // 有锁兜底，重复进来也只会白扫一遍可执行段，不会写坏表）。
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_instrument_mutex);
+        if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), module) !=
+            g_scanned_libraries.end()) {
+            return;
+        }
+    }
+
+    const int sites = instrument_library(module);
+    if (sites > 0) {
+        LOGI("crc: instrumented %d syscall site(s) in %s at load time", sites,
+             module.c_str());
+    }
+
+    // linker 在 dlopen 内部就跑完了这个 so 的 constructor，所以如果它是在构造期
+    // 建跳板的，那页现在已经存在了 —— 这一次巡检不是「提前预防」而是「立刻补上」，
+    // 必须做。成本很低（只有几十个小映射，一次 16KB 窗口比对）。
+    const int stubs = sweep_anonymous_stubs();
+    if (stubs > 0) {
+        LOGI("crc: redirected %d anonymous syscall stub page(s) after loading %s", stubs,
+             module.c_str());
+    }
 }
 
 int instrument_probe_modules() {
@@ -439,6 +521,15 @@ int instrument_probe_modules() {
     // 巡检线程每轮都会调这个函数，而 for_each_maps_entry 每次要重读几十 KB 的
     // maps 并逐行解析。绝大多数轮次里并没有新库，所以把收集门槛降到“只做路径
     // 判定 + 去重比对”，一旦发现新路径才走一次完整解析、收集它的可执行段。
+    //
+    // 去重表同时被 dlopen 返回点线程追加，遍历期间不能直接读原表：先拍一份快照
+    // （拷贝几十个字符串，远比每轮对 maps 循环反复加锁便宜）。
+    std::vector<std::string> scanned;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_instrument_mutex);
+        scanned = g_scanned_libraries;
+    }
+
     std::vector<std::string> pending;
     box::syscall_hook::for_each_maps_entry([&](const box::syscall_hook::MapsEntry &entry) {
         if (entry.path[0] != '/') {
@@ -448,8 +539,7 @@ int instrument_probe_modules() {
             return true;
         }
         const std::string path = box::syscall_hook::strip_deleted_suffix(entry.path);
-        if (std::find(g_scanned_libraries.begin(), g_scanned_libraries.end(), path) !=
-            g_scanned_libraries.end()) {
+        if (std::find(scanned.begin(), scanned.end(), path) != scanned.end()) {
             return true;
         }
         if (std::find(pending.begin(), pending.end(), path) != pending.end()) {
@@ -461,31 +551,7 @@ int instrument_probe_modules() {
 
     int instrumented = 0;
     for (const std::string &path : pending) {
-        std::vector<box::syscall_hook::ExecRange> ranges;
-        if (!box::syscall_hook::collect_loaded_library_ranges(path, &ranges) || ranges.empty()) {
-            continue;
-        }
-        // 记下来再扫：扫描期间可能又触发 dlopen，避免重入同一路径。
-        g_scanned_libraries.push_back(path);
-
-        // 把自己插桩过的 so 也纳入镜像。
-        //
-        // 这是最容易被抓到的一处：我们对应用 so 的可执行段做了 Dobby 改写，
-        // 而检测方只要把「磁盘上的 so」与自己映射进来的活内存逐段比对，就能
-        // 直接报出「可执行段被改写」——它甚至不需要读 /proc/self/mem。唯一的
-        // 出路是让**磁盘侧也读到活内存的字节**，所以插桩之后必须把该 so 注册
-        // 进镜像表（add_image_module 会追加区间并发布新表），之后它被 open 时
-        // 就会被换成镜像文件。
-        //
-        // 必须在 scan_exec_ranges 之前注册：扫描期间（以及下一轮巡检之前）检测方
-        // 就可能来读文件，晚一步就漏一次。
-        if (add_image_module(path.c_str()) == SIZE_MAX) {
-            LOGD("crc: unable to mirror instrumented library %s", path.c_str());
-        }
-
-        g_sites_instrumented = 0;
-        box::syscall_hook::scan_exec_ranges(path.c_str(), ranges, &collect_svc_site);
-        instrumented += g_sites_instrumented;
+        instrumented += instrument_library(path);
     }
     return instrumented;
 }
@@ -501,19 +567,39 @@ void stub_watchdog_main() {
     //   2. 匿名页巡检（后备）：站点插桩失败时（短函数、页不可写、Dobby 被占用）
     //      还能靠它兜住。它要逐页 process_vm_readv，代价明显高于第 1 步，所以
     //      只在没找到任何可插桩 so 的早期密集跑，之后降到低频。
+    //
+    // 节奏是这套机制唯一的弱点：检测方的 so 被 dlopen 之后往往**几十毫秒**就
+    // 在自己的线程里建跳板、发 openat2，而它建跳板到首次调用之间只隔几十条
+    // 指令 —— 轮询抓不到那个窗口，只能抢在它执行之前把站点装上。因此早期必须
+    // 足够密集：前 3 秒 5ms 一轮（≈600 轮），之后 20ms 到 30 秒，再退到 100ms /
+    // 1 秒长期兜底。每轮只是一次 maps 解析加一次去重比对，代价可以接受。
     int since_sweep = 0;
     for (int round = 0;; ++round) {
         if (image_module_count() != 0) {
+            const size_t libraries_before = instrumented_library_count();
             const int sites = instrument_probe_modules();
             if (sites > 0) {
                 LOGI("crc: watchdog instrumented %d application so syscall site(s)", sites);
             }
 
+            // 刚扫到新库就立刻巡检一次匿名跳板页：新库的 constructor 很可能刚建好
+            // 跳板，这时候它是唯一还能被观察到的时机。
+            const bool found_new_library = instrumented_library_count() != libraries_before;
+            if (found_new_library) {
+                since_sweep = 0;
+                const int stubs = sweep_anonymous_stubs();
+                if (stubs > 0) {
+                    LOGI("crc: watchdog redirected %d anonymous syscall stub page(s)", stubs);
+                }
+            }
+
             // 站点已经装上的库不需要再扫，此时巡检可以降到每 5 轮一次（主路径已经
             // 是确定性的 mprotect 拦截）；一个库都没装上说明主路径不可用，这时必须
-            // 靠巡检兜底，改成每轮都跑。
+            // 靠巡检兜底，改成每轮都跑。早期（站点还没铺开）同样每轮都跑。
             ++since_sweep;
-            const int sweep_interval = (instrumented_library_count() > 0) ? 5 : 1;
+            const bool early = round < 600;
+            const int sweep_interval =
+                (early || instrumented_library_count() == 0) ? 1 : 5;
             if (since_sweep >= sweep_interval) {
                 since_sweep = 0;
                 const int stubs = sweep_anonymous_stubs();
@@ -523,16 +609,16 @@ void stub_watchdog_main() {
             }
         }
 
-        // 节奏设计：主路径（静态 svc 站点插桩）是确定性的，只要在检测方批量读
-        // 文件之前装上就够，不需要极高频。而每一轮都要解析一次 maps（几十 KB），
-        // 所以早期用 50ms 抢窗口，之后逐步放宽到 1 秒长期兜底。
         struct timespec delay {};
-        if (round < 100) {
+        if (round < 600) {
             delay.tv_sec = 0;
-            delay.tv_nsec = 50000000L;  // 50ms，前 5 秒
-        } else if (round < 300) {
+            delay.tv_nsec = 5000000L;  // 5ms，前 3 秒
+        } else if (round < 2100) {
             delay.tv_sec = 0;
-            delay.tv_nsec = 200000000L;  // 200ms，5s ~ 45s
+            delay.tv_nsec = 20000000L;  // 20ms，3s ~ 30s
+        } else if (round < 3000) {
+            delay.tv_sec = 0;
+            delay.tv_nsec = 100000000L;  // 100ms，30s ~ 2min
         } else {
             delay.tv_sec = 1;
             delay.tv_nsec = 0;
@@ -892,6 +978,24 @@ bool install_svc_bridge() {
     // 观察者只覆盖“检测方 so 恰好被 syscall 模块扫描过”这一种情况。检测方完全
     // 可以绕开：它要么在扫描之前就建好跳板，要么 so 本身没被扫到。这里起一个
     // 自带的巡检线程兜住这两种情况（见文件顶部注释）。
+    //
+    // 更关键的是下面这条同步通知：它跑在 dlopen 返回点所在的线程上，也就是
+    // “so 已经映射完成、而调用方（Java 侧）才刚刚拿到句柄”的那一刻。检测方是
+    // System.loadLibrary 进来的，从这里到它真正开始检测还隔着 JNI 注册与一次
+    // Java 调用；在这个窗口里装好 svc 站点就足够，而且完全不赌调度。
+    if (!box::syscall_hook::register_library_load_observer(&on_library_loaded)) {
+        LOGW("crc: unable to register the library load observer; "
+             "instrumentation relies on the watchdog alone");
+    }
+
+    // 已经加载好的库（含注入前就映射进来的检测方 so）立刻同步扫一遍，不等巡检
+    // 线程的第一轮：从注入完成到业务调用之间可能只隔几毫秒。
+    const int initial_sites = instrument_probe_modules();
+    if (initial_sites > 0) {
+        LOGI("crc: instrumented %d syscall site(s) in already loaded libraries",
+             initial_sites);
+    }
+
     try {
         std::thread(stub_watchdog_main).detach();
         LOGI("crc: anonymous stub watchdog started");

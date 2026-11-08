@@ -1,0 +1,80 @@
+#ifndef BOX_LINK_LINK_SERVICE_H
+#define BOX_LINK_LINK_SERVICE_H
+
+// 服务进程（宿主 :black）侧的 link 端点。编译进 libbmlink.so，只在宿主进程里存在。
+//
+// 职责：
+//   1. 在抽象命名空间上监听，接收任何被 LD_PRELOAD 的进程的注册（不论它有没有
+//      ART —— 访客用 ProcessBuilder 起的 `ls` 也会连上来）；
+//   2. 把连上来的 pid 归属到某个虚拟应用：身份由 Java 侧注册的解析器给出（内部
+//      走 BProcessManager.findProcessByPid），解析器认不出时退回客户端自报的身份，
+//      再不行就沿 ppid 链找已注册的虚拟进程祖先；
+//   3. 向已注册的进程下发：自杀 / 隐藏 so 列表 / 运行时配置（目录前缀等）；
+//   4. 反向调用子进程里注册的 native 函数（大载荷走共享内存）。
+//
+// 为什么这里没有 binder：native 侧要当 binder 服务端，得先有一个 AIBinder*，它只能
+// 来自 AIBinder_fromJavaBinder（需要 ART）或向 servicemanager 注册（需要应用域没有
+// 的 SELinux 权限）；binder 句柄又不能经 SCM_RIGHTS 传递，fork 继承的 /dev/binder
+// 也因 binder_proc 是 per-open 而不可复用。所以纯 native 进程的通道只能是自己
+// 的 socket。
+//
+// 与 link_client.cpp 的分工：那边是「进程被谁管」，这边是「管着谁」。
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "link_protocol.h"
+
+namespace box::link
+{
+
+    // 把一个 pid 解析成虚拟应用身份。pid 来自 SO_PEERCRED（内核可信）。
+    // 返回 false 表示这个 pid 不属于任何虚拟应用（宿主自己的辅助进程等）。
+    using ClientResolver = bool (*)(int32_t pid, ClientInfo *info);
+
+    // 给一个已解析的身份构造运行时配置（虚拟根目录、外部虚拟根目录、宿主包名）。
+    // 每个虚拟应用的前缀不同，所以必须逐个算，不能用一份全局配置。
+    // 返回 false 表示算不出来，此时用 service_set_remote_config 的兜底值。
+    using ConfigResolver = bool (*)(const ClientInfo &info, RemoteConfig *config);
+
+    // 安装解析器（Java 侧在 LinkManager.init() 里装）。可为 nullptr：那样就只能靠
+    // 客户端自报身份或祖先链，配置退回到 service_set_remote_config 的兜底值。
+    void service_set_resolver(ClientResolver client_resolver, ConfigResolver config_resolver);
+
+    // 打开 socket 通道（AF_UNIX / SOCK_SEQPACKET 抽象命名空间 `\0blackbox.link.<uid>`）。
+    // 地址只由 uid 推导，不需要任何环境变量。幂等。
+    // 返回 false 表示抽象地址 bind/listen 失败（极少见）。
+    bool service_socket_start(uint32_t uid);
+
+    // 当前已注册的进程数。
+    size_t service_client_count();
+
+    // 已知客户端的快照（按注册顺序）。
+    std::vector<ClientInfo> service_clients();
+
+    // ---- 下发 ----
+
+    // 隐藏 so 列表：记住并广播给所有已注册客户端。返回成功推送的客户端数。
+    // 之后新注册的客户端会在注册回包里直接收到同一份名单。
+    size_t service_set_hidden_libraries(const std::vector<std::string> &libraries);
+
+    // 兜底运行时配置：记住并广播。装了 ConfigResolver 时优先用解析器的结果，
+    // 这份只在解析器不可用（或它返回 false）时生效。
+    size_t service_set_remote_config(const RemoteConfig &config);
+
+    // 让指定 pid 的子进程自杀。pid <= 0 表示广播给所有客户端。
+    // 返回成功送达的客户端数（送达不等于进程已经退出）。
+    size_t service_quit(int32_t pid);
+
+    // 反向调用子进程注册的函数。reply 可为 nullptr。
+    bool service_invoke_client(int32_t pid, int32_t function_id, const uint8_t *data, size_t size,
+                               std::vector<uint8_t> *reply);
+
+    // 关闭监听并清空注册表。进程退出时可选调用（不做也不会泄漏，容器都是不析构的）。
+    void service_shutdown();
+
+} // namespace box::link
+
+#endif // BOX_LINK_LINK_SERVICE_H

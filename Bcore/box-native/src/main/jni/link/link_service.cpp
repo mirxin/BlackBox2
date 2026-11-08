@@ -1,0 +1,862 @@
+// 服务进程（宿主 :black）侧的 link 注册表与下发实现。协议见 link_protocol.h，
+// 传输见 link_socket.cpp，数据面见 link_shm.cpp。
+//
+// 设计要点：
+//   * 注册表按 pid 索引。身份优先问 Java 侧装的 ClientResolver（内部走
+//     BProcessManager.findProcessByPid），认不出再用客户端自报的身份，最后沿 ppid
+//     链找已注册的虚拟进程祖先 —— 后者覆盖了 `ls` / `sh` / fork 出来的子进程。
+//   * 每个客户端一份运行时配置：装了 ConfigResolver 就按身份现算（不同虚拟应用
+//     的目录前缀不同），否则用 service_set_remote_config 的兜底值。
+//   * 注册回包里直接带上当前生效的配置与隐藏名单，省一次往返。**绝不能**在注册
+//     的处理函数里再用同一连接发同步请求 —— 那个函数正跑在这条连接的读线程上，
+//     回包永远没人读，必然等满超时。
+
+#include "link_service.h"
+
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "link_ancestry.h"
+#include "link_registry.h"
+#include "link_shm.h"
+#include "link_socket.h"
+#include "link_wire.h"
+#include "log.h"
+
+namespace box::link
+{
+    namespace
+    {
+
+        // 一个已注册的进程。数据面两个方向各一块共享内存：
+        //   inbox  —— 对端（客户端）的发送区，我们只读映射，用来取函数调用的载荷；
+        //   outbox —— 我们自己的发送区，把 fd 交给对端后由对端只读映射。
+        // 建不起来时（老设备没有 memfd/ashmem）两个都是 nullptr，全部走内联。
+        struct Client
+        {
+            ClientInfo info{};
+            RemoteConfig config{};
+            shm::Region *inbox = nullptr;
+            shm::Region *outbox = nullptr;
+            // 是否已经把 outbox 的 fd 交给对端。只在首次发起大载荷调用时懒做。
+            bool outbox_sent = false;
+        };
+
+        struct State
+        {
+            std::mutex mutex;
+            // 保护两块环形区的读写。数据面是「单生产者单消费者」设计的，但同一块
+            // 发送区其实有两个写者 —— 我们这个进程的主动调用，以及我们处理对端
+            // 请求时写回包 —— 所以必须串行化。
+            //
+            // 加锁顺序固定为 mutex → region_mutex（绝不反过来），因此不会死锁；
+            // 也绝不在持有 region_mutex 时发 socket 请求。
+            std::mutex region_mutex;
+            std::vector<Client> clients;
+            std::vector<std::string> hidden_libraries;
+            bool has_hidden_libraries = false;
+            RemoteConfig fallback_config{};
+            bool has_fallback_config = false;
+            ClientResolver client_resolver = nullptr;
+            ConfigResolver config_resolver = nullptr;
+        };
+
+        // 容器 heap-new 且不析构：本库在宿主进程里只活一份，进程退出由内核回收。
+        State &state()
+        {
+            static State *instance = new State();
+            return *instance;
+        }
+
+        bool is_registered_pid(int32_t pid, void *context)
+        {
+            (void) context;
+            State &s = state();
+            std::lock_guard<std::mutex> lock(s.mutex);
+            for (const Client &client : s.clients)
+            {
+                if (client.info.pid == pid)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 给一个身份算运行时配置：优先解析器，其次兜底值。
+        RemoteConfig config_for(const ClientInfo &info)
+        {
+            State &s = state();
+            ConfigResolver resolver = nullptr;
+            RemoteConfig fallback{};
+            bool has_fallback = false;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                resolver = s.config_resolver;
+                fallback = s.fallback_config;
+                has_fallback = s.has_fallback_config;
+            }
+            if (resolver != nullptr)
+            {
+                RemoteConfig computed{};
+                if (resolver(info, &computed))
+                {
+                    return computed;
+                }
+            }
+            return has_fallback ? fallback : RemoteConfig{};
+        }
+
+        // pid → 身份。返回 false 表示这个 pid 不属于任何虚拟应用。
+        bool resolve_client(int32_t pid, int32_t peer_uid, const ClientInfo *reported,
+                            ClientInfo *out)
+        {
+            ClientInfo info{};
+            info.pid = pid;
+            info.uid = peer_uid;
+
+            ClientResolver resolver = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(state().mutex);
+                resolver = state().client_resolver;
+            }
+            if (resolver != nullptr)
+            {
+                ClientInfo from_resolver{};
+                if (resolver(pid, &from_resolver))
+                {
+                    // pid/uid 以内核给的为准，其余字段用解析器的（它可能比 pid
+                    // 更早记录下这个进程的身份）。
+                    from_resolver.pid = pid;
+                    from_resolver.uid = peer_uid;
+                    *out = from_resolver;
+                    return true;
+                }
+            }
+
+            // 客户端自报：ART 进程在 Java 起来之后知道自己是谁（ClientConfig），
+            // 由它自己上报比沿父链猜更准。pid/uid 仍然以内核为准。
+            if (reported != nullptr && reported->processName[0] != '\0')
+            {
+                ClientInfo from_client = *reported;
+                from_client.pid = pid;
+                from_client.uid = peer_uid;
+                *out = from_client;
+                return true;
+            }
+
+            // 最后一条路：沿 ppid 链找已经注册过的虚拟进程祖先。exec 出来的
+            // `ls` / `sh` 与 fork 出来的子进程都在这里归属。
+            int32_t ancestor = -1;
+            if (ancestry::find_ancestor(pid, &is_registered_pid, nullptr, &ancestor))
+            {
+                State &s = state();
+                std::lock_guard<std::mutex> lock(s.mutex);
+                for (const Client &client : s.clients)
+                {
+                    if (client.info.pid != ancestor)
+                    {
+                        continue;
+                    }
+                    ClientInfo inherited = client.info;
+                    // pid 与进程名必须换成自己的：它不是为了继承身份，而是为了
+                    // 继承"属于哪个虚拟应用"。
+                    inherited.pid = pid;
+                    inherited.uid = peer_uid;
+                    inherited.processName[0] = '\0';
+                    *out = inherited;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void release_regions(Client &client)
+        {
+            shm::destroy(client.inbox);
+            shm::destroy(client.outbox);
+            client.inbox = nullptr;
+            client.outbox = nullptr;
+            client.outbox_sent = false;
+        }
+
+        // ------------------------------------------------------------------
+        // 下发（都在非读线程上调用：server_request 是同步的）
+        // ------------------------------------------------------------------
+
+        bool push_hidden_to(int32_t pid, const std::vector<std::string> &libraries)
+        {
+            wire::Writer writer;
+            writer.strings(libraries);
+            std::vector<uint8_t> reply;
+            if (!sock::server_request(pid, kSockSetHiddenLibraries, writer.data(), &reply))
+            {
+                return false;
+            }
+            wire::Reader reader(reply.data(), reply.size());
+            int32_t result = kErrRemote;
+            return reader.i32(&result) && result == kOk;
+        }
+
+        bool push_config_to(int32_t pid, const RemoteConfig &config)
+        {
+            wire::Writer writer;
+            writer.remote_config(config);
+            std::vector<uint8_t> reply;
+            if (!sock::server_request(pid, kSockSetClientConfig, writer.data(), &reply))
+            {
+                return false;
+            }
+            wire::Reader reader(reply.data(), reply.size());
+            int32_t result = kErrRemote;
+            return reader.i32(&result) && result == kOk;
+        }
+
+        bool push_quit_to(const Client &client)
+        {
+            // 单播，且不等回包：对端收到后立刻安排 SIGKILL，回包可能是最后一条
+            // 能被写出的消息 —— 用长超时等它没有意义。
+            wire::Writer writer;
+            std::vector<uint8_t> reply;
+            return sock::server_request(client.info.pid, kSockQuit, writer.data(), &reply, 200);
+        }
+
+        // 把我们的发送区 fd 交给对端（懒做）。**必须在注册表锁外调用**：这是一次
+        // 同步请求，对端要 mmap 完才回包，持锁跑它会把整张注册表堵住。
+        bool hand_outbox_to(int32_t pid, shm::Region *region)
+        {
+            std::vector<uint8_t> reply;
+            if (!sock::server_send_fd(pid, kSockAttachRegion, {}, shm::fd_of(region), &reply, 300))
+            {
+                return false;
+            }
+            wire::Reader reader(reply.data(), reply.size());
+            int32_t result = kErrRemote;
+            return reader.i32(&result) && result == kOk;
+        }
+
+        // 取（必要时创建）某个进程的服务端发送区。只在锁内调用，不做 IO。
+        shm::Region *outbox_for_locked(Client &client)
+        {
+            if (client.outbox == nullptr)
+            {
+                client.outbox = shm::create();
+            }
+            return client.outbox;
+        }
+
+        // 反向调用客户端的一个函数。大载荷走共享内存。
+        //
+        // 锁只能一段一段拿：注册表的锁在「发同步请求」期间绝不能持有（对端回包要
+        // 先由另一条线程处理，而那条线程可能要拿同一把锁）。
+        bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data, size_t size,
+                           std::vector<uint8_t> *reply)
+        {
+            State &s = state();
+
+            // 1. 找到目标并准备发送区（纯本地，锁内）。
+            shm::Region *outbox = nullptr;
+            bool need_hand = false;
+            bool can_use_region = false;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                for (Client &client : s.clients)
+                {
+                    if (client.info.pid != pid)
+                    {
+                        continue;
+                    }
+                    if (size > kInlineLimit)
+                    {
+                        outbox = outbox_for_locked(client);
+                        need_hand = outbox != nullptr && !client.outbox_sent;
+                        can_use_region = outbox != nullptr;
+                    }
+                    break;
+                }
+            }
+            if (size > kInlineLimit && !can_use_region)
+            {
+                if (size > kMaxPayload)
+                {
+                    LOGW("link: payload of %zu bytes exceeds the limit (%zu)", size, kMaxPayload);
+                    return false;
+                }
+                // 建不起共享内存：退回全内联，功能不受影响。
+            }
+
+            // 2. 首次需要时把发送区交给对端（锁外，同步请求）。
+            bool used_region = false;
+            if (need_hand)
+            {
+                if (hand_outbox_to(pid, outbox))
+                {
+                    std::lock_guard<std::mutex> lock(s.mutex);
+                    for (Client &client : s.clients)
+                    {
+                        if (client.info.pid == pid)
+                        {
+                            client.outbox_sent = true;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    LOGW("link: unable to hand the shared region to pid=%d; "
+                         "sending the payload inline",
+                         pid);
+                }
+            }
+            if (can_use_region)
+            {
+                std::lock_guard<std::mutex> lock(s.region_mutex);
+                used_region = shm::write_record(outbox, data, size);
+            }
+
+            wire::Writer writer;
+            writer.i32(function_id);
+            writer.i32(used_region ? 1 : 0);
+            if (used_region)
+            {
+                writer.i32(static_cast<int32_t>(size));
+            }
+            else
+            {
+                writer.bytes(data, size);
+            }
+
+            std::vector<uint8_t> reply_body;
+            if (!sock::server_request(pid, kSockInvoke, writer.data(), &reply_body))
+            {
+                return false;
+            }
+            wire::Reader reader(reply_body.data(), reply_body.size());
+            int32_t status = kErrRemote;
+            if (!reader.i32(&status) || status != kOk)
+            {
+                return false;
+            }
+            int32_t reply_region = 0;
+            if (!reader.i32(&reply_region))
+            {
+                return false;
+            }
+            std::vector<uint8_t> payload;
+            if (reply_region != 0)
+            {
+                int32_t length = 0;
+                if (!reader.i32(&length) || length < 0 ||
+                    static_cast<size_t>(length) > kMaxPayload)
+                {
+                    return false;
+                }
+                bool matched = false;
+                {
+                    std::lock_guard<std::mutex> lock(s.mutex);
+                    std::lock_guard<std::mutex> region_lock(s.region_mutex);
+                    for (Client &client : s.clients)
+                    {
+                        if (client.info.pid != pid)
+                        {
+                            continue;
+                        }
+                        matched = shm::read_record(client.inbox, &payload) &&
+                                  payload.size() == static_cast<size_t>(length);
+                        break;
+                    }
+                }
+                if (!matched)
+                {
+                    LOGW("link: the shared region record of pid=%d does not match the "
+                         "declared length",
+                         pid);
+                    return false;
+                }
+            }
+            else if (!reader.bytes(&payload, kMaxPayload))
+            {
+                return false;
+            }
+            if (reply != nullptr)
+            {
+                *reply = std::move(payload);
+            }
+            return true;
+        }
+
+        // ------------------------------------------------------------------
+        // 注册
+        // ------------------------------------------------------------------
+
+        // 装进注册表（按 pid 覆盖旧记录）。返回 false 表示注册表已满。
+        bool attach_locked(State &s, ClientInfo info, RemoteConfig config)
+        {
+            for (Client &client : s.clients)
+            {
+                if (client.info.pid == info.pid)
+                {
+                    // 重连：保留数据面（inbox/outbox 仍然有效），只更新身份与配置。
+                    client.info = info;
+                    client.config = config;
+                    return true;
+                }
+            }
+            if (s.clients.size() >= kMaxRegisteredClients)
+            {
+                return false;
+            }
+            Client client;
+            client.info = info;
+            client.config = config;
+            s.clients.push_back(std::move(client));
+            return true;
+        }
+
+        // 注册请求的处理。**运行在对方连接的读线程上**，因此这里只能发回包，
+        // 不能再用这条连接发任何同步请求。
+        bool handle_register(int32_t peer_pid, int32_t peer_uid, const uint8_t *body, size_t size,
+                             std::vector<uint8_t> *reply)
+        {
+            wire::Reader reader(body, size);
+            int32_t has_identity = 0;
+            if (!reader.i32(&has_identity))
+            {
+                return false;
+            }
+            ClientInfo reported{};
+            if (has_identity != 0 && !reader.client_info(&reported))
+            {
+                return false;
+            }
+
+            ClientInfo info{};
+            if (!resolve_client(peer_pid, peer_uid, has_identity != 0 ? &reported : nullptr, &info))
+            {
+                // 认不出：可能是宿主自己的辅助进程，也可能是"身份还没被告诉"的
+                // 访客进程（preload 阶段 Java 尚未起来）。客户端会放慢重试。
+                wire::Writer writer;
+                writer.i32(kErrPermission);
+                *reply = std::move(writer.data());
+                return true;
+            }
+
+            const RemoteConfig config = config_for(info);
+
+            std::vector<std::string> hidden;
+            bool reject_full = false;
+            {
+                State &s = state();
+                std::lock_guard<std::mutex> lock(s.mutex);
+                if (!attach_locked(s, info, config))
+                {
+                    reject_full = true;
+                }
+                if (!reject_full && s.has_hidden_libraries)
+                {
+                    hidden = s.hidden_libraries;
+                }
+            }
+
+            wire::Writer writer;
+            if (reject_full)
+            {
+                LOGW("link: the registry is full (%zu clients); rejecting pid=%d",
+                     static_cast<size_t>(kMaxRegisteredClients), peer_pid);
+                writer.i32(kErrTooLarge);
+                *reply = std::move(writer.data());
+                return true;
+            }
+
+            writer.i32(kOk);
+            writer.i32(hidden.empty() ? 0 : 1);
+            writer.remote_config(config);
+            if (!hidden.empty())
+            {
+                writer.strings(hidden);
+            }
+            *reply = std::move(writer.data());
+            LOGI("link: pid=%d registered (%s)", peer_pid,
+                 info.processName[0] != '\0' ? info.processName : "inherited");
+            return true;
+        }
+
+        // 把对端交过来的发送区映射成该客户端的 inbox。
+        bool handle_attach_region(int32_t peer_pid, int fd, std::vector<uint8_t> *reply)
+        {
+            if (fd < 0)
+            {
+                return false;
+            }
+            shm::Region *region = shm::attach(fd); // 成功时内部已 close(fd)
+            if (region == nullptr)
+            {
+                close(fd);
+                return false;
+            }
+            shm::Region *previous = nullptr;
+            {
+                State &s = state();
+                std::lock_guard<std::mutex> lock(s.mutex);
+                for (Client &client : s.clients)
+                {
+                    if (client.info.pid == peer_pid)
+                    {
+                        previous = client.inbox;
+                        client.inbox = region;
+                        region = nullptr;
+                        break;
+                    }
+                }
+            }
+            if (region != nullptr)
+            {
+                // 这个 pid 还没注册（或者已经注销）：丢弃映射。
+                shm::destroy(region);
+            }
+            shm::destroy(previous);
+
+            wire::Writer writer;
+            writer.i32(kOk);
+            *reply = std::move(writer.data());
+            return true;
+        }
+
+        // 反向调用：对端调用本进程注册的函数。
+        bool handle_invoke(int32_t peer_pid, const uint8_t *body, size_t size,
+                           std::vector<uint8_t> *reply)
+        {
+            wire::Reader reader(body, size);
+            int32_t function_id = 0;
+            int32_t use_region = 0;
+            if (!reader.i32(&function_id) || !reader.i32(&use_region))
+            {
+                return false;
+            }
+            std::vector<uint8_t> payload;
+            if (use_region != 0)
+            {
+                int32_t length = 0;
+                if (!reader.i32(&length) || length < 0 ||
+                    static_cast<size_t>(length) > kMaxPayload)
+                {
+                    return false;
+                }
+                State &s = state();
+                bool found = false;
+                {
+                    std::lock_guard<std::mutex> lock(s.mutex);
+                    std::lock_guard<std::mutex> region_lock(s.region_mutex);
+                    for (Client &client : s.clients)
+                    {
+                        if (client.info.pid == peer_pid)
+                        {
+                            found = shm::read_record(client.inbox, &payload) &&
+                                    payload.size() == static_cast<size_t>(length);
+                            break;
+                        }
+                    }
+                }
+                if (!found)
+                {
+                    wire::Writer writer;
+                    writer.i32(kErrRemote);
+                    writer.i32(0);
+                    *reply = std::move(writer.data());
+                    return true;
+                }
+            }
+            else if (!reader.bytes(&payload, kMaxPayload))
+            {
+                return false;
+            }
+
+            std::vector<uint8_t> result;
+            wire::Writer writer;
+            if (!dispatch_handler(function_id, payload.data(), payload.size(), &result))
+            {
+                writer.i32(kErrRemote);
+                writer.i32(0);
+                *reply = std::move(writer.data());
+                return true;
+            }
+
+            // 回包优先走共享内存（对端已经把自己的发送区交过来了，我们写进去让
+            // 它读）；超限退回内联。
+            bool reply_region = false;
+            if (result.size() > kInlineLimit)
+            {
+                State &s = state();
+                std::lock_guard<std::mutex> lock(s.mutex);
+                std::lock_guard<std::mutex> region_lock(s.region_mutex);
+                for (Client &client : s.clients)
+                {
+                    if (client.info.pid == peer_pid &&
+                        client.outbox != nullptr)
+                    {
+                        reply_region =
+                                shm::write_record(client.outbox, result.data(), result.size());
+                        break;
+                    }
+                }
+            }
+            writer.i32(kOk);
+            if (reply_region)
+            {
+                writer.i32(1);
+                writer.i32(static_cast<int32_t>(result.size()));
+            }
+            else if (result.size() > kMaxPayload)
+            {
+                LOGW("link: handler %d produced %zu bytes (limit %zu); rejected", function_id,
+                     result.size(), kMaxPayload);
+                return false;
+            }
+            else
+            {
+                writer.i32(0);
+                writer.bytes(result);
+            }
+            *reply = std::move(writer.data());
+            return true;
+        }
+
+        bool dispatch(int32_t peer_pid, uint32_t code, const uint8_t *body, size_t size, int fd,
+                      std::vector<uint8_t> *reply)
+        {
+            // socket 层在 accept 时用 SO_PEERCRED 校验过 peer_uid == 本进程 uid，
+            // 不同 uid 的连接根本进不来 —— 所以这里用 getuid() 就是对方的 uid。
+            const int32_t peer_uid = static_cast<int32_t>(getuid());
+            switch (code)
+            {
+                case kSockRegister:
+                    return handle_register(peer_pid, peer_uid, body, size, reply);
+                case kSockAttachRegion:
+                    return handle_attach_region(peer_pid, fd, reply);
+                case kSockInvoke:
+                    return handle_invoke(peer_pid, body, size, reply);
+                case kSockSetHiddenLibraries:
+                    // 只接受服务端下发的方向；客户端不该发这个。
+                    return false;
+                default:
+                    break;
+            }
+            return false;
+        }
+
+        void on_peer_gone(int32_t pid)
+        {
+            State &s = state();
+            std::vector<Client> removed;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                for (auto it = s.clients.begin(); it != s.clients.end();)
+                {
+                    if (it->info.pid == pid)
+                    {
+                        removed.push_back(std::move(*it));
+                        it = s.clients.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+            }
+            for (Client &client : removed)
+            {
+                release_regions(client);
+            }
+        }
+
+    } // namespace
+
+    void service_set_resolver(ClientResolver client_resolver, ConfigResolver config_resolver)
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.client_resolver = client_resolver;
+        s.config_resolver = config_resolver;
+    }
+
+    bool service_socket_start(uint32_t uid)
+    {
+        if (!sock::server_start(uid, &dispatch))
+        {
+            return false;
+        }
+        sock::server_set_peer_gone(&on_peer_gone);
+        return true;
+    }
+
+    size_t service_client_count()
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        return s.clients.size();
+    }
+
+    std::vector<ClientInfo> service_clients()
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        std::vector<ClientInfo> result;
+        result.reserve(s.clients.size());
+        for (const Client &client : s.clients)
+        {
+            result.push_back(client.info);
+        }
+        return result;
+    }
+
+    size_t service_set_hidden_libraries(const std::vector<std::string> &libraries)
+    {
+        State &s = state();
+        std::vector<int32_t> targets;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.hidden_libraries = libraries;
+            s.has_hidden_libraries = true;
+            targets.reserve(s.clients.size());
+            for (const Client &client : s.clients)
+            {
+                targets.push_back(client.info.pid);
+            }
+        }
+        size_t delivered = 0;
+        for (int32_t pid : targets)
+        {
+            if (push_hidden_to(pid, libraries))
+            {
+                ++delivered;
+            }
+            else
+            {
+                LOGW("link: unable to push the hidden list to pid=%d", pid);
+            }
+        }
+        return delivered;
+    }
+
+    size_t service_set_remote_config(const RemoteConfig &config)
+    {
+        State &s = state();
+        // 三步都必须分开做：
+        //   1. 锁内只记录兜底值并抓一份 (pid, 身份) 快照；
+        //   2. 锁外算每个进程的配置 —— config_for 会再取同一把锁，也会回调 Java
+        //      （BProcessManager 里还有它自己的锁），持锁调用必然自锁；
+        //   3. 锁内把算好的配置写回注册表，锁外逐个推送。
+        bool use_resolver = false;
+        std::vector<std::pair<int32_t, ClientInfo>> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.fallback_config = config;
+            s.has_fallback_config = true;
+            use_resolver = s.config_resolver != nullptr;
+            snapshot.reserve(s.clients.size());
+            for (const Client &client : s.clients)
+            {
+                snapshot.emplace_back(client.info.pid, client.info);
+            }
+        }
+
+        std::vector<std::pair<int32_t, RemoteConfig>> targets;
+        targets.reserve(snapshot.size());
+        for (const auto &entry : snapshot)
+        {
+            targets.emplace_back(entry.first, use_resolver ? config_for(entry.second) : config);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            for (const auto &entry : targets)
+            {
+                for (Client &client : s.clients)
+                {
+                    if (client.info.pid == entry.first)
+                    {
+                        client.config = entry.second;
+                        break;
+                    }
+                }
+            }
+        }
+
+        size_t delivered = 0;
+        for (const auto &entry : targets)
+        {
+            if (push_config_to(entry.first, entry.second))
+            {
+                ++delivered;
+            }
+            else
+            {
+                LOGW("link: unable to push the config to pid=%d", entry.first);
+            }
+        }
+        return delivered;
+    }
+
+    size_t service_quit(int32_t pid)
+    {
+        State &s = state();
+        std::vector<Client> targets;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            for (const Client &client : s.clients)
+            {
+                if (pid <= 0 || client.info.pid == pid)
+                {
+                    targets.push_back(client);
+                }
+            }
+        }
+        size_t delivered = 0;
+        for (const Client &client : targets)
+        {
+            if (push_quit_to(client))
+            {
+                ++delivered;
+            }
+            else
+            {
+                LOGW("link: unable to ask pid=%d to quit", client.info.pid);
+            }
+        }
+        return delivered;
+    }
+
+    bool service_invoke_client(int32_t pid, int32_t function_id, const uint8_t *data, size_t size,
+                               std::vector<uint8_t> *reply)
+    {
+        if (pid <= 0 || !sock::server_has_peer(pid))
+        {
+            return false;
+        }
+        return invoke_client(pid, function_id, data, size, reply);
+    }
+
+    void service_shutdown()
+    {
+        // 先停监听（它会在锁外回调 on_peer_gone），再清注册表。
+        sock::server_stop();
+        State &s = state();
+        std::vector<Client> removed;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            removed.swap(s.clients);
+        }
+        for (Client &client : removed)
+        {
+            release_regions(client);
+        }
+    }
+
+} // namespace box::link

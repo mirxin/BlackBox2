@@ -11,6 +11,7 @@
 #include "hide/hide_init.h"
 #include "hook/hook_backend.h"
 #include "io/io_hook.h"
+#include "link/link_client.h"
 #include "log.h"
 #include "preload.h"
 #include "syscall/syscall_hook.h"
@@ -66,7 +67,10 @@ bool &has_run() {
 //   hide 先装 /proc/self/maps 过滤，之后的 io/syscall 才能看到隐藏后的映射视图；
 //   io 依赖 hide 已就绪的映射视图；
 //   syscall 挂 vApp SO 加载监听；
-//   crc 依赖 hide 的 read hook 与 io/syscall 的既有 hook 布局，必须排在它们之后。
+//   crc 依赖 hide 的 read hook 与 io/syscall 的既有 hook 布局，必须排在它们之后；
+//   link 只用 hide 的 maps 行过滤器做「运行期下发的 so 隐藏」，必须排在 hide 之后；
+//        它自己起一条 AF_UNIX 连接线程（不需要 ART、不需要环境变量），所以也排在
+//        最后，别拖慢前面几个模块的 hook 安装。
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
@@ -76,6 +80,9 @@ void register_builtin_modules() {
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook
         // 布局，必须排在它们之后。
         // register_module("crc", &box::crc::preload_init, 400);
+        // link 排在最后：它接管 hide 的 maps 行过滤器，并且只起一个后台连接线程
+        // （不阻塞、不需要 ART、不依赖任何环境变量）。
+        register_module("link", &box::link::preload_init, 500);
     });
 }
 

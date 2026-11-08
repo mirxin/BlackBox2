@@ -137,6 +137,10 @@ fd**（枚举 `/proc/self/fd` 的检测方会把“大小等于 libc 且以 ELF 
   实存在、可读且可执行的指令地址，然后在它上面装返回点观察；前几次会把 caller
   的 `perm` / `path` 打印出来便于排查。返回点装不上时把路径放进兜底队列，等下
   一次加载的入口回调再扫；
+  ⚠️ 上面这条链路依赖「syscall 模块把该 so 的 svc 站点装上」。**本版起 crc 不再
+  依赖它**：`register_library_load_observer()` 让 crc 自己在 `dlopen` 返回点上同步
+  `instrument_library()`，并且在那之后就 `sweep_anonymous_stubs()`。见下文
+  「绕开匿名的 raw svc 跳板」；
 * **libc 层**：`open` / `openat` / `open2` / `openat2` / `fopen` / `freopen` /
   `creat` 经 `io` 模块的 `OpenPathFilter`，在虚拟路径重定向之后再改写一次。
 
@@ -210,9 +214,24 @@ syscall 模块的 svc 扫描看不到。
 `ldr x16, #8 ; br x16 ; <gate 地址>`，于是它之后每一次“raw svc”都会先进入
 `crc_syscall_gate`。
 
-前提是那份检测 so 的 `mprotect` 站点本身被 syscall 模块插桩了——框架自己的
-目录默认不扫描，检测 so 如果落在框架的虚拟化目录里就不会被插桩，这条链路也
-就不成立。
+前提是那份检测 so 的 `mprotect` 站点本身被插桩了。这条前提由 crc 自己保证，
+不依赖 syscall 模块的加载监听是否命中：
+
+- **加载时同步插桩**（主路径）：`syscall_hook.h` 的
+  `register_library_load_observer()` 在 `dlopen` 返回点所在线程上同步回调；
+  `crc_svcbridge.cpp:on_library_loaded()` 在那时 `add_image_module()` +
+  `scan_exec_ranges()`，把该 so 里 `mprotect` / `pkey_mprotect` / `openat` /
+  `openat2` / `newfstatat` / `fstat` / `statx` 的 svc 站点装上，随后立刻
+  `sweep_anonymous_stubs()` 补掉 constructor 里已经建好的跳板页。
+- **巡检兜底**：`stub_watchdog_main()` 前 3 秒 5ms 一轮、30 秒内 20ms 一轮，
+  扫到新库就立刻再巡检一次匿名可执行页。
+
+⚠️ 两条路径都用 `syscall_scan.cpp:is_app_so_path()` 做筛选，它排除系统目录、
+框架自己的虚拟化目录（`/virtual/cache/`、`/virtual/system/`、`/files/.shim/`）
+与注入库。检测 so 的实际落点决定了这条链路成不成立：落在访客自己的
+`/data/user/0/<pkg>/...`（或 `/data/data/<pkg>/...`）下就能命中；被放进
+`/virtual/cache/` 一类框架目录就不会被插桩，此时只有「路径不确定」这一条限制
+在起作用，不是时序问题。
 
 gate 用同一套规则处理 `openat` / `openat2`（换成镜像文件），以及
 `newfstatat(fd, "", AT_EMPTY_PATH)` / `fstat(fd, ...)` / `statx(dirfd, "",
@@ -303,15 +322,27 @@ maps inode”的自洽校验通过。
 
 * 在 crc 安装**之前**就完成的读取（与其它 preload 模块相同的时序约束）；
 * 安装之后才 `dlopen` 进来的模块：`prepare_images()` 只在启动时跑一次，之后的
-  索引靠 `add_image_module()` 扩展，而那个调用点在 `crc_svcbridge` 的巡检线程里
-  ——**只有被插桩过的应用 so 才会被注册**。所以一个“安装后才 dlopen、又没被插桩”
-  的模块，对它的 `open` 仍然会打开真实文件。默认白名单里的 libc/libart 是启动期
-  就加载的，不受影响（`BOX_CRC_MODULES=all` 也只覆盖当时已加载的模块）；
-* 检测方如果在 `JNI_OnLoad` / so 的 constructor 里**立刻**做检查，libc 层
-  （`open`/`openat`/`fopen`）已经被过滤器覆盖，但 raw svc 层可能还没准备好：
-  应用 so 的 `svc` 扫描发生在 `dlopen` 返回之后的加载监听回调里，那一刻
-  刚加载的 so 里的 `openat` 站点尚未被 instrumentation。把检查放到
-  `System.loadLibrary` 返回之后（样例就是如此）不受影响；
+  索引靠 `add_image_module()` 扩展。本版有两条扩展路径：巡检线程（每轮解析 maps）
+  与**加载时同步路径**（`syscall_hook` 的 `register_library_load_observer` →
+  `crc_svcbridge.cpp:on_library_loaded`，在 `dlopen` 返回点所在线程上直接
+  `instrument_library()`）。两者都只处理 `is_app_so_path()` 的库 —— 一个“安装后
+  才 dlopen、且不在应用目录下”的模块，对它的 `open` 仍然会打开真实文件。
+  默认白名单里的 libc/libart 是启动期就加载的，不受影响
+  （`BOX_CRC_MODULES=all` 也只覆盖当时已加载的模块）；
+* **（本版已收窄）** 检测方如果在 so 的 constructor 里**立刻**做检查，仍然可能抢在
+  前面。Android 的 linker 是在 `dlopen` 内部跑 `DT_INIT` / `DT_INIT_ARRAY` 的，而
+  crc 的同步插桩挂在 `dlopen` 返回点（`on_library_loaded`）上 —— 那时 constructor
+  已经执行过了。因此：
+  - 检测方在 constructor 里建匿名跳板 → 建页那次 `mprotect` 抢不到，但紧接着
+    `on_library_loaded` 里的 `sweep_anonymous_stubs()` 会**立刻**把已存在的跳板页
+    改写成 gate（不是预防，是补救；只要它的第一次 raw svc 还没发出去就有效）。
+    它若在 constructor 里就发 `openat2` 读 libc.so，这一次仍会漏。
+  - 检测方在 constructor 里**同时**建跳板并发起读取 → 属于上面的漏网情况；
+  - 检测入口在 Java 侧（`System.loadLibrary` 之后调 JNI 方法，样例就是如此）→
+    `on_library_loaded` 与那次 Java 调用之间隔着 JNI 注册与类初始化，站点足够装好，
+    不受影响。
+  这也说明为什么「加载时同步插桩」比原来的纯轮询强：轮询连 constructor 之后那几十
+  毫秒都经常错过，同步点则一定在调用方使用该库之前；
 * `mmap(/proc/self/mem)` 之后直接读映射、`splice`、`io_uring` 等非常规读取路径；
 * 写入（`PTRACE_POKEDATA`、`process_vm_writev`、对 `/proc/self/mem` 的 `write`）
   不做处理：检测方写内存会真的写进去，本模块只负责“读出来看起来是原样”；

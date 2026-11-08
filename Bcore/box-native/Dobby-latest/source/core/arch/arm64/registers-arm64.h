@@ -48,6 +48,17 @@ public:
     return CPURegister(code, 32, kRegister_32);
   }
 
+  // Assembler::ldr(Register, int64_t) 的 switch 里本来就分了 S/D/Q 三种 SIMD
+  // 寄存器，却只提供了 Q() 这一个工厂函数 —— 另外两个分支等于永远走不到。
+  // 补上与 Q() 同构的 S()/D()，供 LDR (literal) 重定位按原编码复现目标寄存器。
+  static constexpr CPURegister S(int code) {
+    return CPURegister(code, 32, kSIMD_FP_Register_32);
+  }
+
+  static constexpr CPURegister D(int code) {
+    return CPURegister(code, 64, kSIMD_FP_Register_64);
+  }
+
   static constexpr CPURegister Q(int code) {
     return CPURegister(code, 128, kSIMD_FP_Register_128);
   }

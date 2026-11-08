@@ -100,6 +100,35 @@ set(BOX_CRC_SOURCES
         crc/crc_init.cpp
 )
 
+# Native link 模块：访客进程与宿主进程之间的一条纯 native 通道（见 link/）。
+#
+#   link_protocol   线上格式：事务码 / 定长结构 / 上限
+#   link_wire       socket 通道的字节流编解码
+#   link_socket     AF_UNIX/SOCK_SEQPACKET 抽象命名空间上的 request/reply + SCM_RIGHTS
+#   link_shm        共享内存数据面（大载荷的函数调用走它）
+#   link_registry   「按 functionId 调对方函数」的函数表
+#   link_hidden     运行期下发的 /proc/self/maps 过滤列表
+#   link_ancestry   沿 /proc/<pid>/stat 的 ppid 链给 native 子进程归属虚拟应用
+#   link_client     访客侧端点：注册到宿主、接收宿主下发、被宿主反向调用
+#
+# 没有 binder：native 侧要当服务端得先有一个 AIBinder*，它只能来自
+# AIBinder_fromJavaBinder（需要 ART）或向 servicemanager 注册（应用域没有那个
+# SELinux 权限）；binder 句柄又不能经 SCM_RIGHTS 传递，fork 继承的 /dev/binder 也
+# 因 binder_proc 是 per-open 而不可复用。所以这里只有自己的 socket。
+#
+# 地址只由 getuid() 推导，不需要任何环境变量 —— exec 出来的 ls / sh 也能注册。
+#
+# link_service.cpp 故意不在这里：注册表只存在于宿主进程，编译进 libbmlink.so
+# （见 Bcore/src/main/jni/CMakeLists.txt），不随 shim 进入访客进程。
+set(BOX_LINK_SOURCES
+        link/link_registry.cpp
+        link/link_hidden.cpp
+        link/link_client.cpp
+        link/link_socket.cpp
+        link/link_shm.cpp
+        link/link_ancestry.cpp
+)
+
 # 通用 preload 入口：宿主与访客共用同一份实现，各功能模块通过
 # box::preload::register_module 注册初始化回调。
 # 该实现只编译进访客 shim libvmpreload.so，宿主 libvmcore.so 直接加载它，
@@ -122,8 +151,13 @@ add_library(vmpreload SHARED
         ${BOX_SYSCALL_SOURCES}
         ${BOX_IO_SOURCES}
         ${BOX_CRC_SOURCES}
+        ${BOX_LINK_SOURCES}
         ${BOX_PRELOAD_SOURCES}
 )
+
+# link 模块不依赖任何系统私有库：socket 与共享内存全是 bionic 的公开接口
+# （memfd_create 在 API 30 才有包装，所以走 syscall；取不到就退回 /dev/ashmem，
+# 再不行全部走内联消息）。minSdk 23 上功能完整可用。
 
 # 宿主库：只保留宿主进程专属部分（JNI 入口 + lsplant）。
 # IO 重定向 / hide / preload 框架全部复用 libvmpreload.so，vmcore 里对这些

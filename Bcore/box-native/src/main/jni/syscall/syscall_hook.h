@@ -49,6 +49,28 @@ namespace box::syscall_hook
     /// 返回 false 表示表满或参数非法。
     bool register_svc_observer(int syscall_number, SvcObserver observer);
 
+    /// 新应用 SO 加载完成（linker 可见）时的同步通知。
+    ///
+    /// 与 svc 观察者不同，这个回调**在 dlopen 返回点所在的线程上同步执行**：那一刻
+    /// linker 已经把这个 so 完整映射并发布（`dl_iterate_phdr` 可见、maps 里段也齐了），
+    /// 而 dlopen 的调用方刚刚拿到句柄，还没有机会去用这个库。
+    ///
+    /// 注意 Android 的 linker 是在 dlopen **内部**跑 DT_INIT / DT_INIT_ARRAY 的，
+    /// 所以到这里时这个 so 自己的 constructor 已经执行完了；它挡住的不是 constructor，
+    /// 而是「调用方拿到句柄之后的第一件事」。对 JNI 库来说那是 Java 侧的 native 调用，
+    /// 中间隔着 JNI 注册、类初始化、方法调用，通常是毫秒到秒级 —— 相比靠后台线程
+    /// 轮询 maps（最早也是几十毫秒一轮、还可能被调度推迟），这个时机确定得多。
+    ///
+    /// 回调里可以读 ELF、扫可执行段、下 DobbyInstrument（框架自己的扫描也是在这个
+    /// 线程同步做完的）。不要在这里 dlopen，也不要长时间阻塞：它挡着调用方的加载流程。
+    using LibraryLoadObserver = void (*)(const char *path);
+
+    /// 观察者表容量。注册只发生在初始化阶段，运行期只读遍历。
+    constexpr int kMaxLibraryLoadObservers = 4;
+
+    /// 注册加载观察者。同一个函数重复注册会被忽略；表满返回 false。
+    bool register_library_load_observer(LibraryLoadObserver observer);
+
     /// 把一次 svc 命中分发给所有关心该 syscall 号的观察者。
     void dispatch_svc_observers(int syscall_number, void *site,
                                 DobbyRegisterContext *context);

@@ -65,6 +65,8 @@ public final class BlackBoxSystem {
         services.add(BPackageInstallerService.get());
         services.add(BNotificationManagerService.get());
         services.add(BLocationManagerService.get());
+        // native link 注册表：app 主进程通过它查看/结束已注册的虚拟进程。
+        services.add(BLinkManagerService.get());
 
         for (ISystemService service : services) {
             service.systemReady();

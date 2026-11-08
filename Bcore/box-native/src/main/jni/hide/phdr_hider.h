@@ -26,6 +26,15 @@ int install_phdr_hider(const char *own_directory);
 
 bool phdr_hider_installed();
 
+// 运行期追加的伪装判定。matcher 收到模块的绝对路径，返回 true 表示这个模块也要
+// 按“系统库”伪装（dlpi_name 换成 /apex 下的同名路径，dlpi_addr / dlpi_phdr 不动）。
+//
+// 给 link 模块用：服务进程可以随时推送一批“需要隐藏的 so”，那些库不是编译期常量，
+// 但 hide 模块已经装好了 dl_iterate_phdr 过滤，再挂一个判定即可，无需重复 hook。
+// matcher 在 dl_iterate_phdr 热路径上被调用，必须无锁、不可阻塞。
+using ExtraDisguiseMatcher = bool (*)(const char *path);
+void set_extra_disguise_matcher(ExtraDisguiseMatcher matcher);
+
 }  // namespace box::hide
 
 #endif  // BOX_HIDE_PHDR_HIDER_H

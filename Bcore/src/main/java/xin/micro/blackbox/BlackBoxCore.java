@@ -36,6 +36,7 @@ import xin.micro.blackbox.client.managers.ServicesMain;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
+import xin.micro.blackbox.server.LinkManager;
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.share.model.ProcessType;
@@ -176,6 +177,12 @@ public class BlackBoxCore {
             // 第二条保险：用 BIND_IMPORTANT 绑住服务端，把 :black 的 oom_adj
             // 抬到 PERCEPTIBLE，即使前台服务被 ROM 限制也不会被 Freezer 冻结。
             DaemonService.keepAlive(this.context);
+        } else {
+            // 服务进程是唯一持有 native link 注册表的地方，尽早把监听建好：之后任何被
+            // libvmpreload 注入的进程（含没有 ART 的 ls / sh）连上来就能直接注册上，
+            // 不必等一次性初始化。失败（库未加载 / bind 不到抽象地址）只打日志，
+            // 不影响进程启动。
+            LinkManager.init();
         }
 
         if (this.mProcessType == ProcessType.BAppClient) {

@@ -19,6 +19,7 @@
 #include <cstring>
 
 #include "crc_image.h"
+#include "crc_snapshot.h"
 #include "hide/map_hider.h"
 #include "hook/hook_slot.h"
 #include "hook/libc/libc_hook.h"
@@ -53,6 +54,35 @@ box::hook::HookSlot<ProcessVmReadvFn> g_process_vm_readv;
 box::hook::HookSlot<PtraceFn> g_ptrace;
 
 std::atomic<bool> g_installed{false};
+
+// 是否每个模块都已经建立镜像容器。
+//
+// 只有没有容器的模块才需要内存侧伪装：sanitize_memory 对 image_container_active()
+// 的模块一律跳过（两个方向的伪装必须讲同一个故事，见 crc_image.cpp 的说明）。
+// 因此当所有模块的容器都就绪时，下面这一整套 libc inline hook 不会改变任何一次
+// 读取的结果，却会在 libc 的可执行段里留下 12/16 字节的入口补丁 —— 那正是检测方
+// 「可执行段被改写」能抓到的东西。宁可不装。
+//
+// 判定前先补一次 ensure_image_container：容器可能在更早的 preload 阶段因为拿不到
+// 可写目录而失败，等到应用自己的 so 进了 maps、包名目录能从 maps 反推出来之后
+// 就能建成。此时若还装那套 hook，等容器就绪它就成了纯负担。
+bool every_module_has_container() {
+    const size_t count = image_module_count();
+    if (count == 0) {
+        return false;
+    }
+    bool all_ready = true;
+    for (size_t i = 0; i < count; ++i) {
+        if (image_container_active(i)) {
+            continue;
+        }
+        ensure_image_container(i);
+        if (!image_container_active(i)) {
+            all_ready = false;
+        }
+    }
+    return all_ready;
+}
 
 // ---------------------------------------------------------------------------
 // /proc/<pid>/mem 的 fd 识别
@@ -400,6 +430,20 @@ void install_memory_hooks() {
     }
     if (image_range_count() == 0) {
         LOGW("crc: no disk image ranges, memory hooks are not installed");
+        return;
+    }
+
+    // 所有模块的镜像容器都已就绪时，这一层对任何一次读取都不产生效果：容器就绪的
+    // 模块会被 sanitize_memory 整个跳过（见 crc_image.cpp 的长注释，内存侧必须保持
+    // 活内存）。也就是说，装了也只是白装，代价却是在 libc 的**可执行段**里留下
+    // read / pread / pread64 / preadv / preadv64 / readv 的函数入口补丁 —— 检测方
+    // 按 maps 区间逐段做 CRC 时，那些补丁本身就构成「可执行段被改写」。
+    //
+    // 磁盘侧的镜像才是讲这个故事的正确位置（内容就是活内存），内存侧不需要参与。
+    // 只有确实存在「容器建不起来」的模块时才需要这层兜底：那时磁盘侧没法伪装，
+    // 只能退而把读到的内存换成磁盘字节，两边才一致。
+    if (every_module_has_container()) {
+        LOGI("crc: every module has an image container, memory-read hooks are not needed");
         return;
     }
 

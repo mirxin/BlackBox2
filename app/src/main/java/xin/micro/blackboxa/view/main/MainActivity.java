@@ -28,6 +28,7 @@ import xin.micro.blackboxa.util.RequestPermissions;
 import xin.micro.blackboxa.view.apps.AppsFragment;
 import xin.micro.blackboxa.view.base.BaseActivity;
 import xin.micro.blackboxa.view.list.ListActivity;
+import xin.micro.blackboxa.view.link.LinkProcessActivity;
 import xin.micro.blackboxa.view.plugins.PluginManagerActivity;
 import xin.micro.blackboxa.view.setting.SettingActivity;
 
@@ -139,6 +140,8 @@ public class MainActivity extends BaseActivity {
         } else if (itemId == R.id.main_setting) {
             Intent intent = new Intent(this, SettingActivity.class);
             startActivity(intent);
+        } else if (itemId == R.id.main_link_process) {
+            startActivity(new Intent(this, LinkProcessActivity.class));
         } else if (itemId == R.id.main_plugins) {
             startActivity(new Intent(this, PluginManagerActivity.class));
         } else if (itemId == R.id.main_exit) {

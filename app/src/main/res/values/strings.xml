@@ -32,4 +32,18 @@
     <string name="search_hint">搜索应用</string>
     <string name="search_back">退出搜索</string>
     <string name="search_clear">清空搜索内容</string>
+    <string name="link_process">已注册进程</string>
+    <string name="link_process_title">已注册进程</string>
+    <string name="link_process_empty">暂无进程注册\n启动虚拟应用后，其进程会出现在这里</string>
+    <string name="link_process_loading">正在读取…</string>
+    <string name="link_process_summary">共 %1$d 个进程</string>
+    <string name="link_process_refresh">刷新</string>
+    <string name="link_process_quit">结束</string>
+    <string name="link_process_quit_title">结束进程</string>
+    <string name="link_process_quit_message">向 %1$s（pid %2$d）发送远程自杀请求？</string>
+    <string name="link_process_quit_all">全部结束</string>
+    <string name="link_process_quit_all_title">结束全部进程</string>
+    <string name="link_process_quit_all_message">向全部 %1$d 个已注册进程发送远程自杀请求？</string>
+    <string name="link_process_quit_sent">已发送给 %1$d 个进程</string>
+    <string name="link_process_quit_failed">发送失败，宿主可能未运行</string>
 </resources>

@@ -13,7 +13,6 @@ import java.util.Arrays;
 
 import xin.micro.blackbox.client.IBClient;
 import xin.micro.blackbox.client.StubManifest;
-import xin.micro.blackbox.client.VMCore;
 import xin.micro.blackbox.entity.ClientConfig;
 
 public class ProcessRecord extends Binder implements Parcelable {
@@ -84,6 +83,12 @@ public class ProcessRecord extends Binder implements Parcelable {
 
     public void kill() {
         if (pid > 0) {
+            // 优先走 native link 的自杀通道：进程自己退出，不依赖宿主的 kill 权限，
+            // 也不会被虚拟 AMS 拦下（exec 出来的 ls / sh 也能收到，因为它们同样注册
+            // 在案）。只有没有注册记录时才退回直杀。
+            if (LinkNative.isLoaded() && LinkNative.quit(pid) > 0) {
+                return;
+            }
             try {
                 Process.killProcess(pid);
             } catch (Throwable e) {

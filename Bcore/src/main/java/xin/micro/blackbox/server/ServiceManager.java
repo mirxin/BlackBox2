@@ -58,6 +58,8 @@ public final class ServiceManager {
         caches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
         caches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
         caches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
+        // native link 注册表的对外视图：app 主进程靠它查已注册进程、发自杀请求。
+        caches.put(ServicesNames.LINK_MANAGER, BLinkManagerService.get());
         mCaches = Collections.unmodifiableMap(caches);
     }
 

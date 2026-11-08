@@ -478,17 +478,19 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 ## 4. native 侧（`Bcore/box-native/src/main/jni/`）
 
 CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCES` / `BOX_IO_SOURCES` /
-`BOX_HIDE_SOURCES` / `BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_PRELOAD_SOURCES`）。
+`BOX_HIDE_SOURCES` / `BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_LINK_SOURCES` / `BOX_PRELOAD_SOURCES`）。
 **新增 .cpp 必须同步改 CMake，否则链接期 undefined。**
 
 产物：
-- `libvmpreload.so` = hook + io + hide + syscall + crc + preload 全量（LD_PRELOAD 进访客原生进程）。
+- `libvmpreload.so` = hook + io + hide + syscall + crc + link + preload 全量（LD_PRELOAD 进访客原生进程）。
 - `libvmcore.so` = 只有 `vmcore.cpp`（JNI 入口）+ lsplant；通过 `DT_NEEDED` 依赖 vmpreload。
 
 ### 4.1 preload 框架（`preload.cpp`）
 
-- `register_builtin_modules()`(:70) 注册 **3 个模块**，**priority 决定顺序**：
-  `hide`=100（注释标了 `//会有严重问题`）、`io`=200、`syscall`=300。
+- `register_builtin_modules()`(:70) 注册 **3 个模块**（另有 `link`=500，见 §4.7），**priority 决定顺序**：
+  `hide`=100（注释标了 `//会有严重问题`）、`io`=200、`syscall`=300、`link`=500。
+  `link` 排在最后是因为要接管 `hide` 的 maps 行过滤器（以及 phdr 的额外伪装判定），
+  必须等 `hide` 把 hook 装好。
   `crc`=400 那行在 `:78` **被注释掉了**（`6f692e0` 起）：crc 代码仍编译进
   `libvmpreload.so`（CMake 的 `BOX_CRC_SOURCES` 7 个 .cpp 一个没少），但**不初始化**。
   → 要重新启用 crc，取消注释那一行即可；调试「crc 是否是崩溃主因」也用这一行做二分。
@@ -718,7 +720,7 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
 | `redirect_map.{h,cpp}` | **纯函数**：`map_guest_path` / `path_is_virtual_under` / `reverse_map_path`，与 `box-share/.../PathRedirect.java` 一一对应 |
 | `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
 | `open_filter.{h,cpp}` | crc 模块用的 open 专属路径替换钩子（只被 open 家族的 7 个入口调用） |
-| `view_filter.{h,cpp}` | crc 用的 fd/路径身份修正（见 §4.6）；**唯一注册者是 crc，而 crc 当前未注册** → 四个过滤器恒为 nullptr，热路径只有一次原子读 |
+| `view_filter.{h,cpp}` | crc 用的 fd/路径身份修正（见 §4.6）；唯一注册者是 crc，crc 已注册 → 四个过滤器生效 |
 | `path_trace.{h,cpp}` | 诊断用映射轨迹：`BOX_IO_PATH_TRACE=1` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞 |
 | `syscall_util.{h,cpp}` | ~55 个 `sys_*` 裸 syscall 兜底 |
 | `exec_util.{h,cpp}` | shebang / ELF 魔数 / `DT_RUNPATH` 探测 |
@@ -835,7 +837,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   visitor 未注册、worker 超时、request 无匹配 so 等）。排障要看流程日志时用
   `git show d89ec25:.../syscall_hook.cpp`（`0.7.95` 之前带诊断日志）。
 - **代价**：被插桩的 svc 站点每次多一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询。
-  当前默认配置下消费者很少（open 日志默认关、crc 未注册），实际开销接近零；
+  当前默认配置下消费者很少（open 日志默认关，只有 crc 这 8 个观察者），实际开销接近零；
   只有开了 `BOX_VM_LOG_OPEN` 或 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 才需要怀疑这里。
 - `mprotect` 的 **libc inline hook 默认不装**（`hooks/mprotect.cpp`，`:153` 注释、
   `:158` 的 `force_inline=true` 安装点、`on_mprotect_syscall`）。要装必须
@@ -851,16 +853,15 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   只在**调用前**打印，拿不到返回值，最终失败的打开也会打一行。
   不要改成 hook libc `open`：会影响 bionic 的命名空间解析，且与 io 的重定向打架。
 
-### 4.6 `crc/`（对抗 libc/art 完整性校验）— ⚠️ 模块当前未注册
+### 4.6 `crc/`（对抗 libc/art 完整性校验）
 
-> **先看这条**：`preload.cpp:78` 的 `register_module("crc", ...)` 被注释掉了（`6f692e0` 起），
-> 所以下面这一整套**当前不生效**。代码仍在 `libvmpreload.so` 里（CMake 照样编 7 个 .cpp），
-> 唯一后果是体积、一个 `crc` 观察者名额，以及 `io/view_filter` 的四个过滤器恒为 nullptr。
+> **当前状态：已注册（`preload.cpp` 的 `register_module("crc", &box::crc::preload_init, 400)` 已取消注释）。**
+> 0.8.10（`6f692e0`）曾把它注释掉，所以那一版之后到本版之前的日志里**不该有** `crc:` 行；
+> 现在起会看到 §4.6 末尾列的那几条关键日志。
 > （`crc_svcbridge.cpp` 有 7 处 `register_svc_observer`（mprotect / openat2 / openat /
 > newfstatat / fstat / statx / pkey_mprotect）、`crc_filehook.cpp` 另有 1 处 openat，合计 8 个 ——
-> `syscall_hook.h:39` 注释里的「crc 7」是约数。未注册时这些名额全部空着。）
-> 想启用：取消 `preload.cpp:78` 的注释；想二分「是不是 crc 惹的祸」：它已经是关的了，
-> 所以 §5.2 里 `libduckdetector.so` SIGILL 的排查要**先排除 crc**。
+> `syscall_hook.h` 注释里的「crc 7」是约数。）
+> 想二分「是不是 crc 惹的祸」：`BOX_CRC_DISABLE=1` 即可，不必改代码。
 
 检测方套路：从 maps 找模块基址 → 读内存算 CRC →（或用 raw svc 读磁盘文件）→ 与磁盘逐字节比。
 
@@ -961,7 +962,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `io/hooks_stat.cpp` 新增 `hooked_fstat`；`io/hooks_dir.cpp` 新增 `hooked_getdents64`。
   ⚠️ `hooked_getdents64` 的 `force_inline` 已被改回 `false`（`io_install.cpp:70`），
   即 libc `readdir` 内部的直接调用**不再**被拦 —— 目录遮蔽只在应用 so 经 GOT 调 `getdents64` 时生效。
-  另：crc 未注册 → 这四个过滤器当前全为 nullptr，`filter_dirent_buffer` 立即返回原长度。
+  另：crc 已注册 → 这四个过滤器生效；`BOX_CRC_DISABLE=1` 时它们回到 nullptr。
 - **`filter_dirent_buffer` 返回 0 不等于 EOF**：某一批可能全被隐藏。两处调用点
   （`hooked_getdents64` 与 gate 的 `__NR_getdents64` 分支）都是**补读循环**，
   `io::kDirentFilterRetries`（8）轮用尽才当 EOF。直接返回 0 会让应用自己的目录少一截——
@@ -969,10 +970,63 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   未必是 NUL），超长名字老实当「不隐藏」，不为此上堆。
 - **`sanitize_memory` 读失败不再清零**（原来 `memset(out,0,...)`）。清零是自证：真实进程里
   这段内存不可能整片是 0。保留原字节最坏只是这次没伪装成功。
+- **加载时同步插桩（本版新增，`on_library_loaded`）**：这是整套机制的关键一环，改之前必须先读懂。
+  检测方（`libvat_native.so`）的套路是：在自己的 constructor / JNI_OnLoad 里 mmap 一页匿名内存、
+  写入 `orr x8,xzr,x6; svc #0; ret`、mprotect 成 r-x，然后**几十毫秒内**就通过函数指针发
+  `openat2` 读 libc.so。它建跳板到首次调用之间只隔几十条指令，crc 原来的两条异步路径都抓不到：
+  ① `stub_watchdog_main` 轮询 maps（改前最早 50ms 一轮）；② 框架的 `scan_after_load`（要等
+  syscall 模块的加载监听命中同一个 so）。
+  注意 Android 的 linker 是在 dlopen **内部**跑 DT_INIT / DT_INIT_ARRAY 的，所以这个
+  返回点是在 so 的 constructor **之后**；它真正挡住的是「调用方拿到句柄之后的第一件事」，
+  对 JNI 库就是 JNI 注册 + 那次 Java → native 调用（毫秒到秒级），比轮询确定得多。
+  **修法**：`syscall_hook.{h,cpp}` 新增 `register_library_load_observer(LibraryLoadObserver)`
+  （表容量 `kMaxLibraryLoadObservers = 4`，与 svc 观察者同样的「先写表项再 release 递增计数」发布方式），
+  在 `on_load_return` 里于 `scan_after_load` **之前**同步分发 —— 那一刻 linker 已完整发布该 so、
+  而调用方才刚拿到句柄、还没用它。crc 侧注册 `on_library_loaded`：判
+  `is_app_so_path` → `instrument_library(path)`（先 `add_image_module` 进镜像、再 `scan_exec_ranges`
+  装 mprotect/openat/openat2/newfstatat/fstat/statx 站点）→ 顺手 `sweep_anonymous_stubs()`。
+  于是检测方那次建跳板的 `mprotect` 会在执行前同步被拦下改写，完全不靠调度。
+  `install_svc_bridge()` 末尾还会先对**已加载**的库同步跑一次 `instrument_probe_modules()`。
+  并发：`g_scanned_libraries` / `g_sites_instrumented` / `g_patched_sites` 现在会被巡检线程与
+  dlopen 返回点线程同时访问，统一由 `std::recursive_mutex g_instrument_mutex` 串起来
+  （递归是因为 `collect_svc_site` 里可能再进 `instrument_library`）。
+  ⚠️ 别把这条同步通知挪到后台线程去「减轻主线程负担」：它挡着的正是检测方启动流程，
+  挪走就回到原来那个抓不到的窗口。
+- **容器就绪时不再装 `crc_memread` 那套 libc inline hook**：`install_memory_hooks()` 先调
+  `every_module_has_container()`（内部会补一次 `ensure_image_container`），全就绪就直接返回。
+  理由：`sanitize_memory` 对 `image_container_active()` 的模块一律跳过，那套 hook 对结果零影响，
+  却会在 libc **可执行段**留下 read/pread/preadv/readv 的入口补丁 —— 正是检测方逐段 CRC 抓到的
+  东西（实测 13 项里 0xd5000 那段就是它）。容器没建起来的模块仍需要它兜底，所以判据是「全部就绪」
+  而不是无条件跳过。`crc_init.cpp` 的顺序因此改为：`prepare_images()` → `prepare_image_files()`
+  → `install_memory_hooks()` → `install_file_hooks()`（容器必须在判据之前就绪）。
 
-### 4.7 环境变量总表
+### 4.7 `link/`（native↔native 的注册与互调通道）
 
-（grep 全仓 `getenv("BOX_` 得到的完整清单，共 16 个。`BOX_IO_GUEST` 只剩注释、代码已不读。）
+访客进程 ↔ service（`:black`）之间的一条**双向 native 调用通道**。只有一条传输层（socket）+ 一个可选的数据面（共享内存），
+**没有 binder**，因为它无法全覆盖（见下）。
+
+| 平面 | 实现 | 说明 |
+|---|---|---|
+| 控制面 | AF_UNIX `SOCK_SEQPACKET` **抽象命名空间**，地址 `\0blackbox.link.<uid>` | 地址只由 `getuid()` 推导，**不需要任何环境变量**；`SOCK_CLOEXEC`，exec 出去的子孙不会继承 |
+| 数据面 | 每端一块共享内存环 + `SCM_RIGHTS` 传 fd（`link_shm.cpp`） | 载荷超过 `kInlineLimit=1024` 才走它；建不起来只是退回内联，不失败 |
+
+- **为什么不能有 binder**：native 侧要当服务端，第一个 `AIBinder*` 只能来自 `AIBinder_fromJavaBinder`（要 ART）或 servicemanager 注册（要 `servicemanager:service_manager add` 权限，应用域没有）；binder 句柄不能经 `SCM_RIGHTS` 传递；fork 继承的 `/dev/binder` 因 `binder_proc` 是 per-open 的也不可复用。而 `vmpreload` 会被加载进 vapp 的**所有**子进程，绝大多数没有 ART（`ProcessBuilder` 起的 `ls -la /` 就是）→ 只有 socket 能做到全覆盖。这也是「削弱对 `BOX_IO_*` 环境变量传参的依赖」的落点。
+- **身份与配置由宿主解析**：服务端用 `SO_PEERCRED` 拿到内核可信的 pid，回问 Java 侧注册的 `ClientResolver`（`LinkManager.resolveClient(pid)` → `BProcessManager.findProcessByPid`），拿不到再沿 `/proc/<pid>/stat` 的 ppid 链找已注册的虚拟进程祖先（`link_ancestry`）；`RemoteConfig` 由 `ConfigResolver`（`LinkManager.resolveConfig` → `BEnvironmentX` + `ProcessCore`）当场算。客户端**不需要**任何 Java 侧代码，也不需要环境变量。
+- 事务码（`link_protocol.h`，`enum SockCode : uint32_t`）：`kSockRegister=1`（客户端注册，回包顺带带 `RemoteConfig` 与隐藏名单）/ `kSockInvoke=4`（双向调对方函数）/ `kSockQuit=5`（服务端下发的自杀）/ `kSockSetHiddenLibraries=6` / `kSockSetClientConfig=7` / `kSockAttachRegion=8`（`SCM_RIGHTS` 传共享内存 fd）；`kSockReply=0` 是回复专用码。方向由发起方决定，不是「客户端码 / 服务端码」。注册即隐含「keep alive」——**没有 unregister / pull-config 这类码**：连接断了就等于注销，配置总在注册回包里给全。
+- `link_registry`：`register_handler(functionId, Handler)` / `dispatch_handler` 是「互相调用对方 native 函数」的函数表，`Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`。**dispatch 时不持锁调 handler**（handler 内部再注册会自锁）。载荷超过 `kMaxPayload=64KB` 时回 `kErrTooLarge` 并回空数组，**不截断**。
+- `link_hidden`：运行期下发的「需要隐藏的 so 列表」，接的是 `hide/map_hider.h` 的 `set_maps_line_filter` + **新增的** `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在 socket **注册回包里就地带回并立刻应用**，不等后续推送。
+- `link_shm`：每端一块 256KB 的环形区（`kRegionCapacity=256*1024`，头 4KB，记录 = `u32 length` + 数据，可跨环尾两段拷）。同步用 `__atomic_*` 的 acquire/release，**不用 `PTHREAD_PROCESS_SHARED` 互斥量**（单生产者单消费者不需要锁，bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_create=279, MFD_CLOEXEC)`（`memfd_create` 的 libc 包装是 API 30 才有，minSdk 23 只能走 syscall），失败退回 `/dev/ashmem`。
+- 构建：`libvmpreload.so` 编 `link_registry/link_hidden/link_client/link_socket/link_shm/link_ancestry`（`BOX_LINK_SOURCES`，`preload.cpp` 里 `register_module("link", &box::link::preload_init, 500)`）；`link_service.cpp` **只**编进宿主 `libbmlink.so`（`Bcore/src/main/jni/`，`Bcore/build.gradle` 新增了 `externalNativeBuild`）。`bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程时符号串味。
+- ⚠️ **绝不能在 socket 连接的读线程里对同一条连接发同步请求**（例如 `kSockRegister` 里调 `push_*_to`）：回包没人读，必然等满 800ms 超时。配置/隐藏名单必须随注册回包一起返回。同理，**客户端的读线程必须在发注册请求之前启动**（`start_reader` 要排在 `client_register` 前面），否则注册回包同样没人读 —— 症状就是 `link-sock: request 1 to pid X timed out` 每 800ms 刷一次、无限重连。
+- ⚠️ **取锁顺序固定 `mutex → region_mutex`**，且任何会回调 Java 的函数（`config_for` / `resolve_client`）都必须在**锁外**调用 —— 它内部会再取同一把 `mutex`，也会进 `BProcessManager` 自己的锁，持锁调用必自锁。`service_set_remote_config` 因而拆成「锁内抓快照 → 锁外算配置 → 锁内写回 → 锁外推送」四步。
+- ⚠️ **`Connection` 用引用计数（`refs`）而不是 `unique_ptr`**：读线程停在 `poll(conn->fd)` 上时，另一线程删掉对象就是 UAF。`find_connection` 返回值**已 retain**，用完必须 `release_connection`。关闭走 `close_connection`（会回调 `peer_gone`），不要直接 `close(fd)`。
+- ⚠️ **fork 出来的子进程必须重建全部客户端状态**：fork 只复制调用线程，link 的 socket 连接线程在子进程里不存在，可 `ClientState::thread_started` 却被原样继承 —— 子进程再调 `client_start()` 会直接 `return true` 永不建线程（症状：`ps` 里明明有该 pid，注册表里就是没有）。解法两层：① `pthread_atfork(nullptr, nullptr, on_fork_child)` 在 child handler 里换一份新 `ClientState`（拷 `seed`/`dispatch`/`on_registered`/`running`，`seed.pid = getpid()`，继承来的 fd 直接 `close()`，`forked = true` 让连接线程先 `usleep(150ms)` 等 fork+exec 走完）；② `client_state()` / `state()` 每次按 `getpid()` 惰性校验，pid 变了就重建（子进程可能再也不碰 link 的接口，atfork 之外还要有兜底）。**两条都绝不能 lock 旧状态的互斥锁** —— 旧锁可能正被已经消失的线程持有，一 lock 就永久卡死。
+- ⚠️ **`hooked_execve` 的 `inject_guest` 必须把「本进程是虚拟进程」也算进去**：vapp 由 zygote fork 出来，环境里没有 `LD_PRELOAD`（`libvmpreload.so` 靠 `System.loadLibrary` 的 `DT_NEEDED` 进入），它 `exec` 的 `sh`/`logcat` 等路径都在 `/system/bin` 下，只按路径判断会一律漏注入。正确的判定是 `program_is_guest || interpreter_is_guest || (redirect_snapshot() != nullptr && internal_prefix[0] != '\0')` —— 虚拟进程的子孙一律视为同一条链上的进程。
+- Java 入口：service 侧 `xin.micro.blackbox.server.LinkNative`（`System.loadLibrary("bmlink")`，native 方法全 `n` 前缀；两个 `@Keep` 静态回调 `resolveClient(int)` / `resolveConfig(int,int,String)` 供 JNI 反调）+ `LinkManager` + `BLinkManagerService`（AIDL `ILinkManager`，注册名 `ServicesNames.LINK_MANAGER = "link_manager"`，`BindProvider` 的 `VM` 方法可取到）。app 侧 `LinkProcessActivity`（主菜单「已注册进程」）通过 `LinkRepository` 查看/远程自杀。**访客侧没有任何 Java 代码**。
+
+### 4.8 环境变量总表
+
+（grep 全仓 `getenv("BOX_` 得到的完整清单，共 18 个。`BOX_IO_GUEST` 只剩注释、代码已不读。）
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
@@ -989,6 +1043,8 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 | `BOX_CRC_MODULES` | crc 目标模块列表 | `libc.so,libart.so` |
 | `BOX_CRC_FILE_REDIRECT` | 关闭「磁盘→镜像」重定向 | 开 |
 | `BOX_HOOK_DEBUG` | PLT 腿把 bytehook/shadowhook 切到 debug 日志（含 `BYTEHOOK_CALL_PREV` 相关问题排查） | 关 |
+| `BOX_LINK_HIDDEN` | link 的**兼容层**：逗号分隔的需要隐藏的 so 短名。preload 阶段先按它过滤 maps，连上 service 后由服务端权威名单覆盖 | 未设 |
+| `BOX_LINK_IDENTITY` | link 的**兼容层**：`vuid,userId,baseVUid,packageName,processName`。不设也行 —— socket 通道会靠 `SO_PEERCRED` + 祖先链归属身份 | 未设 |
 
 ---
 
@@ -1068,15 +1124,23 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    StubActivity/Service/ContentProvider 跳转、mirror 层取隐藏 API、app 自定义 View 在 layout 里 inflate。
 2. `io` hook 表从 79 扩到 **100** 条后未经真机回归；重点看 `mount/chroot/quota`、mktemp 家族、
    `scandir` 自实现、`statvfs` 字段转换。
-3. `crc` 与检测方（`libvat_native.so`）是持续对抗：最近一次实测仍报 12 项「可执行段被改写」。
+3. `crc` 与检测方（`libvat_native.so`）是持续对抗：最近一次实测报了 13 项「可执行段被改写」。
    注意检测方的段级比对是 `crc32Of(region.start)` **直接解引用自身地址空间**，不经任何 syscall ——
    内存侧 hook 天生无效，唯一出路是让**磁盘侧**读到与活内存一致的字节（镜像 / 跳板改写）。
    **0.8.10 已按这个结论重构**（见 §4.6 开头）：内存侧不再改写、磁盘侧为主，并把 fd / 路径身份
-   （`fstat` / `readlink` / `getdents64`）补齐。**但该模块现在整体处于未注册状态**（§4.6 开头），
-   所以这些改动目前一行都没跑过 —— 下次启用时要按下面的日志逐条验：
-   `crc: fd view filters installed`；`crc: self-test ... kernel=<镜像> view=<真实模块路径>
-   fstat_size=<真实大小>`（后两项没还原成真实值就说明视图层没接上）；
-   `crc: mirroring <so>`（被插桩的应用 so 也进了镜像索引）。
+   （`fstat` / `readlink` / `getdents64`）补齐。
+   **已定位的最后一个缺口（本版修复）**：检测方那 13 项里没有一项「libc 磁盘读取身份不一致」，
+   说明 gate 从未拦到它那次 `openat2` —— 它读到的是**真实的** `libc.so`，于是活内存里所有
+   inline 补丁全部暴露。原因是时序：检测方在自己的 constructor 里建匿名跳板、几十毫秒内就发
+   raw svc，而 crc 只有「后台线程轮询 maps」这条异步路径，抓不到那个窗口。修法见 §4.6 末尾
+   「加载时同步插桩」。启用后要按下面的日志逐条验：
+   `crc: %zu image container(s) ready`（0 说明磁盘侧根本没法伪装，后面全白搭）；
+   `crc: file redirect installed (... raw svc=on ...)` 与
+   `crc: self-test ... kernel=<镜像> view=<真实模块路径> fstat_size=<真实大小>`
+   （后两项没还原成真实值就说明视图层没接上）；
+   `crc: instrumented N syscall site(s) in <so> at load time`（N=0 说明检测方 so 里没扫到
+   可插桩的 svc 站点，此时只剩巡检兜底）；
+   `crc: anonymous syscall stub at %p redirected to gate`（检测方建跳板时被同步改写）。
 4. `mprotect` hook 若将来要默认打开，先解决 `DobbyHook(mprotect)` 的地址 0 不确定性。
 4.1 **Dobby 会把目标页强制改成 r-x 且不还原**（`code-patch-tool-posix.cc::DobbyCodePatch`
    里两次 mprotect 的返回值都不检查、`return kMemoryOperationSuccess` 恒定成功）。原本 rwx 的页
@@ -1154,6 +1218,31 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
     `mirror.android.app.ActivityThread`，老 ROM 上 `RefClass` 解析失败时保持 null。
     `PermissionCacheCompat` 里额外关掉 `disablePackageNamePermissionCache` 与 `disableAppOpModeCache`
     （两个独立缓存，只关 `sPermissionCache` 不够；后者 Android 16 才有，低版本静默失败可接受）。
+12. **Dobby arm64 重定位只认「LDR 字面量」的两种编码，撞上 LDRSW/PRFM/SIMD 变体直接 `assert(0)` 杀进程**
+    （访客 `com.netease.mc.m4399` 的 `:blackboxa64:p0` 实测 SIGABRT，abort message 就是
+    `InstructionRelocationARM64.cc:208 ... assertion "0" failed`）。根因：`inst_is_ldr_literal` 的判据
+    `(instr & 0x3B000000) == 0x18000000` **不含** bit26(V) 与 bit30:31(opc)，于是 7 种字面量编码全进同一个
+    分支，而分支里只处理 `opc==0b00`(LDR Wt) 与 `opc==0b01`(LDR Xt)，其余落到 `UNIMPLEMENTED()`
+    （`external/logging/logging/logging.h:87` = `FATAL` + `assert(0)`）。**插桩是「能装就装、装不了就跳过」
+    的尽力而为操作，一条不认识的指令 abort 掉宿主应用不可接受**，已按这个原则改成返回错误码。
+    落点（本地 vendored Dobby，改 vendored 代码是本项目既定做法，见 §8 三次历史补丁）：
+    `Bcore/box-native/Dobby-latest/source/core/arch/arm64/registers-arm64.h` 补 `CPURegister::S(int)`/`D(int)`
+    两个工厂（`Assembler::ldr(Register,int64_t)` 的 switch 本就有 S/D 分支却一直缺工厂，另两个分支永不可达）；
+    `source/core/assembler/assembler-arm64.h` 补 `void load_store(LoadStoreOp, const CPURegister&, const MemOperand&)`
+    （旧 `ldr(rt, src)` 写死 `OP_X(LDR)`，只能做 64 位通用寄存器载入；**命名刻意避开 `ldr`**，否则与两个既有
+    重载产生歧义）；`source/InstructionRelocation/arm64/InstructionRelocationARM64.cc` 新增
+    `ldr_literal_load_target()` 覆盖全部 7 种变体、把 `UNIMPLEMENTED()` 换成 `return -1`、`GenRelocateCode()`
+    判返回值与 `ctx.relocated == nullptr` 后 `relocated->reset(0, 0)`。
+    **两个必须记住的坑**：① PRFM 的 Rt 位域放的是 `prfop` 不是寄存器号，但 `LoadStore` 写的正是同一段位域，
+    所以把 code 原样传进去就精确复现；② 重定位后指令已不在原址，PC 相对偏移失效，**所有变体（含 PRFM）
+    都必须 `_ Mov(TMP_REG_0, dst_vmaddr)` 重算地址再 `[TMP_REG_0+0]` 载入**，照抄原指令会读到错位置。
+    另：simd 用 `CPURegister::S()/D()` 限定名、通用寄存器用 `W()/X()/Q()` 宏 —— `registers-arm64.h:148-150`
+    有 `#define W(code) CPURegister::W(code)` 这类宏，写成 `CPURegister::W(code)` 会被展开成
+    `CPURegister::CPURegister::W(code)`（靠注入类名恰好能编译，但别依赖这种巧合）。
+    **失败链是闭合的**：`reset(0,0)` → `InterceptRouting::GenerateRelocatedCode()` 只看 `relocated_->size == 0`
+    判失败 → `DobbyInstrument` 返回 `RS_FAILED` → `syscall_hook.cpp:instrument_with_checks` 早已处理
+    `RT_SUCCESS` 以外的情况。`relo_relocate` 现在有两个失败源（认不出的指令、`allocateExecBlock` 返回空指针），
+    两者都走这条路，**不要再改回 `UNIMPLEMENTED()`**。
 
 ---
 
@@ -1224,6 +1313,10 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.12-W | 待提交 | **fix: crc 对 `libvat_native.so` 的 libc 完整性检测漏拦 —— 改用「加载时同步插桩」**。现象：检测报 13 项「可执行段被改写」（libc base 0x7d414a4000，偏移 0x75000…0xd5000，涉及 access/chmod/opendir/stat/fopen/execve/chroot/read/pread 等），即 crc 完全没挡住。**归因**：13 项里**没有一项**是「libc 磁盘读取身份不一致」——若 gate 真把 `openReadonlyRaw()` 那次 `openat2` 换成了镜像，检测方随后 `newfstatat(fd,"",AT_EMPTY_PATH)` 与 `newfstatat(path)` 的 st_dev/st_ino 必然不等，必报该条。没报 → **gate 从未拦到那次 openat2** → 检测方读到真实 `libc.so`，活内存里所有 inline 补丁全部暴露。根因是时序：检测方 mmap 匿名页写 `orr x8,xzr,x6; svc #0; ret`、mprotect 成 r-x，然后用它发 openat2；crc 只有「后台线程轮询 maps」这条异步路径（原最早 50ms 一轮），而跳板从 mprotect 到首次调用只隔几十条指令，轮询赢不了 —— 必须改成同步路径。**改**：① `syscall/syscall_hook.{h,cpp}` 新增 `register_library_load_observer`（`kMaxLibraryLoadObservers=4`，表项+release 计数发布），在 `on_load_return` 里于 `scan_after_load` **之前**同步分发 —— 此刻 linker 已完整发布该 so、调用方才刚拿到句柄（Android 在 dlopen 内部已跑完 constructor，所以挡的是「拿到句柄后的第一件事」，对 JNI 库即 JNI 注册 + 那次 Java→native 调用）。② `crc/crc_svcbridge.cpp` 注册 `on_library_loaded`：`is_app_so_path` → 抽出 `instrument_library()`（先 `add_image_module` 进镜像，再 `scan_exec_ranges` 装 mprotect/openat/openat2/newfstatat/fstat/statx 站点）→ `sweep_anonymous_stubs()`；`instrument_probe_modules()` 复用同一函数；`install_svc_bridge()` 末尾先对已加载库同步跑一次。③ 并发：`g_scanned_libraries`/`g_sites_instrumented`/`g_patched_sites` 现在被巡检线程与 dlopen 返回点线程共用，加 `std::recursive_mutex g_instrument_mutex`。④ 巡检节奏 50ms/200ms/1s → 5ms(前3s)/20ms(到30s)/100ms(到2min)/1s，且本轮扫到新库立即 `sweep_anonymous_stubs()`。⑤ `crc/crc_memread.cpp` 的 `install_memory_hooks()` 在**所有模块都有镜像容器**时直接返回：`sanitize_memory` 本来就会跳过这些模块，那套 libc inline hook 对结果零影响，却正是 0xd5000 段 `read/pread/preadv/readv` 的补丁来源；`crc_init.cpp` 因此把 `prepare_image_files()` 提到它之前。细节见 §4.6/§5.5-3 |
+| 0.8.12-W | 待提交 | **feat: native link —— 宿主的 native 注册表 + 双向 native 调用通道（socket 控制面 + 共享内存数据面）**。动机：`vmpreload` 会被 LD_PRELOAD 进 vapp **及其所有子进程**，其中绝大多数没有 ART（`ProcessBuilder` 起的 `ls -la /` 就是），以前只能靠 `BOX_IO_*` 环境变量传参，且宿主没有任何手段反向指挥它们。**改**：① 访客侧 `Bcore/box-native/src/main/jni/link/`（编进 `libvmpreload.so`）——`link_protocol.h`（事务码、`ClientInfo`/`RemoteConfig`、上限常量）、`link_wire.h`（socket 用的字节流编解码，**不用 Parcel**）、`link_socket.*`（AF_UNIX/`SOCK_SEQPACKET` 抽象命名空间 `\0blackbox.link.<uid>`，地址只由 `getuid()` 推导，`SCM_RIGHTS` 传 fd，引用计数的 `Connection`，`pthread_atfork` 重建客户端状态）、`link_shm.*`（共享内存环 + `memfd_create`/ashmem 兜底，`__atomic` 同步）、`link_ancestry.*`（`/proc/<pid>/stat` 的 ppid 链归属）、`link_registry.*`（functionId → handler 的函数表，**锁外调 handler**）、`link_hidden.*`（运行期隐藏名单，接 `map_hider` 的行过滤器与 `phdr_hider` 新增的 `set_extra_disguise_matcher`）、`link_client.*`（客户端：注册、配置应用、区域收发、自杀线程）。② 宿主侧 `Bcore/src/main/jni/`（新 `externalNativeBuild`，产物 `libbmlink.so`）——`bmlink.cpp`（JNI 入口全部 `n` 前缀，`@Keep` 的 `resolveClient`/`resolveConfig` 反调）+ `link_service.cpp`（socket 服务端注册表 + Java 解析器 + 广播/自杀/反向调用）。`Bcore/build.gradle` 新增 `externalNativeBuild` 块与 `-DANDROID_STL=c++_shared`。③ **为什么没有 binder**：native 当服务端要的第一个 `AIBinder*` 只能来自 `AIBinder_fromJavaBinder`（要 ART）或 servicemanager 注册（要应用域没有的 SELinux 权限），binder 句柄不能经 `SCM_RIGHTS` 传，fork 继承的 `/dev/binder` 因 `binder_proc` per-open 不可复用。④ **身份与配置上移到宿主**：服务端 `SO_PEERCRED` 拿 pid → `ClientResolver`（`BProcessManager.findProcessByPid`）→ 拿不到再沿 ppid 链找已注册祖先；`RemoteConfig` 由 `ConfigResolver`（`BEnvironmentX` + `ProcessCore`）当场算。访客侧**零 Java 代码**、零必需环境变量（`BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY` 降级为兼容层）。⑤ Java：`server/{LinkNative,LinkManager,ILinkManager.aidl,BLinkManagerService}`、`ServicesNames.LINK_MANAGER="link_manager"`；app 新增主菜单「已注册进程」（`LinkProcessActivity` + `LinkRepository` + `LinkProcess`）查看注册表并远程自杀。⑥ `gradle/consumer-rules.pro` 补 keep（`LinkNative`/`LinkManager`/`BLinkManagerService`/`ILinkManager$Stub`）。**关键坑（都写进 §4.7 与代码注释）**：a) **绝不能在 socket 连接的读线程里对同一条连接发同步请求**，配置与隐藏名单必须随注册回包一起返回；b) 客户端读线程必须早于注册请求启动；c) 加锁顺序 `mutex → region_mutex`，会回调 Java 的函数必须在锁外；d) `Connection` 必须引用计数，不能 `unique_ptr`；e) `bmlink` 加 `-Wl,-Bsymbolic` 防止与 `vmpreload` 的同名符号串味；f) 容器一律 heap-new 不析构
+| 0.8.12-W | 待提交 | **fix: link 注册表覆盖 fork 子进程与 vapp 的 exec 子孙**。现象：真机 `ps` 里有 10 个同 uid 进程，「已注册进程」只显示 4 个。两个互不相同的根因：① **fork 子进程永远注册不上** —— fork 只复制调用线程，`link` 的后台连接线程在子进程里不存在，但 `ClientState::thread_started` 是普通 `bool`（被继承成 `true`），子进程再调 `client_start()` 直接 `return true` 永不建线程；同理 `link_client.cpp` 的 `State` 里指向前一进程的共享区域与连接也被继承。② **vapp exec 出的系统程序完全没注入** —— `hooked_execve` 只按路径判断 `inject_guest = program_is_guest || interpreter_is_guest`，而 vapp 由 zygote fork 出来、环境里没有 `LD_PRELOAD`（`libvmpreload.so` 靠 `System.loadLibrary` 的 `DT_NEEDED` 进入），它 exec 的 `sh`/`logcat`/`grep` 都在 `/system/bin` 下，(a) 判定不成立 → 拿不到 shim、既不重定向也不注册。**改**：① `link_socket.cpp` 加 `pthread_atfork(nullptr, nullptr, on_fork_child)` 的 child handler（换新 `ClientState`、`seed.pid = getpid()`、`forked = true` 让连接线程先 `usleep(150ms)` 等 fork+exec 走完、继承的 fd 直接 close），并给 `client_state()` 加按 `getpid()` 的惰性兜底；`link_client.cpp` 的 `state()` 同样按 pid 重建（只保留 `info`/`config`/`hidden_count`，丢弃承接来的共享区域）。**这两处都绝不能 lock 旧状态的互斥锁** —— 旧锁可能正被已消失的线程持有。② `hooks_exec.cpp` 的 `inject_guest` 追加 `|| virtual_process`（`redirect_snapshot()->internal_prefix[0] != '\0'`），虚拟进程的子孙一律继承 `BOX_IO_*` 与 `BOX_VM_PRELOAD`，exec 后构造函数重跑模块、由 socket 通道重新注册。详见 §4.7 |
+| 0.8.12-W | 待提交 | **fix: Dobby arm64 重定位缺 LDRSW/PRFM/SIMD 字面量支持导致 `assert(0)` 杀掉访客**。现象：`com.netease.mc.m4399`（我的世界 M4399 版）在 `:blackboxa64:p0` 线程 SIGABRT，abort message 为 `Dobby-latest/source/InstructionRelocation/arm64/InstructionRelocationARM64.cc:208: int relo_relocate(relo_ctx_t *, bool): assertion "0" failed`，栈 `relo_relocate ← GenRelocateCode ← GenRelocateCodeAndBranch ← InterceptRouting::GenerateRelocatedCode ← InstructionInstrumentRouting::DispatchRouting ← DobbyInstrument ← libvmpreload.so (search_syscall_buffer / box::syscall_hook::scan_memory_range / scan_exec_ranges)`，即 syscall 模块扫到 `svc` 站点后插桩时崩。根因：`inst_is_ldr_literal` 的判据 `(instr & LoadRegLiteralFixedMask=0x3B000000) == LoadRegLiteralFixed=0x18000000` 只置 bit24/25/27/28/29，**不含 bit26(V) 与 bit30:31(opc)**，7 种字面量编码（`ldr w`=0x18000000 / `ldr x`=0x58000000 / `ldrsw`=0x98000000 / `prfm`=0xD8000000 / `ldr s`=0x1C000000 / `ldr d`=0x5C000000 / `ldr q`=0x9C000000）全部落进同一分支，而分支内只处理 `opc==0b00`(LDR Wt) 与 `opc==0b01`(LDR Xt)，其余命中 `UNIMPLEMENTED()`（= `FATAL` + `assert(0)`）。**改**：① `source/core/arch/arm64/registers-arm64.h` 在 `W()`/`Q()` 之间补 `static constexpr CPURegister S(int)`/`D(int)`（`Assembler::ldr(Register,int64_t)` 的 switch 本就有 `kSIMD_FP_Register_S/D/Q` 三个分支，却只提供 `Q()` 工厂）；② `source/core/assembler/assembler-arm64.h` 在写死 `OP_X(LDR)` 的 `ldr(const CPURegister&, const MemOperand&)` 之后新增 `void load_store(LoadStoreOp, const CPURegister&, const MemOperand&)`（**不叫 `ldr`**，否则与两个既有重载歧义）；③ `InstructionRelocationARM64.cc` 新增 `ldr_literal_load_target()` 按 `V`/`opc` 映射 7 种变体到 `LDR_w`/`LDR_x`/`LDRSW`/`PRFM`/`LDR_s`/`LDR_d`/`LDR_q` + 对应寄存器（V=1&&opc=11 是架构保留编码，返回 false），`inst_is_ldr_literal` 分支统一 `_ Mov(TMP_REG_0, dst_vmaddr); _ load_store(...)`，无法映射时 `ERROR_LOG` + `return -1` 取代 `UNIMPLEMENTED()`；`GenRelocateCode()` 判 `ret != 0 || ctx.relocated == nullptr` 后 `relocated->reset(0, 0)`（后者是 `AssemblyCodeBuilder::FinalizeFromTurboAssembler` 在 `allocateExecBlock` 返空时的路径，早前会裸解引用变 SIGSEGV）。**为什么 PRFM 也要重算地址**：重定位后的指令不在原址，PC 相对偏移已失效，照抄原指令会预取错位置；PRFM 的 Rt 位域放的是 `prfop` 而非寄存器号，而 `LoadStore` 写的正是同一段位域，把 code 原样传入即精确复现。**为什么可以不再 assert**：插桩是「能装就装、装不了就跳过」的尽力而为操作，不能因一条不认识的指令 abort 宿主进程；即便将来再撞未覆盖编码，也只跳过该站点。失败链天然闭合：`reset(0,0)` → `InterceptRouting::GenerateRelocatedCode()` 的 `relocated_->size == 0` 判失败 → `DobbyInstrument` 返 `RS_FAILED` → `instrument_with_checks` 按 `RT_SUCCESS` 以外处理。未改 x86/x64/arm 的 `GenRelocateCode` 签名（各自有独立重试逻辑，对外签名不变，其它架构零影响）。注意 `registers-arm64.h:148-150` 的 `#define W(code) CPURegister::W(code)` 等宏会让 `CPURegister::W(code)` 二次展开，故通用寄存器用宏、SIMD 用限定名。详见 §5.5-12 |
 | 0.8.12-W | 待提交 | **feat: 设置中新增「启用性能监测」浮窗（CoreControl 分组）**。新增 `app/src/main/java/xin/micro/blackboxa/util/PerfMonitor.java`：`TYPE_APPLICATION_OVERLAY` 窗口 `Gravity.TOP\|CENTER_HORIZONTAL`、`FLAG_NOT_FOCUSABLE\|FLAG_NOT_TOUCHABLE`、半透明圆角黑底 TextView，文本格式 `[xx%,xx°C]`；采样线程 `HandlerThread("PerfMonitorSampler")` 每 1000ms 一次，UI 回主线程。CPU 占用 **主路径改用 cpuidle**（Android 10+/API29 起 SELinux 对 `untrusted_app` 拒读 `/proc/stat`：`avc: denied { getattr } for path="/proc/stat" tcontext=u:object_r:proc_stat:s0`，连 `getattr` 都不给，Java 侧 `new FileInputStream("/proc/stat")` 直接抛异常 → 旧实现恒返回 -1 显示 `--%`）：枚举 `/sys/devices/system/cpu/cpuN/cpuidle/stateM/time`（实测 app 身份可读，16 个文件全部 OK），按核心把该核所有 state 的累计空闲 µs 求和，`busy = 1 - idle增量/elapsed`，再按 elapsed 加权汇总成全核占用。**关键坑**：sysfs 读一次要几十毫秒（实测 16 文件快照 312ms、8 文件 196ms），若用整轮采样前后的统一时间戳算 elapsed，采样耗时本身会污染 1 秒窗口，空闲时甚至算出 -27% 这类负值；因此 elapsed **必须逐核心单独记录、且时间戳紧贴文件读取**（读前后各取一次 `elapsedRealtimeNanos()` 取中点）。校准结果（1s 窗口，8 核）：空闲 10%、4 核忙 58%、8 核满载 100%，与 `/proc/stat` 对照一致。结果再做 `0.4*旧 + 0.6*新` 平滑；`/proc/stat` 保留为回退路径（老系统/可读环境），两者都失败才显示 `--%`。首次采样无历史样本返回 -1。核心 hotplug 上下线由每 `CPU_IDLE_RESCAN_MS`(5000ms) 无条件重扫路径列表跟进，单核读失败只作废该核历史、不影响其它核心。温度优先枚举 `/sys/class/thermal/thermal_zone*/temp` 且 `type` 命中 `cpu/soc/tsens/ap/big/little/cluster/core/gpu`（命中不到才用未被 `battery/charger/usb/pa_/skin/quiet/wlan/modem/nfc/flash` 排除的候选），取最大值；值 >1000 视为毫摄氏度 /1000；读不到退回 `ACTION_BATTERY_CHANGED` 的 `EXTRA_TEMPERATURE`（1/10 °C）。热区列表空时每 5s 重扫一次（`THERMAL_RESCAN_MS`）。`start()/stop()/isRunning()/canDrawOverlays()` 全部 static synchronized。**权限**：启用前 `Settings.canDrawOverlays()`，缺权限时 `ACTION_MANAGE_OVERLAY_PERMISSION`（`package:` uri）走 `registerForActivityResult` 引导授权，回来复查；`ActivityNotFoundException` 退回 `ACTION_APPLICATION_DETAILS_SETTINGS`。开关 key `perf_monitor`（`PerfMonitor.PREF_KEY`）写进 `<pkg>_preferences`；读取时用 `PerfMonitor.isRunning()` 而非持久化值，避免进程重启后开关与实际状态不一致；`App.onCreate()` 的 `restorePerfMonitor()` 在 `isMainProcess()` 为真且权限仍在时自动恢复，权限被收回则把持久化值改回 false（子进程 `:p0`/`:black` 也会跑 `onCreate`，不加进程判定会叠出多个同位置窗口）。窗口 `params.y = statusBarHeight()`（`getIdentifier(\"status_bar_height\",\"dimen\",\"android\")`，取不到则 0），避免贴在状态栏底下被遮挡。**注意**：`android.permission.SYSTEM_ALERT_WINDOW` 只加在 `app/src/main/AndroidManifest.xml`（Bcore 早有一份，宿主与访客同 uid 共用）。改动文件：`PerfMonitor.java`(新)、`SettingFragment.java`、`App.java`、`res/xml/setting.xml`、`res/values/strings.xml`、`app/src/main/AndroidManifest.xml` |
 | 0.8.12-W | 待提交 | **fix: Android 16 通知分组缓存崩溃（`Package com.tencent.tim is not owned by uid <host>`）**。现象：TIM 访客启动即被 `SecurityException` 杀死在 `QQ_COMMON` 线程（`com.tencent.qqnt.notification.logic.NotificationHandler.<init>` → `NotificationManager.getNotificationChannelGroups()`）。根因：Android 16 给 `getNotificationChannelGroups()` 加了 IpcDataCache，缓存查询直接调 AIDL 的 `getNotificationChannelGroupsWithoutChannels(访客包名)`；`NotificationManagerStub` 只 hook 了 `getNotificationChannelGroups`，这个新变体漏网，带访客包名落到真实 NMS → `checkCallerIsSameApp` 抛异常。**改**：① 注册 `GetChannelsHook("getNotificationChannelGroupsWithoutChannels", true)`；`GetChannelsHook` 的 group 判定从「等于 `getNotificationChannelGroups`」改成 `startsWith("getNotificationChannelGroups")`；`...WithoutChannels` 用 `mirror.android.app.NotificationChannelGroup.mChannels` 清空子渠道（客户端会自己按 groupId 挂回来，否则重复）。② 新增 `resolveGuestPackage(Object[])`：服务端存储按<b>访客包名</b>分桶，而 `callingPkg` 参数常是被 `ContextFixer` 改成宿主包名的 `getOpPackageName()`，所以选第一个「已安装的访客包名」，否则退回 `BClient.getVPackageName()`。③ `CreateNotificationChannelsHook` 用新增的 `ParceledListSliceCompat.getList(Object)` 解包（Android 11+ AIDL 传 `ParceledListSlice`，原来的 `instanceof List` 从不命中，渠道创建一直是静默 no-op）。④ 新增 `GetChannelGroupHook`（分组改从服务端存储按 id 查，替换原来的 `ReplaceCallingPkgAndLastUserIdMethodHook`——真实服务里访客分组本就不存在，以前恒返回 null）与 `GetConversationChannelHook`（渠道 id 在 args[3]，不是最后一个 String；服务端 `canNotifyAsPackage` 对访客必抛 `Pkg X cannot read channels for Y`）。⑤ 补齐同一类崩溃入口：`isPackagePaused`/`areBubblesAllowed`/`shouldHideSilentStatusIcons`/`setNotificationDelegate`/`getNotificationDelegate`/`canNotifyAsPackage` 用 `ReplaceCallingPkgMethodHook`，`getBubblePreferenceForPackage` 用 `ReplaceUidAndPackageMethodHook(name,0)` 成对改写包名+uid。⑥ **补齐 @hide 的 `*ForPackage` 全族**（真实服务里是 `checkCallerIsSystem` / `enforceSystemOrSystemUI`，访客一调必抛）：`getNotificationChannelsForPackage`/`getNotificationChannelGroupsForPackage` 走存储；新增 `ChannelByIdHook(name, index, group)` 处理 `getNotificationChannelForPackage`(id 在 args[2])/`getNotificationChannelGroupForPackage`(args[0])/`getPopulatedNotificationChannelGroupForPackage`(args[2])；新增 `CountChannelsHook` 处理四个计数接口（按存储实际数量，boolean 返回类型转成 `count == 0`）；`createNotificationChannelsForPackage`/`updateNotificationChannelForPackage`/`updateNotificationChannelGroupForPackage`/`createConversationNotificationChannelForPackage` 也接了 `CreateNotificationChannelsHook`（同时支持裸对象参数与 `ParceledListSlice`）。⑦ **新增两个通用兜底 hook**：`ReplaceComponentPkgHook(name)`（把参数里的 `ComponentName` 包名换成宿主，用于监听器/条件提供者查询类）与 `FixedResultHook(name, result)`（直接返回类型正确的默认值，用于「只认 system」或「要求 MANAGE_NOTIFICATIONS / MANAGE_NOTIFICATION_LISTENERS / INTERSECT 权限」的接口）。勿扰/自动规则整族（`get/setAutomaticZenRule*`、`setInterruptionFilter`、`setNotificationPolicy`、`setNotificationPolicyAccessGranted`、`setZenMode`、`setManualZenRuleDeviceEffects`、`matchesCallFilter`、`isInCall`、`getZenModeConfig`、`getDefaultZenPolicy`、`notifyConditions`——它换包名也没用，真实服务第一句是 `mConditionProviders.checkServiceToken(provider)`，访客的 token 从未被系统绑定）全部固定返回值，否则 QQ/TIM 在启动路径上探测勿扰策略时会被未捕获的 `SecurityException` 打死。**注意 `addMethodHook` 是 `Map.put`，同名重复注册会静默覆盖**——本次已清掉 `setNotificationPolicy`/`setNotificationPolicyAccessGranted`/`removeAutomaticZenRules`/`addAutomaticZenRule` 四处重复。⑧ 再补一层「启动期探测」兜底：`hasSentValidMsg`/`isInInvalidMsgState`/`hasUserDemotedInvalidMsgApp`/`hasSentValidBubble`/`setInvalidMsgAppDemoted`/`allow|disallowAssistantAdjustment`/`setBubblesAllowed`/`areBubblesEnabled`/`isPermissionFixed`/`setNotificationPolicyAccessGrantedForUser`/`getAllowedNotificationAssistantForUser`/`setNASMigrationDoneAndResetDefault`/`isSystemConditionProviderEnabled`/`cleanUpCallersAfter`/`getEffectsSuppressor`/`unlockNotificationChannel`/`unlockAllNotificationChannels`/`getPackagesBypassingDnd`/`getNotificationHistory`/`notifyConditions`，全部 `FixedResultHook` 给类型正确的默认值（`removeAutomaticZenRules` 是 boolean 不能给 null，否则访客侧拆箱 NPE；集合类给 `emptyParceledListSlice()`）。`NotificationManagerStub` 的 hook 总数从 24 涨到 117。规则见 §3.5 |
 | 0.8.12-W | 待提交 | **perf: 构建提速（Gradle 配置 + native PCH）**。基线 `build/reports/profile/profile-2026-11-06-21-30-28.html`：总 2m23s，三块大耗时分别是 `buildCMakeDebug` 44.7s、`DexingWithClasspathTransform` 27.4s、库模块 javac 串行 8.2+11.7+5.9+4.0s，另有 Configure Projects 9.99s。**改**：① `gradle.properties` — `-Xmx2048m` → `-Xmx3072m -XX:MaxMetaspaceSize=768m`（2g 下 dexing 反复 Full GC）、开 `org.gradle.parallel` / `configuration-cache`（`problems=warn`）/ `caching`、**删掉 `configureondemand`**（与配置缓存不兼容且切碎 task graph）。② `settings.gradle` 新增 `dependencyResolutionManagement`（6 个仓库，aliyun 镜像在前，`RepositoriesMode.PREFER_SETTINGS`），root `build.gradle` 的 `allprojects{repositories{}}` 与 `app/build.gradle` 尾部那份**完全重复的第三份**一起删掉；`buildscript{}` 的仓库保留（早于 settings 生效）。③ `build.gradle` 的 `task clean` 改 `tasks.register('clean', Delete) { delete rootProject.layout.buildDirectory }`。④ 关掉无消费者的 buildFeatures：`app` 的 `buildConfig`、`Bcore` 的 `aidl`+`buildConfig`、`box-client` 的 `aidl`（grep 确认全仓库零 `BuildConfig` 引用、这三个模块零 `.aidl`）。⑤ **native PCH**：新增 `Bcore/box-native/src/main/jni/prefix.h`（纯 libc/NDK/STL，**不含项目头**，避免改一个头就整模块重编）与 `prefix_vmcore.h`（多一个 `jni.h`），`CMakeLists.txt` 里 `target_precompile_headers(vmpreload/vmcore)` + **`target_compile_definitions(... _GNU_SOURCE)`**（15 个 TU 自带 `#define _GNU_SOURCE`，命令行不定义的话宏状态与 PCH 不符，clang 会**静默丢弃 PCH**）；Dobby 子目录不加 PCH（`-std=c++11` 且 111 个 TU 多为 arch 空文件）。⑥ `gradle/package-plugin.gradle` 的 `doLast` 不再访问 `project.*`（属配置缓存违规），`buildDir`/`pluginJson` 在配置期取成 local；**`dependsOn` 的 `tasks.named('assembleRelease')` 必须留在 `tasks.register` 的配置闭包里**，提前到闭包外会因 AGP 尚未建任务而报 `Task with name 'assembleRelease' not found`。**明确动不了**：27.4s 的 classpath dexing 是 `minSdk 23 < 24` 强制的、`generateDebugGlobalSynthetics` 因 Java 21 已隐式开启、`dataBindingGenBaseClassesDebug` 是 viewBinding 的 codegen（不是 databinding，六个布局没有一个用 `<layout>` 根标签但也消不掉）。细节与「别再改回去」清单见 §2.2 |

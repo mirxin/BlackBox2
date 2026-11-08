@@ -52,6 +52,33 @@ namespace box::syscall_hook
         std::mutex g_svc_observer_mutex;
 
         // ---------------------------------------------------------------------------
+        // 新库加载完成观察者
+        // ---------------------------------------------------------------------------
+
+        // 与 svc 观察者同样的发布方式：先写表项、再 release 递增计数。
+        LibraryLoadObserver g_library_load_observers[kMaxLibraryLoadObservers] = {};
+        std::atomic<int> g_library_load_observer_count{0};
+        std::mutex g_library_load_observer_mutex;
+
+        // 同步分派。调用点是 dlopen 的返回观察点，跑在调用方线程上，此时 linker
+        // 已经把这个 so 完整发布（dl_iterate_phdr 可见、maps 里段也齐了），而调用方
+        // 才刚拿到句柄、还没用它。注意 Android 的 linker 在 dlopen 内部就跑完了
+        // DT_INIT / DT_INIT_ARRAY，所以 so 的 constructor 已经执行过；这里挡住的是
+        // 「调用方拿到句柄之后的第一件事」，对 JNI 库就是后面那次 Java → native 调用。
+        void dispatch_library_load_observers(const char *path)
+        {
+            if (path == nullptr || path[0] == '\0')
+                return;
+            const int count = g_library_load_observer_count.load(std::memory_order_acquire);
+            for (int i = 0; i < count; ++i)
+            {
+                const LibraryLoadObserver observer = g_library_load_observers[i];
+                if (observer != nullptr)
+                    observer(path);
+            }
+        }
+
+        // ---------------------------------------------------------------------------
         // svc 站点插桩状态
         // ---------------------------------------------------------------------------
 
@@ -761,6 +788,10 @@ namespace box::syscall_hook
             if (reinterpret_cast<void *>(context->general.regs.x0) == nullptr)
                 return;
 
+            // 先让同步观察者动手：它们要在「so 已被调用方拿到手、但还没被用」这
+            // 一刻就把自己那一侧的准备工作做完（镜像索引、svc 站点插桩等）。框架
+            // 自己的 svc 扫描跟随其后，两者互不依赖。
+            dispatch_library_load_observers(path);
             scan_after_load(path);
         }
 
@@ -933,6 +964,31 @@ namespace box::syscall_hook
                 continue;
             entry.observer(site, context);
         }
+    }
+
+    bool register_library_load_observer(LibraryLoadObserver observer)
+    {
+        if (observer == nullptr)
+            return false;
+
+        std::lock_guard<std::mutex> lock(g_library_load_observer_mutex);
+        const int count = g_library_load_observer_count.load(std::memory_order_relaxed);
+        for (int i = 0; i < count; ++i)
+        {
+            if (g_library_load_observers[i] == observer)
+                return true; // 幂等注册
+        }
+        if (count >= kMaxLibraryLoadObservers)
+        {
+            LOGW("syscall hook: library load observer table full (%d), observer not registered",
+                 kMaxLibraryLoadObservers);
+            return false;
+        }
+
+        g_library_load_observers[count] = observer;
+        // release：读侧先 acquire 计数，计数可见时表项一定已写完。
+        g_library_load_observer_count.store(count + 1, std::memory_order_release);
+        return true;
     }
 
     // ---------------------------------------------------------------------------

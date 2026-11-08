@@ -1,0 +1,262 @@
+package xin.micro.blackbox.server;
+
+import android.text.TextUtils;
+import android.util.Log;
+
+import androidx.annotation.Keep;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.List;
+
+import xin.micro.blackbox.BEnvironmentX;
+import xin.micro.blackbox.share.process.ProcessCore;
+
+/**
+ * 宿主 :black 进程侧的 link 管理器。
+ *
+ * <p>native 侧自己监听一个 AF_UNIX 抽象命名空间（地址只由 uid 推导，不需要任何环境
+ * 变量），任何被 {@code libvmpreload.so} 注入的进程都能注册上来：
+ *
+ * <ul>
+ *   <li>有 ART 的访客进程，以及 {@code ProcessBuilder} 起的 {@code ls}、{@code sh}、
+ *       fork 出来的子进程 —— 它们里面根本没有 JavaVM，所以「注册」这件事完全不需要
+ *       客户端 Java 代码配合；</li>
+ *   <li>这些进程的身份由本类回答（{@link #resolveClient(int)} → 内部走
+ *       {@code BProcessManager.findProcessByPid}），目录前缀由 {@link #resolveConfig}
+ *       按虚拟应用现算。</li>
+ * </ul>
+ *
+ * <p>之后宿主可以随时 {@link #quit(int)} / {@link #setHiddenLibraries(List)} /
+ * {@link #invokeClient}，不需要子进程配合。所有方法都是「尽力而为」：link 不可用时
+ * 返回 0 / null / false，调用方不需要额外判断。
+ */
+@Keep
+public final class LinkManager {
+
+    public static final String TAG = "LinkManager";
+
+    /** 与 native hide 模块的编译期名单一致；运行期可用 {@link #setHiddenLibraries} 覆盖。 */
+    private static final List<String> DEFAULT_HIDDEN_LIBRARIES = Arrays.asList(
+            "vmcore", "vmpreload", "lzma", "dobby", "lsplant", "bytehook", "shadowhook",
+            "bmlink");
+
+    private static volatile boolean initialized = false;
+
+    private LinkManager() {
+    }
+
+    /**
+     * 在服务进程里初始化。其它进程调用无效（注册表只属于 :black）。
+     *
+     * <p>幂等；失败只打日志，绝不抛出 —— 它会在进程启动的关键路径上被调用。
+     */
+    public static void init() {
+        if (initialized) {
+            return;
+        }
+        synchronized (LinkManager.class) {
+            if (initialized) {
+                return;
+            }
+            if (!ProcessCore.getInstance().isServerProcess()) {
+                return;
+            }
+            if (!LinkNative.isLoaded()) {
+                Log.w(TAG, "the native link is unavailable on this device");
+                return;
+            }
+
+            // 解析器必须先装：第一个注册上来的进程就会立刻用它。
+            if (!LinkNative.installResolvers()) {
+                Log.w(TAG, "unable to install the link resolvers; "
+                        + "clients will only fall back to the chain of parent processes");
+            }
+
+            // 默认名单与 hide 模块的编译期名单保持一致。之后注册的进程会在注册回包里
+            // 直接收到它，不需要额外再推一次。
+            LinkNative.setHiddenLibraries(DEFAULT_HIDDEN_LIBRARIES);
+
+            final boolean socketReady = LinkNative.startSocketServer();
+            if (!socketReady) {
+                Log.w(TAG, "unable to open the link socket channel");
+                return;
+            }
+
+            // 把宿主的公共配置也发一份下去：之后每个进程在注册回包里拿到的仍然是
+            // 按它自己的 ProcessRecord 现算的版本，这里这份是解析器算不出来时的兜底，
+            // 同时也是「运行期改配置」这条路的入口（改完再调 setRemoteConfig 即可）。
+            pushDefaultConfig();
+
+            initialized = true;
+            Log.i(TAG, "the native link service is ready");
+        }
+    }
+
+    /** 把宿主当前的公共配置推给所有已注册进程（解析器算不出时的兜底值）。 */
+    private static void pushDefaultConfig() {
+        try {
+            File internal = BEnvironmentX.getVirtualRoot();
+            File external = BEnvironmentX.getExternalVirtualRoot();
+            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            if (internal == null || external == null || TextUtils.isEmpty(hostPackage)) {
+                return;
+            }
+            LinkNative.setRemoteConfig(0, 0, null, internal.getAbsolutePath(),
+                    external.getAbsolutePath(), hostPackage);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to push the default link config", e);
+        }
+    }
+
+    public static boolean isReady() {
+        return initialized;
+    }
+
+    /** 当前已注册的进程数。 */
+    public static int getClientCount() {
+        return LinkNative.getClientCount();
+    }
+
+    /** 已注册进程的快照（{@code "pid,vpid,vuid,uid,userId,packageName,processName"}）。 */
+    public static List<String> getClientSnapshot() {
+        return LinkNative.getClientSnapshot();
+    }
+
+    /**
+     * 下发隐藏 so 列表。列表项 {@code libfoo.so} / {@code libfoo} / {@code foo} 等价。
+     *
+     * @return 成功推送的进程数
+     */
+    public static int setHiddenLibraries(List<String> libraries) {
+        return LinkNative.setHiddenLibraries(libraries);
+    }
+
+    /**
+     * 下发隐藏 so 列表的变参形式。
+     *
+     * <p>注意这是「整份替换」而不是追加：native 侧的名单是一份完整快照，子进程收到
+     * 之后用它过滤 /proc/self/maps。传空数组表示清空名单。需要保留内置名单时请显式
+     * 把它一起传进来。
+     */
+    public static int setHiddenLibraries(String... libraries) {
+        if (libraries == null) {
+            return 0;
+        }
+        return LinkNative.setHiddenLibraries(Arrays.asList(libraries));
+    }
+
+    /**
+     * 下发兜底运行期配置。正常情况下每个进程的前缀由 {@link #resolveConfig} 现算，
+     * 这里只在算不出来时使用。
+     *
+     * @return 成功推送的进程数
+     */
+    public static int setRemoteConfig(int userId, int vpid, String packageName,
+                                      String internalPrefix, String externalPrefix,
+                                      String hostPackage) {
+        return LinkNative.setRemoteConfig(userId, vpid, packageName, internalPrefix,
+                externalPrefix, hostPackage);
+    }
+
+    /**
+     * 要求进程自杀。
+     *
+     * <p>与 {@link ProcessRecord#kill()} 的区别：那条路要用 {@code Process.killProcess}
+     * 直杀 pid（依赖 uid 相同），本方法让子进程自己走 native 退出流程。
+     *
+     * @param pid 目标 pid；{@code <= 0} 广播给所有已注册进程
+     * @return 成功送达的进程数
+     */
+    public static int quit(int pid) {
+        return LinkNative.quit(pid);
+    }
+
+    /** 广播自杀请求给所有已注册进程。 */
+    public static int quitAll() {
+        return LinkNative.quit(0);
+    }
+
+    /** 反向调用进程注册的 native 函数；失败或没回包时返回 null。 */
+    public static byte[] invokeClient(int pid, int functionId, byte[] payload) {
+        return LinkNative.invokeClient(pid, functionId, payload);
+    }
+
+    /** 进程退出前调用。 */
+    public static void release() {
+        if (!initialized) {
+            return;
+        }
+        LinkNative.release();
+        initialized = false;
+    }
+
+    // ------------------------------------------------------------------
+    // native 回调（libbmlink.so 在 socket 读线程上同步调用，必须快）
+    // ------------------------------------------------------------------
+
+    /**
+     * pid → 虚拟应用身份。
+     *
+     * <p>注册表里已经有这个进程的 {@link ProcessRecord} 时直接用它；否则返回 null，
+     * native 侧会退回到「客户端自报」再退回到「沿 ppid 链找已注册的祖先」—— 后者
+     * 覆盖了 exec 出来的 {@code ls} / {@code sh} 与 fork 出来的子进程。
+     *
+     * @return {@code "vuid,userId,baseVUid,packageName,processName"} 或 null
+     */
+    @Keep
+    public static String resolveClient(int pid) {
+        if (pid <= 0) {
+            return null;
+        }
+        final ProcessRecord record;
+        try {
+            record = BProcessManager.get().findProcessByPid(pid);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to look up pid " + pid, e);
+            return null;
+        }
+        if (record == null || record.info == null) {
+            return null;
+        }
+        // 逗号分隔的五段，native 侧手工切（这几个字段不会带逗号）。
+        return record.vuid + "," + record.userId + "," + record.baseVUid + ","
+                + safe(record.info.packageName) + "," + safe(record.processName);
+    }
+
+    /**
+     * 身份 → 运行期配置。
+     *
+     * <p>目录前缀是整个虚拟树的公共值（{@link BEnvironmentX#getVirtualRoot()} 等），
+     * 与虚拟应用无关，所以这里不按 userId/vpid 拼路径，只把它们原样带回去，让子进程
+     * 的 io 层刷新它的 user id 与 vpid 快照。
+     *
+     * @return {@code {internalPrefix, externalPrefix, hostPackage}} 或 null
+     */
+    @Keep
+    public static String[] resolveConfig(int userId, int vpid, String packageName) {
+        try {
+            File internal = BEnvironmentX.getVirtualRoot();
+            File external = BEnvironmentX.getExternalVirtualRoot();
+            if (internal == null || external == null) {
+                return null;
+            }
+            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            if (TextUtils.isEmpty(hostPackage)) {
+                return null;
+            }
+            return new String[]{
+                    internal.getAbsolutePath(),
+                    external.getAbsolutePath(),
+                    hostPackage
+            };
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to compute the link config for " + packageName, e);
+            return null;
+        }
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value;
+    }
+}

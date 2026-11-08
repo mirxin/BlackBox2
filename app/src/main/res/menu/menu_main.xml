@@ -9,6 +9,11 @@
             app:showAsAction="never" />
 
     <item
+            android:id="@+id/main_link_process"
+            android:title="@string/link_process"
+            app:showAsAction="never" />
+
+    <item
             android:id="@+id/main_plugins"
             android:title="@string/plugin_manager"
             app:showAsAction="never" />

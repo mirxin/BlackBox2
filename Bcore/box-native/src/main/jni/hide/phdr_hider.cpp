@@ -28,6 +28,9 @@ using IterateFn = int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *
 box::hook::HookSlot<IterateFn> g_original;
 std::atomic<bool> g_installed{false};
 
+// 运行期由其它模块（link）追加的伪装判定，见 phdr_hider.h。
+std::atomic<ExtraDisguiseMatcher> g_extra_matcher{nullptr};
+
 // 本库所在目录（以 '/' 结尾，可能是空串）与本库加载基址。
 std::string g_own_directory;
 void *g_own_base = nullptr;
@@ -68,7 +71,14 @@ bool needs_disguise(const char *path) {
     // 这里再按 basename 兜底一次。名单与 PLT 后端、syscall 扫描共用一份。
     const char *slash = strrchr(path, '/');
     const char *name = slash != nullptr ? slash + 1 : path;
-    return box::hook::is_self_library(name);
+    if (box::hook::is_self_library(name)) {
+        return true;
+    }
+
+    // 运行期下发的名单（link 模块）。放在最后，避免每次枚举都对热路径多一次
+    // 原子读：编译期名单已经覆盖了绝大多数调用。
+    ExtraDisguiseMatcher extra = g_extra_matcher.load(std::memory_order_acquire);
+    return extra != nullptr && extra(path);
 }
 
 // 伪装成系统目录下的同名库：检测方只看路径前缀（/apex、/system、/vendor...）。
@@ -242,6 +252,10 @@ int install_phdr_hider(const char *own_directory) {
 
 bool phdr_hider_installed() {
     return g_installed.load(std::memory_order_acquire);
+}
+
+void set_extra_disguise_matcher(ExtraDisguiseMatcher matcher) {
+    g_extra_matcher.store(matcher, std::memory_order_release);
 }
 
 }  // namespace box::hide

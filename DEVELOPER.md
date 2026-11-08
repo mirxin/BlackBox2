@@ -9,3 +9,7 @@
 ## lsplant hook
 lsplant是供插件使用的
 在主项目(Bcore)内极其不建议(禁止)使用 (如果有调试需要可以临时使用)
+
+## Native
+native 中使用了vmproload 覆盖AndroidAPP 与原生ELF的直接执行
+所以 有些进程里是没有java space的 

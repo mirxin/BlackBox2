@@ -286,13 +286,30 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_argv = g_argv.final_argv;
     }
 
-    // 3. 环境变量：涉及访客路径时注入 shim 与 BOX_IO_*，否则访客原生进程完全没有路径
-    // hook，会直接看到虚拟路径而失败。
+    // 3. 环境变量：注入 shim 与 BOX_IO_*。
+    //
+    // 触发条件有两条，缺一不可：
+    //   a) 要执行的东西在访客路径下（program_is_guest / interpreter_is_guest）：
+    //      这种进程必须带 hook，否则会直接看到虚拟路径而失败；
+    //   b) 本进程自己就是虚拟进程（redirect 快照里有 internal_prefix）。
+    //
+    // (b) 是后加的，对应「vmpreload 要覆盖 vapp 的所有子孙」这条需求：
+    // 虚拟应用是由 zygote fork 出来的，它的环境里**没有** LD_PRELOAD（本库是被
+    // System.loadLibrary 通过 DT_NEEDED 拉进来的），所以它 exec 出来的系统程序
+    // （sh / logcat / grep / toybox……）路径不在虚拟树里，(a) 不会成立 ——
+    // 于是这些进程拿不到 hook，既不会被重定向，也注册不到宿主（正是真机上
+    // 「只显示了 4 个进程」的另一半原因）。
+    // 虚拟进程的子孙一律视为同一条链上的进程：继承 BOX_IO_*、继承 BOX_VM_PRELOAD，
+    // 于是 exec 之后构造函数会重新跑一遍模块、由 link 的 socket 通道重新注册。
+    const RedirectSnapshot *snapshot = redirect_snapshot();
+    const bool virtual_process =
+            snapshot != nullptr && snapshot->internal_prefix[0] != '\0';
+
     ExecEnvRequest request;
     request.envp = envp;
     request.guest_elf = guest_elf;
     request.syscall_hook_env = g_state.syscall_hook_env;
-    request.inject_guest = program_is_guest || interpreter_is_guest;
+    request.inject_guest = program_is_guest || interpreter_is_guest || virtual_process;
     request.shim = &g_shim;
 
     char *const *effective_envp = build_exec_env(request);
