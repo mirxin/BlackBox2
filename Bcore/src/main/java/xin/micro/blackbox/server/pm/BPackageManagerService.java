@@ -304,10 +304,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 // A single PackageInfo can carry thousands of components (WeChat: 2098 activities),
                 // and every ComponentInfo would serialise its own full ApplicationInfo copy
                 // (~1.4KB x 2098 = ~2.9MB), which blows the 1MB binder transaction limit when a
-                // caller asks for GET_ACTIVITIES. The components do not need their own copy:
-                // BPackageManager#getPackageInfo puts the enclosing PackageInfo.applicationInfo
-                // back into them on the client side, after the reply has crossed binder.
-                return PackageManagerCompat.stripComponentApplicationInfo(pi);
+                // caller asks for GET_ACTIVITIES. Point every component at the same instance so
+                // Parcel can squash the repeats (API 30+) instead. Never null them out:
+                // ComponentInfo#writeToParcel dereferences applicationInfo unconditionally.
+                return PackageManagerCompat.shareComponentApplicationInfo(pi);
             }
         }
         return null;

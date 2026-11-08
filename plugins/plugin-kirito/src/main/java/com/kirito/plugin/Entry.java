@@ -42,14 +42,6 @@ public final class Entry implements BlackBoxPlugin {
             // 混淆时通过 DexKit（box-native）解析访客 APK 兜底定位，所以这里把整个
             // Application 传下去。
             if (args[0] == "com.tencent.mobileqq") {
-                TencentCompat.install(application);
-                QQCompat1.install(application);
-                QQCompat2.install(application);
-                QQCompat3.install(application);
-                QQCompat4.install(application);
-                QQCompat5.install(application);
-                QQCompat6.install(application);
-                QQCompat7.install(application);
             }
         }
     }

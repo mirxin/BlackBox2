@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ComponentInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -132,16 +133,28 @@ public class BPackageManager {
     }
 
     /**
-     * The server (BPackageManagerService#getPackageInfo) clears {@code ComponentInfo.applicationInfo}
-     * before the reply crosses binder: a virtual package can declare thousands of components
-     * (WeChat has 2098 activities) and every ComponentInfo would otherwise serialise its own
-     * {@link ApplicationInfo} copy, pushing the reply to ~3.6MB and failing the transaction with
-     * "FAILED BINDER TRANSACTION / DeadObjectException". Re-attach the enclosing application info
-     * here, on the client side, so callers observe the same object graph as from the real PM.
+     * Safety net for replies that still carry a component without {@code applicationInfo}.
+     *
+     * <p>The server (BPackageManagerService#getPackageInfo) now points every component at the
+     * same instance as {@code PackageInfo.applicationInfo}, which both keeps the reply small
+     * (Parcel squashes the repeats on API 30+) and keeps the field non-null: AOSP
+     * {@code ComponentInfo.writeToParcel} dereferences it without a null check. Older servers
+     * nulled the field out instead, so a virtual process talking to one would see nulls here.
+     * Fill those in from the enclosing ApplicationInfo - never hand out a null, and reuse the one
+     * instance rather than cloning it per component (a package can have thousands of
+     * components).</p>
      */
     private static PackageInfo restoreComponentApplicationInfo(PackageInfo packageInfo) {
-        if (packageInfo == null || packageInfo.applicationInfo == null) {
-            return packageInfo;
+        if (packageInfo == null) {
+            return null;
+        }
+        if (packageInfo.applicationInfo == null) {
+            // A reply produced before the server started sharing its ApplicationInfo may have
+            // dropped both the top-level copy and the component ones; nothing to restore from then.
+            packageInfo.applicationInfo = findComponentApplicationInfo(packageInfo);
+            if (packageInfo.applicationInfo == null) {
+                return packageInfo;
+            }
         }
         restoreComponentApplicationInfo(packageInfo.activities, packageInfo.applicationInfo);
         restoreComponentApplicationInfo(packageInfo.receivers, packageInfo.applicationInfo);
@@ -150,15 +163,31 @@ public class BPackageManager {
         return packageInfo;
     }
 
-    private static void restoreComponentApplicationInfo(android.content.pm.ComponentInfo[] components,
+    private static ApplicationInfo findComponentApplicationInfo(PackageInfo packageInfo) {
+        ComponentInfo[][] groups = {
+                packageInfo.activities, packageInfo.receivers,
+                packageInfo.services, packageInfo.providers};
+        for (ComponentInfo[] group : groups) {
+            if (group == null) {
+                continue;
+            }
+            for (ComponentInfo component : group) {
+                if (component != null && component.applicationInfo != null) {
+                    return component.applicationInfo;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void restoreComponentApplicationInfo(ComponentInfo[] components,
                                                         ApplicationInfo applicationInfo) {
         if (components == null) {
             return;
         }
-        for (android.content.pm.ComponentInfo component : components) {
+        for (ComponentInfo component : components) {
             if (component != null && component.applicationInfo == null) {
-                // A fresh copy per component, matching what the platform hands out.
-                component.applicationInfo = new ApplicationInfo(applicationInfo);
+                component.applicationInfo = applicationInfo;
             }
         }
     }
@@ -246,11 +275,21 @@ public class BPackageManager {
 
     public List<PackageInfo> getInstalledPackages(long flags, int userId) {
         try {
-            return getService().getInstalledPackages(flags, userId);
+            return restoreInstalledPackages(getService().getInstalledPackages(flags, userId));
         } catch (RemoteException e) {
             e.printStackTrace();
         }
         return Collections.emptyList();
+    }
+
+    private static List<PackageInfo> restoreInstalledPackages(List<PackageInfo> packageInfos) {
+        if (packageInfos == null) {
+            return Collections.emptyList();
+        }
+        for (PackageInfo packageInfo : packageInfos) {
+            restoreComponentApplicationInfo(packageInfo);
+        }
+        return packageInfos;
     }
 
     public void uninstallPackageAsUser(String packageName, int userId) {
@@ -350,7 +389,7 @@ public class BPackageManager {
 
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getPackageInfoInt(packageName, flags, userId);
+            return restoreComponentApplicationInfo(getService().getPackageInfoInt(packageName, flags, userId));
         } catch (RemoteException e) {
             crash(e);
         }
@@ -404,7 +443,7 @@ public class BPackageManager {
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
         try {
-            return getService().getInstalledPackagesInt(flags, userId);
+            return restoreInstalledPackages(getService().getInstalledPackagesInt(flags, userId));
         } catch (RemoteException e) {
             e.printStackTrace();
         }

@@ -7,7 +7,7 @@ set(BUILD_EXAMPLE OFF CACHE BOOL "Disable Dobby examples" FORCE)
 set(BUILD_TEST OFF CACHE BOOL "Disable Dobby tests" FORCE)
 
 get_filename_component(DOBBY_SOURCE_DIR
-	"${CMAKE_CURRENT_SOURCE_DIR}/../../../../Bcore/box-native/Dobby-latest"
+	"${CMAKE_CURRENT_SOURCE_DIR}/../../../../../Bcore/box-native/Dobby-latest"
 	ABSOLUTE)
 add_subdirectory("${DOBBY_SOURCE_DIR}" dobby_build)
 

@@ -3,6 +3,7 @@ package xin.micro.blackbox.server.pm;
 import android.annotation.SuppressLint;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ComponentInfo;
 import android.content.pm.ConfigurationInfo;
 import android.content.pm.FeatureInfo;
 import android.content.pm.InstrumentationInfo;
@@ -13,6 +14,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.os.Build;
+import android.os.Process;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -78,8 +80,8 @@ public class PackageManagerCompat {
         // The host PackageInfo is only used as a template; its Bundle fields (metaData and, on
         // Android 9+, SigningInfo) belong to the HOST app and must not leak into the virtual
         // package's reply. metaData is a hidden field, so it has to be cleared reflectively.
-        // This is defensive: the observed 3.6MB overflow was caused by the per-component
-        // ApplicationInfo copies removed by stripComponentApplicationInfo(), not by this Bundle.
+        // This is defensive: the observed 3.6MB overflow came from the per-component
+        // ApplicationInfo copies, which are now shared and squashed instead of dropped.
         clearReflectiveField(pi, "metaData");
         clearReflectiveField(pi, "signingInfo");
         // The certificate fields of the template are the HOST's. Drop them unless (and until)
@@ -93,6 +95,13 @@ public class PackageManagerCompat {
         pi.sharedUserId = p.mSharedUserId;
         pi.sharedUserLabel = p.mSharedUserLabel;
         pi.applicationInfo = generateApplicationInfo(p, flags, state, userId);
+        if (pi.applicationInfo == null) {
+            // PackageInfo#writeToParcel tolerates a null here (it writes a 0 presence flag), but
+            // the client restores the component copies from it (BPackageManager), so hand out the
+            // same minimal shell the components fall back to instead of leaving nothing.
+            Slog.w(TAG, "no ApplicationInfo for " + p.packageName + ", using a minimal one");
+            pi.applicationInfo = fallbackApplicationInfo(p);
+        }
 
         pi.firstInstallTime = firstInstallTime;
         pi.lastUpdateTime = lastUpdateTime;
@@ -125,7 +134,13 @@ public class PackageManagerCompat {
                 final ActivityInfo[] res = new ActivityInfo[N];
                 for (int i = 0; i < N; i++) {
                     final BPackage.Activity a = p.activities.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
+                    // generateActivityInfo() returns null for components that are hidden or not
+                    // installed for this user. Leave them out entirely, the way the platform's
+                    // PackageParser does, instead of handing the caller an array with holes.
+                    ActivityInfo ai = generateActivityInfo(a, flags, state, userId);
+                    if (ai != null) {
+                        res[num++] = ai;
+                    }
                 }
                 pi.activities = ArrayUtils.trimToSize(res, num);
             }
@@ -138,7 +153,10 @@ public class PackageManagerCompat {
                 final ActivityInfo[] res = new ActivityInfo[N];
                 for (int i = 0; i < N; i++) {
                     final BPackage.Activity a = p.receivers.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
+                    ActivityInfo ai = generateActivityInfo(a, flags, state, userId);
+                    if (ai != null) {
+                        res[num++] = ai;
+                    }
                 }
                 pi.receivers = ArrayUtils.trimToSize(res, num);
             }
@@ -151,7 +169,10 @@ public class PackageManagerCompat {
                 final ServiceInfo[] res = new ServiceInfo[N];
                 for (int i = 0; i < N; i++) {
                     final BPackage.Service s = p.services.get(i);
-                    res[num++] = generateServiceInfo(s, flags, state, userId);
+                    ServiceInfo si = generateServiceInfo(s, flags, state, userId);
+                    if (si != null) {
+                        res[num++] = si;
+                    }
                 }
                 pi.services = ArrayUtils.trimToSize(res, num);
             }
@@ -350,44 +371,55 @@ public class PackageManagerCompat {
     }
 
     /**
-     * Removes the per-component {@code applicationInfo} copies from a reply before it crosses
-     * binder.
+     * Makes every component of the reply point at the very same {@link ApplicationInfo}
+     * instance as {@link PackageInfo#applicationInfo}, so that the per-component copies can be
+     * squashed on the wire.
      *
      * <p>A virtual package can declare thousands of components (WeChat has 2098 activities) and
-     * {@link android.content.pm.ComponentInfo#writeToParcel} serialises the full
-     * {@link ApplicationInfo} for every single one of them. With an ApplicationInfo of ~1.4KB
-     * that alone is ~2.9MB, well past the 1MB binder transaction limit, so a plain
-     * {@code getPackageInfo(..., GET_ACTIVITIES)} reply dies with
-     * "FAILED BINDER TRANSACTION".</p>
+     * {@link ComponentInfo#writeToParcel} serialises the full {@link ApplicationInfo} for every
+     * single one of them. With an ApplicationInfo of ~1.4KB that alone is ~2.9MB, well past the
+     * 1MB binder transaction limit, so a plain {@code getPackageInfo(..., GET_ACTIVITIES)} reply
+     * dies with "FAILED BINDER TRANSACTION".</p>
      *
-     * <p>The component copies are redundant: they are always the application's own
-     * ApplicationInfo (see {@link #generateActivityInfo} and friends). The client restores them
-     * from {@link PackageInfo#applicationInfo} as soon as the reply arrives
-     * (BPackageManager#getPackageInfo), so callers still see non-null
-     * ComponentInfo.applicationInfo.</p>
+     * <p>Older builds tried to solve this by nulling the component copies out, which is what
+     * crashed every app that asked for activities: AOSP
+     * {@code ComponentInfo.writeToParcel} calls
+     * {@code applicationInfo.writeToParcel(dest, flags)} without any null check (verified on
+     * android-5.1.1 through android-37.0), so the server threw a NullPointerException while
+     * marshalling the reply, binder turned that into an error reply and the client rethrew it as
+     * an NPE naming the caller (see the com.netease.androidcrashhandler crash in
+     * {@code CUtil.getVersionName}). The field must therefore never be null.</p>
      *
-     * <p>Providers are deliberately left untouched: BClient#handleBindApplication installs them
-     * straight from the raw binder reply without going through BPackageManager, and
-     * ActivityThread#installProvider inspects ProviderInfo.applicationInfo. They are few (tens)
-     * and therefore never the cause of the overflow.</p>
+     * <p>Sharing one instance fixes both problems at once: on Android 11+ (API 30, R) the Parcel
+     * writes the first occurrence in full and emits a 4-byte back-reference for the rest (see
+     * {@code Parcel#maybeWriteSquashed}, which {@code ApplicationInfo#writeToParcel} started
+     * calling in R), so the reply shrinks to a single copy; on older releases the reply is simply
+     * as large as before this optimisation existed, i.e. exactly what the platform itself does in
+     * {@code PackageParser#generateActivityInfo}, which also hands every component a copy of the
+     * application's ApplicationInfo. Either way no component is ever left with a null field.</p>
      */
-    public static PackageInfo stripComponentApplicationInfo(PackageInfo pi) {
-        if (pi == null) {
-            return null;
+    public static PackageInfo shareComponentApplicationInfo(PackageInfo pi) {
+        if (pi == null || pi.applicationInfo == null) {
+            return pi;
         }
-        stripComponentApplicationInfo(pi.activities);
-        stripComponentApplicationInfo(pi.receivers);
-        stripComponentApplicationInfo(pi.services);
+        shareComponentApplicationInfo(pi.activities, pi.applicationInfo);
+        shareComponentApplicationInfo(pi.receivers, pi.applicationInfo);
+        shareComponentApplicationInfo(pi.services, pi.applicationInfo);
+        shareComponentApplicationInfo(pi.providers, pi.applicationInfo);
         return pi;
     }
 
-    private static void stripComponentApplicationInfo(Object[] components) {
+    private static void shareComponentApplicationInfo(ComponentInfo[] components,
+                                                      ApplicationInfo applicationInfo) {
         if (components == null) {
             return;
         }
-        for (Object component : components) {
-            if (component instanceof android.content.pm.ComponentInfo) {
-                ((android.content.pm.ComponentInfo) component).applicationInfo = null;
+        for (ComponentInfo component : components) {
+            // Not a null check: a null here would be serialised as such and blow up inside
+            // ComponentInfo#writeToParcel on the server side. Overwrite whatever the generator
+            // produced.
+            if (component != null) {
+                component.applicationInfo = applicationInfo;
             }
         }
     }
@@ -400,7 +432,7 @@ public class PackageManagerCompat {
         ActivityInfo ai = new ActivityInfo(a.info);
         ai.metaData = a.metaData;
         ai.processName = BPackageManagerService.fixProcessName(ai.packageName, ai.processName);
-        ai.applicationInfo = generateApplicationInfo(a.owner, flags, state, userId);
+        ai.applicationInfo = generateComponentApplicationInfo(a.owner, flags, state, userId);
         return ai;
     }
 
@@ -412,7 +444,7 @@ public class PackageManagerCompat {
         ServiceInfo si = new ServiceInfo(s.info);
         si.metaData = s.metaData;
         si.processName = BPackageManagerService.fixProcessName(si.packageName, si.processName);
-        si.applicationInfo = generateApplicationInfo(s.owner, flags, state, userId);
+        si.applicationInfo = generateComponentApplicationInfo(s.owner, flags, state, userId);
         return si;
     }
 
@@ -429,8 +461,46 @@ public class PackageManagerCompat {
         if ((flags & PackageManager.GET_URI_PERMISSION_PATTERNS) == 0) {
             pi.uriPermissionPatterns = null;
         }
-        pi.applicationInfo = generateApplicationInfo(p.owner, flags, state, userId);
+        pi.applicationInfo = generateComponentApplicationInfo(p.owner, flags, state, userId);
         return pi;
+    }
+
+    /**
+     * {@link #generateApplicationInfo} for a field that AOSP dereferences unconditionally:
+     * {@link ComponentInfo#writeToParcel} writes {@code applicationInfo} without a null check on
+     * every release from android-5.1.1 to android-37.0, so handing a component a null makes the
+     * reply blow up inside binder and the caller observes a remote NullPointerException instead
+     * of a PackageInfo. Never return null here - fall back to a minimal shell instead.
+     */
+    private static ApplicationInfo generateComponentApplicationInfo(BPackage p, long flags,
+                                                                   BPackageUserState state, int userId) {
+        ApplicationInfo ai = generateApplicationInfo(p, flags, state, userId);
+        if (ai != null) {
+            return ai;
+        }
+        Slog.w(TAG, "generateApplicationInfo() returned null for "
+                + (p != null ? p.packageName : null) + ", using a minimal ApplicationInfo");
+        return fallbackApplicationInfo(p);
+    }
+
+    private static ApplicationInfo fallbackApplicationInfo(BPackage p) {
+        ApplicationInfo ai = null;
+        if (p != null && p.applicationInfo != null && p.packageName != null
+                && p.packageName.equals(p.applicationInfo.packageName)) {
+            ai = new ApplicationInfo(p.applicationInfo);
+        }
+        if (ai == null) {
+            ai = new ApplicationInfo();
+        }
+        if (p != null) {
+            ai.packageName = p.packageName;
+            ai.sourceDir = p.baseCodePath;
+            ai.publicSourceDir = p.baseCodePath;
+        }
+        // Virtual packages are reported with the host's uid, exactly like the real generator
+        // does (it copies baseApplication.uid, the host's ApplicationInfo).
+        ai.uid = Process.myUid();
+        return ai;
     }
 
     public static final PermissionInfo generatePermissionInfo(
@@ -456,19 +526,36 @@ public class PackageManagerCompat {
     }
 
     public static ApplicationInfo generateApplicationInfo(BPackage p, long flags, BPackageUserState state, int userId) {
+        if (p == null) {
+            return null;
+        }
         if (!checkUseInstalledOrHidden(flags, state, p.applicationInfo)) {
             return null;
         }
-        ApplicationInfo baseApplication;
+        // The host's ApplicationInfo is only a source of two things: the uid that virtual
+        // processes run under and the resolved scan directories. If the real PM refuses to hand
+        // it out we must not give up on the whole package: fall back to this (host) process's
+        // uid and leave the scan dirs alone, so the caller still gets a usable ApplicationInfo
+        // instead of a null that later NPEs inside ComponentInfo#writeToParcel.
+        ApplicationInfo baseApplication = null;
         try {
-            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.ApplicationInfoFlags.of(flags));
-        } catch (Exception e) {
-            return null;
+            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(
+                    ProcessCore.getInstance().getHostPackageName(),
+                    PackageManager.ApplicationInfoFlags.of(flags));
+        } catch (Throwable e) {
+            Slog.w(TAG, "host getApplicationInfo failed, using the process uid", e);
         }
         String sourceDir = p.baseCodePath;
         if (p.applicationInfo == null) {
-            p.applicationInfo = BlackBoxCore.getPackageManager()
-                    .getPackageArchiveInfo(sourceDir, 0).applicationInfo;
+            // Only reachable for packages whose cached record was lost; getPackageArchiveInfo
+            // returns null for a deleted or unreadable apk, so the field it hands out may be
+            // null too.
+            PackageInfo archive = BlackBoxCore.getPackageManager().getPackageArchiveInfo(sourceDir, 0);
+            p.applicationInfo = archive != null ? archive.applicationInfo : null;
+        }
+        if (p.applicationInfo == null) {
+            Slog.w(TAG, "no ApplicationInfo for " + p.packageName + " (" + sourceDir + ")");
+            return null;
         }
         ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
         // Same trap as in generatePackageInfo(): ApplicationInfo's copy constructor already
@@ -485,7 +572,8 @@ public class PackageManagerCompat {
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
 //        ai.uid = p.mExtras.appId;
-        ai.uid = baseApplication.uid;
+        // Virtual packages run as the host, so their uid is the host's uid.
+        ai.uid = baseApplication != null ? baseApplication.uid : Process.myUid();
         // App Bundle 安装的应用，一部分资源和代码在 split APK 里。只给 base.apk 会让访客
         // 进程的资源表缺条目（Resources$NotFoundException: Unable to find resource ID）。
         // uid 等于宿主 uid，所以 LoadedApk 会直接用 splitSourceDirs 作为 split 资源路径。
@@ -493,8 +581,10 @@ public class PackageManagerCompat {
 
         if (BuildCompat.isL()) {
             ApplicationInfoL.primaryCpuAbi.set(ai, Build.CPU_ABI);
-            ApplicationInfoL.scanPublicSourceDir.set(ai, ApplicationInfoL.scanPublicSourceDir.get(baseApplication));
-            ApplicationInfoL.scanSourceDir.set(ai, ApplicationInfoL.scanSourceDir.get(baseApplication));
+            if (baseApplication != null) {
+                ApplicationInfoL.scanPublicSourceDir.set(ai, ApplicationInfoL.scanPublicSourceDir.get(baseApplication));
+                ApplicationInfoL.scanSourceDir.set(ai, ApplicationInfoL.scanSourceDir.get(baseApplication));
+            }
         }
         if (BuildCompat.isN()) {
             ai.deviceProtectedDataDir = BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(p.packageName,userId).getAbsolutePath();
@@ -518,7 +608,10 @@ public class PackageManagerCompat {
 
     private static boolean checkUseInstalledOrHidden(long flags, BPackageUserState state,
                                                      ApplicationInfo appInfo) {
-        if (ClientSystemEnv.isBlackPackage(appInfo.packageName))
+        // A package whose cached ApplicationInfo was lost still has to be reported: returning
+        // false here would turn every query into a null reply, and the caller (binder) would
+        // rather see a minimal shell than a missing package.
+        if (appInfo != null && ClientSystemEnv.isBlackPackage(appInfo.packageName))
             return false;
         // Returns false if the package is hidden system app until installed.
         if (!state.installed || state.hidden) {

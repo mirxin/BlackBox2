@@ -236,14 +236,40 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         return 0L;
     }
 
+    private interface Query {
+        Object run();
+    }
+
+    /**
+     * Runs a BPackageManager query, falling back to the real PackageManager when it fails.
+     *
+     * <p>These hooks used to call straight through, so anything thrown inside the virtual
+     * package manager (a dead service, a corrupted record, a bad reply) propagated into whatever
+     * the guest was doing - one failure at startup took the whole app down (see the
+     * com.netease.androidcrashhandler NPE in {@code CUtil.getVersionName}). Returning null makes
+     * the hook a pass-through, so the system service answers for host packages, and for a guest
+     * package the caller gets null (the same shape as a missing package) instead of an unrelated
+     * crash.</p>
+     */
+    private static Object queryFailOpen(Query query) {
+        try {
+            return query.run();
+        } catch (Throwable t) {
+            Log.w(TAG, "package manager query failed, falling back to the system service", t);
+            return null;
+        }
+    }
+
     static class GetPackageInfoBinderHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
-                // BPackageManager#getPackageInfo already re-attaches the component
-                // applicationInfo that the server dropped to keep the reply under the binder limit.
-                return BPackageManager.get().getPackageInfo((String) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final String packageName = (String) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                // BPackageManager#getPackageInfo already re-attaches any component applicationInfo
+                // an older server dropped to keep the reply under the binder limit.
+                return queryFailOpen(() -> BPackageManager.get().getPackageInfo(packageName, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -253,8 +279,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
-                return BPackageManager.get().getApplicationInfo((String) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final String packageName = (String) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().getApplicationInfo(packageName, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -264,8 +292,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof ComponentName) {
-                return BPackageManager.get().getActivityInfo((ComponentName) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final ComponentName component = (ComponentName) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().getActivityInfo(component, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -275,8 +305,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof ComponentName) {
-                return BPackageManager.get().getServiceInfo((ComponentName) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final ComponentName component = (ComponentName) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().getServiceInfo(component, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -286,8 +318,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof ComponentName) {
-                return BPackageManager.get().getReceiverInfo((ComponentName) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final ComponentName component = (ComponentName) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().getReceiverInfo(component, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -297,8 +331,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof ComponentName) {
-                return BPackageManager.get().getProviderInfo((ComponentName) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final ComponentName component = (ComponentName) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().getProviderInfo(component, flags,
+                                BClient.getUserId()));
             }
             return null;
         }
@@ -308,9 +344,11 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 1 && args[0] instanceof Intent) {
-                String resolvedType = args[1] instanceof String ? (String) args[1] : null;
-                return BPackageManager.get().resolveIntent((Intent) args[0], resolvedType,
-                        flagsOf(args.length > 2 ? args[2] : null), BClient.getUserId());
+                final Intent intent = (Intent) args[0];
+                final String resolvedType = args[1] instanceof String ? (String) args[1] : null;
+                final long flags = flagsOf(args.length > 2 ? args[2] : null);
+                return queryFailOpen(() -> BPackageManager.get().resolveIntent(intent, resolvedType,
+                        flags, BClient.getUserId()));
             }
             return null;
         }
@@ -320,8 +358,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
-                return BPackageManager.get().resolveContentProvider((String) args[0],
-                        flagsOf(args.length > 1 ? args[1] : null), BClient.getUserId());
+                final String name = (String) args[0];
+                final long flags = flagsOf(args.length > 1 ? args[1] : null);
+                return queryFailOpen(() -> BPackageManager.get().resolveContentProvider(name, flags,
+                        BClient.getUserId()));
             }
             return null;
         }
@@ -330,27 +370,28 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     static class GetInstalledApplicationsBinderHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            long flags = flagsOf(args != null && args.length > 0 ? args[0] : null);
-            return ParceledListSliceCompat.create(
-                    BPackageManager.get().getInstalledApplications(flags, BClient.getUserId()));
+            final long flags = flagsOf(args != null && args.length > 0 ? args[0] : null);
+            return queryFailOpen(() -> ParceledListSliceCompat.create(
+                    BPackageManager.get().getInstalledApplications(flags, BClient.getUserId())));
         }
     }
 
     static class GetInstalledPackagesBinderHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            long flags = flagsOf(args != null && args.length > 0 ? args[0] : null);
-            return ParceledListSliceCompat.create(
-                    BPackageManager.get().getInstalledPackages(flags, BClient.getUserId()));
+            final long flags = flagsOf(args != null && args.length > 0 ? args[0] : null);
+            return queryFailOpen(() -> ParceledListSliceCompat.create(
+                    BPackageManager.get().getInstalledPackages(flags, BClient.getUserId())));
         }
     }
 
     static class QueryContentProvidersBinderHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            long flags = flagsOf(args != null && args.length > 2 ? args[2] : null);
-            return ParceledListSliceCompat.create(BPackageManager.get().queryContentProviders(
-                    BClient.getVProcessName(), Process.myUid(), flags, BClient.getUserId()));
+            final long flags = flagsOf(args != null && args.length > 2 ? args[2] : null);
+            return queryFailOpen(() -> ParceledListSliceCompat.create(
+                    BPackageManager.get().queryContentProviders(
+                            BClient.getVProcessName(), Process.myUid(), flags, BClient.getUserId())));
         }
     }
 

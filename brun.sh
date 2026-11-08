@@ -1,3 +1,3 @@
 # ./gradlew :examplePlugin:assembleReleases
-./gradlew :examplePlugin:packagePlugin
+./gradlew :plugin-kirito:packagePlugin
 adb push ./examplePlugin/build/outputs/plugin/kirito.zip /sdcard
