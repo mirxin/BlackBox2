@@ -32,7 +32,7 @@ link 是一套**纯 native、零 Java 依赖**的进程互联通道。它解决�
 
 1. **子进程 → 服务进程**：注册自己，拿回运行期配置（`ClientConfig` 的等价物）与隐藏 so 名单；反向调用服务进程注册的函数。
 2. **服务进程 → 子进程**：随时下发自杀请求、替换隐藏 so 名单、热更新配置；调用子进程注册的函数。
-3. **零环境变量依赖**：地址只由 `getuid()` 推导。`BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY` 只是"首帧的过渡值"，不是必需路径。
+3. **零配置环境变量**：地址只由 `getuid()` 推导。被 exec 的进程只带一个 `BOX_VPID`（十进制 vpid）；目录前缀 / user id / 宿主包名 / 身份全部由 service 按 vpid 下发（clientconfig）。原来的 `BOX_IO_*` / `BOX_HIDE_*` / `BOX_VM_PRELOAD` / `BOX_LINK_*` 一律不再下发。
 
 ## 设计取舍：为什么不是 binder
 
@@ -55,7 +55,7 @@ link 是一套**纯 native、零 Java 依赖**的进程互联通道。它解决�
 graph TD
     subgraph guest["访客进程（vapp，有 ART）"]
         A1[libvmpreload.so 构造函数] --> A2[preload::run]
-        A2 --> A3["link 模块 priority=500<br/>preload_init()"]
+        A2 --> A3["link 模块 priority=0<br/>preload_init()（阻塞等 clientconfig）"]
         A3 --> A4[建 outbox 共享内存]
         A3 --> A5[client_loop 后台线程]
     end
@@ -83,16 +83,18 @@ graph TD
     A4 -->|"kSockInvoke（反向）"| S5
 ```
 
-同一个进程里，`libvmpreload.so` 提供**客户端**（`link_client` 一侧），`libbmlink.so` 提供**服务端**（`link_service` 一侧）。服务进程自己也是普通应用进程，两个库**可能同时出现在它里面** —— 它们编了同一份 `link_registry` / `link_socket` / `link_shm`，C++ 符号完全同名。一旦同时存在，动态链接器的全局符号解析会让一边的 `register_handler` 落到另一边的函数表上："注册在 A、派发在 B"，表现为函数找不到。
+同一个进程里，`libvmpreload.so` 提供**客户端**（`Bcore/box-native/src/main/jni/link/` 的 `link_client` 一侧），`libbmlink.so` 提供**服务端**（`Bcore/src/main/jni/link/` 的 `link_service` 一侧）。服务进程自己也是普通应用进程，两个库**可能同时出现在它里面** —— 它们编了同一份 `link_registry` / `link_socket` / `link_shm`（两端共用的源码仍在 box-native），C++ 符号完全同名。一旦同时存在，动态链接器的全局符号解析会让一边的 `register_handler` 落到另一边的函数表上："注册在 A、派发在 B"，表现为函数找不到。
 
 所以：
 
-- `libbmlink.so` 用 `-Wl,-Bsymbolic` 链接，让本库内部引用绑定到自己的定义（`Bcore/src/main/jni/CMakeLists.txt:63`）；
+- `libbmlink.so` 用 `-Wl,-Bsymbolic` 链接，让本库内部引用绑定到自己的定义（`Bcore/src/main/jni/CMakeLists.txt:73`）；
 - `link_protocol.h` 里的事务码、上限、`ClientInfo` / `RemoteConfig` 全部是 `constexpr` / POD，没有可变全局符号可以串。
 
 ## 模块划分
 
-目录 `Bcore/box-native/src/main/jni/link/`，共 16 个文件。
+按工作范围分两个目录，不混在一起：service 侧只放在宿主模块，其余（两端共用 + 访客侧）放在 box-native。
+
+**`Bcore/box-native/src/main/jni/link/`（共 12 个文件）**：
 
 | 文件 | 职责 | 编进 |
 | --- | --- | --- |
@@ -101,15 +103,21 @@ graph TD
 | `link_socket.h/.cpp` | AF_UNIX 传输层：连接、消息帧、同步请求、fork 处理 | 两个 so |
 | `link_shm.h/.cpp` | 共享内存数据面（SPSC 环形缓冲） | 两个 so |
 | `link_registry.h/.cpp` | `functionId → handler` 函数表（两端各一份） | 两个 so |
-| `link_ancestry.h/.cpp` | 沿 `/proc/<pid>/stat` 的 ppid 链找祖先 | 两个 so |
 | `link_hidden.h/.cpp` | 运行期下发的隐藏 so 名单（接管 hide 模块挂点） | 只编进 `libvmpreload.so` |
 | `link_client.h/.cpp` | 客户端端点：`preload_init()` / `client_invoke_service()` | 只编进 `libvmpreload.so` |
+
+**`Bcore/src/main/jni/link/`（共 4 个文件，service 侧专属）**：
+
+| 文件 | 职责 | 编进 |
+| --- | --- | --- |
+| `link_ancestry.h/.cpp` | 沿 `/proc/<pid>/stat` 的 ppid 链找祖先（只被 `link_service` 用） | 只编进 `libbmlink.so` |
 | `link_service.h/.cpp` | 服务端端点：注册表、下发、反向调用 | 只编进 `libbmlink.so` |
 
 链接关系：
 
-- `Bcore/box-native/src/main/jni/CMakeLists.txt` 的 `BOX_LINK_SOURCES` = `link_registry / link_hidden / link_client / link_socket / link_shm / link_ancestry`，编进 `libvmpreload.so`。**不含 `link_service.cpp`**：客户端不需要服务端的注册表。
-- `Bcore/src/main/jni/CMakeLists.txt` 的 `bmlink` = `bmlink.cpp` + `link_service / link_registry / link_socket / link_shm / link_ancestry`，`target_link_options(bmlink PRIVATE -Wl,-Bsymbolic)`。用 `-Bsymbolic` 是为了消除与 `libvmpreload.so` 同名符号的串味。
+- `Bcore/box-native/src/main/jni/CMakeLists.txt` 的 `BOX_LINK_SOURCES` = `link_registry / link_hidden / link_client / link_socket / link_shm`，编进 `libvmpreload.so`。**不含 service 侧源码**：访客进程不需要注册表与祖先归属，也不该把它们打进 shim。
+- `Bcore/src/main/jni/CMakeLists.txt` 的 `bmlink` = `bmlink.cpp` + 本地 `link/link_service.cpp` / `link/link_ancestry.cpp` + 从 box-native 取的 `link_registry / link_socket / link_shm`，`target_link_options(bmlink PRIVATE -Wl,-Bsymbolic)`。用 `-Bsymbolic` 是为了消除与 `libvmpreload.so` 同名符号的串味。
+- `bmlink` 的 `target_include_directories` 同时挂三个根：本模块 `jni/`（`"link/link_service.h"`）、`box-native/.../jni/link/`（共用头的裸名互引）、`box-native/.../jni/`（`"log.h"`）。
 
 ## 传输层
 
@@ -186,7 +194,7 @@ body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节
 
 | 码 | 值 | 方向 | in | out |
 | --- | --- | --- | --- | --- |
-| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 hasIdentity, [ClientInfo]` | `i32 result, i32 hasHidden, RemoteConfig, [string[] hidden]` |
+| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 version, i32 vpid` | `i32 result, ClientInfo, i32 hasHidden, RemoteConfig, [string[] hidden]` |
 | `kSockInvoke` | 4 | 双向 | `i32 functionId, i32 useRegion, [i32 length \| byte[] payload]` | `i32 status, i32 replyRegion, [i32 length \| byte[] reply]` |
 | `kSockQuit` | 5 | 服务端 → 客户端 | 空 | `i32 result` |
 | `kSockSetHiddenLibraries` | 6 | 服务端 → 客户端 | `string[] libraries` | `i32 result, i32 appliedCount` |
@@ -209,11 +217,11 @@ body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节
 | `kErrTooLarge` | -3 | 超过上限（载荷、注册表容量） |
 | `kErrRemote` | -4 | 对端 handler 返回失败 |
 | `kErrPermission` | -5 | 服务端认不出这个 pid 属于哪个虚拟应用 |
-| `kErrVersion` | -6 | 协议版本不一致（预留给注册握手，当前未发出） |
+| `kErrVersion` | -6 | 注册请求的 `version` 与服务端的 `kProtocolVersion` 不一致 |
 
 `kErrPermission` 是唯一有"语义"的错误：它意味着**重试永远不会成功**（除非身份后来被补全）。客户端据此决定是放弃还是放慢重试（见下节）。
 
-`kErrUnavailable` 与 `kErrVersion` 目前**没有任何一处发出**：它们是为将来预留的位置（对端不可用 / 握手版本不符）。代码里真正在跑版本校验的地方只有共享内存区域头（`kRegionVersion`，见数据面一节）。之所以还留着，是因为结果码是线格式的一部分 —— 现在删掉，将来再加就得抬 `kProtocolVersion`。
+`kErrVersion` 由注册握手发出：客户端在 `kSockRegister` 的首字段带上 `kProtocolVersion`，服务端不符就回它（线格式已改为「按 vpid 注册」，两端 .so 可能来自不同构建，握手能挡住解读错位）。`kErrUnavailable` 仍然**没有任何一处发出**，是为将来预留的位置（对端不可用）；结果码是线格式的一部分，留着比删掉再抬 `kProtocolVersion` 便宜。
 
 ### 数据结构
 
@@ -239,7 +247,7 @@ struct RemoteConfig      // "我该按什么参数工作"
 
 ## 身份解析
 
-服务端拿到一个 pid（`SO_PEERCRED`，内核可信）后，按**三级**顺序解析它属于哪个虚拟应用（`link_service.cpp:118` 的 `resolve_client`）：
+服务端拿到一个 pid（`SO_PEERCRED`，内核可信）后，按**三级**顺序解析它属于哪个虚拟应用（`link_service.cpp:118` 的 `resolve_client`，文件在 `Bcore/src/main/jni/link/`）：
 
 ```mermaid
 graph TD
@@ -254,9 +262,9 @@ graph TD
 
 **第一级：Java 解析器。** `LinkManager.resolveClient(pid)` 走 `BProcessManager.get().findProcessByPid(pid)`，查出 `vuid,userId,baseVUid,packageName,processName` 交给 native。这是最权威的一级 —— 虚拟应用的所有进程都在 `mPidsSelfLocked` 里有记录。
 
-**第二级：客户端自报。** ART 进程在 Java 起来之后是知道自己是谁的（`BOX_LINK_IDENTITY`，或后续的重连）。由它自己上报比沿父链猜更准 —— **zygote fork 出来的进程根本查不到虚拟祖先**（它的 ppid 是 zygote，不是虚拟应用）。
+**零级（主路径）：按 vpid 解析。** 注册请求只带 vpid，service 直接用它查 `BProcessManager.findProcessByVpid(vpid)`，把身份与配置一次回给客户端。vpid 由 exec 链继承（`BOX_VPID`），所以 `ls` / `sh` 这些没有 ART 的子孙进程天然带对了身份，不需要自报，也不需要沿父链猜。
 
-**第三级：祖先链继承。** 沿 `/proc/<pid>/stat` 的 ppid 往上找（`link_ancestry`，最多 32 层、不含自身），第一个已注册的祖先就是答案。这一级专门服务没有 ART、也不认识环境变量的进程：
+**第三级：祖先链继承。** 沿 `/proc/<pid>/stat` 的 ppid 往上找（`Bcore/src/main/jni/link/link_ancestry`，最多 32 层、不含自身），第一个已注册的祖先就是答案。这一级专门服务没有 ART、也不认识环境变量的进程：
 
 - 访客用 `ProcessBuilder` 起的 `ls -la /` → 父进程是那个虚拟应用进程 → 拿到它的 `internalPrefix`，于是 `ls /` 看到的是虚拟根目录。
 - fork 出来的子进程 → 父进程是虚拟应用主进程 → 同理。
@@ -315,15 +323,15 @@ graph TD
 
 ```cpp
 // Bcore/box-native/src/main/jni/preload.cpp:85
-register_module("link", &box::link::preload_init, 500);
+register_module("link", &box::link::preload_init, 0);
 ```
 
-`priority = 500` 排在 `hide(100) / io(200) / syscall(300)` 之后：link 要接管 hide 的 maps 行过滤器做"运行期下发隐藏 so"，必须等 hide 先装好。
+`priority = 0` 排在 `hide(100) / io(200) / syscall(300)` **之前**：link 是必须组件，它先凭 `BOX_VPID` 向 service 注册并阻塞到 clientconfig 下发为止；io 的路径重定向配置就来自这里，所以 link 必须先落定。提前到 0 是安全的 —— link 下发隐藏名单时只往 hide 的原子槽里写函数指针，hide 无论何时安装 read hook，读到的都是同一份过滤器。
 
 `preload_init()`（`link_client.cpp:548`）的步骤：
 
-1. `apply_environment_hidden_libraries()` —— 读 `BOX_LINK_HIDDEN`（逗号分隔），把首帧的隐藏名单应用上，让 `/proc/self/maps` 的视图**立刻**安全。这是兼容层，没有它也能工作。
-2. 组装 `seed`：`pid = getpid()`、`uid = getuid()`，再用 `BOX_LINK_IDENTITY`（`vuid,userId,baseVUid,packageName,processName`，5 段）补全。
+1. 读 `BOX_VPID`（唯一的引导变量）；没有它就不是被 exec 注入的虚拟进程，只回填状态、不注册。
+2. 组装 `seed`：`pid = getpid()`、`uid = getuid()`、`vpid = BOX_VPID`（身份与配置由 service 按 vpid 下发，客户端不再自报）。
 3. 锁内 `info = seed`，`outbox == nullptr` 时 `shm::create()`。
 4. `sock::client_start(seed, &dispatch, &on_registered)` —— 起后台线程，失败只 `LOGW`（link 不可用不影响进程正常运行）。
 
@@ -380,7 +388,7 @@ const bool virtual_process =
 request.inject_guest = program_is_guest || interpreter_is_guest || virtual_process;
 ```
 
-语义：**虚拟进程的子孙一律视为同一条链上的进程**，继承 `BOX_IO_*` 与 `BOX_VM_PRELOAD`。exec 之后构造函数重跑模块，link 的 socket 通道重新注册 —— 于是 `sh` 也会出现在宿主的"已注册进程"列表里。
+语义：**虚拟进程的子孙一律视为同一条链上的进程**，只继承一个 `BOX_VPID`（父子共享同一虚拟进程槽位）。exec 之后构造函数重跑模块，link 凭这个 vpid 重新注册并取回同一份 clientconfig —— 于是 `sh` 也会出现在宿主的"已注册进程"列表里，且目录前缀与父进程一致。
 
 ### 服务端启动顺序
 
@@ -421,7 +429,7 @@ LinkNative.quit(pid)      // 单个；pid <= 0 广播
 LinkManager.quitAll()
 ```
 
-native 侧 `service_quit`（`link_service.cpp:807`）：锁内按 `pid <= 0 ? 全部 : 该 pid` 挑出目标快照 → 锁外逐个 `sock::server_request(pid, kSockQuit, {}, &reply, 200)`。
+native 侧 `service_quit`（`link_service.cpp:807`，文件在 `Bcore/src/main/jni/link/`）：锁内按 `pid <= 0 ? 全部 : 该 pid` 挑出目标快照 → 锁外逐个 `sock::server_request(pid, kSockQuit, {}, &reply, 200)`。
 
 注意"广播"只是**在循环里逐个单播**，不是让某一条连接上的对端去转发 —— 每条连接只对应一个进程，转发没有意义，也会把不该杀的进程杀掉。
 
@@ -485,7 +493,7 @@ box::io::set_host_package_name(...)
 box::io::refresh_redirect_snapshot();              // 让 io 重定向立刻看到新快照
 ```
 
-这一步就是"削弱环境变量传参"的落点：以前虚拟应用要靠 `BOX_IO_INTERNAL` 等环境变量告诉子进程该往哪写，现在子进程连上来就能拿到 `ClientConfig` 的等价物，环境变量只是首帧的过渡值。
+这一步就是"只传一个 vpid"的落点：以前虚拟应用要靠 `BOX_IO_INTERNAL_PREFIX` 等一堆环境变量告诉子进程该往哪写；现在子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.setVPID(vpid)` 补上同一个入口。
 
 ### 互相调用 native 函数
 
@@ -515,7 +523,7 @@ box::link::client_invoke_service(function_id, data, size, &reply);
 box::link::service_invoke_client(pid, function_id, data, size, &reply);
 ```
 
-载荷分派规则（`link_client.cpp:154` / `link_service.cpp:259`）：
+载荷分派规则（`Bcore/box-native/src/main/jni/link/link_client.cpp:154` / `Bcore/src/main/jni/link/link_service.cpp:259`）：
 
 1. `size > 1024` 且本地 outbox 可用 → `shm::write_record`，消息体里带 `useRegion=1` + `length`。
 2. 否则（小载荷 / 环满 / 建不起共享内存）→ `useRegion=0` + 内联 `byte[]`。此时 `size > 64KB` 直接拒绝。
@@ -652,7 +660,7 @@ graph TD
 ## 已知限制
 
 - **同 uid 才能互通**：抽象地址只由 uid 推导，跨 uid 的进程（不同用户、工作资料）连不到一起。这是有意的 —— 它同时充当了访问控制。
-- **版本一致性靠"同时更新"，不靠握手**：`kProtocolVersion`（`link_protocol.h:29`）目前只是文档性的常量，socket 协议本身**没有**版本握手 —— 两端都是同一个 APK 里的两个 so，装出来必然同版本。真正会被校验的只有共享内存区域头的 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作。改 `kRegionCapacity` 必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
+- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 2）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
 - **`kMaxRegisteredClients = 512`**：超过就拒绝新注册。正常使用远达不到。
 - **单条载荷上限 64KB**：单次函数调用的参数与返回值都受此限制。需要更大就自己分片。
 - **共享内存 256KB / 方向**：环满时 `write_record` 返回 false，调用方退回内联；不会阻塞等待。
@@ -660,9 +668,10 @@ graph TD
 
 ## 相关文件
 
-- native 源码：`Bcore/box-native/src/main/jni/link/`
+- native 源码（两端共用 + 访客侧）：`Bcore/box-native/src/main/jni/link/`
+- native 源码（service 侧专属）：`Bcore/src/main/jni/link/`（`link_service.*` / `link_ancestry.*`）
 - 客户端入口：`Bcore/box-native/src/main/jni/preload.cpp`、`io/hooks_exec.cpp`
-- 服务端 JNI：`Bcore/src/main/jni/bmlink.cpp`、`CMakeLists.txt`
+- 服务端 JNI：`Bcore/src/main/jni/bmlink.cpp`、`Bcore/src/main/jni/CMakeLists.txt`
 - Java：`Bcore/src/main/java/xin/micro/blackbox/server/{LinkNative,LinkManager,BLinkManagerService}.java`
 - AIDL：`Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/ILinkManager.aidl`
 - app：`app/src/main/java/xin/micro/blackboxa/data/{LinkRepository,LinkProcess}.java`、`view/link/`

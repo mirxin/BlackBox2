@@ -1,0 +1,303 @@
+# 03 / Hook 框架核心（最重要）
+
+> 讲 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/` 下的**通用 Hook 机制**：
+> 注入器收集、Java 层动态代理基类、方法级 Hook、两代 Binder 代理，以及修复 CheckJNI abort 的
+> `InvocationBridgeBinder`。这一层不理解任何具体系统服务，具体服务的 Hook 在
+> `hook/proxies/`（见 [04-hook-proxies.md](./04-hook-proxies.md)）。
+>
+> **本文件包含两条全项目最高优先级的硬规则**：§3.3 `java.lang.reflect.Proxy` + ART CheckJNI
+> abort，§3.4 Binder 编解码约定。改 hook 前必须读完这两节。
+
+---
+
+## 职责 / 定位
+
+Hook 框架做一件事：把访客进程里对「系统服务 Java 接口」的调用截获下来，改包名/参数/返回值，
+或把调用导向 `:black` 的虚拟服务。它提供三层可复用抽象：
+
+1. **注入层**：`IInjectHook` + `HookManager` —— 决定「装哪些 Hook、什么时候装」；
+2. **Java 代理层**：`ClassInvocationStub` + `MethodHook` —— 用 `InvocationHandler` 按方法名查表；
+3. **Binder 代理层**：`BinderInvocationStub`（legacy）/ `BinderInvocationStubX` / `InvocationBridgeBinder`
+   —— 处理「接口对象要跨 JNI / 跨进程」时的编码与转发问题。
+
+`HookManager.init()` 只在 `ProcessCore.isVirtualProcess()` 为真时注册所有 `IInjectHook`；
+`MethodHook.isEnable()` / `BinderMethodHook.isEnable()` 默认也返回 `isVirtualProcess()`，
+形成双保险：宿主与 `:black` 进程里不装、不启用任何访客 Hook。
+
+---
+
+## 关键内容
+
+### 类职责表（`hook/` 根目录）
+
+| 类 / 接口 | 关键符号（行） | 职责 |
+|---|---|---|
+| `IInjectHook` | `interface:11`；`injectHook():12`；`default isBadEnv(){return false}:24-26` | 注入器接口。`isBadEnv()` **只影响日志 / `checkEnv` 是否补注入一次**，默认 false；真正能否注入由各 Stub 的 `getWho()` 是否为空决定 |
+| `HookManager` | `class:88`；`init():99`；`addInjector():283`；`checkEnv(Class):275`；`injectAll():287`（brief 说的「定义 :287」即此；`init():272` 是调用点） | 收集 `IInjectHook`（`mInjectors:93`），`init()` 在虚拟进程里 `addInjector(new XxxStub())` 几十个；`injectAll()` 逐条注入 |
+| `MethodHook` | `class:15`；`getMethodName():16` 默认 **null**；`beforeHook():24`；`hook():29` abstract；`afterHook():20`；`isEnable():31` | 方法级 Hook 基类。`getMethodName()` 默认返回 null → **必须覆写**或走 `addMethodHook(String, MethodHook)`，否则 map 里是 null 键永远命中不到；`beforeHook` 返回非 null 直接短路；`isEnable()` 默认 `ProcessCore.isVirtualProcess()` |
+| `ClassInvocationStub` | `class:24`（`implements InvocationHandler, IInjectHook`）；`injectHook():67`；`createProxyInvocation(Object):51`；`getMethodHookFor(String):58`；`getBase():62`；`addMethodHook():89/:93`；`invoke():98` | **Java 层代理基类**（约 120 行）。见下方专门小节 |
+| `BinderInvocationStub` | `class:24`（legacy，继承 `ClassInvocationStub implements IBinder`）；`getMarshallingBinder():40`；`queryLocalInterface():80`；`replaceSystemService():111/:115` | 旧式 binder 代理，用 `java.lang.reflect.Proxy` 生成接口对象。⚠️ `queryLocalInterface()` 返回 reflect.Proxy，见 §3.3 |
+| `BinderProxy` | `class:34`（`extends Binder`）；`queryLocalInterface():72`；`onTransact():84` | 真 `android.os.Binder` 外壳；`queryLocalInterface` 有 local 就返回 local，`onTransact` **原样转发给 base（不跑 hook）** |
+| `BinderInvocationStubX` | `class:32`（较新，`implements IInjectHook`）；`injectHook():67`；`getMarshallingBinder():452`（brief 写 :422 是旧版）；`SmartBinderHandler.transact` 拦 `:94`；`parseParamsFromParcel():205` | Binder 级代理：拦 `transact` 按 `code → 方法名` 查 Hook；`getMarshallingBinder()` 用 `new BinderProxy(proxyBinder, null)` 规避 reflect.Proxy 泄露；`injectHook():67` 连发两次 `ON_PREPARE_PROXY`（`:69/:70`） |
+| `BinderMethodHook` | `class:7`；`beforeHook(Object[]):8`；`afterHook(Object):12` / `afterHook(Object, Method):20`；`isEnable():24` | binder 级 hook；与 `MethodHook` 平行的另一套，面向 Parcel 解码后的 `Object[] args` |
+| `InvocationBridgeBinder` | `class:44`（`extends Binder`）；构造 `(IBinder target, ClassInvocationStub stub, Object base):55`；`onTransact():114`；`forward():148` | 系统 AIDL 接口的**正确桥接 Binder**（§3.3 修复模板）。见下方专门小节 |
+
+> 行号说明：brief 中部分行号来自旧版本源码，本表以当前源码 grep 核实的为准（`getMarshallingBinder()`、
+> `injectAll()` 定义位置、构造签名等）。按符号名 grep 才是可靠锚点。
+
+---
+
+### `HookManager` 注入流程
+
+```
+HookManager.get().init()                                          :99
+└─ if (ProcessCore.getInstance().isVirtualProcess())              :100
+      ├─ addInjector(new DisplayManagerStub()) … 几十个 Stub      :101-270
+      │    按 BuildCompat / mirror.TYPE / ROM 条件挑选（Android 版本、厂商服务是否存在）
+      └─ injectAll()                                              :272（调用）/ :287（定义）
+
+injectAll()                                                       :287
+└─ for (IInjectHook value : mInjectors.values())
+      try {
+          value.injectHook();                                      :292  ★ 先注入
+          if (value.isBadEnv())
+              Log.e(TAG, "injectAll: XxxStub is bad env");         :294  ★ 再按 isBadEnv 打日志
+      } catch (Throwable t) {
+          Log.e(TAG, "injectHook failed: ...", t);                  :298  ★ 单条异常只 catch，不中断整轮
+      }
+
+checkEnv(Class<?> clazz)                                          :275
+└─ if (injector != null && injector.isBadEnv()) {
+      Log.d(TAG, "checkEnv: ... is bad env");                      :278
+      injector.injectHook();                                       :279  补注入一次
+   }
+```
+
+**注意日志前缀**：`injectAll` 用 `Log.e` 打 `injectAll: XxxStub is bad env`，`checkEnv` 用 `Log.d`
+打 `checkEnv: XxxStub is bad env`；`ClassInvocationStub:73,79` 的 `getWho() returned null / threw,
+skip injectHook` 都是**正常路径**（该服务在该 ROM 上不存在），不是 bug。
+
+---
+
+### `ClassInvocationStub` 代理基类（Java 层，约 120 行）
+
+文件：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/ClassInvocationStub.java`
+
+| 符号 | 行 | 逻辑 |
+|---|---|---|
+| `createProxyInvocation(Object base)` | 51 | **工厂**：默认 `Proxy.newProxyInstance(base.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(base.getClass()), this)`；需要给 native 的服务必须覆写（见 §3.3） |
+| `getMethodHookFor(String methodName)` | 58 | 供 `InvocationBridgeBinder` 按方法名查 `mMethodHookMap`（`:27`） |
+| `getBase()` | 62 | 返回被代理的原始对象 `mBase` |
+| `injectHook()` | 67 | `getWho()` → 判空/`getWho()` 抛异常都安全退化（`:73/:79`）→ `mProxyInvocation = createProxyInvocation(mBase)`:82 → `PluginManager.dispatchEvent(ON_PREPARE_PROXY, 代理Class, 真实Class)`:84 → `inject(mBase, mProxyInvocation)`:85 → `onBindMethod()`:86 |
+| `addMethodHook(MethodHook)` / `addMethodHook(String, MethodHook)` | 89 / 93 | `mMethodHookMap.put(...)`。**Map.put 语义**：后注册覆盖先注册（§3.5 的踩坑点） |
+| `invoke(Object proxy, Method method, Object[] args)` | 98 | 按 `method.getName()` 取 `MethodHook`；未命中或 `!isEnable()` → `method.invoke(mBase, args)`（只 unwrap 真正的 `InvocationTargetException`，cause 为 null 时抛原异常，`:103-109`）；命中 → `beforeHook`（非 null 短路）→ `hook` → `afterHook` |
+
+`abstract` 方法：`getWho():31`（拿原始系统服务接口）、`inject(Object baseInvocation, Object proxyInvocation):33`
+（把代理写回 Singleton / ServiceManager）；`onBindMethod():35` 是子类注册 `MethodHook` 的钩子。
+
+#### `ClassInvocationStub` 代理调用 ASCII 流程
+
+```
+  访客代码 / framework 调用接口方法 m()
+        │
+        ▼
+  java.lang.reflect.Proxy (或 Stub$Proxy → InvocationBridgeBinder.onTransact)
+        │  InvocationHandler.invoke(proxy, method, args)
+        ▼
+  ClassInvocationStub.invoke(proxy, method, args)                    :98
+        │
+        ├─ mMethodHookMap.get(method.getName())                      :99
+        │
+        ├─ [未命中 / !isEnable()] ──────────────────────────────────┐
+        │                                                          ▼
+        │                              method.invoke(mBase, args)    :102
+        │                              (原样转发给真实系统服务)        │
+        │                              catch InvocationTargetException│
+        │                                throw cause != null ? cause : e
+        │
+        └─ [命中且 isEnable]                                         │
+             ├─ result = beforeHook(mBase, method, args)             :112
+             ├─ if (result != null) return result;  ★ 非 null 短路   :113-115
+             ├─ result = hook(mBase, method, args)                   :116
+             ├─ result = afterHook(result)                           :117
+             └─ return result
+```
+
+注入侧（一次性）：
+
+```
+  ClassInvocationStub.injectHook()                                  :67
+     getWho() ──null/throw──> Log.w + return（跳过该服务，不崩）      :73/:79
+        │ 非 null = mBase
+        ▼
+     mProxyInvocation = createProxyInvocation(mBase)                 :82
+        │  默认 Proxy.newProxyInstance(...)；AM/ATMS 覆写成 Stub$Proxy
+        ▼
+     PluginManager.dispatchEvent(ON_PREPARE_PROXY,
+             代理.getClass(), mBase.getClass())                      :84
+        ▼
+     inject(mBase, mProxyInvocation)  ← 子类写回 Singleton / sCache   :85
+        ▼
+     onBindMethod()  ← 子类 addMethodHook(...) 填 mMethodHookMap      :86
+```
+
+---
+
+### 两代 Binder 代理对比
+
+| | `BinderInvocationStub`（legacy） | `BinderInvocationStubX`（较新） | `InvocationBridgeBinder`（修复模板） |
+|---|---|---|---|
+| 基类 | `extends ClassInvocationStub implements IBinder` | `implements IInjectHook`（自己实现） | `extends Binder`（真 Binder） |
+| 接口对象 | `Proxy.newProxyInstance` 生成 `IInterface` | `proxyBinder` + `proxyIInterface` 两个 Proxy | 不生成 Proxy；交给 `Xxx$Stub.asInterface(binder)` 生成 dex 真实类 |
+| 拦截点 | Java `InvocationHandler.invoke` | `SmartBinderHandler` 拦 `transact(code,data,reply,flags)`，`TRANSACTION_*` 反射建 code→方法名表（`:355-384`） | `onTransact(code,data,reply,flags)`:114 |
+| `getMarshallingBinder()` | `:40` = `new BinderProxy(baseBinder, (IInterface) getProxyInvocation())` | `:452` = `new BinderProxy(proxyBinder, null)`（**local 传 null**，避免 reflect.Proxy 泄露给 native） | 自身即 Binder，无需外壳 |
+| `queryLocalInterface()` | `:80` 返回 reflect.Proxy（**危险**，见 §3.3） | `SmartBinderHandler` 对 `queryLocalInterface` 返回 null（`:128-130`），强制走远程 | 不适用（由系统 `Stub.asInterface` 处理） |
+| 未命中事务 | `transact():95` 原样 `baseBinder.transact` | `method.invoke(this.baseBinder, args)`:124 | `forward()`：`data.setDataPosition(0)` 后 `mTarget.transact(...)`:148-152 |
+| 服务替换 | `replaceSystemService(name):111` → `ServiceManager.sCache.get().put(name, binder):116` | `replaceSystemService():435` 同上 | 由 `ActivityManagerStub.inject()` / `ActivityTaskManagerStub.inject()` 写回 |
+
+`BinderProxy.onTransact():84` 的语义要记牢：它是**原样转发、不跑 hook** 的外壳；hook 只在
+`BinderInvocationStubX.SmartBinderHandler` 或 `InvocationBridgeBinder.onTransact` 里发生。
+
+---
+
+## §3.3 硬规则：`java.lang.reflect.Proxy` + ART CheckJNI abort
+
+> 这是全项目**最重要的一条**踩坑。任何把 Java 动态代理交给 native/JNI 的写法都会触发。
+
+### 错误现象（原文，一字不差保留）
+
+```
+JNI DETECTED ERROR IN APPLICATION: the return type of CallIntMethodV does not match
+int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
+    in call to CallIntMethodV
+    from int com.ola.star.codez.jni.X.r(java.lang.String, int)
+```
+
+之后必跟 `Runtime aborting...` → **SIGABRT / SIGSEGV**（第二段栈常在 `libvmpreload.so` 的
+`box::io::hooked_execve`）。日志看起来自相矛盾：明明打印的是正确签名，却报「return type 不匹配」。
+
+### 根因（ART 固有行为，不是本项目的 bug）
+
+`Proxy` 生成类的 `ArtMethod`：
+
+1. `dex_method_index` 来自**接口**所在 dex（framework）；
+2. 但 `ClassLinker::CreateProxyClass` 把代理类的 `SetDexCache()` 设成
+   **`java.lang.reflect.Proxy` 自己的 dex cache**（core-oj）；
+3. `ArtMethod::GetShorty()` → `GetDexCache()->GetDexFile()->GetMethodShorty(dex_method_index)`，
+   **不 unwrap proxy 索引** → 索引到无关方法 → shorty 首字符不是 `I` →
+   `CheckMethodAndSig` 在**调用进入 Java 之前**就 abort；
+4. 而 abort 文案里的 `PrettyMethod()` 会 `GetInterfaceMethodIfProxy()` 解包，所以打印出**正确**的
+   `int getLaunchedFromUid(...)`。
+
+源码依据：`.tmp/aosp/{check_jni.cc, class_linker16.cc, art_method-inl16.h, art_method16.cc, proxy.cc}`。
+同类问题判定：日志出现 `the return type of CallXxxMethodV does not match`，换服务就换 `Xxx`。
+
+### 三条硬规则
+
+1. **绝不要**把 `java.lang.reflect.Proxy` 形式的接口对象交给 native / JNI 调用方。具体禁止写入：
+   - `IActivityManagerSingleton`（`Singleton.mInstance`）；
+   - `ServiceManager.sCache`；
+   - `queryLocalInterface()` 的返回值；
+   - 当作 AIDL 接口参数 / 字段跨进程、跨 JNI 传递（`asBinder()` 是真 binder，但**对象本身是 Proxy 壳**）。
+2. **系统 AIDL 接口的正确代理 = dex 定义的真实类**：
+   `Xxx$Stub.asInterface(new Binder(...))`（或 `new Xxx$Stub.Proxy(binder)`），
+   hook 放在**自建 Binder 的 `onTransact`** 里。
+3. **只有「纯 Java 调用方、且不会被 native 反射调用」的路径**才可用 Java Proxy。
+
+### 修复模板（0.7.84 已落地）
+
+**`InvocationBridgeBinder extends Binder`**
+（`Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/InvocationBridgeBinder.java:44`）
+
+- 构造 `(IBinder target, ClassInvocationStub stub, Object base):55`：反射扫 `TRANSACTION_*` 常量建
+  `code → 方法名` 表（`mNames:51`，`:64-71`），收集接口方法（`mMethods:52`），找 `DESCRIPTOR`。
+- `onTransact(int code, Parcel data, Parcel reply, int flags):114`：
+  - 命中「已注册且 `isEnable()`」的 `MethodHook` → 本地 `data.enforceInterface(mDescriptor)`:124 →
+    `decodeArgs(data, method)`:125 → `mStub.invoke(null, method, args)`:136 →
+    `reply.writeNoException()` + `writeResult(reply, method, result)`:138-139 → `return true`；
+  - 解码失败 / 参数长度不符 / hook 抛异常 **一律退化成 `forward(...)`**（`:148`）——只丢 hook 不崩；
+  - 未命中 → `forward()`：`data.setDataPosition(0)` 后原样 `mTarget.transact(code, data, reply, flags)`:152。
+- 参数解码 `readValue():191` 按**声明参数类型**：接口类型走 `$Stub.asInterface(readStrongBinder())`
+  （`asInterface():286-295`），Parcelable 反射解码一律走**公开的 `Parcelable.Creator`**
+  （`readParcelable():276-284`，匿名 Creator 实现类不可访问）。
+- 返回值回写 `writeResult():298` 按**方法声明返回类型**：`void` 不写；boolean/int/long/float/double
+  直写；`String → writeString`；`IBinder → writeStrongBinder`；
+  `IInterface → writeStrongBinder(asBinder())`；`List<String> → writeStringList`，其它 List →
+  `writeTypedList`；Parcelable → presence + `writeToParcel`；其余 `writeValue`。
+
+**`ActivityManagerStub.createProxyInvocation(:94)`**（`hook/proxies/am/ActivityManagerStub.java:95`）
+
+```
+IBinder target = ((IInterface) base).asBinder();                     :104
+InvocationBridgeBinder bridge = new InvocationBridgeBinder(target, this, base);  :105
+Class<?> stub = Class.forName("android.app.IActivityManager$Stub");   :106
+Method asInterface = stub.getMethod("asInterface", IBinder.class);    :109
+return asInterface.invoke(null, bridge);                             :114  ← dex 定义的真实 Stub$Proxy
+// 失败（catch Throwable）回退 super.createProxyInvocation(base)       :122
+```
+
+`ActivityTaskManagerStub`（`hook/proxies/am/ActivityTaskManagerStub.java:34`）同样已从
+`BinderInvocationStub` 迁移到 `ClassInvocationStub + InvocationBridgeBinder`，对外只暴露
+`IActivityTaskManager$Stub$Proxy`。`ClassInvocationStub` 为此新增
+`createProxyInvocation(Object):51` 工厂与 `getMethodHookFor(String):58`。
+
+---
+
+## §3.4 Binder 编解码约定（写桥接 / binder hook 时必读）
+
+来自 `AGENTS_MEMORY.md` §3.4 与 `InvocationBridgeBinder` / `BinderInvocationStubX` 源码注释。
+
+- **AIDL `writeTypedObject`** = presence `int`(0/1) + `writeToParcel`；`writeTypedList` 逐项同理。
+  `Parcel.writeBundle` 是**长度前缀**（null → `writeInt(-1)`），与 typed-object 不同 —— 桥接层把
+  「Parcelable 带不带 presence」和「Bundle 带不带」当两个独立 bit，`decodeArgs():160` 各试一次，
+  只有 `dataPosition() == dataSize()` 才接管。
+- **`writeInterfaceToken` / `enforceInterface` 是 native**。`Parcel::writeInterfaceToken` 在**非 RPC
+  事务**里先写 **3 个 int32**：
+  ```
+  [0] IPCThreadState::getStrictModePolicy() | STRICT_MODE_PENALTY_GATHER
+  [1] getCallingWorkSourceUid()（不传播 WorkSource 时是 kUnsetWorkSource）
+  [2] kHeader = B_PACK_CHARS('S','Y','S','T')
+  ```
+  之后才是 `writeString16(描述符)`。**只 `readString()` 会错 12 字节** —— 这是
+  `BinderInvocationStubX.parseParamsFromParcel():205` 的历史 bug，**已修**（现按 `headerInts = {3, 0}`
+  两种头长度各试一次，`:208-228`；见 `BinderInvocationStubX.java:189-203` 的详细注释）。
+- **拦在调用方 `transact()` 上时**，`data` 的数据指针停在**末尾**（参数已全部写完，
+  `dataPosition() == dataSize()`），必须先 `setDataPosition(0)` 回到开头解析，读完**还原成进入时的
+  位置**再转发，否则转发出去的 Parcel 已经不是原作（`parseParamsFromParcel():206` 记 `enterPos`，
+  `:222/:229` 还原；`InvocationBridgeBinder.forward():150` 也先 `setDataPosition(0)`）。
+- **返回值回写按方法声明类型**，不是运行时类型（见 §3.3 的 `writeResult` 清单）。
+- **参数解码按声明参数类型**；接口类型走 `$Stub.asInterface(readStrongBinder())`；
+  Parcelable 反射解码走公开的 `Parcelable.Creator`。
+- **解码失败一律退化转发**：`BinderInvocationStubX.invokeMethodOnProxy()` 返回 null 时
+  `SmartBinderHandler` 不写 reply、走 `method.invoke(baseBinder, args)`；`InvocationBridgeBinder`
+  的 `decode`/`hook` 异常都走 `forward()`。宁可少一个 Hook，不能把一个畸形事务写回调用方。
+
+> 历史设计备忘见 [doc/Hooks_AboutBinder.md](../../../doc/Hooks_AboutBinder.md)（接口与 IBinder 混用的
+> 痛点）与 [doc/proxyX-readme.md](../../../doc/proxyX-readme.md)（`BinderInvocationStubX` 只适合单例类）。
+
+---
+
+## 硬约束 / 陷阱（速查）
+
+- **禁止**把 `java.lang.reflect.Proxy` 接口对象写进 `IActivityManagerSingleton` /
+  `ServiceManager.sCache` / `queryLocalInterface()` 返回 / AIDL 参数字段（§3.3）。
+- **系统 AIDL 一律** `Xxx$Stub.asInterface(new InvocationBridgeBinder(...))`，hook 放 `onTransact`。
+- `MethodHook.getMethodName()` 默认 null，**必须覆写**或 `addMethodHook(String, hook)`。
+- `ClassInvocationStub.addMethodHook` 是 `Map.put`，**后注册覆盖先注册**（§3.5 重复注册踩过坑）。
+- `beforeHook()` 返回非 null 会短路，不会调到 `hook()` / `afterHook()`。
+- `isBadEnv()` 只影响日志与 `checkEnv` 补注入，`injectAll()` 仍会先注入一次；`getWho()` 为空才是
+  真正的「该服务不存在」。
+- 单条 `injectHook()` 抛异常只被 catch 记录，不中断整轮注入 —— 不要为了「修日志」把它改成抛出。
+- 噪音日志 `checkEnv: XxxStub is bad env` / `injectAll: XxxStub is bad env` /
+  `getWho() returned null, skip injectHook` 都是正常路径。
+
+---
+
+## 相关文件
+
+- 具体系统服务代理：[04-hook-proxies.md](./04-hook-proxies.md)
+- 跨层硬约束汇总：[50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md)
+- 启动链路：[50-guides/01-launch-flow.md](../50-guides/01-launch-flow.md)
+- 同目录：[01-core-entry.md](./01-core-entry.md)（初始化顺序）、[06-plugin-system.md](./06-plugin-system.md)（`ON_PREPARE_PROXY` 事件）
+- 既有设计文档：[doc/Hooks_AboutBinder.md](../../../doc/Hooks_AboutBinder.md)、[doc/proxyX-readme.md](../../../doc/proxyX-readme.md)
+- 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.2 / §3.3 / §3.4
