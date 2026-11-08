@@ -220,9 +220,10 @@ const char *path_basename(const char *path) {
 }
 
 ModuleFilter load_filter() {
+    // 目标模块列表固定为默认集合（不再由 BOX_CRC_MODULES 环境变量覆盖）：
+    // 该 env 已在清理依赖时移除。
     ModuleFilter filter;
-    const char *env = getenv("BOX_CRC_MODULES");
-    std::string spec = (env != nullptr && env[0] != '\0') ? env : "libc.so,libart.so";
+    std::string spec = "libc.so,libart.so";
     if (spec == "all" || spec == "*") {
         filter.all = true;
         return filter;

@@ -1,6 +1,8 @@
 # 03 配置与环境变量总表
 
-本文汇总 BlackBox 的**构建期配置**与**运行期开关**：`gradle.properties` / `settings.gradle` / `buildFeatures` 矩阵 / R8 规则两份文件，以及 native 侧 `getenv("BOX_")` 读到的全部 22 个环境变量、hide 策略 spec 语法、exec 链继承规则、运行期其它开关。定位为「改配置前查这里」的跨层专题速查表；变量名与默认值以 `Bcore/box-native/src/main/jni` 源码里的 `getenv("BOX_")` 字面量为准（行号配符号名，行号会漂移）。
+本文汇总 BlackBox 的**构建期配置**与**运行期开关**：`gradle.properties` / `settings.gradle` / `buildFeatures` 矩阵 / R8 规则两份文件，以及 native 侧 `getenv("BOX_")` 读到的全部环境变量、hide 策略 spec 语法、exec 链继承规则、运行期其它开关。定位为「改配置前查这里」的跨层专题速查表；变量名与默认值以 `Bcore/box-native/src/main/jni` 源码里的 `getenv("BOX_")` 字面量为准（行号配符号名，行号会漂移）。
+
+> **vmpreload env 精简**：本轮把纯诊断/调试/已死/可由 service 下发替代的环境变量全部移除（见 [02-hard-rules.md](./02-hard-rules.md) 与对应源码注释）。当前 `getenv("BOX_")` 只剩 **10 个**真正被读取的变量：`BOX_VM_PRELOAD`、`BOX_IO_INTERNAL_PREFIX`、`BOX_IO_EXTERNAL_PREFIX`、`BOX_IO_USER_ID`、`BOX_IO_HOST_PACKAGE`、`BOX_LINK_HIDDEN`、`BOX_LINK_IDENTITY`、`BOX_VPID`（引导）以及 hide 的 `BOX_HIDE_*` 已不再读取（改由 JNI `setHideFeatures` + link service 按 vpid 下发）。下文逐项标「已移除」。
 
 ## 职责 / 定位
 
@@ -57,38 +59,36 @@
 - `app/build.gradle:57-66` `packagingOptions.jniLibs.pickFirsts.add('**/libbytehook.so')` 与 `pickFirsts.add('**/libshadowhook.so')`（另有 `**/libc++_shared.so`）：两个 AAR 同一 ELF 装两份导致 `"2 files found with path 'lib/arm64-v8a/lib….so'"`，AGP 9 `pickFirsts` 只读 Set 无 setter 故用 `.add()`。
 - CMake：新增 `.cpp` 必须同步 `BOX_*_SOURCES` 显式列表；`_GNU_SOURCE` 必须写在 `target_compile_definitions`（否则 clang 静默丢弃 PCH）；PCH 不放项目自己的头、Dobby 子目录不加 PCH（vendored `-std=c++11` 与 `-std=c++20 -fexceptions -frtti` 不兼容）。见 [02-hard-rules.md](./02-hard-rules.md) §E。
 
-### 2. 运行期环境变量总表（§4.8，`grep getenv("BOX_")` 共 22 个）
+### 2. 运行期环境变量总表（§4.8，`grep getenv("BOX_")`）
 
 读取位置均在 `Bcore/box-native/src/main/jni/` 下（给符号/文件 + 行号）。「默认值」一列：未设/关/开 描述 `getenv` 返回空时的行为。
 
-按前缀分组恰好 22 个：**VM/svc 6 个**（`BOX_VM_PRELOAD` / `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` / `BOX_VM_SYSCALL_INSTRUMENT_ALL` / `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` / `BOX_VM_SYSCALL_DUMP` / `BOX_VM_LOG_OPEN`）、**io 6 个**（`BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE` / `BOX_IO_PATH_TRACE` / `BOX_IO_HOOKS_OFF`）、**crc 3 个**（`BOX_CRC_DISABLE` / `BOX_CRC_MODULES` / `BOX_CRC_FILE_REDIRECT`）、**link 2 个**（`BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY`）、**hide 4 个**（`BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON`）、**hook 1 个**（`BOX_HOOK_DEBUG`）。
+按前缀分组（**仅列仍被读取的**）：**VM/svc 1 个**（`BOX_VM_PRELOAD`，引导）、**io 4 个**（`BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE`）、**link 2 个**（`BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY`）、**引导 1 个**（`BOX_VPID`）。下列变量**已移除**（源码不再 `getenv`）：`BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` / `BOX_VM_SYSCALL_INSTRUMENT_ALL` / `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` / `BOX_VM_SYSCALL_DUMP` / `BOX_VM_LOG_OPEN` / `BOX_IO_PATH_TRACE` / `BOX_IO_HOOKS_OFF` / `BOX_CRC_DISABLE` / `BOX_CRC_MODULES` / `BOX_CRC_FILE_REDIRECT` / `BOX_HOOK_DEBUG` / `BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON`。
 
-> **甄别「看起来像变量但不是」的字符串**：grep 全仓 `BOX_*` 还会命中 ①三个**前缀片段** `BOX_IO_` / `BOX_VM_` / `BOX_HIDE_`（`io/exec_env.cpp:450-452` 用 `name_has_prefix` 遍历调用方 `envp` 过滤旧值、`hide_policy.cpp` 的 Layer 名是完整变量名，二者都不是环境变量本身）②`BOX_*_H` 头文件 include guard ③`BOX_*_SOURCES` / `BOX_NATIVE_JNI_DIR` 等 CMake 变量 ④`BOX_IO_GUEST`（历史遗留、已不读）。这些**都不列入** 22 个环境变量总表。
+> **甄别「看起来像变量但不是」的字符串**：grep 全仓 `BOX_*` 还会命中 ①三个**前缀片段** `BOX_IO_` / `BOX_VM_` / `BOX_HIDE_`（`io/exec_env.cpp` 用 `name_has_prefix` 遍历调用方 `envp` 过滤旧值，虽 `BOX_HIDE_*` 已不再读取，该过滤仍保留以防旧值残留）②`BOX_*_H` 头文件 include guard ③`BOX_*_SOURCES` / `BOX_NATIVE_JNI_DIR` 等 CMake 变量 ④`BOX_IO_GUEST`（历史遗留、已不读）。这些**都不列入**环境变量总表。
 
 | # | 变量名 | 作用 | 读取位置（符号 / 文件 : 行号）/ 默认值 |
 |---|---|---|---|
-| 1 | `BOX_VM_PRELOAD` | 访客 preload 总开关；`vm_preload_init()` 是 `__attribute__((constructor))`，`is_enabled()` **只读这一个变量**；exec 链下发为 `1` | `preload.cpp:157` `is_enabled()`；**默认值：未设 = 不启用**。⚠️ `preload.h:32` 注释「同时兼容旧的 `BOX_IO_GUEST=1`」是**过期注释**，`is_enabled()` 已不读它 |
-| 2 | `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` | 打开 `mprotect` → `+X` 扫描监听（装 libc `mprotect` hook） | `syscall/syscall_scan.cpp:811`、`io/hooks_exec.cpp:203`；**默认关** |
-| 3 | `BOX_VM_SYSCALL_INSTRUMENT_ALL` | A/B 恢复全量插桩（给所有 svc 站点装 patch，含 `-1`），只用于定位「插桩改写字节导致闪退」 | `syscall/syscall_hook.cpp:116`；**默认关**（开了会触发 Mod AOB `"expected 1 match, found 0"` → SIGSEGV，见 02 篇 §F） |
-| 4 | `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` | 只跳过静态号解不出的 `-1` 站点（老 A/B 保留兼容） | `syscall/syscall_hook.cpp:98`；**默认关** |
-| 5 | `BOX_VM_SYSCALL_DUMP` | `BinarySyscallFinder` 打 `"SVC DUMP"` | `syscall/BinarySyscallFinder.cpp:202`；**默认关** |
-| 6 | `BOX_VM_LOG_OPEN` | `open` 打印上限：`0` 关 / `all` 不限 | `syscall/hooks/open.cpp:64` 与 `:222`（`kDefaultLogLimit` 已从 200 → 0）；**默认 0** |
-| 7 | `BOX_IO_INTERNAL_PREFIX` | 访客内部目录前缀（IO 重定向配置，exec 下发 / 宿主由 JNI 写入） | `io/io_install.cpp:239`；**默认：由宿主设置**（未设时无映射） |
-| 8 | `BOX_IO_EXTERNAL_PREFIX` | 访客外部目录前缀 | `io/io_install.cpp:240`；同上 |
-| 9 | `BOX_IO_USER_ID` | 访客 userId | `io/io_install.cpp:241`；同上 |
-| 10 | `BOX_IO_HOST_PACKAGE` | 宿主包名 | `io/io_install.cpp:242`；同上 |
-| 11 | `BOX_IO_PATH_TRACE` | io 映射轨迹写到 `<internal_prefix>/path_trace.log` | `io/io_install.cpp:258`；**默认关** |
-| 12 | `BOX_IO_HOOKS_OFF` | 安装时跳过的 libc 符号，逗号分隔（二分定位用） | `io/io_install.cpp:200`；**默认未设** |
-| 13 | `BOX_CRC_DISABLE` | 关闭 crc 模块 | `crc/crc_init.cpp:23`；**默认关**。当前 crc 本身没注册（`register_builtin_modules()` 里 crc=400 被注释掉），这条暂时无意义 |
-| 14 | `BOX_CRC_MODULES` | crc 目标模块列表 | `crc/crc_image.cpp:224`；**默认 `libc.so,libart.so`** |
-| 15 | `BOX_CRC_FILE_REDIRECT` | 关闭「磁盘→镜像」重定向 | `crc/crc_filehook.cpp:223`；**默认开** |
-| 16 | `BOX_HOOK_DEBUG` | PLT 腿把 bytehook / shadowhook 切 debug 日志 | `hook/shadowhook/shadowhook_backend.cpp:19` + `hook/bytehook/bytehook_backend.cpp:35`；**默认关** |
-| 17 | `BOX_LINK_HIDDEN` | link 兼容层逗号分隔需隐藏 so 短名（preload 阶段先按它过滤 maps，连上 service 后由服务端权威名单覆盖） | `link/link_client.cpp:461`；**默认未设** |
-| 18 | `BOX_LINK_IDENTITY` | link 兼容层 `vuid,userId,baseVUid,packageName,processName`（不设也行，socket 通道靠 `SO_PEERCRED` + 祖先链归属） | `link/link_client.cpp:506`；**默认未设** |
-| 19 | `BOX_HIDE_PROFILE` | hide 策略档位 `minimal \| default \| full`（`full` = 旧行为含 VMA 合并+内存换页+整条删模块；`none` 彻底关） | `hide/hide_policy.cpp:290`；**默认 `default`**（`kDefaultHideFeatures`） |
-| 20 | `BOX_HIDE_FEATURES` | hide 策略掩码/名单**替换当前值**（也由 exec 下发继承，十进制掩码） | `hide/hide_policy.cpp:316` `apply_layer("BOX_HIDE_FEATURES", kReplace)`；**默认未设** |
-| 21 | `BOX_HIDE_OFF` | 关指定 hide 项，逗号分隔（如 `merge,memreplace,probe`），在 `FEATURES` 之后生效 | `hide/hide_policy.cpp:317` `apply_layer("BOX_HIDE_OFF", kDisable)`；**默认未设** |
-| 22 | `BOX_HIDE_ON` | 打开指定 hide 项，在 `OFF` 之后生效 | `hide/hide_policy.cpp:318` `apply_layer("BOX_HIDE_ON", kEnable)`；**默认未设** |
+| 1 | `BOX_VM_PRELOAD` | 访客 preload 总开关；`vm_preload_init()` 是 `__attribute__((constructor))`，`is_enabled()` **只读这一个变量**；exec 链下发为 `1` | `preload.cpp` `is_enabled()`；**默认值：未设 = 不启用** |
+| 2 | `BOX_IO_INTERNAL_PREFIX` | 访客内部目录前缀（IO 重定向配置，exec 下发 / 宿主由 JNI 写入） | `io/io_install.cpp` / `io_state`；**默认：由宿主设置**（未设时无映射） |
+| 3 | `BOX_IO_EXTERNAL_PREFIX` | 访客外部目录前缀 | 同上 |
+| 4 | `BOX_IO_USER_ID` | 访客 userId | 同上 |
+| 5 | `BOX_IO_HOST_PACKAGE` | 宿主包名 | 同上 |
+| 6 | `BOX_VPID` | 引导变量：子进程凭它向 link service 注册并取回 clientconfig | `io/exec_env.cpp`；**默认值：未设 = 非虚拟进程** |
+| 7 | `BOX_LINK_HIDDEN` | link 兼容层逗号分隔需隐藏 so 短名（preload 阶段先按它过滤 maps，连上 service 后由服务端权威名单覆盖） | `link/link_client.cpp`；**默认未设** |
+| 8 | `BOX_LINK_IDENTITY` | link 兼容层 `vuid,userId,baseVUid,packageName,processName`（不设也行，socket 通道靠 `SO_PEERCRED` + 祖先链归属） | `link/link_client.cpp`；**默认未设** |
+| — | `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` | **已移除**：mprotect→+X 监听改由运行期 `set_all_executive_mem_syscall_hook(true)` 打开（JNI） | 原 `syscall/syscall_scan.cpp`；**默认关** |
+| — | `BOX_VM_SYSCALL_INSTRUMENT_ALL` | **已移除**：全量插桩 A/B 开关，纯定位用途 | 原 `syscall/syscall_hook.cpp`；**默认关** |
+| — | `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` | **已移除**：`-1` 站点跳过 A/B 开关 | 原 `syscall/syscall_hook.cpp`；**默认关** |
+| — | `BOX_VM_SYSCALL_DUMP` | **已移除**：`BinarySyscallFinder` 的 `"SVC DUMP"` 打印 | 原 `syscall/BinarySyscallFinder.cpp`；**默认关** |
+| — | `BOX_VM_LOG_OPEN` | **已移除**：open 文件打印上限（会为打印而给 openat 插桩，破坏应用完整性校验） | 原 `syscall/hooks/open.cpp`；**默认 0** |
+| — | `BOX_IO_PATH_TRACE` | **已移除**：io 映射轨迹改成由代码调用 `set_path_trace_enabled(true)` 开启（不再用 env） | 原 `io/io_install.cpp`；**默认关** |
+| — | `BOX_IO_HOOKS_OFF` | **已移除**：二分定位用的符号跳过开关 | 原 `io/io_install.cpp`；**默认未设** |
+| — | `BOX_CRC_DISABLE` | **已移除**：crc 模块已不注册，这条无意义 | 原 `crc/crc_init.cpp` |
+| — | `BOX_CRC_MODULES` | **已移除**：目标模块固定为默认 `libc.so,libart.so` | 原 `crc/crc_image.cpp` |
+| — | `BOX_CRC_FILE_REDIRECT` | **已移除**：磁盘侧重定向默认开启 | 原 `crc/crc_filehook.cpp` |
+| — | `BOX_HOOK_DEBUG` | **已移除**：PLT 腿 debug 日志恒关（生产静默） | 原 `hook/{bytehook,shadowhook}_backend.cpp` |
+| — | `BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON` | **已移除**：hide 策略改由 JNI `setHideFeatures` + link service 按 vpid 下发，exec 链不再注入 `BOX_HIDE_*` | 原 `hide/hide_policy.cpp` |
 
 > **`BOX_IO_GUEST` 已废弃**：全仓只剩注释代码，运行时不再读取；`preload.h:32` 那句「同时兼容旧的 `BOX_IO_GUEST=1`」是过期注释，别照它排查 `BOX_VM_PRELOAD` 门控问题。
 
@@ -98,21 +98,19 @@
 - `kDefaultHideFeatures = MapsFilter | ModuleDisguise | FakeProp | FakeBuild`（`hide_policy.h:56-57`）；`kMinimalHideFeatures = kHideMapsFilter`；`kHideAllFeatures` 全 8 位 = 旧行为。
 - **名字/别名**（`kFeatureNames`，`hide_policy.cpp:30-39`）：`maps-filter`(maps, mapfilter, filter, hiddenlibs) / `maps-merge`(merge, coalesce) / `maps-cross-process`(crossproc, cross) / `mem-replace`(mem, memory, anon, memreplace) / `probe-module`(probe, vat) / `module-disguise`(disguise, phdr, name) / `fake-prop`(prop, property) / `fake-build`(build)；集合名 `all`/`full`、`none`/`off`/`0`、`default`、`minimal`；也接受纯十进制或 `0x` 十六进制掩码（`parse_mask`，`:90`）。
 - **切分字符**（`is_separator`，`:85-87`）：`,` / 空格 / `\t` / `+` / `|` / `;`；`-x` / `--x` 表示「关」（`:195-202` 允许双横线，单个 `-` 前缀表示反向）。未知 token 只 `LOGW` 不报错（`:312`）。
-- **四变量按序叠加**（`apply_hide_environment()`，`:287-320`）：`BOX_HIDE_PROFILE`（`:290` `getenv("BOX_HIDE_PROFILE")` 定基线）→ `BOX_HIDE_FEATURES`（`kReplace` 完整替换）→ `BOX_HIDE_OFF`（`kDisable` 关）→ `BOX_HIDE_ON`（`kEnable` 开）。后三者由 `apply_layer(const char *name, ParseMode)`（`:303`）在 `:304` 调 `getenv(name)` 读取（`:316-318` 三次）；三个 spec 都在副本上算，只有真认出至少一项才提交（写错一个名字不该让整个 hide 变成「什么都不做」，那会让注入库重新暴露在 maps 里）。
-  - 注意区分两种「按前缀」：`BOX_HIDE_*` 前缀片段（`BOX_HIDE_`）用在 `io/exec_env.cpp:450-452` 的 `name_has_prefix(...)` —— 那是遍历调用方 `envp` **丢弃**旧 `BOX_IO_*`/`BOX_VM_*`/`BOX_HIDE_*` 值时用的过滤；而 `hide_policy.cpp` 读取自身四个变量用的是**完整变量名**的 `getenv`，不是遍历 `environ` 叠加。
-- **`normalize()` 两不变量**（`:258-266`，环境变量与 JNI 两条设置路径共用出口）：①「没有 `maps-filter` 就没有 `merge` / `mem-replace`」；②「开 `merge` 必带 `maps-cross-process`」。
-- 运行期入口：`VMCore.setHideFeatures(int)` / `getHideFeatures()`（`Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java:75` / `:77`，JNI `vmcore.cpp:165` / `:180`）。`VMCore.java:72` 注释提醒：调用前建议先 `getHideFeatures()` 取出当前值再按位修改，否则会整体覆盖。**已装 hook 不会卸载**，关掉只是回调里不再改写。
+- **历史：四变量按序叠加**（`apply_hide_environment()` 旧实现）：`BOX_HIDE_PROFILE` → `BOX_HIDE_FEATURES`（`kReplace` 完整替换）→ `BOX_HIDE_OFF`（`kDisable` 关）→ `BOX_HIDE_ON`（`kEnable` 开）。**这四个变量已移除**：`apply_hide_environment()` 现在只落定编译期默认策略 `kDefaultHideFeatures`，运行期改动一律走 `set_hide_features`（JNI）。`apply_spec` / `parse_hide_features` / `named_set` 等解析逻辑保留，供 `setHideFeatures` 的程序化 spec 解析复用。
+  - 注意区分两种「按前缀」：`BOX_HIDE_*` 前缀片段用在 `io/exec_env.cpp` 的 `name_has_prefix(...)` —— 那是遍历调用方 `envp` **丢弃**旧 `BOX_IO_*`/`BOX_VM_*`/`BOX_HIDE_*` 值时用的过滤，仍保留以防旧值残留。
+- **`normalize()` 两不变量**（环境变量与 JNI 两条设置路径共用出口）：①「没有 `maps-filter` 就没有 `merge` / `mem-replace`」；②「开 `merge` 必带 `maps-cross-process`」。
+- 运行期入口：`VMCore.setHideFeatures(int)` / `getHideFeatures()`（`Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java` 对应方法，JNI `vmcore.cpp`）。`VMCore.java` 注释提醒：调用前建议先 `getHideFeatures()` 取出当前值再按位修改，否则会整体覆盖。**已装 hook 不会卸载**，关掉只是回调里不再改写。
 
 #### 2.2 exec 链继承（io/exec_env.cpp）
 
 - `hooked_execve`（`io/hooks_exec.cpp:211`）用 `g_argv_busy.exchange(true)` 抢 `ArgvScratch g_argv`，出口 `finish()` 先 `store(false)` 再 `exec_final`；`ArgvScratch` 与 `EnvScratch`（约 60KB）全放 `.bss`，不要再往栈上加 `PATH_MAX` 数组。
-- `exec_env.cpp:28` `constexpr size_t kInjectedEnvEntries = 10;` —— 下发 **10 项** env（`:26` 注释：`BOX_VM_PRELOAD + syscall_hook_env + 4 个 BOX_IO_* + BOX_HIDE_FEATURES + LD_LIBRARY_PATH + LD_PRELOAD`，再留一点余量）：
-  1. `BOX_VM_PRELOAD=1`（`:473`）
-  2. `BOX_HIDE_FEATURES=<十进制掩码>`（`:422-437` `push_hide_features`，缓冲 `EnvScratch::box_hide_entry[64]`）
-  3. 至多 6 个其它 `BOX_*`（syscall_hook_env 等）
-  4. 4 个 `BOX_IO_*`（`:481-513`）
-  5. `LD_LIBRARY_PATH` / `LD_PRELOAD`（`:517-536`）
-- **旧值丢弃**：`:449-454` 丢弃调用方旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*`。原因：bionic `getenv` 取第一个匹配项，不丢旧值会盖住新下发的 `BOX_HIDE_FEATURES`，策略继承失效。
+- `exec_env.cpp` `kInjectedEnvEntries` —— 下发 env 项数（预留余量）。当前实际下发：
+  1. `BOX_VPID=<n>`（唯一引导变量；`:473` 附近）
+  2. `LD_LIBRARY_PATH` / `LD_PRELOAD`（shim 注入机制）
+  - 注：历史上还注入 `BOX_HIDE_FEATURES`（hide 策略沿 exec 链继承）与若干 `BOX_IO_*`；现已改为只下发 `BOX_VPID`，其余配置（目录前缀 / user id / 宿主包名 / hide 策略）一律由 link service 按 vpid 下发（见 `docs/link.md`）。`io/exec_env.cpp` 头部注释与 `AGENTS_MEMORY.md` 已记录这一迁移。
+- **旧值丢弃**：`io/exec_env.cpp` 丢弃调用方旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*`。原因：bionic `getenv` 取第一个匹配项，不丢旧值会盖住新下发的值（历史上是 `BOX_HIDE_FEATURES`，现已不再注入 `BOX_HIDE_*` 但仍保留过滤以防旧值残留）。
 - `build_exec_env` 返回 `nullptr`（`:540` overflow/不可用）→ 沿用原 `envp` 并记 `"env-overflow"` 轨迹；失败轨迹写 `<internal_prefix>/exec_trace.log`，限 200 行（`kTraceLineLimit`），只用 `write(2)`。
 - 三件提前消费：shebang 解释器路径 / ELF `DT_RUNPATH` → `LD_LIBRARY_PATH` / SELinux（`linker64 PROGRAM ARGS` 代跑，`kSystemLinkerPath="/system/bin/linker64"`）。
 
@@ -133,15 +131,15 @@
 |---|---|---|
 | `VMCore.setHideFeatures(int)` / `getHideFeatures()` | 运行期改 hide 策略掩码，改完立刻重跑自检 | `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java:75` / `:77`；已装 hook 不卸载；调用前先 `getHideFeatures()` 再按位改，否则整体覆盖 |
 | 插件文件开关 `.disable` | 启用/禁用插件 = 改文件名 `<id>.zip` ↔ `<id>.zip.disable` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/plugins/PluginManager.java:51` `DISABLED_SUFFIX = ".disable"`；无状态文件，状态由文件名推导；`loadPlugins` 只扫 `.zip`，`getInstalledPlugins` 两种后缀都扫，`syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache 并清理残留 = 「禁用后重启虚拟应用即不生效」实现点；禁用前已运行进程不卸载；`importPlugin` 先写 `<id>.zip.importing` 再改名 |
-| `BOX_HOOK_DEBUG` | 把 bytehook / shadowhook PLT 腿切 debug 日志 | 见 §2 表 #16；`shadowhook_backend.cpp:19` + `bytehook_backend.cpp:35` |
-| `register_builtin_modules()` 里 crc=400 注释行 | 调试「crc 是否崩溃主因」的二分开关 | `preload.cpp:78`（6f692e0 起注释掉）；crc 代码仍编译进 `libvmpreload.so` 但不初始化，要启用取消注释该行 |
+| `BOX_HOOK_DEBUG` | **已移除**：PLT 腿 debug 日志恒关（生产静默） | 原 `shadowhook_backend.cpp` + `bytehook_backend.cpp` |
+| `register_builtin_modules()` 里 crc=400 注释行 | 调试「crc 是否崩溃主因」的二分开关 | `preload.cpp` `register_builtin_modules()`；crc 代码仍编译进 `libvmpreload.so` 但不初始化，要启用取消注释该行 |
 | 模块优先级 | hide=100 / io=200 / syscall=300 / crc=400 / link=500 | `preload.cpp:70` `register_builtin_modules()`；link 最后因要接管 hide 的 maps 行过滤器 |
 | 插件 `apiVersion` / 七字段 / `id == zip 名` | 加载期硬校验，不是运行期开关但常在配置排查里一起查 | 见 [02-hard-rules.md](./02-hard-rules.md) §D 与 [10-modules/plugins.md](../10-modules/plugins.md) |
 
 ## 硬约束 / 陷阱
 
 - **`BOX_IO_GUEST` 只剩注释代码、运行时不读**；`preload.h:32` 的兼容说明是过期注释。把 `BOX_VM_PRELOAD` 门控问题归因到 `BOX_IO_GUEST` 会白查。
-- **exec 链必须丢弃旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*`**：bionic `getenv` 取第一个匹配项，不丢会被父进程旧值盖住新下发的 `BOX_HIDE_FEATURES`。
+- **exec 链必须丢弃旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*`**：bionic `getenv` 取第一个匹配项，不丢会被父进程旧值盖住新下发的值。`BOX_HIDE_*` 虽已不再注入，过滤仍保留以防旧值残留。
 - **`docs/new-native.md` 是设计稿**：「只传一个 vpid、由 service 发放 clientconfig」尚未落地；当前实现仍是下发 10 项 env + socket 注册。
 - **R8 规则只有两份、release 只有 `app` 开混淆**：给库模块单独加 `minifyEnabled`、另建规则文件、或删 `consumer-rules.pro` 的 native link 段，都会让 `FindClass` / `GetMethodID` 在 release 崩。
 - **`gradle/consumer-rules.pro` 行数**：知识库记 25 行（旧值），当前源码 33 行；别按旧行数去核对文件是否被改过。

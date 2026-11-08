@@ -109,17 +109,17 @@ pthread_mutex_destroy called on a destroyed mutex
 | 构造 envp | `io/exec_env.cpp` `build_exec_env(ExecEnvRequest)` | 见下 |
 | 丢弃旧值 | `io/exec_env.cpp` | 旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*` 一律丢弃（bionic `getenv` 取**第一个**匹配项，不丢旧值会盖住新值） |
 
-`build_exec_env()` 下发的条目共 **10 项**（`kInjectedEnvEntries = 10`，`io/exec_env.cpp:28`）：
+`build_exec_env()` 下发的条目（实际已精简，见 `03-config-and-env.md` §2.2）：
 
 ```
-BOX_VM_PRELOAD=1                      访客 preload 总开关
-BOX_HIDE_FEATURES=<十进制掩码>        hide 策略沿 exec 链继承
+BOX_VPID=<n>                         唯一引导变量，子进程凭它向 link service 取回 clientconfig
 BOX_IO_INTERNAL_PREFIX / BOX_IO_EXTERNAL_PREFIX / BOX_IO_USER_ID / BOX_IO_HOST_PACKAGE
-                                       4 项重定向配置
-（syscall_hook_env 等 BOX_* 至多 6 个）
+                                       4 项重定向配置（仍由 exec 下发 / 宿主 JNI 写入）
 LD_LIBRARY_PATH                      shim 目录 + 调用方原有路径的映射
 LD_PRELOAD                           libvmpreload.so（+ 调用方原有 preload 映射）
 ```
+
+> 历史上下发过 `BOX_VM_PRELOAD`、`BOX_HIDE_FEATURES`（hide 策略沿 exec 链继承）等约 10 项；现已改为只下发 `BOX_VPID`，其余配置由 link service 按 vpid 下发，hide 策略改由 JNI `setHideFeatures` 控制。
 
 `build_exec_env()` 返回 `nullptr` 表示溢出 / 不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。注意 [../../new-native.md](../../new-native.md) 记着一个方向性调整：把 link 提升为必须组件后，`exec_env.cpp` 构造 `LD_PRELOAD` 只传一个 vpid、PRELOAD 正式开始时直接向 service 注册并传 vpid、由 service 发放 clientconfig —— 即以 socket 注册取代成堆环境变量传参。
 

@@ -3,7 +3,6 @@
 #include <unistd.h>
 
 #include <iterator>
-#include <vector>
 
 #include "hook/hook_once.h"
 #include "hook/libc/libc_hook.h"
@@ -11,7 +10,6 @@
 #include "io_hooks.h"
 #include "io_state.h"
 #include "log.h"
-#include "path_trace.h"
 #include "redirect.h"
 
 namespace box::io {
@@ -167,70 +165,28 @@ const box::hook::libc::HookSpec kPathHooks[] = {
                                     /*force_inline=*/false),
 };
 
-// 排查用：BOX_IO_HOOKS_OFF=open,stat,execve 可以跳过指定符号，不重编就能二分出是
-// 哪个 hook 引起的崩溃。
-bool symbol_disabled(const char *symbol, const char *list) {
-    if (symbol == nullptr || list == nullptr) {
-        return false;
-    }
-    const size_t symbol_length = strlen(symbol);
-    for (const char *cursor = list; *cursor != '\0';) {
-        while (*cursor == ',' || *cursor == ' ' || *cursor == '\t') {
-            ++cursor;
-        }
-        const char *end = cursor;
-        while (*end != '\0' && *end != ',' && *end != ' ' && *end != '\t') {
-            ++end;
-        }
-        const size_t length = static_cast<size_t>(end - cursor);
-        if (length == symbol_length && strncmp(cursor, symbol, length) == 0) {
-            return true;
-        }
-        cursor = end;
-    }
-    return false;
-}
-
 void install_all_hooks() {
     box::hook::libc::Installer installer("libc.so");
     if (!installer.valid()) {
         return;
     }
 
-    const char *disabled = getenv("BOX_IO_HOOKS_OFF");
-    if (disabled == nullptr || disabled[0] == '\0') {
-        const size_t installed = installer.install(kPathHooks, std::size(kPathHooks));
-        LOGI("installed %zu path hooks", installed);
-        return;
-    }
-
-    std::vector<box::hook::libc::HookSpec> kept;
-    kept.reserve(std::size(kPathHooks));
-    for (const box::hook::libc::HookSpec &spec : kPathHooks) {
-        if (!symbol_disabled(spec.symbol, disabled)) {
-            kept.push_back(spec);
-        }
-    }
-    const size_t installed = installer.install(kept.data(), kept.size());
-    LOGI("installed %zu path hooks (%zu skipped by BOX_IO_HOOKS_OFF)",
-         installed, std::size(kPathHooks) - kept.size());
+    const size_t installed = installer.install(kPathHooks, std::size(kPathHooks));
+    (void)installed;
 }
 
 }  // namespace
 
 void init_file_redirect_hooks() {
     if (!g_install_once.begin()) {
-        LOGI("file redirect hooks already installing or installed");
         return;
     }
 
-    LOGI("initializing file redirect hooks...");
     // execve hook 依赖的外部信息（shim 路径、继承的 syscall 开关、快照）先准备好，
     // 之后 hook 本体只读这些常量，避免在 vfork 子进程里做危险操作。
     prepare_exec_hook();
     install_all_hooks();
     g_install_once.finish();
-    LOGI("file redirect hooks initialization complete");
 }
 
 void preload_init() {
@@ -238,15 +194,6 @@ void preload_init() {
     // vpid 从宿主 service 取回 clientconfig，并通过 set_redirect_user_id /
     // set_*_directory_prefix / set_host_package_name 发布到快照里。这里只需要装 hook，
     // 快照里的值随时可读。宿主进程的配置则由 JNI 入口（VMCore.setVPID → link）写入。
-
-    // 排查用：设了 BOX_IO_PATH_TRACE 才记录映射轨迹，正常运行时为零开销。
-    const char *path_trace = getenv("BOX_IO_PATH_TRACE");
-    if (path_trace != nullptr && path_trace[0] != '\0' && path_trace[0] != '0') {
-        set_path_trace_enabled(true);
-    }
-
-    LOGI("io preload: installing path hooks in pid %d (vpid=%d)", getpid(),
-         redirect_vpid());
     init_file_redirect_hooks();
 }
 

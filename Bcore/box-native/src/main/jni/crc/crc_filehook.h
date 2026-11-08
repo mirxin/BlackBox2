@@ -31,7 +31,7 @@ void install_file_hooks();
 
 bool file_hooks_installed();
 
-// 总开关：BOX_CRC_FILE_REDIRECT=0 关闭。默认开启。
+// 磁盘侧重定向总开关（默认开启，历史环境变量已移除）。
 bool file_redirect_enabled();
 
 }  // namespace box::crc

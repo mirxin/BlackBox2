@@ -62,7 +62,6 @@ Installer::Resolved Installer::resolve(const char *name) {
 
     void *target = dlsym(handle_, name);
     if (target == nullptr) {
-        LOGW("hook install: dlsym %s failed: %s", name, dlerror());
         return resolved;
     }
     resolved.address = target;

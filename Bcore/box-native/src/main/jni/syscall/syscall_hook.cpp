@@ -89,42 +89,12 @@ namespace box::syscall_hook
         // 16 字节最多跨两页（站点距页尾不足 16 字节时），留 2 个名额。
         constexpr size_t kMaxPatchedPages = 2;
 
-        // 诊断开关：只跳过“静态解不出号”的站点（-1）。默认关闭：-1 站点正是应用
-        // 内联封装 syscall 时唯一能覆盖到的部分。留着只用于 A/B 定位补丁副作用。
-        bool skip_unknown_sites_enabled()
-        {
-            static const bool enabled = []()
-            {
-                const char *value = getenv("BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES");
-                return value != nullptr && value[0] == '1' && value[1] == '\0';
-            }();
-            return enabled;
-        }
-
-        // 诊断开关：恢复“全量插桩”老行为（每个 svc 站点都装，不管有没有消费者）。
-        //
-        // 默认关闭，也就是只插桩“有消费者登记”的号（见 hook_syscall_site）。这不是
-        // 性能优化，而是正确性问题：DobbyInstrument 会在站点处改写指令字节，而很多
-        // 应用 SO 自带完整性校验或按字节特征（AOB/signature scan）定位函数。把
-        // libil2cpp.so 里所有 svc #0 都改成跳板之后，这些扫描会直接找不到特征——实测
-        // 表现就是 Mod 的 "AOB expected 1 match, found 0"，随后它的后续 patch 打在
-        // 错位置，几秒后 SIGSEGV。
-        bool instrument_all_sites_enabled()
-        {
-            static const bool enabled = []()
-            {
-                const char *value = getenv("BOX_VM_SYSCALL_INSTRUMENT_ALL");
-                return value != nullptr && value[0] == '1' && value[1] == '\0';
-            }();
-            return enabled;
-        }
-
         // 是否登记过任何消费者。为 false 时整条扫描 / 插桩链路都可以直接跳过：
         // 装了也没有回调会跑，却要改写应用 SO 的代码字节（见 hook_syscall_site）。
+        // 这里的“按消费者插桩”是唯一保留的插桩策略：全量插桩与 -1 站点跳过两个
+        // 诊断开关已在清理 env 依赖时移除（纯 A/B 定位用途，默认关闭）。
         bool any_intercepted_syscall()
         {
-            if (instrument_all_sites_enabled())
-                return true;
             for (int i = 0; i < kSyscallMaskBits / 64; ++i)
             {
                 if (g_intercepted_syscalls[i].load(std::memory_order_acquire) != 0)
@@ -346,23 +316,14 @@ namespace box::syscall_hook
             if (site == nullptr)
                 return true;
 
-            // 只插桩“现在就有消费者”的号。理由见 instrument_all_sites_enabled()：
-            // 改写站点字节会破坏应用 SO 自带的完整性校验与特征码扫描，而被改写的
-            // 那些号如果没有模块关心，运行期也是立刻返回 —— 纯收益为负。
-            //
-            // -1（静态解不出号）同样默认跳过：它连“现在有没有消费者”都无法判断。
-            if (!instrument_all_sites_enabled())
-            {
-                if (syscall_number < 0)
-                    return true;
-                if (!is_syscall_intercepted(syscall_number))
-                    return true;
-            }
-            else if (syscall_number < 0 && skip_unknown_sites_enabled())
-            {
-                // 全量模式下仍可按需排除 -1 站点（A/B 定位补丁副作用）。
+            // 只插桩“现在就有消费者”的号：改写站点字节会破坏应用 SO 自带的完整性
+            // 校验与特征码扫描，而被改写的那些号如果没有模块关心，运行期也是立刻
+            // 返回 —— 纯收益为负。-1（静态解不出号）同样跳过：它连“现在有没有
+            // 消费者”都无法判断。
+            if (syscall_number < 0)
                 return true;
-            }
+            if (!is_syscall_intercepted(syscall_number))
+                return true;
 
             // 扫描到安装之间站点可能被改写（别的框架先装、或页被重映射）：
             // 首指令仍是 svc #0 才值得 patch。
@@ -1023,24 +984,11 @@ namespace box::syscall_hook
         // 而加载入口装失败时（例如被别的框架先 patch 了）允许下次再试。
         g_hooks_count = installed;
 
-        if (skip_unknown_sites_enabled())
-        {
-            LOGW("syscall hook: BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1: svc sites whose number "
-                 "cannot be decoded statically are NOT instrumented (diagnostic mode)");
-        }
-        if (instrument_all_sites_enabled())
-        {
-            LOGW("syscall hook: BOX_VM_SYSCALL_INSTRUMENT_ALL=1: every svc site in application "
-                 "SO files is instrumented (diagnostic mode; rewrites application code bytes)");
-        }
-
         return installed;
     }
 
     void preload_init()
     {
-        load_all_executive_mem_syscall_hook_from_env();
-
         install_raw_syscall_hook();
 
         // 没有任何消费者登记时不必扫描：扫描只会在应用 SO 的代码段上白跑一遍，

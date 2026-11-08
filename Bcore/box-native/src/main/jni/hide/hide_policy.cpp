@@ -11,8 +11,8 @@
 
 #include "log.h"
 
-// 策略层的实现刻意保持“零依赖”：只用 getenv / 原子量 / 定长缓冲，不碰 hook、不碰
-// 任何系统调用。它会在 preload 构造函数里、以及每次 exec 继承时被调用，任何阻塞或
+// 策略层的实现刻意保持“零依赖”：只用原子量 / 定长缓冲，不碰 hook、不碰
+// 任何系统调用、不读环境变量。它会在 preload 构造函数里、以及每次 exec 继承时被调用，任何阻塞或
 // 分配失败都不该在这里出现。
 namespace box::hide {
 namespace {
@@ -285,47 +285,13 @@ std::string feature_list(uint32_t features) {
 }  // namespace
 
 void apply_hide_environment() {
-    uint32_t features = kDefaultHideFeatures;
-
-    const char *profile = getenv("BOX_HIDE_PROFILE");
-    if (profile != nullptr && profile[0] != '\0') {
-        uint32_t value = 0;
-        if (named_set(profile, strlen(profile), &value)) {
-            features = value;
-        } else {
-            LOGW("hide policy: unknown BOX_HIDE_PROFILE '%s'; keeping default", profile);
-        }
-    }
-
-    // 三个 spec 都在副本上算，只有真的认出了至少一项才提交：写错一个名字不该
-    // 让整个 hide 变成“什么都不做”（那会让注入库重新暴露在 maps 里）。
-    // 顺序：FEATURES（完整替换）→ OFF（关）→ ON（开）。
-    const auto apply_layer = [&features](const char *name, ParseMode mode) {
-        const char *spec = getenv(name);
-        if (spec == nullptr || spec[0] == '\0') {
-            return;
-        }
-        uint32_t bits = features;
-        if (apply_spec(spec, mode, &bits)) {
-            features = bits;
-        } else {
-            LOGW("hide policy: %s='%s' has no recognized feature; ignored", name, spec);
-        }
-    };
-
-    apply_layer("BOX_HIDE_FEATURES", ParseMode::kReplace);
-    apply_layer("BOX_HIDE_OFF", ParseMode::kDisable);
-    apply_layer("BOX_HIDE_ON", ParseMode::kEnable);
-
-    features = normalize(features);
-    const uint32_t previous = g_features.exchange(features, std::memory_order_acq_rel);
-    if (previous != features) {
-        LOGI("hide policy: features 0x%02x (%s)", features,
-             feature_list(features).c_str());
-    } else {
-        LOGD("hide policy: features unchanged 0x%02x (%s)", features,
-             feature_list(features).c_str());
-    }
+    // 历史：这里曾读取 BOX_HIDE_PROFILE / BOX_HIDE_FEATURES / BOX_HIDE_OFF /
+    // BOX_HIDE_ON 来拼出策略位掩码。这些变量已由 link service 按 vpid 下发
+    // （clientconfig / JNI setHideFeatures → set_hide_features）替代，exec 链也不再
+    // 重新注入 BOX_HIDE_*（见 io/exec_env.cpp）。因此这里只落定编译期默认策略，
+    // 运行期改动一律走 set_hide_features。
+    const uint32_t features = normalize(kDefaultHideFeatures);
+    g_features.store(features, std::memory_order_release);
 }
 
 uint32_t hide_features() {
@@ -351,18 +317,6 @@ bool parse_hide_features(const char *spec, uint32_t base, uint32_t *out) {
     const bool touched = apply_spec(spec, ParseMode::kEnable, &bits);
     *out = normalize(bits);
     return touched;
-}
-
-size_t hide_environment_spec(char *buffer, size_t size) {
-    if (buffer == nullptr || size == 0) {
-        return 0;
-    }
-    const int written = snprintf(buffer, size, "%u", hide_features());
-    if (written <= 0 || static_cast<size_t>(written) >= size) {
-        buffer[0] = '\0';
-        return 0;
-    }
-    return static_cast<size_t>(written);
 }
 
 std::string hide_features_to_string(uint32_t features) {

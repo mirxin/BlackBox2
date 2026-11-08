@@ -1,8 +1,8 @@
 #ifndef BOX_IO_PATH_TRACE_H
 #define BOX_IO_PATH_TRACE_H
 
-// 映射轨迹：默认关闭，只在排查重定向问题时打开
-// （guest 进程里设 BOX_IO_PATH_TRACE=1，日志写到 <internal_prefix>/path_trace.log）。
+// 映射轨迹：默认关闭，只在排查重定向问题时由代码调用 set_path_trace_enabled(true)
+// 打开（日志写到 <internal_prefix>/path_trace.log）。不再由环境变量开启。
 namespace box::io {
 
 void set_path_trace_enabled(bool enabled);

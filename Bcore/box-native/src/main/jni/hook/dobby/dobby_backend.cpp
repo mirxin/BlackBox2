@@ -37,8 +37,6 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
     const size_t patch_size = trampoline_patch_size(
         request.target, reinterpret_cast<const void *>(request.replacement));
     if (!has_room_for_patch(request.target, patch_size)) {
-        LOGW("skip %s: function too small for a %zu-byte patch (would clobber neighbour)",
-             request.symbol, patch_size);
         return InlineOutcome::kFailed;
     }
 
@@ -48,19 +46,15 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
         // 同一地址重复 DobbyHook 是这里最常见的失败。究竟是「入口本来就装着我们的
         // 补丁」还是「这条请求本身有问题」，只有分发器手里的补丁记录能回答，所以一律
         // 报 kFailed，由 install() 结合 was_inline_patched() 再定性。
-        LOGW("hook %s failed: %d", request.symbol, ret);
         return InlineOutcome::kFailed;
     }
     if (original == nullptr) {
         // 没有 trampoline 就无法安全回退，撤销补丁让函数恢复原状。
-        LOGW("hook %s installed without trampoline; rolling back", request.symbol);
         DobbyDestroy(request.target);
         return InlineOutcome::kFailed;
     }
     if (original == request.target) {
         // Dobby 把入口本身回填成 original：入口已被改写，转发就是跳回自己。
-        LOGW("hook %s: returned the entry itself as original; rolling back",
-             request.symbol);
         DobbyDestroy(request.target);
         return InlineOutcome::kHookedByOther;
     }

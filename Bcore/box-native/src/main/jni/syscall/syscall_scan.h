@@ -181,12 +181,11 @@ namespace box::syscall_hook
     using SyscallSiteVisitor = bool (*)(const char *source, int syscall_number, void *site);
 
     // mprotect 增加执行权限时是否扫描目标内存（只发现不 hook）。
-    // preload 阶段由 BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK 初始化，运行期可再打开。
+    // 默认关闭，运行期由 JNI set_all_executive_mem_syscall_hook 打开。
     extern std::atomic<bool> all_executive_mem_syscall_hook;
 
     void set_all_executive_mem_syscall_hook(bool enabled);
     bool is_all_executive_mem_syscall_hook_enabled();
-    void load_all_executive_mem_syscall_hook_from_env();
 
     // exec-mem 监听（mprotect hook）的按需安装回调。mprotect 是进程里最频繁的 syscall
     // 之一，默认不装；监听打开时由策略层登记的实现补装。

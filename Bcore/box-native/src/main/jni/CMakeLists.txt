@@ -84,7 +84,6 @@ set(BOX_SYSCALL_SOURCES
         syscall/syscall_scan.cpp
         syscall/hooks/hooks.cpp
         syscall/hooks/mprotect.cpp
-        syscall/hooks/open.cpp
         syscall/syscall_hook.cpp
 )
 

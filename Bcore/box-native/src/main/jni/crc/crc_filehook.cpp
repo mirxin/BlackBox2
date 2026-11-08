@@ -220,8 +220,8 @@ size_t find_redirect_module(int dirfd, const char *path, int flags) {
 }
 
 bool file_redirect_enabled() {
-    const char *value = getenv("BOX_CRC_FILE_REDIRECT");
-    return !(value != nullptr && strcmp(value, "0") == 0);
+    // 磁盘侧重定向默认开启；BOX_CRC_FILE_REDIRECT 开关已在清理依赖时移除。
+    return true;
 }
 
 void install_file_hooks() {
@@ -229,7 +229,7 @@ void install_file_hooks() {
         return;
     }
     if (!file_redirect_enabled()) {
-        LOGI("crc: file redirect disabled by BOX_CRC_FILE_REDIRECT=0");
+        LOGI("crc: file redirect disabled");
         return;
     }
     if (image_module_count() == 0) {

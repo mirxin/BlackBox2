@@ -34,10 +34,6 @@ namespace box::syscall_hook::hooks
             mark_syscall_intercepted(static_cast<int>(__NR_mprotect));
             install_mprotect_hook();
         }
-
-        // 打开文件的打印：默认关闭（kDefaultLogLimit = 0）。打开时会登记 openat
-        // 观察者，从而允许 openat 站点被插桩 —— 那是诊断行为，不是生产行为。
-        install_open_log();
     }
 
 } // namespace box::syscall_hook::hooks

@@ -13,9 +13,9 @@
 | 位置 | 符号 | 职责 |
 |---|---|---|
 | `io/io_install.cpp:25` | `const HookSpec kPathHooks[]` | **100 条** `make_hook_spec(...)`，每条给出 symbol / replacement / `HookSlot` / `force_inline` |
-| `io/io_install.cpp:194` | `install_all_hooks()` | `libc::Installer installer("libc.so")` → `installer.install(kPathHooks, std::size(kPathHooks))`；读 `BOX_IO_HOOKS_OFF` 可按符号名跳过 |
+| `io/io_install.cpp` | `install_all_hooks()` | `libc::Installer installer("libc.so")` → `installer.install(kPathHooks, std::size(kPathHooks))`（符号跳过开关 `BOX_IO_HOOKS_OFF` 已在精简 env 时移除，全量安装） |
 | `io/io_install.cpp:221` | `init_file_redirect_hooks()` | `InstallOnce` 幂等保护；先 `prepare_exec_hook()` 备好 exec 所需常量，再 `install_all_hooks()`，最后 `finish()` |
-| `io/io_install.cpp:236` | `preload_init()` | 读 `BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE` 写入配置；读 `BOX_IO_PATH_TRACE` 开轨迹；再调 `init_file_redirect_hooks()` |
+| `io/io_install.cpp` | `preload_init()` | 读 `BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE` 写入配置（由宿主 JNI / exec 下发）；再调 `init_file_redirect_hooks()`。`BOX_IO_PATH_TRACE` 轨迹开关已移除，改由代码调用 `set_path_trace_enabled(true)` 开启 |
 
 > 装表交给 `hook/libc/libc_hook.{h,cpp}` 的 `Installer`（`dlopen("libc.so")` + `dlsym`）。`preload_init()` 的注释点明了两平面差异：**访客进程**配置走环境变量下发，**宿主进程**没有这些变量，配置由 JNI `set*` 接口另行写入。
 
@@ -30,7 +30,7 @@
 | `io/redirect_map.{h,cpp}` | **纯函数** `map_guest_path` / `path_is_virtual_under` / `reverse_map_path`；与 `Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java` 一一对应 |
 | `io/path_util.cpp` / `io/open_filter.{h,cpp}` | 路径拼接工具；`set_open_path_filter(OpenPathFilter)` 提供「同路径换内容」的挂点（crc 用） |
 | `io/view_filter.{h,cpp}` | 4 个过滤器（`FdStatFilter` / `FdStatxFilter` / `PathViewFilter` / `DirentHideFilter`）+ `kDirentFilterRetries = 8`，crc 视图修正层用 |
-| `io/path_trace.{h,cpp}` | `BOX_IO_PATH_TRACE=1` 时记录映射轨迹，正常运行时零开销 |
+| `io/path_trace.{h,cpp}` | 记录映射轨迹（`set_path_trace_enabled(true)` 开启），正常运行时零开销 |
 | `io/syscall_util.{h,cpp}` | **~55 个 `sys_*` 裸 syscall 兜底**（`sys_fchownat` / `sys_utimensat` / `sys_statfs` …） |
 | `io/exec_util.{h,cpp}` | exec 通用工具（shebang 解释器解析、DT_RUNPATH → LD_LIBRARY_PATH、SELinux 判定） |
 | `io/exec_shim.{h,cpp}` | `resolve_guest_shim()` 产出 `ShimPaths{library, directory}`；`kShimLibraries[]` 列出 exec 时解包到 `/files/.shim/` 的 so |
@@ -153,8 +153,8 @@ hooked_execve(path, argv, envp)
 
 | 项 | 值 |
 |---|---|
-| `BOX_VM_PRELOAD` | `1`（`exec_env.cpp:473` `push_env("BOX_VM_PRELOAD=1")`，新进程 constructor 由此被门控） |
-| `BOX_HIDE_FEATURES` | `<十进制掩码>`（`:422-435` 把 hide 策略编码，沿 exec 链继承） |
+| `BOX_VM_PRELOAD` | `1`（`exec_env.cpp` `push_env("BOX_VM_PRELOAD=1")`，新进程 constructor 由此被门控） |
+| `BOX_VPID` | `<n>`（唯一引导变量，子进程凭它向 link service 取回 clientconfig） |
 | 至多 6 个 `BOX_*` | 内部/外部前缀、user id、host package、link identity 等 |
 | `LD_LIBRARY_PATH` / `LD_PRELOAD` | `:519` / `:529`，指向解包出来的 shim 目录 |
 

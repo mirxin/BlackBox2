@@ -192,34 +192,8 @@ namespace
         return true;
     }
 
-    bool dump_enabled()
-    {
-        // 每个站点都会问一次，缓存 getenv 结果。
-        static std::atomic<int> cached{-1};
-        int state = cached.load(std::memory_order_relaxed);
-        if (state < 0)
-        {
-            const char *value = getenv("BOX_VM_SYSCALL_DUMP");
-            state = (value != nullptr && value[0] == '1') ? 1 : 0;
-            cached.store(state, std::memory_order_relaxed);
-        }
-        return state == 1;
-    }
-
-    void dump_around(const SvcCodeBuffer *buffer, size_t index)
-    {
-        const addr_t site = buffer->base + index * sizeof(uint32_t);
-        LOGW("========== SVC DUMP %p ==========", (void *)site);
-        for (long offset = -16; offset <= 16; ++offset)
-        {
-            const long at = (long)index + offset;
-            if (at < 0 || (size_t)at >= buffer->count)
-                continue;
-            LOGW("[%+3ld] %p : 0x%08x", offset,
-                 (void *)(buffer->base + (size_t)at * sizeof(uint32_t)), buffer->insns[at]);
-        }
-        LOGW("========== END SVC DUMP ==========");
-    }
+    // dump 能力已在清理 env 依赖时移除：它是纯调试打印（BOX_VM_SYSCALL_DUMP=1），
+    // 默认关闭，无运行期收益。
 
 } // namespace
 
@@ -233,15 +207,10 @@ extern "C" bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first,
     if (first >= end)
         return true;
 
-    const bool dump = dump_enabled();
-
     for (size_t index = first; index < end; ++index)
     {
         if (buffer->insns[index] != kSvc0)
             continue;
-
-        if (dump)
-            dump_around(buffer, index);
 
         unsigned decoded = 0;
         const int number = decode_syscall_number(buffer->insns, index, &decoded)

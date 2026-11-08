@@ -38,24 +38,24 @@
 | `1u<<6` | `kHideFakeProp` | **开** | 伪系统属性 |
 | `1u<<7` | `kHideFakeBuild` | **开** | 伪 `android.os.Build` |
 
-- `kHideAllFeatures`：全 8 位 = 旧行为（等价于 `BOX_HIDE_PROFILE=full`）；
+- `kHideAllFeatures`：全 8 位 = 旧行为（历史 `BOX_HIDE_PROFILE=full`）；
 - `kMinimalHideFeatures = kHideMapsFilter`（`hide_policy.h:48`）；
 - **`kDefaultHideFeatures = kHideMapsFilter | kHideModuleDisguise | kHideFakeProp | kHideFakeBuild`**（`hide_policy.h:56-57`）—— 不含 cross-process。
 
-**`normalize()` 两条不变量**（`hide_policy.cpp:258-266`）：
+**`normalize()` 两条不变量**（`hide_policy.cpp`）：
 
 1. **没有 maps-filter 就不能有 merge / mem-replace**（`features &= ~(kHideMapsMerge | kHideMemoryReplace)`）—— 这两项都依赖 maps 行过滤那套 read hook；
 2. **开 merge 必带 cross-process**（否则合并后的拓扑只对当前进程可见，反而更假）。
 
-### 四个环境变量按序叠加
+### 策略来源（历史：四个环境变量按序叠加）
 
-`apply_hide_environment()`（`hide_policy.cpp:288-321`）按固定顺序读四个变量，后一层覆盖/叠加前一层，最后统一 `normalize()`：
+> 旧实现 `apply_hide_environment()` 曾按固定顺序读 `BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON` 四个变量并叠加，最后 `normalize()`。**这四个变量已在精简 env 依赖时移除**：`apply_hide_environment()` 现在只落定编译期默认策略 `kDefaultHideFeatures`，运行期改动一律走 `set_hide_features`（JNI），策略由 link service 按 vpid 下发给访客。下面的 spec 语法仍适用于 `setHideFeatures` 的程序化解析：
 
 ```
-BOX_HIDE_PROFILE=minimal|default|full      → 选定基线集合
-BOX_HIDE_FEATURES=<spec>                   → kReplace（整份替换）
-BOX_HIDE_OFF=<spec>                        → kDisable（按位关）
-BOX_HIDE_ON=<spec>                         → kEnable（按位开）
+BOX_HIDE_PROFILE=minimal|default|full      → 选定基线集合   （历史）
+BOX_HIDE_FEATURES=<spec>                   → kReplace（整份替换）  （历史）
+BOX_HIDE_OFF=<spec>                        → kDisable（按位关）  （历史）
+BOX_HIDE_ON=<spec>                         → kEnable（按位开）  （历史）
                     ↓
               normalize() 两不变量
 ```
@@ -63,11 +63,11 @@ BOX_HIDE_ON=<spec>                         → kEnable（按位开）
 - `<spec>` 用 `, / 空格 / + / | / ;` 切分；`-x` / `--x` 前缀表示关；
 - 名字别名：`maps-filter`（`maps`,`mapfilter`,`filter`,`hiddenlibs`）、`maps-merge`（`merge`,`coalesce`）、`maps-cross-process`（`crossproc`,`cross`）、`mem-replace`（`mem`,`memory`,`anon`,`memreplace`）、`probe-module`（`probe`,`vat`）、`module-disguise`（`disguise`,`phdr`,`name`）、`fake-prop`（`prop`,`property`）、`fake-build`（`build`）；
 - 集合名 `all`/`full`、`none`/`off`/`0`、`default`、`minimal`，另可直接给十进制 / `0x` 掩码；
-- 未知 token 只 `LOGW`，不报错、不中断（访客可能塞任意值）。
+- 未知 token 只 `LOGW`，不报错、不中断。
 
-**运行期改写**：`VMCore.setHideFeatures(int)` / `getHideFeatures()`（JNI → `set_hide_features()`）。改完会**重跑自检**（`verify_map_view()`），已装的 hook **不卸载** —— 关掉某项只是让回调不再改写内容。`hide_policy.cpp:20` 的 `g_features{kDefaultHideFeatures}` 是进程内初值。
+**运行期改写**：`VMCore.setHideFeatures(int)` / `getHideFeatures()`（JNI → `set_hide_features()`）。改完会**重跑自检**（`verify_map_view()`），已装的 hook **不卸载** —— 关掉某项只是让回调不再改写内容。`hide_policy.cpp` 的 `g_features{kDefaultHideFeatures}` 是进程内初值。
 
-**策略沿 exec 链继承**：`io/exec_env.cpp:422-435` 把当前掩码编码成 `BOX_HIDE_FEATURES=<十进制掩码>` 塞进下发的 10 项 env（`kInjectedEnvEntries` 由 8 改到 10、`EnvScratch::box_hide_entry[64]`、envp 过滤加 `BOX_HIDE_` 前缀），孙进程 constructor 里 `apply_hide_environment()` 再读回来。
+**策略下发**：历史上是 exec 链注入 `BOX_HIDE_FEATURES` 继承；现已改为只下发 `BOX_VPID`，hide 策略由 link service 按 vpid 下发（见 `docs/link.md` 与 `03-config-and-env.md` §2.2）。
 
 ## `map_hider`：视图改写的核心
 
@@ -122,7 +122,7 @@ hook 视图（经本模块 read）           ├─ invariant: hook 视图里每
 
 ## 其余三个子模块
 
-**`memory_hider`**：`kHiddenLibraries[]` 7 个短名（`vmcore`/`vmpreload`/`lzma`/`dobby`/`lsplant`/`bytehook`/`shadowhook`），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `BOX_HIDE_PROFILE=full` 或显式打开时执行。
+**`memory_hider`**：`kHiddenLibraries[]` 7 个短名（`vmcore`/`vmpreload`/`lzma`/`dobby`/`lsplant`/`bytehook`/`shadowhook`），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行（历史上是 `BOX_HIDE_PROFILE=full`）。
 
 **`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口 `b` 解目标），隐藏**本库目录**与 `/virtual/cache/`、`/virtual/system/`、`/files/.shim/` 下的模块；框架自己的回调（`dladdr` 落在宿主库目录内）直通；`filtered_callback` 传的 `size` 必须是**复制后**的大小。两个 `force_inline` 点在 `phdr_hider.cpp:210`（`dl_iterate_phdr`）与 `:242-244`（`__loader_dl_iterate_phdr`，`callee="ld-android.so"`）—— 见 [02-hook-backend.md](./02-hook-backend.md)。`kHideModuleDisguise` 关时直接 `bridge->callback` 不碰 `dlpi_name`；`kHideProbeModule` 关（默认）不再整条删 `libvat_native.so`。`set_extra_disguise_matcher` 供 link 下发额外伪装判定。
 

@@ -53,7 +53,7 @@ instrument_with_checks(site, on_syscall_instruction, "svc site", false);
 - **`on_syscall_instruction()`（`syscall_hook.cpp:377`）是运行期唯一决策点**：读 `x8` → `is_syscall_intercepted(nr)` 快路径 → 分派给观察者；
 - `g_intercepted_syscalls[kSyscallMaskBits/64]`（`syscall_hook.cpp:40`）是「哪些号有模块关心」的位图；`any_intercepted_syscall()` 为 false 时整条扫描/插桩链路直接跳过；
 - **为什么不能全量插桩**：`DobbyInstrument` 会在站点处改写指令字节，而很多应用 SO 自带完整性校验或按字节特征（AOB / signature scan）定位函数。把 `libil2cpp.so` 里所有 `svc #0` 都改成跳板后，扫描直接找不到特征 —— 实测 Mod 报 **`"expected 1 match, found 0"`**，后续 patch 打在错位置，几秒后 **SIGSEGV**（AGENTS_MEMORY §5.5-4.3，0.8.4-W 实测）。被改写的号若没有消费者，运行期也是立刻返回 —— 纯收益为负。
-- **A/B 开关**：`BOX_VM_SYSCALL_INSTRUMENT_ALL=1` → `instrument_all_sites_enabled()` 恢复全量；全量模式下仍可用 `skip_unknown_sites_enabled()`（`BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES`）排除 `-1` 站点。
+- **A/B 开关（已移除）**：历史上 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` → `instrument_all_sites_enabled()` 恢复全量、并可用 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` 排除 `-1` 站点，用于定位「插桩改写字节导致闪退」；这两个 env 已在精简 env 依赖时移除（纯诊断用途，默认关闭），现为固定「按消费者插桩」策略。
 
 **就绪判据 `is_library_linked()`（`syscall_scan.cpp:673`）**：一次 `dl_iterate_phdr` 返回即视为加载结束。**不能按 maps 可执行段去 patch** —— 那时库可能还在自解密/自校验，改字节会把它改坏。
 
@@ -92,14 +92,12 @@ instrument_with_checks(site, on_syscall_instruction, "svc site", false);
 **`hooks/mprotect.cpp` —— libc inline hook 默认不装**
 
 - `:158` 是 `force_inline=true` 的安装点（`on_mprotect_syscall` 的入口补丁），但 `:153` 注释明确：**默认不装**；
-- 要装需 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1`，或运行期 `box_vm_set_all_executive_mem_syscall_hook(true)` 由 `set_exec_mem_hook_installer` 补装；
+- 要装需运行期 `box_vm_set_all_executive_mem_syscall_hook(true)` 由 `set_exec_mem_hook_installer` 补装（环境变量 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 已移除，改由 JNI 打开）；
 - **不要改回无条件安装**：`DobbyHook(mprotect)` 一次成功后，下一次以地址 0 调用会崩在 `DobbyCodePatch+208`；默认配置下没有消费者，收益为 0。
 
-**`hooks/open.cpp` —— svc 观察者示例**
+**`hooks/open.cpp` —— 已移除**
 
-- 登记 `__NR_openat` / `__NR_openat2`（有 `__NR_open` 的平台再加），打印 `open: openat at 0x...: dirfd=... flags=0x... "path"`；
-- 上限 `BOX_VM_LOG_OPEN`，`kDefaultLogLimit = 0`（`open.cpp:49`）→ **默认关**；`0` 关 / `all` 不限 / 其它整数 = 前 N 次；
-- 路径用 `process_vm_readv` 自读，非法指针只 `EFAULT`；`thread_local` 防递归；**只在调用前打印**（拿不到返回值）；
+- 历史上的 open 文件打印（svc 观察者 + `BOX_VM_LOG_OPEN` 上限）已在精简 env 依赖时移除：它会为打印而给应用 SO 的 openat 站点插桩，破坏应用自带的完整性校验 / AOB 特征扫描。生产环境本就该静默。`install_open_log()` 现在只保留空壳以维持装配点调用约定。
 - **不要改成 hook libc `open`**：会影响 bionic 命名空间解析，且与 [03-io-redirect.md](./03-io-redirect.md) 的 io 重定向打架。
 
 ## 硬约束 / 陷阱（速查）

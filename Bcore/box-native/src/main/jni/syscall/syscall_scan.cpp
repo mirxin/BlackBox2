@@ -806,17 +806,6 @@ namespace box::syscall_hook
         return all_executive_mem_syscall_hook.load(std::memory_order_acquire);
     }
 
-    void load_all_executive_mem_syscall_hook_from_env()
-    {
-        const char *value = getenv("BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK");
-        if (value == nullptr || value[0] == '\0')
-            return;
-        set_all_executive_mem_syscall_hook(strcmp(value, "1") == 0 ||
-                                           strcasecmp(value, "true") == 0 ||
-                                           strcasecmp(value, "on") == 0 ||
-                                           strcasecmp(value, "yes") == 0);
-    }
-
     // ---------------------------------------------------------------------------
     // 安全读取 / 补丁前置校验
     // ---------------------------------------------------------------------------

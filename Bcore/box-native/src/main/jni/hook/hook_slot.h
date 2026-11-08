@@ -72,9 +72,6 @@ bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
     if (!slot.available()) {
         // 装上了但没拿到原始实现：替换实现只能退回裸 syscall（io/hook_call.h 的
         // dispatch 就是这么写），语义上仍可用，但要留痕。
-        LOGW("hook %s: installed without original implementation; "
-             "callers fall back to the raw syscall path",
-             name);
     }
     return true;
 }

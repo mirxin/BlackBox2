@@ -724,7 +724,7 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
 | `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
 | `open_filter.{h,cpp}` | crc 模块用的 open 专属路径替换钩子（只被 open 家族的 7 个入口调用） |
 | `view_filter.{h,cpp}` | crc 用的 fd/路径身份修正（见 §4.6）；唯一注册者是 crc，crc 已注册 → 四个过滤器生效 |
-| `path_trace.{h,cpp}` | 诊断用映射轨迹：`BOX_IO_PATH_TRACE=1` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞 |
+| `path_trace.{h,cpp}` | 诊断用映射轨迹：由代码调用 `set_path_trace_enabled(true)` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞（环境变量 `BOX_IO_PATH_TRACE` 已移除） |
 | `syscall_util.{h,cpp}` | ~55 个 `sys_*` 裸 syscall 兜底 |
 | `exec_util.{h,cpp}` | shebang / ELF 魔数 / `DT_RUNPATH` 探测 |
 | `exec_shim.{h,cpp}` | `resolve_guest_shim`：定位或从 APK 解包 `libvmpreload.so`，产出 `ShimPaths{library,directory}` |
@@ -810,15 +810,16 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
     `maps-cross-process`(crossproc,cross)、`mem-replace`(mem,memory,anon,memreplace)、`probe-module`(probe,vat)、
     `module-disguise`(disguise,phdr,name)、`fake-prop`(prop,property)、`fake-build`(build)；
     另有 `all`/`full`、`none`/`off`/`0`、`default`、`minimal` 四个集合名与十进制/`0x` 掩码。
-  - 环境变量：`BOX_HIDE_PROFILE=minimal|default|full`、`BOX_HIDE_FEATURES=<spec>`（替换）、
-    `BOX_HIDE_OFF=<spec>`、`BOX_HIDE_ON=<spec>`；四个按上列顺序叠加。spec 用 `,`/空格/`+`/`|`/`;`
-    切分，`-x`/`--x` 表示关。未知 token 只 `LOGW` 不报错（配置错误不该让 hide 整个失效）。
+  - 环境变量（**已移除**）：历史上 `BOX_HIDE_PROFILE=minimal|default|full`、`BOX_HIDE_FEATURES=<spec>`（替换）、
+    `BOX_HIDE_OFF=<spec>`、`BOX_HIDE_ON=<spec>` 四个按序叠加；spec 用 `,`/空格/`+`/`|`/`;`
+    切分，`-x`/`--x` 表示关。这些 env 现已移除，`apply_hide_environment()` 只落定默认策略，
+    运行期改动走 `setHideFeatures`（`apply_spec` 等解析逻辑保留供程序化 spec 复用）。
   - 运行期入口：`VMCore.setHideFeatures(int)` / `VMCore.getHideFeatures()`（JNI →
     `set_hide_features`，改完立刻重跑自检）。已经装上的 hook **不会卸载**，关掉只是让回调里
     不再改写。
-  - 策略沿 exec 链继承：`io/exec_env.cpp` 往访客 envp 里塞 `BOX_HIDE_FEATURES=<十进制掩码>`
-    （`kInjectedEnvEntries = 10`，缓冲 `EnvScratch::box_hide_entry[64]`），并丢弃调用方传进来
-    的旧 `BOX_HIDE_*`（bionic `getenv` 取第一个匹配项，不丢就会盖住新值）。
+  - 策略下发（**已改**）：历史上是 `io/exec_env.cpp` 往访客 envp 里塞 `BOX_HIDE_FEATURES=<十进制掩码>`
+    （`kInjectedEnvEntries = 10`，缓冲 `EnvScratch::box_hide_entry[64]`）。现改为只下发 `BOX_VPID`，
+    hide 策略由 link service 按 vpid 下发，不再经 `BOX_HIDE_*`。
 
 - `map_hider`：hook libc `read`（+ `close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps`、
   `/proc/self/task/<tid>/maps`、`/proc/<pid>/maps` 的**读取结果**做行过滤 / 相邻 VMA 合并。
@@ -907,7 +908,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `register_svc_observer()`(:891)、`is_syscall_intercepted`(:882)。
   **为什么不是全量**：全量插桩会改写应用 so 里每一个 svc 站点的字节，Mod / 加固壳按
   AOB 特征扫描（`expected 1 match, found 0`）就会失败 → 后续 patch 落错位置 → 数秒后 SIGSEGV
-  （`0.8.4-W` 实测定位，详见 §5.5-4.3）。A/B 开关：`BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复全量。
+  （`0.8.4-W` 实测定位，详见 §5.5-4.3）。历史上 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复全量（该 A/B 开关已在精简 env 时移除，现为固定「按消费者插桩」）。
 - 就绪判据必须是 `is_library_linked()`（`syscall_scan.cpp:673`，一次 `dl_iterate_phdr`，返回即加载结束），
   不能用「maps 里出现执行段就 patch」：「等 linker 可见」这条假设已被真机推翻过一次，
   但**直接按 maps 可执行段 patch 更糟**（会把还在自解密/校验的库改坏）。
@@ -929,19 +930,15 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   visitor 未注册、worker 超时、request 无匹配 so 等）。排障要看流程日志时用
   `git show d89ec25:.../syscall_hook.cpp`（`0.7.95` 之前带诊断日志）。
 - **代价**：被插桩的 svc 站点每次多一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询。
-  当前默认配置下消费者很少（open 日志默认关，只有 crc 这 8 个观察者），实际开销接近零；
-  只有开了 `BOX_VM_LOG_OPEN` 或 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 才需要怀疑这里。
+  当前默认配置下消费者很少（open 日志已移除，只有 crc 这 8 个观察者），实际开销接近零；
+  只有显式打开 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK`（运行期 `set_all_executive_mem_syscall_hook(true)`）才需要怀疑这里。
 - `mprotect` 的 **libc inline hook 默认不装**（`hooks/mprotect.cpp`，`:153` 注释、
   `:158` 的 `force_inline=true` 安装点、`on_mprotect_syscall`）。要装必须
-  `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK=1` 或运行期调 `box_vm_set_all_executive_mem_syscall_hook(true)`，
+  运行期调 `box_vm_set_all_executive_mem_syscall_hook(true)`（环境变量 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 已移除），
   由 `set_exec_mem_hook_installer` 回调补装。
   **不要改回无条件安装**：`DobbyHook(mprotect)` 在一次运行里能成功、下一次就以地址 0 调 mprotect
   崩在 `DobbyCodePatch+208`；而默认配置下这个 hook **没有任何消费者**（收益为 0）。
-- `hooks/open.cpp`：登记 `__NR_openat`/`__NR_openat2`（有 `__NR_open` 的平台再加）的 svc 观察者，
-  打印 `open: openat at 0x...: dirfd=... flags=0x... "path"`。上限 `BOX_VM_LOG_OPEN`
-  （`kDefaultLogLimit = 0`（`open.cpp:49`），`0` 关、`all` 不限量、其它整数 = 前 N 次）。
-  **默认是关的** —— 打开它会给大量 openat 站点装上插桩（字节被改写），只在排障时短时开。
-  路径用 `process_vm_readv` 自读，非法指针只 EFAULT；`thread_local` 防递归。
+- `hooks/open.cpp`：**已移除**（`syscall/hooks/open.cpp` 现仅保留空壳 `install_open_log()`）。历史上它登记 `__NR_openat`/`__NR_openat2` 的 svc 观察者并打印 `open: openat at 0x...`，上限由 `BOX_VM_LOG_OPEN` 控制。因它会为打印给应用 SO 的 openat 站点插桩（破坏完整性校验 / AOB 扫描），已在精简 env 时整体移除。
   只在**调用前**打印，拿不到返回值，最终失败的打开也会打一行。
   不要改成 hook libc `open`：会影响 bionic 的命名空间解析，且与 io 的重定向打架。
 
@@ -953,7 +950,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 > （`crc_svcbridge.cpp` 有 7 处 `register_svc_observer`（mprotect / openat2 / openat /
 > newfstatat / fstat / statx / pkey_mprotect）、`crc_filehook.cpp` 另有 1 处 openat，合计 8 个 ——
 > `syscall_hook.h` 注释里的「crc 7」是约数。）
-> 想二分「是不是 crc 惹的祸」：`BOX_CRC_DISABLE=1` 即可，不必改代码。
+> 想二分「是不是 crc 惹的祸」：历史上 `BOX_CRC_DISABLE=1` 即可（该 env 已在精简 env 时移除，因为 crc 本就没注册）；现在只能注释掉 `preload.cpp` 里 crc 的注册行来验证。
 
 检测方套路：从 maps 找模块基址 → 读内存算 CRC →（或用 raw svc 读磁盘文件）→ 与磁盘逐字节比。
 
@@ -990,7 +987,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   不伪造 libc.so 文件。只动「读到的字节」与「fd / 路径的身份」。原因见 `crc/README.md` 的对照表。
 
 **关键约束（踩过的）**
-- 默认目标模块 `BOX_CRC_MODULES` = **`libc.so,libart.so`**（`crc_image.cpp:224-225`）。
+- 默认目标模块 = **`libc.so,libart.so`**（`crc_image.cpp` `load_filter()`；历史上由 `BOX_CRC_MODULES` 覆盖，现已固定）。
 - **不保留常开 fd**：检测方会枚举 `/proc/self/fd`，只要有一个「大小等于 libc 且以 ELF 头开头」的 fd
   就判成活内存镜像。磁盘字节每次 `open`→`pread64`→`close`；批量搬运用 `ImageReader`（一次 open、
   多次 pread、析构 close）。
@@ -1028,7 +1025,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `readlink("/proc/self/fd/<dirfd>")`（去 ` (deleted)`）拼绝对路径；`AT_FDCWD` 的相对路径不处理。
 - 镜像文件承载目录按可写性逐个尝试 `$TMPDIR/$TMP/$TEMP/$HOME/EXTERNAL_STORAGE`；preload 早期这些
   环境变量还没被 `ActivityThread` 设上时，从 `/proc/self/maps` 反推 `/data/data/<pkg>/{cache,files,code_cache}`。
-- 总开关 `BOX_CRC_DISABLE=1`、`BOX_CRC_FILE_REDIRECT=0`（后者同时关掉视图修正）。
+- 总开关（历史上 `BOX_CRC_DISABLE=1` / `BOX_CRC_FILE_REDIRECT=0`，均已移除；crc 默认启用且磁盘侧重定向默认开，模块级注册行 `preload.cpp` 默认注释掉即整体停用）。
 
 **0.8.9 新增的结构（改动前先读这几条）**
 - **区间表是「三缓冲 + 每块独立读者计数」的不可变快照**（`crc_image.cpp` 的 `ImageTable` /
@@ -1054,7 +1051,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `io/hooks_stat.cpp` 新增 `hooked_fstat`；`io/hooks_dir.cpp` 新增 `hooked_getdents64`。
   ⚠️ `hooked_getdents64` 的 `force_inline` 已被改回 `false`（`io_install.cpp:70`），
   即 libc `readdir` 内部的直接调用**不再**被拦 —— 目录遮蔽只在应用 so 经 GOT 调 `getdents64` 时生效。
-  另：crc 已注册 → 这四个过滤器生效；`BOX_CRC_DISABLE=1` 时它们回到 nullptr。
+  另：crc 已注册 → 这四个过滤器生效（历史上 `BOX_CRC_DISABLE=1` 时回到 nullptr，该 env 已移除）。
 - **`filter_dirent_buffer` 返回 0 不等于 EOF**：某一批可能全被隐藏。两处调用点
   （`hooked_getdents64` 与 gate 的 `__NR_getdents64` 分支）都是**补读循环**，
   `io::kDirentFilterRetries`（8）轮用尽才当 EOF。直接返回 0 会让应用自己的目录少一截——
@@ -1124,23 +1121,20 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 | 变量 | 作用 | 默认 |
 |---|---|---|
 | `BOX_VPID` | **唯一的引导变量**：exec 时下发为 `int`，既是 preload 总开关又是 link 注册的 vpid 键 | 未设 |
-| `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` | 打开 mprotect→+X 扫描监听（会装 libc mprotect hook） | 关 |
-| `BOX_VM_SYSCALL_INSTRUMENT_ALL` | **A/B 开关**：恢复「全量插桩」（给所有 svc 站点装 patch，含解不出号的 `-1`）。只在定位「是不是插桩改写字节导致闪退」时开 | 关 |
-| `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` | 只跳过静态号解不出的 `-1` 站点（老 A/B 开关，已被上面的按消费者策略取代，保留兼容） | 关 |
-| `BOX_VM_SYSCALL_DUMP` | `BinarySyscallFinder` 打 `SVC DUMP` | 关 |
-| `BOX_VM_LOG_OPEN` | open 打印上限；`0` 关、`all` 不限 | **0**（关闭） |
+| ~~`BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK`~~ | **已移除**：mprotect→+X 监听改由运行期 `set_all_executive_mem_syscall_hook(true)`（JNI）打开 | — |
+| ~~`BOX_VM_SYSCALL_INSTRUMENT_ALL`~~ | **已移除**：全量插桩 A/B 开关（纯诊断，默认关） | — |
+| ~~`BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES`~~ | **已移除**：`-1` 站点跳过 A/B 开关 | — |
+| ~~`BOX_VM_SYSCALL_DUMP`~~ | **已移除**：`BinarySyscallFinder` 的 `SVC DUMP` 打印 | — |
+| ~~`BOX_VM_LOG_OPEN`~~ | **已移除**：open 文件打印上限（会为打印而给 openat 插桩，破坏应用完整性校验） | — |
 | ~~`BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE`~~ | **已移除**：重定向配置改由 link 按 vpid 下发 clientconfig（`VMCore.setVPID` 后由 native 应用） | — |
-| `BOX_IO_PATH_TRACE` | io 映射轨迹写到 `<internal_prefix>/path_trace.log`（诊断用） | 关 |
-| `BOX_IO_HOOKS_OFF` | 安装时跳过的 libc 符号，逗号分隔（二分定位用） | 未设 |
-| `BOX_CRC_DISABLE` | 关闭 crc 模块（**当前 crc 本身就没注册，这条暂时无意义**） | 关 |
-| `BOX_CRC_MODULES` | crc 目标模块列表 | `libc.so,libart.so` |
-| `BOX_CRC_FILE_REDIRECT` | 关闭「磁盘→镜像」重定向 | 开 |
-| `BOX_HOOK_DEBUG` | PLT 腿把 bytehook/shadowhook 切到 debug 日志（含 `BYTEHOOK_CALL_PREV` 相关问题排查） | 关 |
+| ~~`BOX_IO_PATH_TRACE`~~ | **已移除**：io 映射轨迹改由代码调用 `set_path_trace_enabled(true)` 开启 | — |
+| ~~`BOX_IO_HOOKS_OFF`~~ | **已移除**：符号跳过开关（二分定位用） | — |
+| ~~`BOX_CRC_DISABLE`~~ | **已移除**：crc 未注册，本就无意义 | — |
+| ~~`BOX_CRC_MODULES`~~ | **已移除**：目标模块固定为 `libc.so,libart.so` | — |
+| ~~`BOX_CRC_FILE_REDIRECT`~~ | **已移除**：磁盘侧重定向默认开启 | — |
+| ~~`BOX_HOOK_DEBUG`~~ | **已移除**：PLT 腿 debug 日志恒关 | — |
 | ~~`BOX_LINK_HIDDEN`~~ / ~~`BOX_LINK_IDENTITY`~~ | **已移除**：隐藏名单随注册回包下发；身份由 service 按 vpid 解析，客户端不再自报 | — |
-| `BOX_HIDE_PROFILE` | hide 策略档位：`minimal` / `default` / `full`（`full` = 旧行为，含 VMA 合并 + 内存换页 + 整条删模块） | `default` |
-| `BOX_HIDE_FEATURES` | hide 策略掩码/名单，**替换**当前值。也由 exec 下发继承给访客 | 未设 |
-| `BOX_HIDE_OFF` | 关掉指定 hide 项，逗号分隔（如 `merge,memreplace,probe`） | 未设 |
-| `BOX_HIDE_ON` | 打开指定 hide 项（在 OFF 之后生效） | 未设 |
+| ~~`BOX_HIDE_PROFILE`~~ / ~~`BOX_HIDE_FEATURES`~~ / ~~`BOX_HIDE_OFF`~~ / ~~`BOX_HIDE_ON`~~ | **已移除**：hide 策略改由 JNI `setHideFeatures` + link service 按 vpid 下发，`apply_hide_environment()` 只落定默认策略 | — |
 
 ---
 
@@ -1187,7 +1181,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ②插件目录误扫描（已由 `is_framework_owned_directory` 修掉刷屏）。
 已确认的确定性缺陷（都已修）：Dobby 并发补丁未串行化、maps 走 stdio 踩 hide 的 fd 记账表。
 剩余嫌疑：`libc mprotect` 被 Dobby inline hook（默认已关闭）；-1 站点的补丁。
-排查手段：`BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B；取 tombstone 的 `/proc/self/maps`，
+排查手段：历史上 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B（该 env 已移除，现为固定「按消费者插桩」）；取 tombstone 的 `/proc/self/maps`，
 与 `libanort.so` 的 ELF 段表对照，确认 `0x7623xxxxxx` 那段匿名 r-xp 是不是它的自解密区。
 **根治需要 stop-the-world 或 seccomp 级协调**，不在当前范围。
 
@@ -1272,7 +1266,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    大面积插桩）；无消费者时四处整条链路短路：`preload_init`、`scan_after_load`、
    `on_dlopen_enter`、`on_android_dlopen_ext_enter`（最后两个尤其重要 —— dlopen 的**返回点**
    本身就落在应用 SO 的调用方里，照样会改写字节）。
-   A/B 开关：`BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧的全量插桩行为。
+   历史上 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧的全量插桩行为（该 A/B 开关已在精简 env 时移除；现为固定「按消费者插桩」）。
    仍需注意：`hide/map_hider.cpp` 的锁序反转会让 ART 的 uffd 操作超时
    （日志 `userfaultfd: MOVE ioctl seems unsupported: Connection timed out`），之后 uffd 托管页
    被访问即 SIGBUS —— 这是**独立的第二诱因**，当前实现已做无锁分类 + 锁外 read，但任何新增的
@@ -1379,7 +1373,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 - `FileNotFoundException: /system/build.prop EACCES`、`ClassNotFoundException: com.huawei.android.launcher`
   （厂商适配探测）
 - `JSONException: End of input…` / `Value {} of type JSONObject cannot be converted…`（访客 App 自身容错）
-- `io preload: installing path hooks in pid …`、`open: openat …`（受 `BOX_VM_LOG_OPEN` 限流，属功能输出）
+- `io preload: installing path hooks in pid …`（功能输出；历史上的 `open: openat …` 由 `BOX_VM_LOG_OPEN` 限流，该能力已移除）
 
 ---
 
@@ -1488,4 +1482,4 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 - **插件目录与元数据**：`boxplugin.json` 真实在 `plugins/plugin-xxx/src/main/plugin/boxplugin.json`（非模块根 `plugin/`）；三者 `versionCode`：example=1、kirito=2、boxdebug=2；example 的 `name="Example"`、`description="插件模板：加载自带 native 库并打印全部 PluginEvent，复制本目录即可开新插件"`，`doc/plugin_ai.md` 里「示例插件/打印 Hello World 并加载 so」是早期示例值。`plugins/plugin-boxdebug/.../core/HookRecord.java:102-105` 自身栈帧过滤有 **4 个**前缀（`com.boxdebug.` / `xin.micro.blackbox.lsplant.` / `java.lang.Thread` / `java.lang.reflect.`），改包名要同步此处。example 与 kirito 都有 `src/main/cpp/CMakeLists.txt`（含 native 插件、zip 带 `lib/arm64-v8a/*.so`），example 的 `Entry.onLoad` 用 `System.load(绝对路径)` 非 `loadLibrary`；kirito 的 `TencentCompat` 类源码树中不存在、`native-lib.cpp` 只 Dobby hook 自身 `plugin_greeting()` 作演示。
 - **HEAD 是 `6014a55 0.8.21 BPackageManager`**（非 `cad1ab5 0.8.11`）；工作区另有 0.8.21+ 未提交改动（hide 策略层、`Bcore/src/main/jni/link/` service 侧、docs/ 等）均属当前源码。提到「知识库条目过时」时写明是**知识库落后于源码**，不是「工作区改动待落地」。
 - `.gitignore`（根与 `Bcore/.gitignore`）首行 `@@ -0,0 +1,84 @@` 是 patch 残留别删；`Bcore/bin/` 是被忽略的旧源码副本（grep 噪声）。
-- **别混淆两处「`BOX_HIDE_` 前缀」**（写 `BOX_*` 文档时最容易搞错的一处）：`hide/hide_policy.cpp` 的 `apply_hide_environment()`（`:287-320`）读四个 hide 变量用的是**完整变量名的 `getenv`** —— `:290` `getenv("BOX_HIDE_PROFILE")`，`:303-304` 的 `apply_layer(const char *name, ParseMode)` 里 `getenv(name)`，`:316-318` 分别传 `BOX_HIDE_FEATURES`/`BOX_HIDE_OFF`/`BOX_HIDE_ON` 三次，按序叠加，不是遍历 `environ`；而 `io/exec_env.cpp:450-452` 的 `name_has_prefix(entry, name_length, "BOX_HIDE_")`（连同 `BOX_IO_`/`BOX_VM_`）是**丢弃调用方 envp 里的旧值**用的过滤，防止 bionic `getenv` 取到第一个匹配项把新下发的 `BOX_HIDE_FEATURES` 盖住。`grep 'BOX_HIDE_'` 命中的前缀片段不是环境变量本身，22 个环境变量总表只列完整变量名的那些。
+- **别混淆两处「`BOX_HIDE_` 前缀」**（写 `BOX_*` 文档时最容易搞错的一处）：历史上 `hide/hide_policy.cpp` 的 `apply_hide_environment()` 读四个 hide 变量用的是**完整变量名的 `getenv`**；`io/exec_env.cpp` 的 `name_has_prefix(entry, name_length, "BOX_HIDE_")`（连同 `BOX_IO_`/`BOX_VM_`）是**丢弃调用方 envp 里的旧值**用的过滤，防止 bionic `getenv` 取到第一个匹配项把新下发的 `BOX_HIDE_FEATURES` 盖住。**当前（0.8.21+ 精简 env 之后）**：`BOX_HIDE_*` 四个变量与 `apply_hide_environment()` 的 env 读取均已移除，`apply_hide_environment()` 只落定默认策略；`io/exec_env.cpp` 的 `BOX_HIDE_`/`BOX_IO_`/`BOX_VM_` 前缀过滤仍保留以防旧值残留，但 `BOX_HIDE_*` 不再被注入下发。`grep 'BOX_HIDE_'` 命中的前缀片段不是环境变量本身。

@@ -19,22 +19,11 @@ namespace {
 
 box::hook::InstallOnce g_once;
 
-bool disabled_by_env() {
-    const char *value = getenv("BOX_CRC_DISABLE");
-    return value != nullptr && strcmp(value, "1") == 0;
-}
-
 }  // namespace
 
 void preload_init() {
     if (!g_once.begin()) {
         LOGD("crc: init already started, skipped");
-        return;
-    }
-
-    if (disabled_by_env()) {
-        LOGI("crc: disabled by BOX_CRC_DISABLE=1");
-        g_once.finish();
         return;
     }
 

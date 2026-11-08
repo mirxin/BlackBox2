@@ -21,7 +21,7 @@
 //     工具都会缺一块。
 //
 // 这三项的反检测收益都很窄（只针对个别检测器），破坏面却是所有工具共用的 maps
-// 视图，因此默认关闭，需要时用 BOX_HIDE_* 环境变量或 JNI setHideFeatures 显式打开。
+// 视图，因此默认关闭，需要时用 JNI setHideFeatures（宿主侧）显式打开。
 //
 // 默认（kDefaultHideFeatures）只做无损的视图伪装：
 //   - maps 行过滤：只删「本框架注入的 so」那几行，匿名区间一条都不碰；
@@ -56,16 +56,10 @@ constexpr uint32_t kMinimalHideFeatures = kHideMapsFilter;
 constexpr uint32_t kDefaultHideFeatures =
     kHideMapsFilter | kHideModuleDisguise | kHideFakeProp | kHideFakeBuild;
 
-// 读环境变量并落到运行期开关。幂等；应在任何 hide 子模块安装前调用一次。
-//
-//   BOX_HIDE_PROFILE   none | minimal | default | full
-//   BOX_HIDE_FEATURES  完整替换，逗号/空格/加号分隔；纯十进制视为位掩码
-//   BOX_HIDE_OFF       在已有基础上关掉列出的项（也接受 all / none / default / full）
-//   BOX_HIDE_ON        在已有基础上打开列出的项
-//
-// 例：BOX_HIDE_PROFILE=full 恢复 0.8.21 之前的全部行为；
-//     BOX_HIDE_PROFILE=none 彻底关掉 hide（排查“到底是不是 hide 干的”时用）；
-//     BOX_HIDE_OFF=merge,memreplace,probe 只关掉三项高风险能力。
+// 落定运行期开关的默认策略。幂等；应在任何 hide 子模块安装前调用一次。
+// 历史：曾读取 BOX_HIDE_PROFILE / BOX_HIDE_FEATURES / BOX_HIDE_OFF / BOX_HIDE_ON，
+// 这些已改由 JNI setHideFeatures（经 link service 按 vpid 下发）控制，故此处只落定
+// 编译期默认策略（kDefaultHideFeatures）。
 void apply_hide_environment();
 
 uint32_t hide_features();
@@ -75,10 +69,6 @@ bool hide_feature_enabled(uint32_t feature);
 // 解析一段 spec（名字列表或十进制掩码），以 base 为起点做增量，结果写 out。
 // 返回 false 表示这段 spec 里没有任何可识别的项，调用方应保持原值。
 bool parse_hide_features(const char *spec, uint32_t base, uint32_t *out);
-
-// 把当前策略渲染成十进制，写进 buffer（含结尾 0）。返回写入长度；缓冲区不足返回 0。
-// 用途：io 模块把它作为 BOX_HIDE_FEATURES 下发给访客进程，让策略沿 exec 链继承。
-size_t hide_environment_spec(char *buffer, size_t size);
 
 // 人类可读的名字列表，日志用（如 "maps-filter,module-disguise,fake-prop"）。
 std::string hide_features_to_string(uint32_t features);

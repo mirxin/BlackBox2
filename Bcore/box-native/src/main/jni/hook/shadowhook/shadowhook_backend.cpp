@@ -15,11 +15,6 @@ namespace {
 std::once_flag g_init_once;
 std::atomic<bool> g_ready{false};
 
-bool debug_enabled() {
-    const char *value = getenv("BOX_HOOK_DEBUG");
-    return value != nullptr && value[0] == '1' && value[1] == '\0';
-}
-
 // 把 ShadowHook 错误码翻成日志。只对「失败后怎么处理」有区别的几类单独说明，其余打
 // errmsg。
 void log_hook_failure(const char *symbol, int error_number) {
@@ -30,22 +25,14 @@ void log_hook_failure(const char *symbol, int error_number) {
         case SHADOWHOOK_ERRNO_HOOK_ISLAND_REWRITE:
             // 该 ELF 的 island 内存池已耗尽（4KB 页约 256 个 hook 点，16KB 页约
             // 1024 个）。库的容量上限，非配置错误：调用方应降级到 PLT 腿或放弃。
-            LOGW("hook inline: %s: island memory exhausted (%d - %s); "
-                 "fall back to the PLT leg or drop this hook",
-                 symbol, error_number, message);
             break;
         case SHADOWHOOK_ERRNO_HOOK_DUP:
         case SHADOWHOOK_ERRNO_DUP:
             // 同一地址 + 同一替换实现已装过（multi 模式返回 DUP），视为已生效。
-            LOGD("hook inline: %s already hooked (%d - %s)", symbol, error_number,
-                 message);
             break;
         case SHADOWHOOK_ERRNO_MODE_CONFLICT:
             // 该地址已有别的框架用 unique 模式下了 hook，多模式不能共存。强行安装会把
             // 别人的代理从链上摘掉，只能放弃。
-            LOGW("hook inline: %s: a unique-mode hook already exists at this "
-                 "address (%d - %s); skipping",
-                 symbol, error_number, message);
             break;
         default:
             LOGE("hook inline: %s failed: %d - %s", symbol, error_number, message);
@@ -57,7 +44,9 @@ void log_hook_failure(const char *symbol, int error_number) {
 
 bool shadowhook_prepare() noexcept {
     std::call_once(g_init_once, [] {
-        const bool debug = debug_enabled();
+        // PLT 腿的 debug 日志由 BOX_HOOK_DEBUG 控制，该 env 已在清理依赖时移除，
+        // 此处恒为关闭（生产环境本就该静默，避免冲刷 logcat）。
+        constexpr bool debug = false;
 
         // 默认模式选 MULTI：SHARED 要求替换函数用 SHADOWHOOK_POP_STACK() 等宏清理帧栈，
         // 本项目不调用；MULTI 不需要清理，且能与其它框架的 shared/multi 代理共存。默认
@@ -74,9 +63,6 @@ bool shadowhook_prepare() noexcept {
         }
 
         g_ready.store(true, std::memory_order_release);
-        LOGI("hook backend: shadowhook %s ready (multi mode, enabled=%s)",
-             shadowhook_get_version(),
-             shadowhook_get_disable() ? "no" : "yes");
     });
     return g_ready.load(std::memory_order_acquire);
 }
@@ -129,15 +115,11 @@ InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
     if (original == nullptr) {
         // multi 模式下 orig 为空说明库内部没建立代理链，转发会打到替换实现自己身上
         // （无限递归）。立刻撤销这次安装。
-        LOGW("hook inline: %s installed without an original address; rolling back",
-             request.symbol);
         shadowhook_unhook(stub);
         return InlineOutcome::kFailed;
     }
     if (original == request.target) {
         // 库把入口本身回填成 orig：入口确实被改写了，但没有任何可转发的目标。
-        LOGW("hook inline: %s: returned the entry itself as original; rolling back",
-             request.symbol);
         shadowhook_unhook(stub);
         return InlineOutcome::kHookedByOther;
     }

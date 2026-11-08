@@ -31,11 +31,6 @@ struct TaskRecord {
     std::atomic<size_t> candidates{0};
 };
 
-bool debug_enabled() {
-    const char *value = getenv("BOX_HOOK_DEBUG");
-    return value != nullptr && value[0] == '1' && value[1] == '\0';
-}
-
 // 调用者路径是否允许打补丁（只在 kPltScopeAll == false 时使用）。判据与 syscall 模块
 // 的 is_app_so_path() 一致，单独实现一份以保持 hook/ 不反向依赖 syscall/（见
 // syscall/syscall_scan.cpp 的同名逻辑，两边要一起改）。
@@ -122,8 +117,6 @@ void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
             // NOSYM / READ_ELF 是常态（该 ELF 没引用这个符号），bytehook 自己会吞掉。
             if (status_code != BYTEHOOK_STATUS_CODE_NOSYM &&
                 status_code != BYTEHOOK_STATUS_CODE_READ_ELF) {
-                LOGW("hook plt: %s <- %s failed: %d", sym_name,
-                     caller_path_name != nullptr ? caller_path_name : "?", status_code);
             }
             break;
     }
@@ -143,7 +136,9 @@ bool caller_allowed(const char *caller_path_name, void *arg) {
 
 bool ensure_initialized() {
     std::call_once(g_init_once, [] {
-        const bool debug = debug_enabled();
+        // PLT 腿的 debug 日志由 BOX_HOOK_DEBUG 控制，该 env 已在清理依赖时移除，
+        // 此处恒为关闭（生产环境本就该静默，避免冲刷 logcat）。
+        constexpr bool debug = false;
 
         // 必须先初始化 ShadowHook：ByteHook 用它的 dl-init/dl-fini 回调监视新加载的
         // ELF，而那些回调只有 sh_linker_init() 挂好 soinfo::call_constructors /
@@ -167,10 +162,6 @@ bool ensure_initialized() {
             // 进程里已经有人用其它模式初始化过 ByteHook（Java 层或另一个模块）。那种
             // 模式下 GOT 写的是 hub trampoline，替换函数必须自己压/弹帧栈，继续装只会
             // 把帧栈撑满，因此在 PLT 侧整体退让。
-            LOGW("hook backend: bytehook already initialized in %s mode; "
-                 "PLT hook disabled",
-                 bytehook_get_mode() == BYTEHOOK_MODE_AUTOMATIC ? "automatic"
-                                                                : "unknown");
             return;
         }
 
@@ -181,13 +172,10 @@ bool ensure_initialized() {
         for (const char *library : kSelfLibraries) {
             const int r = bytehook_add_ignore(library);
             if (r != 0) {
-                LOGW("hook backend: bytehook_add_ignore(%s) failed: %d", library, r);
             }
         }
 
         g_ready.store(true, std::memory_order_release);
-        LOGI("hook backend: bytehook %s ready (manual mode, scope=%s)",
-             bytehook_get_version(), plt_scope_all() ? "all-elfs" : "guest-so");
     });
     return g_ready.load(std::memory_order_acquire);
 }
@@ -243,8 +231,6 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
     if (stub != nullptr && request.callee != nullptr &&
         record->patched.load(std::memory_order_relaxed) == 0 &&
         record->candidates.load(std::memory_order_relaxed) > 0) {
-        LOGW("hook plt: %s not found in %s; retrying without callee restriction",
-             request.symbol, request.callee);
         bytehook_unhook(stub);
 
         // 计数清零，让后面的日志反映重试这一轮的真实结果。
@@ -285,9 +271,6 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
     // 这里再兜一层：发布结果等于替换实现本身就一定不是原始实现，转发即自递归。
     if (request.publish != nullptr) {
         if (request.target == nullptr) {
-            LOGW("hook plt: %s has no resolved address; replacements fall back to "
-                 "the raw syscall path",
-                 request.symbol);
         } else if (request.target == reinterpret_cast<void *>(request.replacement)) {
             LOGE("hook plt: %s: refusing to publish the replacement itself as the "
                  "original implementation",

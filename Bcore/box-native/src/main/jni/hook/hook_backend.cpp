@@ -77,9 +77,6 @@ void mark_inline_patched(void *target) noexcept {
     // 探测链用尽：这条没能记住。降级到「记录不可信」，让 install() 不再把入口地址
     // 当原始实现发布——宁可退回裸 syscall，也不能让转发跳回自己。
     if (g_inline_record_complete.exchange(false, std::memory_order_acq_rel)) {
-        LOGW("hook inline: patch record exhausted its probe chain (%zu probes); "
-             "later PLT hooks will not publish their original implementation",
-             kInlineProbeLimit);
     }
 }
 
@@ -206,27 +203,12 @@ const char *backend_name() noexcept {
 }
 
 void log_backend_config() noexcept {
-    LOGI("hook backend: %s (inline=%s, plt=%s, plt-scope=%s)", backend_name(),
-         inline_backend_name(), plt_backend_name(),
-         plt_scope_all() ? "all-elfs" : "guest-so");
     if (!uses_inline_hook() && !uses_plt_hook()) {
-        LOGW("hook backend: both legs are disabled; only force_inline installs "
-             "(%s) will be applied",
-             force_inline_backend_name());
     } else if constexpr (!uses_inline_hook()) {
         // 不是错误：execve / mprotect / dl_iterate_phdr 会用 force_inline 把 Dobby
         // 拉起来，正是设计上的保底。打出来是为了在日志里看到 libdobby.so 的来由。
-        LOGI("hook backend: no inline leg configured; force_inline installs will "
-             "use %s",
-             force_inline_backend_name());
     } else if constexpr (!uses_plt_hook()) {
-        LOGI("hook backend: no PLT leg configured; every symbol goes through "
-             "inline (%s)",
-             inline_backend_name());
     } else {
-        LOGI("hook backend: PLT is the primary leg (%s), inline (%s) is used only "
-             "for force_inline points and as a table-wide fallback",
-             plt_backend_name(), inline_backend_name());
     }
 }
 
@@ -302,9 +284,6 @@ InstallResult install(const HookInstall &request) noexcept {
         bool expected = false;
         if (g_plt_fallback_logged.compare_exchange_strong(expected, true,
                                                           std::memory_order_acq_rel)) {
-            LOGW("hook: PLT leg unavailable; falling back to the inline leg (%s). "
-                 "Further installs take the same path silently",
-                 inline_backend_name());
         }
     }
 

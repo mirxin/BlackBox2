@@ -22,9 +22,8 @@
 // 回来（扫描按文件去重）。但这会改写应用 SO 的代码字节，破坏自带完整性校验或按字节
 // 特征（AOB / signature scan）定位函数的应用：实测 libil2cpp.so 被全量改写后，Mod
 // 打出 "AOB expected 1 match, found 0"，随后它的 patch 落在错位置，几秒后 SIGSEGV。
-// 所以改成默认只装消费者关心的号；要恢复老行为做 A/B 时设
-// BOX_VM_SYSCALL_INSTRUMENT_ALL=1，该模式下再设
-// BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1 可只排除 -1 站点。
+// 所以只装消费者关心的号，全量插桩 / -1 站点排除两个诊断 A/B 开关已在清理 env 依赖
+// 时移除（纯定位用途，默认关闭）。
 //
 // 由于会改写应用 SO 的代码页，补丁必须等库加载完成（linker 可见）之后再做；Dobby
 // 安装本身由 syscall_scan.h 的 PatchGuard 串行化。
@@ -36,7 +35,7 @@ namespace box::syscall_hook
     /// svc 站点观察者：在目标 syscall 的 svc 指令执行前被调用。
     using SvcObserver = void (*)(void *site, DobbyRegisterContext *context);
 
-    constexpr int kMaxSvcObservers = 16;  // 观察者表容量（open 日志 3 + crc 7 + 余量）
+    constexpr int kMaxSvcObservers = 16;  // 观察者表容量（crc 7 + 余量）
     constexpr int kSyscallMaskBits = 512; // 拦截位图覆盖的 syscall 号
 
     /// 标记某个 syscall 号需要被 svc 站点观察。必须在 svc 站点安装前调用。

@@ -106,8 +106,8 @@ Java_xin_micro_blackbox_client_VMCore_setVPID(JNIEnv *env, jclass clazz, jint vp
     box::link::set_vpid(static_cast<int32_t>(vpid), /*wait_for_config=*/true);
 }
 
-// 设置 hide 策略位掩码（见 hide/hide_policy.h）。只在宿主进程有意义：它同时会让
-// 后续 exec 的访客进程继承同一份策略（io 模块把它写进 BOX_HIDE_FEATURES）。
+// 设置 hide 策略位掩码（见 hide/hide_policy.h）。只在宿主进程有意义：策略由 link
+// service 按 vpid 下发给访客进程（不再通过 BOX_HIDE_* 环境变量沿 exec 链继承）。
 //
 // 注意：已经装上的 hook 不会被卸载，掩码只影响“之后每次回调是否真的改写”。
 // 因此运行期关闭某一项是安全的，打开某一项则可能要重新初始化才完全生效。

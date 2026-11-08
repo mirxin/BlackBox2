@@ -381,8 +381,6 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
 
     const char *marker = strstr(self_path, kApkEntryMarker);
     if (marker == nullptr) {
-        LOGW("guest shim not found near %s; guest processes will not be redirected",
-             self_path);
         return;
     }
 
@@ -417,24 +415,17 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
 
     char shim_root[PATH_MAX];
     if (!resolve_shim_root(shim_root, sizeof(shim_root), apk_path)) {
-        LOGW("guest shim root unavailable for %s; guest processes will not be redirected",
-             apk_path);
         return;
     }
     if (materialize_shim(apk_path, shim_root) && adopt_shim_dir(shim_root, out)) {
-        LOGI("guest shim materialized at %s", out->library);
         return;
     }
 
     // 解包失败时退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
     if (adopt_shim_dir(shim_root, out)) {
-        LOGW("failed to materialize guest shim from %s; reusing existing %s", apk_path,
-             out->library);
         return;
     }
 
-    LOGW("failed to materialize guest shim from %s; guest processes will not be redirected",
-         apk_path);
 }
 
 bool is_shim_directory_path(const char *path, const ShimPaths &shim) {

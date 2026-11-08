@@ -9,7 +9,7 @@
 > 该知识库条目已过时、落后于当前仓库 HEAD（6014a55 0.8.21）；§4.1 / §4.8 / §5.2 记「crc 是关的」才与源码一致。
 > **若需启用**：取消该行注释；**启用前请以源码核对 §4.6 的机制描述**（知识库与源码可能有偏差）。
 > 下文的 4 通道 / 8 观察者 / 三缓冲等描述是**代码里真实存在的机制**，不因默认停用而失效 —— 一旦启用即按此运行。
-> 启用入口 `crc_init.cpp::preload_init()`（`:29`），内部还有 `BOX_CRC_DISABLE=1` 的二次门控。
+> 启用入口 `crc_init.cpp::preload_init()`（`:29`）。历史上的 `BOX_CRC_DISABLE=1` 二次门控已随精简 env 依赖移除（`crc` 未注册时该门控本就无意义）。
 
 ## 职责 / 定位
 
@@ -57,10 +57,10 @@
 
 | 文件 | 职责 |
 |---|---|
-| `crc/crc_init.{h,cpp}` | `preload_init()` 四步初始化顺序、`BOX_CRC_DISABLE=1` 门控、`InstallOnce` 幂等 |
-| `crc/crc_image.{h,cpp}` | `ImageTable` 三缓冲 + 读者护栏、`prepare_images()`、`add_image_module()`、`publish_table()`、`copy_image_module*()` / `copy_image_ranges()` / `image_generation()`、`BOX_CRC_MODULES` 解析 |
+| `crc/crc_init.{h,cpp}` | `preload_init()` 四步初始化顺序、`InstallOnce` 幂等（注：旧 `BOX_CRC_DISABLE` 门控已移除） |
+| `crc/crc_image.{h,cpp}` | `ImageTable` 三缓冲 + 读者护栏、`prepare_images()`、`add_image_module()`、`publish_table()`、`copy_image_module*()` / `copy_image_ranges()` / `image_generation()`、目标模块固定为默认 `libc.so,libart.so`（旧 `BOX_CRC_MODULES` 解析已移除） |
 | `crc/crc_snapshot.{h,cpp}` | 镜像容器：`fill_image_locked()`、`kMinRefreshIntervalNs`、`image_container_active()`、承载目录探测、镜像文件名 |
-| `crc/crc_filehook.{h,cpp}` | `install_file_hooks()` / `match_module()`：`openat` 等只读打开重定向、`BOX_CRC_FILE_REDIRECT=0` 门控 |
+| `crc/crc_filehook.{h,cpp}` | `install_file_hooks()` / `match_module()`：`openat` 等只读打开重定向（磁盘侧重定向默认开启，旧 `BOX_CRC_FILE_REDIRECT=0` 门控已移除） |
 | `crc/crc_viewhook.{h,cpp}` | 4 个 fd / 路径视图过滤器的**唯一注册者**（`:232-235`） |
 | `crc/crc_svcbridge.{h,cpp}` | 匿名 svc 跳板桥、`stub_watchdog_main()`、`sweep_anonymous_stubs()`、`instrument_probe_modules()`、`on_probe_svc_site()`、`on_library_loaded()` |
 | `crc/crc_memread.{h,cpp}` | `install_memory_hooks()` / `sanitize_memory()` / `every_module_has_container()`（兜底通道） |
@@ -90,7 +90,7 @@ LOGI("crc: init done (memory hooks=%s, file redirect=%s)")
 
 | 项 | 值 / 位置 |
 |---|---|
-| 默认目标模块 | `BOX_CRC_MODULES=libc.so,libart.so`（`crc_image.cpp:224-225`） |
+| 默认目标模块 | `libc.so,libart.so`（`crc_image.cpp` `load_filter()`，旧 `BOX_CRC_MODULES` 解析已移除） |
 | **不保留常开 fd** | 检测方枚举 `/proc/self/fd`，只要有一个「大小等于 libc 且 ELF 头开头」的 fd 就判活内存镜像。磁盘字节每次 `open → pread64 → close`；批量搬运用 `ImageReader` 一次 open 多次 pread、析构 close |
 | 镜像文件名 | `<cache>/.artwork/.art_cache_<pid>_<idx>.bin`（`crc_snapshot.cpp:76` 的 `snprintf`、`:445` 的 `"%s/.artwork"`）—— 子目录规避「只扫一层」的目录检测；memfd 名 `art-cache`；**解析命名不要用 `sscanf`**（`:624-650`） |
 | 重建节流 | `kMinRefreshIntervalNs = 250ms`（`crc_snapshot.cpp:48`）+ `SnapshotSlot::last_refresh_ns` 原子快路径；`ready`/`filled` 也是 `std::atomic<bool>` |
@@ -153,13 +153,13 @@ gate asm: 保持 bl + 显式恢复 sp
 
 ### 总开关
 
-| 环境变量 | 效果 |
+| 历史环境变量 | 效果（均已移除） |
 |---|---|
-| `BOX_CRC_DISABLE=1` | `crc_init.cpp:22-25` 直接跳过整个 `preload_init()` |
-| `BOX_CRC_FILE_REDIRECT=0` | `crc_filehook.cpp:223-232` 关磁盘侧重定向，**同时关视图修正层** |
-| `BOX_CRC_MODULES` | 目标模块列表，默认 `libc.so,libart.so` |
+| `BOX_CRC_DISABLE=1` | 曾直接跳过整个 `preload_init()`（crc 未注册时本就无意义，已删） |
+| `BOX_CRC_FILE_REDIRECT=0` | 曾关磁盘侧重定向（现已默认开启，无 env 门控） |
+| `BOX_CRC_MODULES` | 曾指定目标模块列表（现固定 `libc.so,libart.so`） |
 
-此外 `preload.cpp:85` 的注释行是**模块级总开关**（默认不注册）—— 两层门控不要混淆。
+此外 `preload.cpp` 的注释行是**模块级总开关**（默认不注册）—— 这是唯一仍生效的门控。
 
 ## 硬约束 / 陷阱（速查）
 
