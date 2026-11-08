@@ -27,10 +27,10 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | 路径 | 内容 |
 |---|---|
 | `app/` | 宿主 App（UI、应用列表、设置、插件管理），namespace `xin.micro.blackboxa` |
-| `Bcore/src/` | `BlackBoxCore` 入口 + `server/`（进程/包/Activity/广播/Job/账户/定位服务端） |
+| `Bcore/src/` | `BlackBoxCore` 入口 + `server/`（进程/包/Activity/广播/Job/账户/定位服务端）+ `main/jni/`（宿主 `libbmlink.so`：`bmlink.cpp` 与 `link/` 下 **service 专属** 的 `link_service.*` / `link_ancestry.*`，见 §4.7） |
 | `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 各系统服务 + `delegate/` + `fixer/`）、`provider/`、`env/`、`plugins/`、`stub/`、`managers/` |
 | `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、server 共享接口、`utils`（`ProcessCore`、`BuildCompat`…） |
-| `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,lsplant}` + `vmcore.cpp` |
+| `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,lsplant}` + `vmcore.cpp`；`jni/link/` 只放访客侧 + 两端共用的 link 源码（`link_client.*` / `link_hidden.*` / `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
 | `plugins/` | **全部插件源码**（每个子目录一个 Gradle 模块）：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，纯 Java）、`plugin-example`（插件模板，含最小 native 示例） |
@@ -489,7 +489,9 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 ### 4.1 preload 框架（`preload.cpp`）
 
 - `register_builtin_modules()`(:70) 注册 **3 个模块**（另有 `link`=500，见 §4.7），**priority 决定顺序**：
-  `hide`=100（注释标了 `//会有严重问题`）、`io`=200、`syscall`=300、`link`=500。
+  `hide`=100、`io`=200、`syscall`=300、`link`=500。
+  （`hide` 那行原来的 `//会有严重问题` 已删：那个注释说的是**旧版 hide 无条件改写内存视图**
+  —— 相邻 VMA 合并 + 内存段换匿名页 + 整条删模块，见 §4.4 的重构。）
   `link` 排在最后是因为要接管 `hide` 的 maps 行过滤器（以及 phdr 的额外伪装判定），
   必须等 `hide` 把 hook 装好。
   `crc`=400 那行在 `:78` **被注释掉了**（`6f692e0` 起）：crc 代码仍编译进
@@ -773,26 +775,115 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
   （`exec_env.cpp`，约 60KB）**全部放 `.bss`**。不要再往栈上加 `PATH_MAX` 数组。
 - 三件内核/链接器提前消费、必须在这里处理的事：shebang 解释器路径、ELF `DT_RUNPATH`→`LD_LIBRARY_PATH`、
   SELinux（用 `linker64 PROGRAM ARGS` 代跑，`kSystemLinkerPath = "/system/bin/linker64"`）。
-- 下发环境变量：`BOX_VM_PRELOAD=1` + 至多 6 个 `BOX_*` + `LD_LIBRARY_PATH`/`LD_PRELOAD`，共 8 项
-  （`kInjectedEnvEntries`）；旧的 `BOX_IO_*`/`BOX_VM_*` 会被丢弃。`build_exec_env` 返回 nullptr
-  表示溢出/不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。
+- 下发环境变量：`BOX_VM_PRELOAD=1` + `BOX_HIDE_FEATURES=<掩码>` + 至多 6 个 `BOX_*` +
+  `LD_LIBRARY_PATH`/`LD_PRELOAD`，共 10 项（`kInjectedEnvEntries`）；旧的
+  `BOX_IO_*`/`BOX_VM_*`/`BOX_HIDE_*` 会被丢弃（bionic `getenv` 取第一个匹配项，不丢旧值会盖住
+  新值）。`build_exec_env` 返回 nullptr 表示溢出/不可用，调用方沿用原 envp 并记一条
+  `env-overflow` 轨迹。
 - 失败轨迹：`<internal_prefix>/exec_trace.log`，限 200 行（`kTraceLineLimit`），只用 `write(2)`。
 
 ### 4.4 `hide/`（反检测的“视图层”）
 
-- `map_hider`：hook libc `read`，对 `/proc/self/maps`、`/proc/<pid>/maps`、`/proc/self/task/<tid>/maps`
-  的读取结果做**相邻 VMA 合并**（隐藏 inline hook 把段拆碎的痕迹）。对外挂点：
-  `set_maps_line_filter` / `set_read_sink`（crc 用）/ `set_fd_close_sink` / `has_map_read_hook` /
-  `has_fd_close_hook`。过滤器在 read **热路径**上 → 必须无锁、不阻塞、不可再调 libc `read`。
-- `memory_hider`：把本库目录下的注入库（`hide_init.cpp:30` 的 `kHiddenLibraries[]`：vmcore /
+**总原则：hide 只改“别人看到的视图”，绝不碰真实内存布局。** 任何会改变映射拓扑（VMA 数量、
+边界、文件后备）的动作都属于“破坏性隐藏”，默认关闭 —— 因为这类动作会让所有按 maps 工作
+的扫描器（GameGuardian 扫 A 内存、Frida 枚举模块、Unity 的 allocator 自检）看到**自相矛盾**
+的地址空间。历史上 `preload.cpp` 里那行 `//会有严重问题` 说的就是这个。
+
+- **策略层 `hide_policy.{h,cpp}`（所有 hide 行为的唯一开关）**：8 个位，`uint32_t` 掩码。
+  | 位 | 名称 | 默认 | 作用 |
+  |---|---|---|---|
+  | `1u<<0` | `kHideMapsFilter` | **开** | maps 行过滤（隐藏 lib 名单，link 下发） |
+  | `1u<<1` | `kHideMapsMerge` | **关** | 相邻 VMA 合并（改写分区拓扑） |
+  | `1u<<2` | `kHideMapsCrossProcess` | **关** | 对 `/proc/<pid>/maps`（非 self）也过滤 |
+  | `1u<<3` | `kHideMemoryReplace` | **关** | 内存段换匿名页（`mremap` 覆盖活映射） |
+  | `1u<<4` | `kHideProbeModule` | **关** | 整条删 `libvat_native.so` 记录 |
+  | `1u<<5` | `kHideModuleDisguise` | **开** | `dl_iterate_phdr` 把路径改成 `/apex/...` |
+  | `1u<<6` | `kHideFakeProp` | **开** | 6 个 `__system_property_*` 伪造 |
+  | `1u<<7` | `kHideFakeBuild` | **开** | JNI 覆写 `android.os.Build.*` |
+
+  - `kHideAllFeatures`（全 8 位）= 旧行为；`kMinimalHideFeatures = kHideMapsFilter`；
+    `kDefaultHideFeatures = MapsFilter|ModuleDisguise|FakeProp|FakeBuild`（**不含 cross-process**：
+    读别人进程 maps 的基本只有内存扫描器，动它等于直接动手打 GameGuardian 的要害）。
+  - `normalize()` 强制两条不变量：**没有 maps-filter 就没有 merge/mem-replace**（过滤器都没了就
+    谈不上“隐藏后修复视图”）；**开 merge 必带 cross-process**（合并本来就是给跨进程扫描器看的）。
+  - 名字/别名：`maps-filter`(maps,mapfilter,filter,hiddenlibs)、`maps-merge`(merge,coalesce)、
+    `maps-cross-process`(crossproc,cross)、`mem-replace`(mem,memory,anon,memreplace)、`probe-module`(probe,vat)、
+    `module-disguise`(disguise,phdr,name)、`fake-prop`(prop,property)、`fake-build`(build)；
+    另有 `all`/`full`、`none`/`off`/`0`、`default`、`minimal` 四个集合名与十进制/`0x` 掩码。
+  - 环境变量：`BOX_HIDE_PROFILE=minimal|default|full`、`BOX_HIDE_FEATURES=<spec>`（替换）、
+    `BOX_HIDE_OFF=<spec>`、`BOX_HIDE_ON=<spec>`；四个按上列顺序叠加。spec 用 `,`/空格/`+`/`|`/`;`
+    切分，`-x`/`--x` 表示关。未知 token 只 `LOGW` 不报错（配置错误不该让 hide 整个失效）。
+  - 运行期入口：`VMCore.setHideFeatures(int)` / `VMCore.getHideFeatures()`（JNI →
+    `set_hide_features`，改完立刻重跑自检）。已经装上的 hook **不会卸载**，关掉只是让回调里
+    不再改写。
+  - 策略沿 exec 链继承：`io/exec_env.cpp` 往访客 envp 里塞 `BOX_HIDE_FEATURES=<十进制掩码>`
+    （`kInjectedEnvEntries = 10`，缓冲 `EnvScratch::box_hide_entry[64]`），并丢弃调用方传进来
+    的旧 `BOX_HIDE_*`（bionic `getenv` 取第一个匹配项，不丢就会盖住新值）。
+
+- `map_hider`：hook libc `read`（+ `close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps`、
+  `/proc/self/task/<tid>/maps`、`/proc/<pid>/maps` 的**读取结果**做行过滤 / 相邻 VMA 合并。
+  对外挂点：`set_maps_line_filter` / `set_read_sink`（crc 用）/ `set_fd_close_sink` /
+  `has_map_read_hook` / `has_fd_close_hook` / `verify_map_view` / `set_map_hider_enabled`。
+  - 过滤器在 read **热路径**上 → 必须无锁、不阻塞、不可再调 libc `read`。
+  - **fail-open 是硬要求**：`handle_line` 包在 `handle_line_guarded` 的 try/catch 里，转换失败
+    就把该 fd 标成 `broken` 并把原始字节原样交回（`mark_broken` 只 `LOGW` 一次）。宁可漏隐藏，
+    也不能让调用方少拿到字节 —— 少字节会让解析器读到半行/错位的 maps。
+  - **关掉之后也要把欠的字节交完**：`g_enabled == false`（`set_map_hider_enabled(false)`，link 自检
+    失败或 `setHideFeatures` 关掉时）不能直接 `passthrough_read` —— 那条 fd 的 `out`/`raw` 里可能还压着
+    已经从内核读走、尚未交给调用方的字节，直接透传会让调用方从当前内核偏移继续读，这些字节就永久
+    缺失（又是“maps 少一段”）。改走 `drain_or_passthrough()`：锁外 `classify_fd` 确认 fd 还是同一种
+    maps 文件（防 dup2/close_range 换掉后的残留文本污染上层数据）→ 锁内 `collapse_output()`
+    （`flush_pending_verbatim` + 把 `raw` 尾巴并进 `out`）→ 吐出剩余字节。交完之后**只 CAS 清自己
+    那一格、不 delete**：别的线程可能已取到这个裸指针在锁外读 `stream->smaps`，立即释放就是
+    use-after-free（同 `hooked_read` 里“fd 被换掉”那条路径的做法）。
+  - **`read` 里任何分支都不许返回 0 冒充 EOF**：`hooked_read` 中「读内核期间 fd 被回收」的分支原本
+    `return 0`，等于把刚读到的 chunk 吞掉并告诉调用方文件结束，扫描器会把只读了一半的 maps 当完整
+    文件 —— 现在改成把 chunk 原样 `memcpy` 出去。同理 `out.erase` 包了 try/catch（失败就 `clear()`，
+    字节已经拷出去了）。
+  - 被丢弃的行同样要 `flush_pending()`：否则 pending 会留到后面某行才 flush，**输出顺序**就和内核
+    顺序不一致（隐藏区间之后的那一行会先于 pending 输出）。注意 `can_merge()` 要求
+    `next.start == previous.end`，地址严格相接，所以跨空洞的合并本来就不可能 —— 不要把它当理由。
+  - **`pending_raw` 是合并条目的原文回流**：`MapsStream::pending_raw` 累积参与当前合并条目的每一行
+    （过滤之后的版本）。合并一旦被策略关掉而某条流里还压着 pending，`pending.prefix` 是首行前缀
+    （起始地址）、`pending.end` 已是末行结束地址，拼起来就是内核里不存在的区间。所以收尾必须走
+    `flush_pending_by_policy()`（merge 开 → `flush_pending()`；merge 关 → `flush_pending_verbatim()`
+    逐行吐原文）。凡是"重置这条流"的地方都必须调 `drop_pending()`（清 `has_pending` + `pending_raw`），
+    否则残留原文会在下次 flush 时重复输出 —— 当前 5 处：`handle_line_guarded` catch、`process_lines`
+    final catch、`reset_stream`、`hooked_read` 的 kernel_position 不一致重置、`hooked_read` append 失败。
+  - 快路径：行过滤器为 null、未开 merge、且该 fd 无转换状态时直接 `passthrough_read`，一次
+    `readlinkat` 都不做。改策略时可安全降级（有状态的 fd 走慢路径）。
+  - 锁序铁律（注释里写死，别动）：`classify_fd` 用裸 `readlinkat`；`lookup_stream` 不取锁；
+    向内核发 `read` 必须在锁外；`release_stream` 的 `delete` 在锁外。否则 ART CMC GC 的
+    userfaultfd 缺页路径锁序反转 → `userfaultfd: MOVE ioctl seems unsupported` + SIGBUS。
+- **`verify_map_view()` 自检（新增的不变量检查）**：三份快照 —— 原始（hook 外 `syscall(__NR_read)`）
+  → hook 视图 → 原始。**invariant：hook 视图里的每个 `start-end` token 必须在那两份原始快照里
+  出现过**（被隐藏的行可以不出现，但不许凭空多出）。用两份原始快照是因为 maps 是活视图，两次
+  读取之间随时有 mmap/munmap，只看一份会把新加载的模块误判成伪造区间。只在"两份都没有"时才
+  `LOGE` 并返回 false。开启 merge 时自动跳过（merge 的设计就是改拓扑）。read 不到 maps 视为
+  环境限制 → 返回 true（不因为读不到就把功能关掉）。
+  - 调用点：`link/link_hidden.cpp` 的 `set_hidden_libraries()`（行过滤器刚生效、第一次真正改写
+    视图的时刻）→ 失败则 `set_map_hider_enabled(false)` 并 `LOGE`；`VMCore.setHideFeatures()`
+    改完策略后同样重跑。
+- `memory_hider`：把本库目录下的注入库（`hide_init.cpp:33` 的 `kHiddenLibraries[]`：vmcore /
   vmpreload / lzma / dobby / lsplant / bytehook / shadowhook，共 **7** 个）的内存映射替换为
-  匿名映射，使其不再出现在 maps。
+  匿名映射（`mmap` 匿名 + memcpy + `mprotect` + `mremap(MREMAP_FIXED)`）。**默认关闭**：它让文件
+  后备的 exec/data 段变成匿名页，对扫描器就是“凭空多出的 A 区间”，并且与 linker 的 link_map
+  记账脱钩（不可 dlclose）。实测长期 `replaced 0`，纯风险无收益。
 - `phdr_hider`：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口的
   `b` 解目标），对**外部回调**隐藏本库目录与 `/virtual/cache|system`、`/files/.shim/` 下的模块；
   框架自己的回调（`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so。
   `filtered_callback` 传给回调的 `size` 必须是**复制后的大小**（对方头文件更新会导致回调读越界）。
+  - `kHideModuleDisguise` 关 → 直接 `bridge->callback(info, size, data)` 不碰 `dlpi_name`。
+  - `kHideProbeModule` 关（默认）→ 不再整条删 `libvat_native.so`。整条删是“对任何枚举模块的工具
+    都直接删数据”，代价远大于收益。
 - `fake_prop` / `fake_build`：hook 属性读取入口 + JNI `SetStaticObjectField` 覆写
-  `android.os.Build.BRAND/MODEL/DEVICE`（JNI 写 final 字段合法）。
+  `android.os.Build.BRAND/MODEL/DEVICE`（JNI 写 final 字段合法）。`hooked_find` 会把**自己造出的**
+  `prop_info*` 交给调用方，所以只有 `read_callback` 已接管时才这么做；直接读结构体字段的调用方
+  会看到伪造结构里的内容（类型混淆面）。两项分别由 `kHideFakeProp` / `kHideFakeBuild` 门控。
+- 初始化顺序（`hide_init.cpp::preload_init`）：`apply_hide_environment()` → map hider（仅当
+  `MapsFilter|MapsMerge`）→ fake_prop（`kHideFakeProp`）→ `own_library_dir()` → phdr hider（仅当
+  `ModuleDisguise|ProbeModule`）→ memory hider（`kHideMemoryReplace`，否则直接 return）。
+  每一步都打 `LOGI` 说明"做了什么 / 被策略跳过"，方便对日志二分。
 
 ### 4.5 `syscall/`（应用 SO 里的 `svc #0` 观察点）
 
@@ -1017,7 +1108,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 - `link_registry`：`register_handler(functionId, Handler)` / `dispatch_handler` 是「互相调用对方 native 函数」的函数表，`Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`。**dispatch 时不持锁调 handler**（handler 内部再注册会自锁）。载荷超过 `kMaxPayload=64KB` 时回 `kErrTooLarge` 并回空数组，**不截断**。
 - `link_hidden`：运行期下发的「需要隐藏的 so 列表」，接的是 `hide/map_hider.h` 的 `set_maps_line_filter` + **新增的** `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在 socket **注册回包里就地带回并立刻应用**，不等后续推送。
 - `link_shm`：每端一块 256KB 的环形区（`kRegionCapacity=256*1024`，头 4KB，记录 = `u32 length` + 数据，可跨环尾两段拷）。同步用 `__atomic_*` 的 acquire/release，**不用 `PTHREAD_PROCESS_SHARED` 互斥量**（单生产者单消费者不需要锁，bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_create=279, MFD_CLOEXEC)`（`memfd_create` 的 libc 包装是 API 30 才有，minSdk 23 只能走 syscall），失败退回 `/dev/ashmem`。
-- 构建：`libvmpreload.so` 编 `link_registry/link_hidden/link_client/link_socket/link_shm/link_ancestry`（`BOX_LINK_SOURCES`，`preload.cpp` 里 `register_module("link", &box::link::preload_init, 500)`）；`link_service.cpp` **只**编进宿主 `libbmlink.so`（`Bcore/src/main/jni/`，`Bcore/build.gradle` 新增了 `externalNativeBuild`）。`bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程时符号串味。
+- 构建（按工作范围分目录，**service 侧不放在 box-native**）：`libvmpreload.so` 编 `Bcore/box-native/src/main/jni/link/` 下的 `link_registry/link_hidden/link_client/link_socket/link_shm`（`BOX_LINK_SOURCES`，`preload.cpp` 里 `register_module("link", &box::link::preload_init, 500)`）；`Bcore/src/main/jni/link/` 下的 `link_service.*`（注册表/下发/反向调用）与 `link_ancestry.*`（祖先链归属，唯一调用方是 `link_service.cpp` 的 `resolve_client`）**只**编进宿主 `libbmlink.so`（`Bcore/src/main/jni/`，`Bcore/build.gradle` 新增了 `externalNativeBuild`），该库再从 box-native 取两端共用的 `link_registry/link_socket/link_shm`。`bmlink` 的 `target_include_directories` 挂三个根：本模块 `jni/`（`link/link_service.h`）、`box-native/.../jni/link/`（共用头裸名互引）、`box-native/.../jni/`（`log.h`）。`bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程时符号串味。
 - ⚠️ **绝不能在 socket 连接的读线程里对同一条连接发同步请求**（例如 `kSockRegister` 里调 `push_*_to`）：回包没人读，必然等满 800ms 超时。配置/隐藏名单必须随注册回包一起返回。同理，**客户端的读线程必须在发注册请求之前启动**（`start_reader` 要排在 `client_register` 前面），否则注册回包同样没人读 —— 症状就是 `link-sock: request 1 to pid X timed out` 每 800ms 刷一次、无限重连。
 - ⚠️ **取锁顺序固定 `mutex → region_mutex`**，且任何会回调 Java 的函数（`config_for` / `resolve_client`）都必须在**锁外**调用 —— 它内部会再取同一把 `mutex`，也会进 `BProcessManager` 自己的锁，持锁调用必自锁。`service_set_remote_config` 因而拆成「锁内抓快照 → 锁外算配置 → 锁内写回 → 锁外推送」四步。
 - ⚠️ **`Connection` 用引用计数（`refs`）而不是 `unique_ptr`**：读线程停在 `poll(conn->fd)` 上时，另一线程删掉对象就是 UAF。`find_connection` 返回值**已 retain**，用完必须 `release_connection`。关闭走 `close_connection`（会回调 `peer_gone`），不要直接 `close(fd)`。
@@ -1028,7 +1119,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 
 ### 4.8 环境变量总表
 
-（grep 全仓 `getenv("BOX_` 得到的完整清单，共 18 个。`BOX_IO_GUEST` 只剩注释、代码已不读。）
+（grep 全仓 `getenv("BOX_` 得到的完整清单，共 22 个。`BOX_IO_GUEST` 只剩注释、代码已不读。）
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
@@ -1047,6 +1138,10 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 | `BOX_HOOK_DEBUG` | PLT 腿把 bytehook/shadowhook 切到 debug 日志（含 `BYTEHOOK_CALL_PREV` 相关问题排查） | 关 |
 | `BOX_LINK_HIDDEN` | link 的**兼容层**：逗号分隔的需要隐藏的 so 短名。preload 阶段先按它过滤 maps，连上 service 后由服务端权威名单覆盖 | 未设 |
 | `BOX_LINK_IDENTITY` | link 的**兼容层**：`vuid,userId,baseVUid,packageName,processName`。不设也行 —— socket 通道会靠 `SO_PEERCRED` + 祖先链归属身份 | 未设 |
+| `BOX_HIDE_PROFILE` | hide 策略档位：`minimal` / `default` / `full`（`full` = 旧行为，含 VMA 合并 + 内存换页 + 整条删模块） | `default` |
+| `BOX_HIDE_FEATURES` | hide 策略掩码/名单，**替换**当前值。也由 exec 下发继承给访客 | 未设 |
+| `BOX_HIDE_OFF` | 关掉指定 hide 项，逗号分隔（如 `merge,memreplace,probe`） | 未设 |
+| `BOX_HIDE_ON` | 打开指定 hide 项（在 OFF 之后生效） | 未设 |
 
 ---
 
@@ -1267,6 +1362,12 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
     **已知残留**：API 23~29 没有 squash，极端包（数千组件）仍可能撞 1MB binder 限制得到
     `FAILED BINDER TRANSACTION` —— 这是 `c4deefd` 之前就存在的旧限制，**不能再用「置 null 换体积」来修**；
     真要解决只能限制返回的组件数或分批取。
+14. **service 侧源码必须留在 `Bcore/src/main/jni/link/`，不能挪回 box-native**（`0.8.21` 后的目录约定）：
+    `link_service.*` / `link_ancestry.*` 只编进 `libbmlink.so`，而 box-native 的 `link/` 只放访客侧
+    与两端共用源码。若把 service 文件放回去，`Bcore/src/main/jni/CMakeLists.txt` 的
+    `target_include_directories` 三个根会解析不到 `link/link_service.h`；反过来把共用头
+    （`link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`）
+    搬到宿主模块也会让 `libvmpreload.so` 断供 —— 两个 .so 各编一份是靠同一份源码保证版本一致的。
 
 ---
 
@@ -1337,6 +1438,8 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.21+ | 待提交 | **fix: hide 模块破坏性过强 —— 抽策略层 + 三项危险隐藏默认关闭 + 视图自检自动降级**。现象：启用 native hide 后 GameGuardian 扫不到 A（匿名）内存，`preload.cpp` 里 `register_module("hide", ...)` 一直挂着 `//会有严重问题`。根因是 hide 无条件改写**所有工具共用的 maps 视图**：① `map_hider` 做相邻 VMA 合并（改分区拓扑）；② `handle_line` 丢弃被隐藏行时没有 `flush_pending`，pending 拖到后面才 flush，输出顺序与内核不一致（**更正旧记录**：`can_merge` 要求 `next.start==previous.end`，跨空洞合并本来就不可能，真问题是顺序）；③ `memory_hider` 把 7 个注入库的文件后备段换成匿名页（扫描器看到凭空多出的 A 区间，且与 link_map 记账脱钩，实测长期 `replaced 0`）；④ `phdr_hider` 整条删 `libvat_native.so` 记录。**改**：新增 `hide/hide_policy.{h,cpp}` —— 8 位掩码策略层（`kHideMapsFilter` / `kHideMapsMerge` / `kHideMapsCrossProcess` / `kHideMemoryReplace` / `kHideProbeModule` / `kHideModuleDisguise` / `kHideFakeProp` / `kHideFakeBuild`），`kDefaultHideFeatures` 只留 filter + disguise + fake-prop + fake-build（跨进程 maps 默认也不碰），`normalize()` 保证「无 filter 则无 merge/mem-replace」「开 merge 必带 cross-process」；`BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON` 四个环境变量，`io/exec_env.cpp` 下发 `BOX_HIDE_FEATURES=<掩码>` 让策略沿 exec 链继承（`kInjectedEnvEntries` 8→10、新增 `EnvScratch::box_hide_entry[64]`、envp 过滤加 `BOX_HIDE_` 前缀）；`VMCore.setHideFeatures(int)` / `getHideFeatures()` 提供运行期开关（注入的 hook 不卸载，只停止改写）。`map_hider.cpp`：`handle_line` 丢弃行前 `flush_pending`，并新增 `MapsStream::pending_raw` + `flush_pending_verbatim()` / `flush_pending_by_policy()` / `drop_pending()` 处理「合并开着时压下的 pending 在策略关掉后仍会被拼成假区间」；合并受 `kHideMapsMerge` 门控、关闭时跳过解析；非 self 的 `/proc/<pid>/maps` 受 `kHideMapsCrossProcess` 门控；`passthrough_read` 快路径（无过滤器+无合并+该 fd 无状态时不分类）；`handle_line_guarded` 的 try/catch + `MapsStream::broken` 降级，转换失败就把原始字节原样交回（**fail-open**：宁可漏隐藏也不能少字节）；`hooked_read` 里“读内核期间 fd 被回收”的分支原本 `return 0`（等于吞掉刚读到的 chunk 并冒充 EOF，扫描器会把只读了一半的 maps 当完整文件）改为把 chunk 原样交出；`g_enabled == false` 时新增 `drain_or_passthrough()`，先 `collapse_output()` 把该 fd 欠的 `out`/`raw` 字节退回原文交完再清槽，避免“关掉的那一瞬间丢一段”。新增 `verify_map_view()` 自检：原始/hook/原始三份快照，要求 hook 视图里每个 `start-end` token 在两份原始快照里出现过（用两份是因为 maps 是活视图，避免把新加载模块误判成伪造区间），不一致就 `LOGE` 返回 false；`link_hidden::set_hidden_libraries` 与 `VMCore.setHideFeatures` 两处调用，失败即 `set_map_hider_enabled(false)`。`phdr_hider.cpp` 与 `fake_build.cpp` 的改写分别受 `kHideProbeModule` / `kHideModuleDisguise` / `kHideFakeBuild` 门控。`hide_init.cpp` 重写为按策略逐项安装并 `LOGI` 说明跳过原因，删掉原 `/* */` 里 11-07 13:21 的 `replaced 0` 历史日志。不动 `can_merge` / 行过滤器语义 / read 热路径锁序（ART CMC GC 的 userfaultfd 锁序反转会 SIGBUS）。**默认行为变化**：merge / mem-replace / probe / cross-process 关；`BOX_HIDE_PROFILE=full` 恢复旧行为。 |
+| 0.8.21+ | 待提交 | **refactor: native link 按工作范围拆分目录 —— service 侧移出 box-native**。用户要求「把 box-native 中属于 service 的部分移动到 Bcore/src/main/jni，方便区分代码的工作范围而不是混合在一起」。**改**：`link_service.{h,cpp}` 与 `link_ancestry.{h,cpp}` 从 `Bcore/box-native/src/main/jni/link/` `git mv` 到 `Bcore/src/main/jni/link/`（前者本来就只编进 `libbmlink.so`，后者全仓唯一调用方是 `link_service.cpp` 的 `resolve_client`，客户端零使用）；两端共用的 `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*` 与访客专属的 `link_client.*` / `link_hidden.*` 留在 box-native。`Bcore/src/main/jni/CMakeLists.txt`：源码清单改为本地 `link/link_service.cpp` + `link/link_ancestry.cpp` + 3 个 `${BOX_NATIVE_JNI_DIR}/link/*.cpp`，`target_include_directories` 从 1 个根扩到 3 个（`${CMAKE_CURRENT_SOURCE_DIR}` / `${BOX_NATIVE_JNI_DIR}/link` / `${BOX_NATIVE_JNI_DIR}`，分别解析 `link/link_service.h`、共用头裸名、`log.h`）；`bmlink.cpp` 的 `"link/link_protocol.h"` / `"link/link_registry.h"` 改为裸名。`Bcore/box-native/src/main/jni/CMakeLists.txt` 的 `BOX_LINK_SOURCES` 删 `link/link_ancestry.cpp`（客户端不再编这段死代码）。同步 `Bcore/build.gradle`、`bmlink.cpp`、`link_socket.cpp` / `link_client.cpp` 注释、`docs/link.md`（模块划分拆成两表 + 相关文件 + 三处路径引用）、§1 路径表、§4.7 构建说明、§5 新增第 14 条目录约定风险。**没动协议与任何逻辑**，不编译验证（AGENTS.md 要求只交付代码）。 |
 | 0.8.12-W | 待提交 | **fix: `getPackageInfo` 跨 binder 崩 NPE（Minecraft PE 等访客启动即死）**。现象：`com.mojang.minecraftpe` 在 `MainActivity.setupCrashHunter → NTCrashHunterKit.init → CUtil.getVersionName` 调 `getPackageInfo` 时收到 `NullPointerException: Attempt to invoke virtual method 'void android.content.pm.ApplicationInfo.writeToParcel(...)' on a null object reference`，栈顶是 `Parcel.createExceptionOrNull`，且**调用链里没有任何服务端帧**（说明 NPE 是在服务端序列化 reply 时抛出、被 `Binder.execTransact` 转成错误码，客户端 `readException()` 再构造同名异常）。**根因**：`0.7.14`（`c4deefd`）为绕开 1MB binder 限制新增的 `PackageManagerCompat.stripComponentApplicationInfo()` 把 activities/receivers/services 的 `applicationInfo` 置 null，而 AOSP `ComponentInfo.writeToParcel` 第一句就是 `applicationInfo.writeToParcel(dest, flags)`，**android-5.1.1 ~ android-37.0 全版本都不判空**（逐 tag 核对过源码）→ 只要 flag 带 `GET_ACTIVITIES`/`GET_RECEIVERS`/`GET_SERVICES` 就必崩；`getInstalledPackages` 因为内部复用 `getPackageInfo` 也一起中招。**改**：① `stripComponentApplicationInfo` → `shareComponentApplicationInfo`，所有组件的 `applicationInfo` 指向 `PackageInfo.applicationInfo` **同一实例**；Android 11(API 30)+ 的 `ApplicationInfo.writeToParcel` 首行 `dest.maybeWriteSquashed(this)`（`PackageInfo.writeToParcel` 开头 `allowSquashing()`、结尾 `restoreAllowSquashing()`）会把重复实例压成「首份全写 + 后续 4 字节回指」，2098 个 activity 的体积回到 1 份；API 23~29 无 squash，退化为整份写，与 AOSP 原生 `PackageParser.generateActivityInfo`（同样是每组件一份）一致，仍不崩。**必须是同一实例**：`maybeWriteSquashed` 走 `ArrayMap<Parcelable,Integer>` 身份比较，`ApplicationInfo`/`ComponentInfo`/`PackageItemInfo` 都没重写 `equals/hashCode`，`new ApplicationInfo(...)` 出来的副本不会被去重。② `generateActivityInfo`/`generateServiceInfo`/`generateProviderInfo` 改用新增的 `generateComponentApplicationInfo()`，在 `generateApplicationInfo()` 返回 null 时用 `fallbackApplicationInfo()`（`new ApplicationInfo()` + packageName/sourceDir/publicSourceDir + `Process.myUid()`）兜底，**组件级永不返回 null**；`generatePackageInfo` 里 `pi.applicationInfo` 走同一个兜底（`PackageInfo.writeToParcel` 允许 null 写 0，但客户端要靠它补组件，别留空）。③ `generateApplicationInfo()` 去掉「host `getApplicationInfo` 抛异常就 `return null`」，改 `catch (Throwable)` 记日志 + `ai.uid = baseApplication != null ? baseApplication.uid : Process.myUid()`，L 的 `scanPublicSourceDir`/`scanSourceDir` 仅在 `baseApplication != null` 时复制；`getPackageArchiveInfo()` 结果判空（apk 被删时它会返回 null）。④ `checkUseInstalledOrHidden()` 容忍 `appInfo == null`（原来 `appInfo.packageName` 直接 NPE）。⑤ `generatePackageInfo` 的 activities/receivers/services 循环改为**过滤 null**后再 `trimToSize`（原来 `num` 恒等于 N，数组里会留空洞，`PackageInfo.writeToParcel` 遇到 null 元素写 0、客户端拿到 null 组件）。⑥ 客户端 `BPackageManager.restoreComponentApplicationInfo` 由「每组件 `new ApplicationInfo(...)`」改成共享同一实例，并给 int 版 `getPackageInfo(String,int,int)` 与两个 `getInstalledPackages` 补上 restore（原来只有 long 版做）。⑦ `LitePackageManagerStub` 的 11 个查询 hook（getPackageInfo/getApplicationInfo/getActivityInfo/getServiceInfo/getReceiverInfo/getProviderInfo/resolveIntent/resolveContentProvider/getInstalledApplications/getInstalledPackages/queryContentProviders）统一包进 `queryFailOpen(...)`：`catch (Throwable)` → `Log.w(TAG, ...)` → 返回 null，让 hook 退化成纯转发，避免服务端任何异常直接打死访客进程。细节见 §5.5-13 |
 | 0.8.12-W | 待提交 | **fix: crc 对 `libvat_native.so` 的 libc 完整性检测漏拦 —— 改用「加载时同步插桩」**。现象：检测报 13 项「可执行段被改写」（libc base 0x7d414a4000，偏移 0x75000…0xd5000，涉及 access/chmod/opendir/stat/fopen/execve/chroot/read/pread 等），即 crc 完全没挡住。**归因**：13 项里**没有一项**是「libc 磁盘读取身份不一致」——若 gate 真把 `openReadonlyRaw()` 那次 `openat2` 换成了镜像，检测方随后 `newfstatat(fd,"",AT_EMPTY_PATH)` 与 `newfstatat(path)` 的 st_dev/st_ino 必然不等，必报该条。没报 → **gate 从未拦到那次 openat2** → 检测方读到真实 `libc.so`，活内存里所有 inline 补丁全部暴露。根因是时序：检测方 mmap 匿名页写 `orr x8,xzr,x6; svc #0; ret`、mprotect 成 r-x，然后用它发 openat2；crc 只有「后台线程轮询 maps」这条异步路径（原最早 50ms 一轮），而跳板从 mprotect 到首次调用只隔几十条指令，轮询赢不了 —— 必须改成同步路径。**改**：① `syscall/syscall_hook.{h,cpp}` 新增 `register_library_load_observer`（`kMaxLibraryLoadObservers=4`，表项+release 计数发布），在 `on_load_return` 里于 `scan_after_load` **之前**同步分发 —— 此刻 linker 已完整发布该 so、调用方才刚拿到句柄（Android 在 dlopen 内部已跑完 constructor，所以挡的是「拿到句柄后的第一件事」，对 JNI 库即 JNI 注册 + 那次 Java→native 调用）。② `crc/crc_svcbridge.cpp` 注册 `on_library_loaded`：`is_app_so_path` → 抽出 `instrument_library()`（先 `add_image_module` 进镜像，再 `scan_exec_ranges` 装 mprotect/openat/openat2/newfstatat/fstat/statx 站点）→ `sweep_anonymous_stubs()`；`instrument_probe_modules()` 复用同一函数；`install_svc_bridge()` 末尾先对已加载库同步跑一次。③ 并发：`g_scanned_libraries`/`g_sites_instrumented`/`g_patched_sites` 现在被巡检线程与 dlopen 返回点线程共用，加 `std::recursive_mutex g_instrument_mutex`。④ 巡检节奏 50ms/200ms/1s → 5ms(前3s)/20ms(到30s)/100ms(到2min)/1s，且本轮扫到新库立即 `sweep_anonymous_stubs()`。⑤ `crc/crc_memread.cpp` 的 `install_memory_hooks()` 在**所有模块都有镜像容器**时直接返回：`sanitize_memory` 本来就会跳过这些模块，那套 libc inline hook 对结果零影响，却正是 0xd5000 段 `read/pread/preadv/readv` 的补丁来源；`crc_init.cpp` 因此把 `prepare_image_files()` 提到它之前。细节见 §4.6/§5.5-3 |
 | 0.8.12-W | 待提交 | **feat: native link —— 宿主的 native 注册表 + 双向 native 调用通道（socket 控制面 + 共享内存数据面）**。动机：`vmpreload` 会被 LD_PRELOAD 进 vapp **及其所有子进程**，其中绝大多数没有 ART（`ProcessBuilder` 起的 `ls -la /` 就是），以前只能靠 `BOX_IO_*` 环境变量传参，且宿主没有任何手段反向指挥它们。**改**：① 访客侧 `Bcore/box-native/src/main/jni/link/`（编进 `libvmpreload.so`）——`link_protocol.h`（事务码、`ClientInfo`/`RemoteConfig`、上限常量）、`link_wire.h`（socket 用的字节流编解码，**不用 Parcel**）、`link_socket.*`（AF_UNIX/`SOCK_SEQPACKET` 抽象命名空间 `\0blackbox.link.<uid>`，地址只由 `getuid()` 推导，`SCM_RIGHTS` 传 fd，引用计数的 `Connection`，`pthread_atfork` 重建客户端状态）、`link_shm.*`（共享内存环 + `memfd_create`/ashmem 兜底，`__atomic` 同步）、`link_ancestry.*`（`/proc/<pid>/stat` 的 ppid 链归属）、`link_registry.*`（functionId → handler 的函数表，**锁外调 handler**）、`link_hidden.*`（运行期隐藏名单，接 `map_hider` 的行过滤器与 `phdr_hider` 新增的 `set_extra_disguise_matcher`）、`link_client.*`（客户端：注册、配置应用、区域收发、自杀线程）。② 宿主侧 `Bcore/src/main/jni/`（新 `externalNativeBuild`，产物 `libbmlink.so`）——`bmlink.cpp`（JNI 入口全部 `n` 前缀，`@Keep` 的 `resolveClient`/`resolveConfig` 反调）+ `link_service.cpp`（socket 服务端注册表 + Java 解析器 + 广播/自杀/反向调用）。`Bcore/build.gradle` 新增 `externalNativeBuild` 块与 `-DANDROID_STL=c++_shared`。③ **为什么没有 binder**：native 当服务端要的第一个 `AIBinder*` 只能来自 `AIBinder_fromJavaBinder`（要 ART）或 servicemanager 注册（要应用域没有的 SELinux 权限），binder 句柄不能经 `SCM_RIGHTS` 传，fork 继承的 `/dev/binder` 因 `binder_proc` per-open 不可复用。④ **身份与配置上移到宿主**：服务端 `SO_PEERCRED` 拿 pid → `ClientResolver`（`BProcessManager.findProcessByPid`）→ 拿不到再沿 ppid 链找已注册祖先；`RemoteConfig` 由 `ConfigResolver`（`BEnvironmentX` + `ProcessCore`）当场算。访客侧**零 Java 代码**、零必需环境变量（`BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY` 降级为兼容层）。⑤ Java：`server/{LinkNative,LinkManager,ILinkManager.aidl,BLinkManagerService}`、`ServicesNames.LINK_MANAGER="link_manager"`；app 新增主菜单「已注册进程」（`LinkProcessActivity` + `LinkRepository` + `LinkProcess`）查看注册表并远程自杀。⑥ `gradle/consumer-rules.pro` 补 keep（`LinkNative`/`LinkManager`/`BLinkManagerService`/`ILinkManager$Stub`）。**关键坑（都写进 §4.7 与代码注释）**：a) **绝不能在 socket 连接的读线程里对同一条连接发同步请求**，配置与隐藏名单必须随注册回包一起返回；b) 客户端读线程必须早于注册请求启动；c) 加锁顺序 `mutex → region_mutex`，会回调 Java 的函数必须在锁外；d) `Connection` 必须引用计数，不能 `unique_ptr`；e) `bmlink` 加 `-Wl,-Bsymbolic` 防止与 `vmpreload` 的同名符号串味；f) 容器一律 heap-new 不析构

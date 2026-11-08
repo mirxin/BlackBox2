@@ -176,6 +176,18 @@ namespace box::link
             return 0;
         }
 
+        // 过滤器刚生效，视图第一次被改写。这里立刻做一次自检：hook 之后的 maps 里
+        // 不允许出现原始视图里没有的区间。行过滤器只会删行，正常永远不会触发；
+        // 一旦触发说明转换路径造出了内核里不存在的区间（例如策略在运行期关掉合并，
+        // 而某条流里还压着已经推过 end 的合并条目）。扫描器按这种区间去读内存会
+        // 读到从没见过的地址，宁可整体关掉 map hider 也不能把错误视图交出去。
+        if (!box::hide::verify_map_view())
+        {
+            box::hide::set_map_hider_enabled(false);
+            LOGE("link: hide map hider disabled after self-check failure");
+            return 0;
+        }
+
         const size_t applied = g_count.load(std::memory_order_acquire);
         LOGI("link: applied %zu hidden library filter(s)", applied);
         return applied;

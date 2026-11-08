@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 
+#include "hide/hide_policy.h"
 #include "hook/hook_slot.h"
 #include "hook/libc/libc_hook.h"
 #include "hook/self_libraries.h"
@@ -134,8 +135,13 @@ int filtered_callback(struct dl_phdr_info *info, size_t size, void *data) {
     if (info == nullptr) {
         return bridge->callback(info, size, bridge->data);
     }
-    if (is_probe_module(info->dlpi_name)) {
+    // 整条记录删除是最激进的一招：任何枚举模块的工具都会“缺一块”，而不是看到
+    // 一个换了名字的模块。默认关闭，只在显式打开 kHideProbeModule 时生效。
+    if (hide_feature_enabled(kHideProbeModule) && is_probe_module(info->dlpi_name)) {
         return 0;
+    }
+    if (!hide_feature_enabled(kHideModuleDisguise)) {
+        return bridge->callback(info, size, bridge->data);
     }
     if (!needs_disguise(info->dlpi_name)) {
         return bridge->callback(info, size, bridge->data);

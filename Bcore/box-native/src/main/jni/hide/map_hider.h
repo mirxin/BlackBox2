@@ -39,11 +39,15 @@ void set_fd_close_sink(FdCloseSink sink);
 bool has_map_read_hook();
 bool has_fd_close_hook();
 
-// 通过 inline hook libc 的 read，对 /proc/self/maps（以及 /proc/<pid>/maps、
-// /proc/self/task/<tid>/maps）的读取结果做一次“合并”：
-// 把同一模块被拆分出来的、地址与文件偏移都连续的相邻 VMA 合并成一行。
+// 通过 inline hook libc 的 read，改写对 /proc/self/maps（以及 /proc/<pid>/maps、
+// /proc/self/task/<tid>/maps）的读取结果。
 //
-// 典型场景：libart.so 被 LSPosed inline hook 之后，r-xp 段会碎成很多行：
+// 具体做哪几件事由 hide_policy 决定（见 hide_policy.h）：
+//   - 行过滤（kHideMapsFilter，默认开）：只删掉行过滤器点名的那些行；
+//   - 相邻 VMA 合并（kHideMapsMerge，**默认关**）：把同一模块被拆分出来的、地址与
+//     文件偏移都连续的相邻 VMA 合并成一行。
+//
+// 合并的典型场景：libart.so 被 inline hook 之后，r-xp 段会碎成很多行：
 //
 //   773ec00000-773ec40000 r-xp 00200000 ... /apex/.../libart.so
 //   773ec40000-773ec41000 r-xp 00240000 ... /apex/.../libart.so
@@ -54,13 +58,32 @@ bool has_fd_close_hook();
 //
 //   773ec00000-773f3e3000 r-xp 00200000 ... /apex/.../libart.so
 //
+// 但它同时改写了分区拓扑，按合并后的区间去读 /proc/pid/mem 会读到调用方从没见过
+// 的地址范围 —— 内存扫描器（GameGuardian 等）因此扫不到东西。没有把段打碎的理由
+// 时不要开。
+//
 // 只处理 “maps” 文件，不处理 “smaps”：smaps 每个 VMA 后面跟着 Size/Rss 等
 // 明细行，只合并表头会让文件结构损坏，需要连同明细一起合并，另行处理。
 //
 // 重复调用只安装一次。返回实际安装成功的 hook 数量；0 表示失败或已经安装。
 int install_map_hider();
 
-// 运行期开关；关闭后 read 直接透传。默认开启。
+// 自检：对比“原始 read”与“hook 之后 read”拿到的 /proc/self/maps，确认 hook 之后
+// 出现的每一条区间都在原始视图里存在 —— 被隐藏的行可以缺席，但**不允许凭空多出**
+// 一段。
+//
+// 行过滤器只删行，正常情况下不可能造出新区间；这条检查主要盯“策略在运行期被改过、
+// 某条流里还压着已经推过 end 的合并条目”这类边界，以及将来任何改写 start/end 字段
+// 的过滤器。扫描器按伪造区间去读内存会读到从没见过的地址，所以宁可整体关掉。
+//
+// 应由真正开启改写的一方（link 注册完行过滤器之后）调用一次。返回 false 表示视图
+// 已经不一致，调用方应立刻降级。开启 maps-merge 时该检查自动跳过（拓扑本就被
+// 有意改写），因此不会被误报。
+bool verify_map_view();
+
+// 运行期开关；关闭后 read 不再改写内容。注意不是“立刻透传”：该 fd 上可能还压着
+// 已经从内核读走、尚未交给调用方的字节（out/raw），关闭后的头几次 read 会先把它们
+// 以原文形态交完再转为纯透传，否则调用方从当前内核偏移继续读就会缺一段。默认开启。
 void set_map_hider_enabled(bool enabled);
 
 }

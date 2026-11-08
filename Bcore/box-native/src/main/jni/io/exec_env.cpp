@@ -5,6 +5,7 @@
 
 #include "exec_env.h"
 #include "exec_util.h"
+#include "hide/hide_policy.h"
 #include "io_util.h"
 #include "redirect.h"
 #include "syscall_util.h"
@@ -21,8 +22,10 @@ constexpr size_t kMaxEnv = 512;
 constexpr size_t kEnvCapacity = kMaxEnv - 1;  // 留一格给结尾 nullptr
 constexpr size_t kLibraryPathCapacity = 8192;
 constexpr size_t kPreloadCapacity = 4096;
-// 注入的 BOX_* 与 LD_* 条目上限，用于预留空间判断。
-constexpr size_t kInjectedEnvEntries = 8;
+// 注入的 BOX_* 与 LD_* 条目上限，用于预留空间判断：
+//   BOX_VM_PRELOAD + syscall_hook_env + 4 个 BOX_IO_* + BOX_HIDE_FEATURES
+//   + LD_LIBRARY_PATH + LD_PRELOAD，再留一点余量。
+constexpr size_t kInjectedEnvEntries = 10;
 
 struct EnvScratch {
     char *final_env[kMaxEnv];
@@ -42,6 +45,7 @@ struct EnvScratch {
     char box_external_entry[PATH_MAX + 32];
     char box_user_entry[64];
     char box_host_entry[288];
+    char box_hide_entry[64];
 
     // 列表逐项映射的中转区，避免每次调用都要一段栈空间。
     char list_item[PATH_MAX];
@@ -415,6 +419,23 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return true;
     };
 
+    // 把当前 hide 策略编码成 BOX_HIDE_FEATURES 追加进 envp。
+    //
+    // 用十进制位掩码而不是名字列表：访客进程里的 hide_policy 两种都认，但掩码
+    // 不会因为版本之间的名字改动而失配；解析失败时访客会退回自己的默认值。
+    auto push_hide_features = [&]() {
+        char spec[24];
+        if (box::hide::hide_environment_spec(spec, sizeof(spec)) == 0) {
+            return;
+        }
+        FixedBuffer writer{s.box_hide_entry, sizeof(s.box_hide_entry)};
+        writer.append("BOX_HIDE_FEATURES=");
+        writer.append(spec);
+        if (writer.ok) {
+            push_env(s.box_hide_entry);
+        }
+    };
+
     for (size_t i = 0; request.envp != nullptr && request.envp[i] != nullptr; ++i) {
         const char *entry = request.envp[i];
         const char *equals = strchr(entry, '=');
@@ -422,9 +443,13 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
                 equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
 
         // 这些变量由本模块统一下发，丢掉调用方的旧值。
+        //
+        // BOX_HIDE_* 也必须丢掉：bionic 的 getenv 取的是第一个匹配项，若调用方
+        // 自己传了一个旧的 BOX_HIDE_FEATURES，我们后面追加的新值就会被它盖住。
         if (request.inject_guest && equals != nullptr &&
             (name_has_prefix(entry, name_length, "BOX_IO_") ||
-             name_has_prefix(entry, name_length, "BOX_VM_"))) {
+             name_has_prefix(entry, name_length, "BOX_VM_") ||
+             name_has_prefix(entry, name_length, "BOX_HIDE_"))) {
             continue;
         }
         if (equals != nullptr && has_ld_library_path &&
@@ -450,6 +475,9 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
                 request.syscall_hook_env[0] != '\0') {
                 push_env(const_cast<char *>(request.syscall_hook_env));
             }
+            // hide 策略随 exec 继承：访客进程的 libvmpreload 只靠这个环境变量
+            // 恢复宿主选定的隐藏档位，否则会退回自己的默认值，父子两套行为。
+            push_hide_features();
             if (config != nullptr) {
                 FixedBuffer internal_writer{s.box_internal_entry,
                                             sizeof(s.box_internal_entry)};

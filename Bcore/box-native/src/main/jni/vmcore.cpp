@@ -5,6 +5,8 @@
 #include <string>
 
 #include "hide/fake_build.h"
+#include "hide/hide_policy.h"
+#include "hide/map_hider.h"
 #include "io/io_hook.h"
 #include "io/redirect.h"
 #include "preload.h"
@@ -152,6 +154,32 @@ Java_xin_micro_blackbox_client_VMCore_setHostPackageName(JNIEnv *env, jclass cla
 
     // 用完必须释放！
     env->ReleaseStringUTFChars(packageName, packageChars);
+}
+
+// 设置 hide 策略位掩码（见 hide/hide_policy.h）。只在宿主进程有意义：它同时会让
+// 后续 exec 的访客进程继承同一份策略（io 模块把它写进 BOX_HIDE_FEATURES）。
+//
+// 注意：已经装上的 hook 不会被卸载，掩码只影响“之后每次回调是否真的改写”。
+// 因此运行期关闭某一项是安全的，打开某一项则可能要重新初始化才完全生效。
+JNIEXPORT void JNICALL
+Java_xin_micro_blackbox_client_VMCore_setHideFeatures(JNIEnv *env, jclass clazz, jint features)
+{
+    const uint32_t requested = static_cast<uint32_t>(features);
+    box::hide::set_hide_features(requested);
+    // 策略一改，之前基于旧策略做的视图自检就失效了；这里重跑一次，不通过就
+    // 直接关掉 maps 改写，避免把不一致的视图继续交给扫描器。
+    if (!box::hide::verify_map_view())
+    {
+        box::hide::set_map_hider_enabled(false);
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+                            "setHideFeatures: map hider disabled after self-check failure");
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_client_VMCore_getHideFeatures(JNIEnv *env, jclass clazz)
+{
+    return static_cast<jint>(box::hide::hide_features());
 }
 
 #ifdef __cplusplus

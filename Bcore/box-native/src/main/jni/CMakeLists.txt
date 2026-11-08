@@ -58,7 +58,10 @@ set(BOX_IO_SOURCES
 )
 
 # 隐藏模块：/proc/self/maps 过滤 + 注入库内存映射替换（见 hide/）。
+#
+# hide_policy 是这一组的总开关，必须排在最前：其余文件都在运行期查询它。
 set(BOX_HIDE_SOURCES
+        hide/hide_policy.cpp
         hide/memory_hider.cpp
         hide/map_hider.cpp
         hide/fake_prop.cpp
@@ -101,15 +104,18 @@ set(BOX_CRC_SOURCES
 )
 
 # Native link 模块：访客进程与宿主进程之间的一条纯 native 通道（见 link/）。
-#
-#   link_protocol   线上格式：事务码 / 定长结构 / 上限
-#   link_wire       socket 通道的字节流编解码
-#   link_socket     AF_UNIX/SOCK_SEQPACKET 抽象命名空间上的 request/reply + SCM_RIGHTS
-#   link_shm        共享内存数据面（大载荷的函数调用走它）
-#   link_registry   「按 functionId 调对方函数」的函数表
-#   link_hidden     运行期下发的 /proc/self/maps 过滤列表
-#   link_ancestry   沿 /proc/<pid>/stat 的 ppid 链给 native 子进程归属虚拟应用
-#   link_client     访客侧端点：注册到宿主、接收宿主下发、被宿主反向调用
+# 按工作范围分两处放：
+#   * 本目录 link/ —— 访客侧端点 + 两端共用的协议/传输/数据面/函数表
+#       link_protocol   线上格式：事务码 / 定长结构 / 上限（纯 header）
+#       link_wire       socket 通道的字节流编解码（纯 header）
+#       link_socket     AF_UNIX/SOCK_SEQPACKET 抽象命名空间上的 request/reply + SCM_RIGHTS
+#       link_shm        共享内存数据面（大载荷的函数调用走它）
+#       link_registry   「按 functionId 调对方函数」的函数表
+#       link_hidden     运行期下发的 /proc/self/maps 过滤列表（访客侧专属）
+#       link_client     访客侧端点：注册到宿主、接收宿主下发、被宿主反向调用
+#   * Bcore/src/main/jni/link/ —— service 侧专属，只编进宿主 libbmlink.so
+#       link_service    注册表 + 下发 + 反向调用
+#       link_ancestry   沿 /proc/<pid>/stat 的 ppid 链给 native 子进程归属虚拟应用
 #
 # 没有 binder：native 侧要当服务端得先有一个 AIBinder*，它只能来自
 # AIBinder_fromJavaBinder（需要 ART）或向 servicemanager 注册（应用域没有那个
@@ -118,15 +124,14 @@ set(BOX_CRC_SOURCES
 #
 # 地址只由 getuid() 推导，不需要任何环境变量 —— exec 出来的 ls / sh 也能注册。
 #
-# link_service.cpp 故意不在这里：注册表只存在于宿主进程，编译进 libbmlink.so
-# （见 Bcore/src/main/jni/CMakeLists.txt），不随 shim 进入访客进程。
+# link_service / link_ancestry 故意不在这里：注册表与祖先归属只存在于宿主进程，
+# 编译进 libbmlink.so（见 Bcore/src/main/jni/CMakeLists.txt），不随 shim 进入访客进程。
 set(BOX_LINK_SOURCES
         link/link_registry.cpp
         link/link_hidden.cpp
         link/link_client.cpp
         link/link_socket.cpp
         link/link_shm.cpp
-        link/link_ancestry.cpp
 )
 
 # 通用 preload 入口：宿主与访客共用同一份实现，各功能模块通过

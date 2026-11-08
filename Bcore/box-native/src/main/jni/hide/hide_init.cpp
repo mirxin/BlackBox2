@@ -5,6 +5,7 @@
 #include <string>
 
 #include "fake_prop.h"
+#include "hide_policy.h"
 #include "log.h"
 #include "map_hider.h"
 #include "phdr_hider.h"
@@ -63,21 +64,68 @@ namespace box::hide
 
     void preload_init()
     {
-        // 先装 maps 过滤：之后的 memory hider 通过 fopen("/proc/self/maps") 读取映射，
-        // 因此顺序与旧 ClientMain 保持一致。
-        const int hooks = install_map_hider();
-        // LOGI("hide preload: installed map hider with %d hooks", hooks);
+        // 先读策略：下面每一项是否安装，都由它决定。默认只做“不改内存可见性”的
+        // 那几项，详见 hide_policy.h 文件头。
+        apply_hide_environment();
+        const uint32_t features = hide_features();
+        LOGI("hide preload: features 0x%02x (%s)", features,
+             hide_features_to_string(features).c_str());
+
+        // maps 视图改写（行过滤 / 合并）是唯一需要 hook libc read 的项。
+        // 没有这一项就不装，进程里每一次读文件都会少一层转发。
+        if ((features & (kHideMapsFilter | kHideMapsMerge)) != 0)
+        {
+            const int hooks = install_map_hider();
+            if (hooks > 0)
+            {
+                LOGI("hide preload: installed map hider with %d hooks", hooks);
+            }
+            else
+            {
+                // 0 既代表“已经装过”也代表“装不上”。后者时 maps 里的注入库会
+                // 一直可见（link 会报 no filter），但内存扫描不受影响 —— 属于
+                // 可以接受的降级，所以只警告不当作致命错误。
+                LOGW("hide preload: map hider unavailable (0 hooks); maps stays unfiltered");
+            }
+        }
+        else
+        {
+            LOGI("hide preload: map hider disabled by policy");
+        }
 
         // 属性伪造：hook libc 的属性读取入口，让 guest 读到一台“新设备”。
-        const int prop_hooks = install_fake_prop_hooks();
-        // LOGI("hide preload: installed fake property hooks with %d hooks", prop_hooks);
+        if (hide_feature_enabled(kHideFakeProp))
+        {
+            const int prop_hooks = install_fake_prop_hooks();
+            LOGI("hide preload: installed fake property hooks with %d hooks", prop_hooks);
+        }
 
         const std::string directory = own_library_dir();
 
         // dl_iterate_phdr 过滤：外部枚举者（检测方）不应该看到框架自己的模块。
         // 必须排在 syscall 模块的访客 so 扫描之前（hide 优先级更高），且在访客 so
         // 被 dlopen 之前完成安装。
-        install_phdr_hider(directory.c_str());
+        //
+        // 装它等于 hook 一次 dl_iterate_phdr（force_inline），但只改 dlpi_name，
+        // dlpi_addr/dlpi_phdr 原样保留，因此不影响任何工具按地址回溯模块。
+        if (hide_feature_enabled(kHideModuleDisguise) ||
+            hide_feature_enabled(kHideProbeModule))
+        {
+            install_phdr_hider(directory.c_str());
+        }
+        else
+        {
+            LOGI("hide preload: phdr hider disabled by policy");
+        }
+
+        // 把模块的映射换成匿名页。这一项会改变段的后备身份（maps 里的路径消失、
+        // 区间变成匿名），对任何按 maps 扫描内存的工具都是破坏性的，且收益很窄，
+        // 因此默认关闭；只在 BOX_HIDE_PROFILE=full 或显式打开时执行。
+        if (!hide_feature_enabled(kHideMemoryReplace))
+        {
+            LOGI("hide preload: memory replacement disabled by policy");
+            return;
+        }
 
         if (directory.empty())
         {
@@ -89,18 +137,8 @@ namespace box::hide
         {
             const std::string library = directory + "lib" + name + ".so";
             const int replaced = replace_module_mappings(library.c_str());
-            // LOGI("hide preload: replaced %d %s memory mappings for %s",replaced, name, library.c_str()); //TODO:疑似未生效?
-            /*
-            )
-    11-07 13:21:16.615 23010 23010 I VmCore  : hide preload: replaced 0 vmcore memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/libvmcore.so
-    11-07 13:21:16.634 23010 23010 I VmCore  : hide preload: replaced 0 vmpreload memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/libvmpreload.so
-    11-07 13:21:16.653 23010 23010 I VmCore  : hide preload: replaced 0 lzma memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/liblzma.so
-    11-07 13:21:16.672 23010 23010 I VmCore  : hide preload: replaced 0 dobby memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/libdobby.so
-    11-07 13:21:16.691 23010 23010 I VmCore  : hide preload: replaced 0 lsplant memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/liblsplant.so
-    11-07 13:21:16.710 23010 23010 I VmCore  : hide preload: replaced 0 bytehook memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/libbytehook.so
-    11-07 13:21:16.728 23010 23010 I VmCore  : hide preload: replaced 0 shadowhook memory mappings for /data/app/~~t-ak48Pa-3hGA3JqTsvAQw==/xin.micro.blackboxa64-9ApGRlgP_k4W5sukrzbs-Q==/base.apk!/lib/arm64-v8a/libshadowhook.so
-
-            */
+            LOGI("hide preload: replaced %d %s memory mappings for %s", replaced, name,
+                 library.c_str());
         }
     }
 

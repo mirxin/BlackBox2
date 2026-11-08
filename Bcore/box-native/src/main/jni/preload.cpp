@@ -74,7 +74,10 @@ bool &has_run() {
 void register_builtin_modules() {
     static std::once_flag once;
     std::call_once(once, []() {
-        register_module("hide", &box::hide::preload_init, 100); //会有严重问题
+        // hide 只改“视图”，不碰真实内存布局；具体做哪几项由 hide_policy 决定
+        // （默认不含 VMA 合并 / 内存替换 / 整条删模块，那三项会破坏扫描器看到的
+        // 映射拓扑）。装完 map hider 之后它会自检视图一致性，不一致就自动降级。
+        register_module("hide", &box::hide::preload_init, 100);
         register_module("io", &box::io::preload_init, 200);
         register_module("syscall", &box::syscall_hook::preload_init, 300);
         // crc 依赖 hide 的 read hook（挂 read sink）与 io/syscall 的既有 hook

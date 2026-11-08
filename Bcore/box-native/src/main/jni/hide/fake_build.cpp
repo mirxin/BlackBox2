@@ -1,5 +1,6 @@
 #include "fake_build.h"
 
+#include "hide/hide_policy.h"
 #include "../log.h"
 
 namespace box::hide {
@@ -26,6 +27,10 @@ constexpr BuildOverride kBuildOverrides[] = {
 bool apply_fake_build(JNIEnv *env) {
     if (env == nullptr) {
         return false;
+    }
+    if (!hide_feature_enabled(kHideFakeBuild)) {
+        LOGI("fake_build: disabled by hide policy");
+        return true;
     }
 
     // JNI 的类名必须使用斜杠形式（package/Class），点号会被 CheckJNI 判为非法类名而 abort。
