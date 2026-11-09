@@ -29,6 +29,14 @@ public class ProcessRecord extends Binder implements Parcelable {
     public int baseVUid;
 
     public ConditionVariable initLock = new ConditionVariable();
+    /**
+     * 是否有人正在初始化这条记录（已登记、正在等访客 attach）。
+     *
+     * <p>必须和 {@link #initLock} 配对使用：只有它为 true 时等 {@link #initLock} 才有
+     * 意义。记录可能因为初始化方崩溃 / 上层放弃而停在"已登记但 client 永远为 null"
+     * 的状态，那种陈旧记录不能让人一直等下去（见 BProcessManager 的接管分支）。</p>
+     */
+    public volatile boolean initializing;
 
     public ProcessRecord(ApplicationInfo info, String processName, int vuid, int vpid, int callingVUid) {
         this.info = info;

@@ -832,7 +832,9 @@ namespace box::link::sock
                     continue;
                 }
 
-                backoff_ms = 200;
+                // 注意这里**不**重置 backoff_ms：注册失败会走下面的退避分支，如果每次
+                // 重连都把它打回 200ms，退避就退化了（等价于固定 200ms 忙轮询）。
+                // 真正的重置放在注册成功之后。
                 {
                     std::lock_guard<std::mutex> lock(state->mutex);
                     conn->dispatch = state->dispatch;
@@ -872,9 +874,17 @@ namespace box::link::sock
                     // 继续重试、等 service 就绪再补上配置。
                     close_connection(*conn);
                     release_connection(conn);
-                    usleep(2000 * 1000);
+                    // 退避从短到长：被拒往往是「:black 那边 ProcessRecord 还没登记」这种
+                    // 毫秒级窗口，固定等 2s 会让冷启动的第一个 clientconfig 白等好几秒
+                    // （preload 侧只阻塞 3000ms，一次 2s 的退避就吃掉大半预算，日志里
+                    // "clientconfig not received within 3000 ms" 就是这么来的）。
+                    // 上限保持 2s，长期失败时不会变成忙轮询。
+                    usleep(backoff_ms * 1000);
+                    backoff_ms = std::min(backoff_ms * 2, 2000);
                     continue;
                 }
+                // 注册成功：退避归零，下一次失败重新从 200ms 起步。
+                backoff_ms = 200;
 
                 {
                     // 所有权移交给 state，之后由 state->connection 负责 release。

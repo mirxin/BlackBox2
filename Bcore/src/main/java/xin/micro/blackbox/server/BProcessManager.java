@@ -5,8 +5,10 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ConditionVariable;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.text.TextUtils;
 import android.util.Log;
 
 import java.io.File;
@@ -68,49 +70,131 @@ public class BProcessManager {
             return null;
         }
         int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-        ProcessRecord app;
-        synchronized (mProcessLock) {
-            Map<String, ProcessRecord> vProcess = mProcessMap.get(vuid);
-            if (vProcess == null) {
-                vProcess = new HashMap<>();
-                mProcessMap.put(vuid, vProcess);
-            }
-
-            if (vpid < 0) {
-                app = vProcess.get(processName);
-                if (app != null) {
-                    if (app.initLock != null) {
-                        app.initLock.block();
-                    }
-                    if (app.client != null) {
-                        return app;
-                    }
+        while (true) {
+            ProcessRecord app;
+            boolean creator;
+            synchronized (mProcessLock) {
+                Map<String, ProcessRecord> vProcess = mProcessMap.get(vuid);
+                if (vProcess == null) {
+                    vProcess = new HashMap<>();
+                    mProcessMap.put(vuid, vProcess);
                 }
-                vpid = getUsingVPidL();
-                Slog.d(TAG, "init vUid = " + vuid + ", vPid = " + vpid);
+
+                // vpid 明确时也要查已有记录：restartProcess 走的是这条路径（vpid 从 stub
+                // 进程名解析出来），而同一个 :pN 可能已经登记过 —— 不复用就会为同一个槽位
+                // 登记出两条 ProcessRecord，两条都在 mPidsSelfLocked 里，findProcessByVpid
+                // 只能命中先来的那条，vpid 的唯一性也就没了。
+                app = vpid < 0 ? vProcess.get(processName) : findByVpidLocked(vpid);
+                if (app != null && !TextUtils.equals(app.processName, processName)) {
+                    // 槽位被别的进程名占着：不能沿用这个 vpid，否则同一个槽位会登记两条记录。
+                    app = null;
+                    vpid = -1;
+                }
+                if (app != null && app.client != null) {
+                    // 已 attach 完成：这里只读，锁内直接返回。
+                    return app;
+                }
+                creator = app == null || !app.initializing;
+                if (creator) {
+                    if (app != null) {
+                        // 陈旧记录：上一个初始化方放弃 / 崩溃了（initializing 已经落回 false，
+                        // 或者失败路径根本没走到）。这条记录不会再有人唤醒，直接接管：
+                        // 复用它的 vpid 与记录对象，换一把新的闸门，别让它永久卡住这个进程名。
+                        Slog.w(TAG, "take over a stale record of " + processName
+                                + " (vpid=" + app.vpid + ")");
+                        ConditionVariable stale = app.initLock;
+                        app.initLock = new ConditionVariable();
+                        app.client = null;
+                        app.appThread = null;
+                        app.pid = 0;
+                        // 还挂在旧闸门上的等待者必须放行：它们醒来后会看到 client 仍为
+                        // null，于是重新进来，这一次读到的就是新闸门。
+                        stale.open();
+                    } else {
+                        if (vpid < 0) {
+                            vpid = getUsingVPidL();
+                            Slog.d(TAG, "init vUid = " + vuid + ", vPid = " + vpid);
+                        }
+                        if (vpid < 0) {
+                            throw new RuntimeException("No processes available");
+                        }
+                        app = newRecordLocked(vProcess, info, processName, vuid, userId, vpid, callingUid);
+                    }
+                    app.initializing = true;
+                }
             }
-            if (vpid < 0) {
-                throw new RuntimeException("No processes available");
+
+            if (!creator) {
+                // 另一个调用者正在初始化同一个进程：**必须在 mProcessLock 之外等**。
+                // 初始化会同步 bind 访客的 stub provider（initProcessL），而访客的
+                // BClient.initProcess 又会调 VMCore.setVPID → native link 注册 →
+                // :black 的 resolveByVpid → findProcessByVpid，需要的正是 mProcessLock。
+                // 历史实现把 initLock.block() 放在锁内，于是这条链自锁：注册请求等锁，
+                // 持锁者又在等注册回包，直到 native 侧 800ms 超时才放手（日志里的
+                // "link-sock: request 1 to pid X timed out" + "monitor contention ...
+                // for 3.012s"，冷启动白等 3 秒）。
+                app.initLock.block();
+                if (app.client != null) {
+                    return app;
+                }
+                // 初始化失败（对方已经回滚并从表里摘掉记录）：重新走一遍，由本方法接管。
+                Slog.w(TAG, "the initializer of " + processName + " gave up; retrying");
+                continue;
             }
 
-            app = new ProcessRecord(info, processName, 0, vpid, callingUid);
-            app.uid = vuid;
-            app.vuid = vuid;
-            app.userId = userId;
-            app.baseVUid = BUserHandle.getAppId(info.uid);
-
-            vProcess.put(processName, app);
-            mPidsSelfLocked.add(app);
-
-            if (!initProcessL(app)) {
-                // init process fail
-                vProcess.remove(processName);
-                mPidsSelfLocked.remove(app);
+            // 慢操作全部在锁外：ProviderCall（同步 binder 到访客）、getRunningAppProcesses。
+            // pid 由 initProcessL 内部落定（访客自报优先，系统枚举仅作回退）。
+            //
+            // 必须兜住异常：ProviderCall 只吞 IllegalAccessException，binder 层还可能抛
+            // RuntimeException / SecurityException。异常直接冒出去的话 initializing 会
+            // 永远停在 true，等在 initLock 上的调用者就再也没人唤醒（历史实现里这也是
+            // 一个"点了没反应"的来源）。
+            boolean initialized;
+            try {
+                initialized = initProcessL(app);
+            } catch (Throwable e) {
+                Log.w(TAG, "initProcess: failed to attach " + processName, e);
+                initialized = false;
+            }
+            if (!initialized) {
+                rollback(app);
                 return null;
             }
-            app.pid = getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(app.vpid));
             return app;
         }
+    }
+
+    /** 登记一条新记录（调用方须持有 {@link #mProcessLock}）。 */
+    private ProcessRecord newRecordLocked(Map<String, ProcessRecord> vProcess, ApplicationInfo info,
+                                          String processName, int vuid, int userId, int vpid,
+                                          int callingUid) {
+        ProcessRecord app = new ProcessRecord(info, processName, 0, vpid, callingUid);
+        app.uid = vuid;
+        app.vuid = vuid;
+        app.userId = userId;
+        app.baseVUid = BUserHandle.getAppId(info.uid);
+        vProcess.put(processName, app);
+        mPidsSelfLocked.add(app);
+        return app;
+    }
+
+    /** 初始化失败时把记录从两张索引里摘掉，并叫醒在 initLock 上等待的并发调用者。 */
+    private void rollback(ProcessRecord app) {
+        synchronized (mProcessLock) {
+            Map<String, ProcessRecord> processes = mProcessMap.get(app.vuid);
+            if (processes != null) {
+                processes.remove(app.processName);
+                if (processes.isEmpty()) {
+                    mProcessMap.remove(app.vuid);
+                }
+            }
+            mPidsSelfLocked.remove(app);
+        }
+        // 不 open 的话，等在 initLock 上的调用者会永远阻塞（失败路径历史上漏了这一下）。
+        // initializing 必须先落回 false 再 open：等待方醒来后靠它判断这是"失败"而不是
+        // "还在初始化"。
+        app.initializing = false;
+        app.initLock.open();
     }
 
     /**
@@ -172,15 +256,24 @@ public class BProcessManager {
         if (client == null || !client.isBinderAlive()) {
             return false;
         }
-        attachClientL(record, client);
+        // pid 由访客在回包里自报（Process.myPid()）。回退时再走系统枚举：
+        // getRunningAppProcesses() 在冷启动路径上是一次多余的 binder 往返 + 全进程扫描，
+        // 而且 :pN 刚 fork 出来时还可能不在结果里。
+        int reportedPid = init == null ? 0 : init.getInt("_VM_|_client_pid_", 0);
+        record.pid = reportedPid > 0
+                ? reportedPid
+                : getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(record.vpid));
+        if (!attachClientL(record, client)) {
+            record.kill();
+            return false;
+        }
         return true;
     }
 
-    private void attachClientL(final ProcessRecord app, final IBinder client) {
+    private boolean attachClientL(final ProcessRecord app, final IBinder client) {
         IBClient ivClient = IBClient.Stub.asInterface(client);
         if (ivClient == null) {
-            app.kill();
-            return;
+            return false;
         }
         try {
             client.linkToDeath(new IBinder.DeathRecipient() {
@@ -203,12 +296,15 @@ public class BProcessManager {
         } catch (RemoteException e) {
             e.printStackTrace();
         }
+        // 先落 client / initializing，最后 open：等待方醒来时 app.client 必须已经可见，
+        // 否则会看到"闸门开了但没 client"而误判成失败、再起一次 initProcessL。
+        app.initializing = false;
         app.initLock.open();
+        return true;
     }
 
     public void onProcessDie(ProcessRecord record) {
         synchronized (mProcessLock) {
-            record.kill();
             Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
             if (processes != null) {
                 processes.remove(record.processName);
@@ -218,6 +314,9 @@ public class BProcessManager {
             }
             mPidsSelfLocked.remove(record);
         }
+        // kill 走 link socket / signal，放锁外（本方法就在 binder 死亡回调的线程上，
+        // 持锁做 IO 会把整张进程表一起拖住）。
+        record.kill();
         BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
 
         // 进程死亡时框架不会给 ActivityStack 发任何 destroy 回调，留下的 ActivityRecord 会一直
@@ -262,8 +361,8 @@ public class BProcessManager {
 
     public void killAllByPackageName(String packageName) {
         int appId = BPackageManagerService.get().getAppId(packageName);
+        List<ProcessRecord> dying = new ArrayList<>();
         synchronized (mProcessLock) {
-            List<ProcessRecord> dying = new ArrayList<>();
             for (ProcessRecord record : mPidsSelfLocked) {
                 if (BUserHandle.getAppId(record.vuid) == appId) {
                     dying.add(record);
@@ -279,24 +378,28 @@ public class BProcessManager {
                 }
                 mPidsSelfLocked.remove(record);
             }
-            // kill 会走 binder/signal，放在锁外做，避免持有进程表锁等系统调用。
-            for (ProcessRecord record : dying) {
-                record.kill();
-            }
+        }
+        // kill 走 link socket 请求（每次最多等 200ms）或 Process.killProcess，一律放锁外：
+        // 放在锁内会把每次杀进程都变成对整张进程表的阻塞，而别人杀进程时
+        // resolveByVpid / findProcessByPid 也就跟着排队。
+        for (ProcessRecord record : dying) {
+            record.kill();
         }
     }
 
     public void killPackageAsUser(String packageName, int userId) {
         int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
+        List<ProcessRecord> dying;
         synchronized (mProcessLock) {
             Map<String, ProcessRecord> processes = mProcessMap.remove(vuid);
             if (processes == null) {
                 return;
             }
-            mPidsSelfLocked.removeAll(processes.values());
-            for (ProcessRecord record : processes.values()) {
-                record.kill();
-            }
+            dying = new ArrayList<>(processes.values());
+            mPidsSelfLocked.removeAll(dying);
+        }
+        for (ProcessRecord record : dying) {
+            record.kill();
         }
     }
 
@@ -329,13 +432,18 @@ public class BProcessManager {
             return null;
         }
         synchronized (mProcessLock) {
-            for (ProcessRecord processRecord : mPidsSelfLocked) {
-                if (processRecord.vpid == vpid) {
-                    return processRecord;
-                }
-            }
-            return null;
+            return findByVpidLocked(vpid);
         }
+    }
+
+    /** {@link #findProcessByVpid} 的锁内版本（调用方须持有 {@link #mProcessLock}）。 */
+    private ProcessRecord findByVpidLocked(int vpid) {
+        for (ProcessRecord processRecord : mPidsSelfLocked) {
+            if (processRecord.vpid == vpid) {
+                return processRecord;
+            }
+        }
+        return null;
     }
 
     private static String getProcessName(Context context, int pid) {

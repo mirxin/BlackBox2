@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -38,6 +39,11 @@ public class StubContentProvider extends ContentProvider {
 
             Bundle bundle = new Bundle();
             BundleCompat.putBinder(bundle, "_VM_|_client_", BClient.getClient());
+            // 顺手把自己的 pid 带回去：服务端原来要再调一次
+            // ActivityManager.getRunningAppProcesses() 到 system_server 里反查
+            // "哪个 pid 是 <host>:pN"。那次枚举在冷启动时是实打实的 binder 往返 +
+            // 全进程扫描，而且 host 的 :pN 可能还没出现在结果里（拿到 -1）。
+            bundle.putInt("_VM_|_client_pid_", Process.myPid());
             return bundle;
         }
         return super.call(method, arg, extras);
