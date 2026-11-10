@@ -88,4 +88,7 @@ dependencies {
     implementation project(':Bcore')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-client')
+    // Xposed 模块管理界面直接用 box-xposed 的 XposedModuleManager 读写 config.json。
+    // box-client 对它是 implementation 依赖、不传递，所以这里必须显式声明。
+    implementation project(':Bcore:box-xposed')
 }

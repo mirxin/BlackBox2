@@ -111,7 +111,10 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextFixer.fix(context);
-        //曾在这里loadXposed
+        // 这里曾调用 loadXposed（老版本 VirtualApp 的 Xposed 装载点）。现在统一由
+        // BClient.handleBindApplication 在 makeApplication 之前调 XposedSupport.install()：
+        // 本方法会被 LoadedApk.makeApplication 调用，那时 Xposed 模块的
+        // handleLoadPackage 已经执行完毕，再挂 hook 就晚了。
         return super.newApplication(cl, className, context);
     }
 

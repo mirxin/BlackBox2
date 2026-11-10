@@ -11,6 +11,7 @@ include ':Bcore:lib-lsplant'
 include ':Bcore:box-share'
 include ':Bcore:box-client'
 include ':Bcore:box-native'
+include ':Bcore:box-xposed'
 include ':app'
 
 // Plugins —— 源码统一放在 plugins/ 下，Gradle 路径仍保持平铺（:plugin-kirito），

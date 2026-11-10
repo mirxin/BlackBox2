@@ -44,4 +44,7 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-native')
+    // Xposed 支持：配置（cache/xposed/config.json）、作用域过滤、模块 APK 加载，
+    // 以及模块侧的 de.robv.android.xposed.* API。调用点只有 BClient.handleBindApplication。
+    implementation project(':Bcore:box-xposed')
 }

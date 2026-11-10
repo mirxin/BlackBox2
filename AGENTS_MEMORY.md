@@ -29,6 +29,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | `app/` | 宿主 App（UI、应用列表、设置、插件管理），namespace `xin.micro.blackboxa` |
 | `Bcore/src/` | `BlackBoxCore` 入口 + `server/`（进程/包/Activity/广播/Job/账户/定位服务端）+ `main/jni/`（宿主 `libbmlink.so`：`bmlink.cpp` 与 `link/` 下 **service 专属** 的 `link_service.*` / `link_ancestry.*`，见 §4.7） |
 | `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 各系统服务 + `delegate/` + `fixer/`）、`provider/`、`env/`、`plugins/`、`stub/`、`managers/` |
+| `Bcore/box-xposed/` | Xposed 支持：`config/`（`cache/xposed/config.json` 解析 + 原样读写 + 作用域匹配）、`loader/`（APK → DexClassLoader → 入口实例）、`manage/`（管理界面的列表/安装/开关/删除）、`hook/XposedHookEngine`（**唯一**用 LSPlant 的地方）、模块侧 `de.robv.android.xposed.*` API，见 §3.7 |
 | `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、server 共享接口、`utils`（`ProcessCore`、`BuildCompat`…） |
 | `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,lsplant}` + `vmcore.cpp`；`jni/link/` 只放访客侧 + 两端共用的 link 源码（`link_client.*` / `link_hidden.*` / `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
@@ -46,7 +47,8 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 ```
 app → Bcore, box-share, box-client
 Bcore → android-mirror, box-share, box-client, box-native
-box-client → android-mirror, box-share, box-native
+box-client → android-mirror, box-share, box-native, box-xposed
+box-xposed → box-share, box-native
 box-share → android-mirror
 plugin-* → box-client, box-native（compileOnly）
 ```
@@ -473,6 +475,138 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 - 宿主侧 UI 入口：`app/src/main/java/xin/micro/blackboxa/view/plugins/PluginManagerActivity.java`。
 - DexKit 在插件里用：`System.loadLibrary("dexkit")` 必须显式调（`DexKitCompat` 已封装），
   bridge 很贵，按需开、用完关、结果缓存。
+
+### 3.7 Xposed 支持（`Bcore/box-xposed/`）
+
+独立 Gradle 模块，被 `box-client` 以 `implementation` 依赖，唯一调用点是
+`BClient.handleBindApplication`（在 `LoadedApk.makeApplication` **之前**）。完整文档见
+`Bcore/box-xposed/README.md`，这里只记读代码看不出来的部分。
+
+- **路径**：`<virtual>/cache/xposed/`（`XposedPaths.root()`）。`config.json`、模块归档
+  `xxx.apk` 都在这一层；解压产物在 `lib/<id>/`（native）与 `odex/<id>/`（DexClassLoader）。
+  整个宿主**共享一份**配置与归档，不按访客拷贝。
+- **config.json schema**：`{apiVersion:1, enabled:bool, modules:[{id, apk, enabled, scope}]}`。
+  `id` 正则 `[A-Za-z][A-Za-z0-9_.-]*`、`apk` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.-]*\.apk`（防路径穿越），
+  `apk` 缺省 = `<id>.apk`。**解析单条容错**：坏条目跳过并打日志，只有 JSON 语法错或
+  `apiVersion != 1` 才整体停用；文件不存在 = `XposedConfig.empty()`，**永不抛异常**。
+- **scope 语义（用户拍板）**：两维「访客包名 + 访客进程名」。`"all"` / `{"all":true}` /
+  省略 三种写法等价于无约束；`packages`/`processes` 各自支持精确、`com.x.*` 前缀、`*`；
+  `processes` 还允许只写冒号后的段（`:remote` 或 `remote` 都能命中 `pkg:remote`）。
+  两个列表都空时**视为 all**（不是「谁都不匹配」），这点容易写反。
+- **模块 APK 的入口声明只有 `assets/xposed_init`**（一行一个类名，`#` 注释），
+  与 Xposed 规范一致；不看 AndroidManifest 的 meta-data。
+- **DEVELOPER.md 的 lsplant 禁令有唯一例外**：`hook/XposedHookEngine.java` 是全项目唯一
+  import `xin.micro.blackbox.lsplant.*` 的地方（`de.robv.android.xposed.XposedBridge` 只转调它）。
+  以后换 hook 后端只改这一个文件。**不要在别处再 import lsplant。**
+- **一个目标方法只能有一条 LSPlant hook**：引擎维护 `Member → 回调链`，第一次 hook 时装
+  LSPlant，后续只往链上加，链空了才 unhook。回调按 `priority` **降序**执行
+  （`PRIORITY_HIGHEST=10000` 最先），同 priority 按注册顺序（用不可变快照，调用期间不持锁，
+  否则回调里再 hook 会死锁）。
+- **类加载器必须是 parent-first**：`DexClassLoader(..., XposedBridge.class.getClassLoader())`，
+  保证模块自带的 `de.robv.android.xposed.*` 不起作用、不会出现两份 `XposedBridge` 各记一套 hook 状态。
+- **依赖方向不能反**：`box-client → box-xposed → {box-share, box-native}`。box-xposed 拿不到
+  `BClient`（会成环），所以包名/进程名由调用方传参；`XSharedPreferences` 找模块配置时直接扫
+  `<virtual>/data/user/*/<pkg>/shared_prefs/`，不走 `BEnvironmentX.PrivateRoot.Data.App`。
+- **与真实 Xposed 的差异**：没有 zygote —— `handleLoadPackage` 是**每进程一次**（一个应用 N 个
+  进程 = N 次）、`initZygote` 也是每进程一次且 `startsSystemServer` 恒 false；**资源替换未实现**
+  （`IXposedHookInitPackageResources` 只做编译兼容，加载时打警告）；模块回调抛异常被**吞掉**并记日志
+  （before 阶段出错按返回值默认值短路），确保模块写错不带崩访客。
+- **必须对齐 Xposed api82 的二进制签名**（这是「模块装了但不生效」的头号原因）。模块按官方
+  api82 jar 编译，调用点在链接期绑定签名，**返回类型对不上就是 `NoSuchMethodError`**。已核对：
+  `XposedBridge.XPOSED_BRIDGE_VERSION` 是 `public static final int = 82`；
+  `getXposedVersion()` 返回 **int**（早期错误地返回过 String）；`hookAllMethods` /
+  `hookAllConstructors` 返回 **`Set<Unhook>`**（早期错误地返回过 int）；
+  `hookMethod(Member, XC_MethodHook)`；`invokeOriginalMethod(Member,Object,Object[])`（语义不完整、
+  已 @Deprecated）；`deoptimizeMethod/Constructor` 存在但是空实现。**`XC_MethodHook extends
+  XCallback`**、`IXUnhook<T>` 是**带类型参数的接口**（有 `getCallback()`）、
+  `XC_LoadPackage.LoadPackageParam extends XCallback.Param` —— 模块会 `param.getExtra()`，
+  这些类型/继承关系缺一个就在链接期炸。框架自己的标识走非 api82 的 `getFrameworkName()`。
+- **`XposedHelpers.findAndHookMethod` 家族必须存在**（`findAndHookMethod(Class|String,
+  ...)` / `findAndHookConstructor(...)`）：几乎每个模块第一行就是它，早期没实现时模块全部
+  「加载成功但什么都不做」。约定是「参数类型在前、回调在最后」，最后一项必须是 `XC_MethodHook`。
+- **`findMethodBestMatch` 遇到重载绝不能抛 "ambiguous"**（真机踩到）。模块调
+  `XposedHelpers.callMethod(obj, "setAccessible", true)` 这类「只给值、不给签名」的入口时，
+  必须按**实参可赋值性**挑重载：`AccessibleObject.setAccessible` 在 android.jar 里有
+  **两个**重载（`(boolean)` 和静态 `(AccessibleObject[], boolean)`），旧的「按名字判重载 →
+  ambiguous」直接把模块所有 hook 挡掉（一次启动刷上百行 `NoSuchMethodError`）。
+  正确做法：先按 Class 精确匹配，失败再沿继承链找「参数个数相同且每个实参能赋给形参」的第一个
+  （含基本类型装箱匹配，`Boolean.class != boolean.class` 这点最容易写错）。
+- **不要在类加载器里逐类打日志**：模块一启动会加载上万个类（okhttp / fastjson2 / compose），
+  一行一个类会把 logcat 彻底淹没、真错误反而找不到。改成只累计计数，模块装载完打一行
+  「模块 dex 命中 N 个类，回退宿主 M 个」。
+- **`assets/xposed_init` 的解析要健壮**：去 UTF-8 BOM（Windows 记事本会写，不去掉第一个类名
+  就带 `\uFEFF` → ClassNotFoundException）、支持行尾 `#` 注释、粗校验类名形如 `a.b.C`（挡掉
+  路径 / 空格 / `.java` 后缀这类手写错误）。缺 `classes.dex` 时不判无效但要在界面上标出来。
+- **日志 tag 统一 `BlackBoxXposed`**（`XposedLog`），按阶段打了固定前缀
+  `[config]`/`[scope]`/`[inspect]`/`[loader]`/`[hook]`/`[call]`，排查顺序就是日志顺序：
+  配置没读到 → 作用域没命中 → APK 缺失 → 入口实例化失败 → handleLoadPackage 抛异常 →
+  **新增 hook 目标 0 个**（最后这条最能区分「模块跑了但没挂上 hook」）。
+  `XposedLog.describe(Throwable)` 打异常链（最内层原因才是真因），`XposedHookEngine.hookedMethodCount()`
+  看当前进程挂了多少目标。
+- **管理界面要显示模块 API 版本**：读 APK manifest 的 `xposedminversion`（`XposedApkMetadata`，
+  走 `PackageManager.getPackageArchiveInfo`，不加载代码），高于 82 时标注「可能加载失败」；
+  同时显示「N 个入口 / native / classes.dex」诊断行，点击模块弹详情并可一键复制。
+- **模块 APK 必须先去掉写位才能喂给 DexClassLoader**（真机实测踩到）。ART 的
+  `DexFile.openDexFileNative` 一进来就 `access(W_OK)`，可写就抛
+  `SecurityException: Writable dex file '…' is not allowed.`；从外部推/导入的 APK 权限
+  通常是 `0664`。两处处理：导入时 `chmod 0444`（`importModule`），运行期兜底
+  `XposedModuleLoader.ensureReadableDex`（chmod 不生效就复制到 `cache/xposed/dex/<id>/` 再加载）。
+  **`dex/<id>/` 不能并到 `odex/<id>/`**：后者是 DexClassLoader 的 dex 输出目录，塞 `.apk`
+  会被 ART 当待优化产物扫到。
+- **解压 native 库的 EACCES 坑**：旧实现把 `.so` chmod 成 `0444` 后，下次
+  `new FileOutputStream(target)` 直接 EACCES，而且第一处异常会 `throw` 掉整个循环
+  （一个无关的 `libandroidx.graphics.path.so` 失败就导致所有 native 库都没解出来）。
+  现在：已有且大小一致就跳过 → 否则先 `delete()` 再写 → 单个文件失败只记日志继续。
+- **别用 `Bundle.getString()` 读 meta-data**：类型不符时它会调 `typeWarning` 打一条带完整
+  调用栈的 `W Bundle`，栈里全是本框架的类名，看起来像错误。改用 `Bundle.get()` 取原值。
+- **模块的类加载器必须「框架类父优先 + 模块类子优先」**（`XposedModuleClassLoader`），
+  不能用裸 `DexClassLoader`。表现（真机实测）：`NoSuchMethodError: No static method
+  e(Ljava/lang/Object;Ljava/lang/String;)V in class Lkotlin/jvm/internal/Intrinsics
+  (declaration of 'kotlin.jvm.internal.Intrinsics' appears in .../base.apk)` —— 括号里
+  指向 **base.apk** 就是宿主的那份。模块自带 R8 过的 kotlin stdlib（`checkNotNull` 被改名成
+  `e`），parent-first 下先撞上宿主里**混淆结果不同**的同名类，模块调用点就找不到方法。
+  判定顺序：`de.robv.android.xposed.` / `xin.micro.blackbox.` / `java.` / `javax.` /
+  `android.` / `dalvik.` / `com.android.` 等前缀走父优先，其余先 `findClass` 再退回父。
+  并发用**按类名分片**的静态锁表（`LOAD_LOCKS`，16 把），**不能**用
+  `getClassLoadingLock(name)` —— 那是 libcore 的 bootclasspath-only 方法，**android.jar 里
+  根本没有**，AGP 编译直接 `找不到符号`；也不能 `synchronized(this)`（加载 A 时可能触发
+  加载 B，全局锁互等）。
+- **`gradle/consumer-rules.pro` 必须 keep kotlin stdlib 的公开 API**（`kotlin.jvm.internal.**`、
+  `kotlin.text.**`、`kotlin.collections.**`、`kotlinx.coroutines.**` 等）。原因：子优先只救
+  「模块打包了 kotlin」的情况；「模块没打包、直接用宿主那份」时，宿主 release 包 R8 会把
+  `kotlin.jvm.internal.Intrinsics` 改名成 `e` 之类，任何按官方签名调用的 Kotlin 模块必崩。
+  **debug 包不跑 R8 所以不复现，只有 release 包才炸** —— 最容易漏的一条。
+- **模块「加载完成」不等于「生效」**：入口全部抛异常时 `[hook] 新增 0 个` 以前也是 I 级日志，
+  看起来像成功。现在 0 个走 `stageError` 明确报「已装载但未生效」，并提示去看异常。
+- ⚠️ **`javac -cp android.jar` 验证不到「JDK 有、android.jar 没有」的方法**。JDK 21 的
+  `--release` / `-source 21` 会让 `java.*` 从 **JDK 的 platform module** 解析，android.jar
+  只当普通 classpath；而 AGP 把 android.jar 当 bootclasspath。结果是
+  `getClassLoadingLock` 这类 libcore 私有方法在本地编译通过、AGP 下 `找不到符号`。
+  `-bootclasspath` / `-Xbootclasspath/p` 又与 `--release 21` 互斥（只允许 `-source 8`，
+  但 `-source 8` 不支持 lambda）。**校验办法**：把 android.jar 里的
+  `java/**/*.class` 解出来，`javap -p <解出的文件>`（**不能** `javap -cp android.jar java.lang.X`，
+  它同样优先走 JDK），再和我们源码里对该类成员的调用比对。写涉及
+  `ClassLoader` / `PackageManager` / `Bundle` 等系统类的子类或反射代码时必须过这一步。
+- **管理界面（`app` 侧）**：入口在 `MainActivity` 溢出菜单 `main_xposed`（`menu_main.xml`，
+  用户选的是「加到现有溢出菜单」而不是新建 DrawerLayout），页面是
+  `app/.../view/xposed/XposedManagerActivity`（纯代码 LinearLayout，布局风格与
+  `PluginManagerActivity`/`LinkProcessActivity` 一致，列表行才用
+  `res/layout/item_xposed_module.xml`）。手势：**点击改作用域、长按删除**、右侧开关启停。
+- **管理逻辑全在 `manage/XposedModuleManager`**，`app` 不碰文件与 JSON。三条容易写错的约定：
+  1. **启停只改 `modules[].enabled`，不改 APK 文件名**（用户拍板）。这点与插件系统
+     `<id>.zip` ↔ `<id>.zip.disable` **相反**，照抄插件实现会写出运行期不认的孤儿文件。
+  2. **编辑走 `XposedConfigJson`（JSONObject 原地改 + 固定键序输出 + tmp→rename 原子替换），
+     不走 `XposedConfigParser`**：解析器会丢掉坏条目、也会丢未知字段，用它做「读-改-写」
+     等于管理界面点一次开关就把用户手写的配置抹掉。`toPrettyString` 自己序列化是因为
+     Android `JSONObject` 底层 HashMap，`toString(2)` 每次进程键序都不同。
+  3. **先落 APK 再写 config**（反了会留下「配置有、文件无」的条目，每次启动都打
+     `apk missing`）；导入失败要同时删临时文件与 APK。`removeModule` 还要清
+     `lib/<id>` 与 `odex/<id>`，否则同 id 重装可能命中旧 dex 优化产物。
+- **`app` 必须显式 `implementation project(':Bcore:box-xposed')`**：box-client 对它是
+  `implementation`、不传递。
+- **`config.json` 损坏时管理界面弹框而不是显示空列表**：空列表会诱导用户重新导入，
+  把原来的配置覆盖掉。`refreshModules()` 用 `configErrorDialogShowing` 防 `onResume`
+  重复叠加弹框。
 
 ---
 
@@ -1449,6 +1583,13 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.32-W | 待提交 | **fix: `findMethodBestMatch` 误报 ambiguous 挡掉整个模块 + 类加载日志洪水**。真机日志：`NoSuchMethodError: ambiguous method java.lang.reflect.Method#setAccessible, use findMethodExact with parameter types`，从 `top.sacz.xphelper.base.BaseFinder` 反复抛出（每个 HookItem 一次）。**根因**：`XposedHelpers.callMethod(obj,"setAccessible",true)` 这类调用只给值不给签名，而 `AccessibleObject.setAccessible` 在 android.jar 里有**两个**重载（`(boolean)` + 静态 `(AccessibleObject[],boolean)`）；旧实现在「按名字找到多个」时直接抛 ambiguous，导致模块的 hook 全部失败（`[hook] 新增 0 个`）。**改**：① `findMethodBestMatch` 改为 api82 语义 —— 先按 Class 精确匹配，失败则沿继承链找「参数个数相同且每个实参可赋给形参」的第一个（`accepts()` + `isPrimitiveMatch()`，处理基本类型装箱：`Boolean.class != boolean.class`）；② `callMethod`/`callStaticMethod` 直接用**实参值**匹配（不再先转 `argTypes()` 成 Class，否则 `setAccessible(boolean)` 永远匹配不到），找不到时抛带参数列表的 `NoSuchMethodError`；③ 删除不再使用的 `argTypes()`。④ **日志洪水**：`XposedModuleClassLoader` 原来每加载一个类打一行 `class ... <- 模块 dex`，模块动辄上万类（okhttp/fastjson2/compose）把 logcat 淹掉；改为累计计数 + `getSummary()`，模块装载完只打一行「模块 dex 命中 N 个类，回退宿主 M 个」；为此 `XposedModuleClassLoader` 与其构造器/`getSummary()`/`getDexPaths()` 提为 public，`LoadedXposedModule` 增加 `setModuleClassLoader/getModuleClassLoader`。**验证**：用真实 JDK 的 `AccessibleObject`/`String`/`Object` 跑匹配逻辑单测式校验，`setAccessible(true)`、`setAccessible(arr,true)`、`substring(1)`、`equals("x")`、`wait(1,1)` 全部命中正确重载；`javac --release 21` 对全部 29 个源文件通过。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.8.31-W | 待提交 | **fix: `XposedModuleClassLoader` 用 `getClassLoadingLock` 导致 AGP 编译失败**。报错 `找不到符号: 方法 getClassLoadingLock(String)` —— 该方法在 libcore 是 bootclasspath-only，**android.jar 里没有导出**。**改**：换成**按类名分片的静态锁表**（`LOAD_LOCKS` 16 把，`lockFor(name)` 用 `hashCode & 0x7fffffff % 16`），既能避免 `synchronized(this)` 的全局串行（加载 A 时可能触发加载 B），也不会随类数量增长。已用 android.jar 逐个核对本类用到的 ClassLoader 成员：`loadClass` / `findClass` / `findLoadedClass` / `resolveClass` 均在，`getClassLoadingLock` 确认缺失。**方法论教训（已写入 §3.7）**：`javac --release 21 -cp android.jar` **验证不到这类问题** —— JDK 21 下 `java.*` 从 JDK platform module 解析，android.jar 只作普通 classpath，而 AGP 把它当 bootclasspath；`-bootclasspath`/`-Xbootclasspath/p` 又与 `--release` 互斥（仅 `-source 8` 可用，但 8 不支持 lambda）。正确校验：解出 android.jar 的 `java/**/*.class` 再 `javap -p <文件>`（`javap -cp android.jar java.lang.X` 同样优先走 JDK，会误报 OK），与源码调用比对。按 AGENTS.md 未编译/未运行/未测试（编译由开发者执行）。 |
+| 0.8.30-W | 待提交 | **fix: Kotlin 模块 NoSuchMethodError —— 模块类加载器改「框架父优先 + 模块子优先」+ 保留 kotlin API 名字**。真机日志：`initZygote`/`handleLoadPackage` 双双 `NoSuchMethodError: No static method e(Ljava/lang/Object;Ljava/lang/String;)V in class Lkotlin/jvm/internal/Intrinsics (declaration appears in .../base.apk)`，`[hook] 新增 0 个` 却打的是「加载完成」。**根因**：模块自带 R8 过的 kotlin stdlib（`Intrinsics.checkNotNull` → `e`），而 `DexClassLoader` 是 parent-first，宿主 APK 里那份同名类（混淆结果不同）先命中 → 模块调用点找不到方法。**改**：① 新增 `loader/XposedModuleClassLoader`（继承 `DexClassLoader`，重写 `loadClass`）：`de.robv.android.xposed.` / `xin.micro.blackbox.` / `java.` / `javax.` / `android.` / `dalvik.` / `com.android.` / `sun.` / `org.apache.http.` / `org.w3c.` / `org.xml.` / `org.json.` 前缀**父优先**（保证框架 ABI 唯一、模块自带 XposedBridge 不生效），其余先 `findClass` 再退回父加载器；并发用 `getClassLoadingLock(name)` 而非 `synchronized(this)`。② `XposedModuleLoader` 改用该加载器。③ `gradle/consumer-rules.pro` 补 kotlin keep：`kotlin.jvm.internal.**` / `kotlin.jvm.functions.**` / `kotlin.Metadata|Unit|Result|Pair|Triple|Lazy` / `kotlin.{ranges,text,collections,sequences,coroutines,properties,io,math}.**` / `kotlinx.coroutines.**` —— 子优先只救「模块打包了 kotlin」的情况，「不打包、直接用宿主那份」必须靠 keep，且**只有 release 包才会炸**。④ `XposedSupport`：新增 hook 数为 0 时改走 `stageError`，文案改「已装载但未生效…入口跑完了却没有注册任何 hook」；`XposedLog.stageError`/`e` 容忍 null throwable（避免打印无意义 null 栈）。**验证**：`javac --release 21 -Xlint:all` 对 box-xposed 全部 29 个源文件零警告通过。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.8.29-W | 待提交 | **fix: Xposed 模块真机加载失败（writable dex + native 解压 EACCES）+ 消除 Bundle 噪音**。用户提供 logcat 实测日志，两个**互相独立**的根因：① `SecurityException: Writable dex file '…/cache/xposed/tim._3.3-release.apk' is not allowed.` —— ART 的 `DexFile.openDexFileNative` 一进来就 `access(W_OK)`，可写就拒；模块 APK 从外部推/导入后权限是 `0664`，而**插件系统对它的 dex 做过 chmod、模块这条路径漏了**。② 解 `lib/arm64-v8a/*.so` 时 `EACCES` —— 上次把 `.so` chmod 成 `0444`，这次 `new FileOutputStream(target)` 直接写不进去；更糟的是第一处异常 `throw` 掉了整个循环，一个无关的 `libandroidx.graphics.path.so` 失败导致**所有** native 库都没解出来。**改**：① `XposedModuleLoader.ensureReadableDex`：可写就 chmod `0444`，chmod 后仍可写就复制到 `cache/xposed/dex/<id>/`（新增 `XposedPaths.dexCopyDir`，**不能放 odex/** —— 那是 DexClassLoader 的 dex 输出目录，塞 `.apk` 会被 ART 当待优化产物扫）；`removeModule` 同步清理该目录。② `importModule` 落地后立刻 chmod `0444`，运行期兜底只作二道保险。③ `extractNativeLibraries` 改为：已存在且大小一致 → 跳过；否则先 `delete()` 再写；**单个 .so 失败只记日志继续**（不再中断整轮）；chmod 失败也降级为警告（能读就能 dlopen）。④ `XposedApkMetadata.metaString` 从 `Bundle.getString()` 改 `Bundle.get()`：typed getter 类型不符时会调 `typeWarning` 打一条带完整调用栈的 `W Bundle`，栈里全是本框架类名（用户日志第一段就是这个），看起来像错误但无害；改后彻底消失。**验证**：`javac --release 21 -Xlint:all` 对 box-xposed 全部 28 个源文件零警告通过。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.8.28-W | 待提交 | **fix+feat: Xposed 模块「加载不了」—— 对齐 api82 签名 + 显示 API 版本 + 分阶段日志**。用户反馈有模块无法加载，要求显示模块 api 版本并加日志。**根因（最重要）**：模块 API 与真实 Xposed API 82 **不二进制兼容** —— `XposedBridge.getXposedVersion()` 返回过 `String`（api82 是 `int`）、`hookAllMethods`/`hookAllConstructors` 返回过 `int`（api82 是 `Set<Unhook>`）、**完全没有 `XposedHelpers.findAndHookMethod` 家族**（几乎每个模块第一行就是它）、缺 `XCallback` / `XCallback.Param` / 带类型参数的 `IXUnhook<T>` / `XPOSED_BRIDGE_VERSION`。模块按官方 jar 编译、调用点链接期绑定签名，对不上就 `NoSuchMethodError` → 现象正是「装了但完全不生效」。**改**：① 新增 `callbacks/XCallback`（含 `Param<T>` 与 5 个 PRIORITY 常量）；② `IXUnhook` 改成 **`IXUnhook<T>` 带 `getCallback()`**；③ `XC_MethodHook extends XCallback`，`Unhook implements IXUnhook<XC_MethodHook>`（构造改为 `(callback, member, runnable)`），`MethodHookParam extends XCallback.Param<Object>` 并补 `getResultOrThrowable()`/`getThrowable()`；④ `XC_LoadPackage.LoadPackageParam extends XCallback.Param`；⑤ `XposedBridge` 加 `XPOSED_BRIDGE_VERSION=82`、`getXposedVersion()` 改回 **int**、`hookAllMethods`/`hookAllConstructors` 改回 **`Set<Unhook>`**、补 `invokeOriginalMethod`(@Deprecated, 语义不完整)/`deoptimizeMethod`/`deoptimizeConstructor`(空实现)，框架标识另开 `getFrameworkName()`；⑥ `XposedHelpers` 补 **`findAndHookMethod(Class|String,...)` / `findAndHookConstructor(...)`**（`splitCallback` 校验最后一项是 `XC_MethodHook`，`typesWithoutCallback` 切掉回调再找方法）；⑦ `assets/xposed_init` 解析健壮化：去 UTF-8 BOM、行尾 `#` 注释、类名粗校验（`a.b.C` 形状，挡路径/空格/`.java`）；⑧ 日志加阶段前缀 `[config]/[scope]/[inspect]/[loader]/[hook]/[call]` + `XposedLog.describe()` 打异常链；`[scope]` 逐模块打印命中/跳过，`[hook]` 打印本次新增目标数（区分「跑了但没挂上」）；⑨ 管理侧新增 `manage/XposedApkMetadata`（`getPackageArchiveInfo` 读 `xposedminversion`，不加载代码）、`XposedModuleEntry` 加 `apiVersionText`/`diagnostic`、`XposedModuleInspector` 增 native 库与 dex 检测、`XposedModuleManager.getModules(Context)` 重载；⑩ UI 列表行加 API 版本与诊断行（高于 82 标黄「可能加载失败」），点击模块弹详情（ID/API/框架版本/状态/作用域/APK 大小/诊断/问题）+ 一键复制 + 抓日志提示。**踩过的坑**：`XCallback.java` 初版把 package 写成了 `de.robv.android.xposed`，编译期才发现；`invokeOriginalMethod` 的 `Constructor.newInstance` 会抛未声明的 `InstantiationException`，需包成 `IllegalArgumentException`；`Bundle.get` 在 API 33 起废弃，改用 `getString` + 退化分支。**验证**：`javac --release 21 -Xlint:all` 对 box-xposed 全部 28 个源文件零警告通过；app 侧两个类用临时 R/ViewBinding/BaseAdapter 桩编译通过。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.8.27-W | 待提交 | **feat: app 侧 Xposed 模块管理界面**。需求：侧栏增加 Xposed 模块管理，可安装 / 启用停用 / 删除。**决策（用户拍板）**：① 入口加进现有溢出菜单 `menu_main.xml`，不新建 DrawerLayout；② 启停写回 `config.json` 的 `modules[].enabled`，**不改文件名**（与插件系统的 `.disable` 改名相反）。**改**：① box-xposed 新增 `config/XposedConfigJson`（管理用的**原样读写**：JSONObject 原地改、固定键序输出、`config.json.tmp` → `renameTo` 原子替换；`toPrettyString` 自序列化因为 Android JSONObject 底层 HashMap 键序不稳）；② 新增 `manage/`：`XposedModuleEntry`（+`State{OK,APK_MISSING,INVALID}`）、`XposedModuleInspector`（只读校验 `assets/xposed_init`，不加载代码）、`XposedModuleManager`（getModules/importModule/setModuleEnabled/removeModule/setModuleScope/getScopePackages/getScopeProcesses/deriveId）；③ `XposedConfigParser` 的 `ID_PATTERN`/`APK_PATTERN` 提为 public 供管理侧复用（装得进去的一定能被加载）；④ app 新增 `view/xposed/XposedManagerActivity`（Toolbar + 安装/刷新按钮行 + RecyclerView + 空态，风格同 `PluginManagerActivity`）、`XposedModuleAdapter`、`res/layout/item_xposed_module.xml`、26 条 `xposed_*` 字符串；`MainActivity` 溢出菜单项 `main_xposed` → 新 Activity，`AndroidManifest` 注册；⑤ `app/build.gradle` 显式加 `implementation project(':Bcore:box-xposed')`（box-client 是 implementation 依赖不传递）。手势与插件页一致：点击改作用域、长按删除、右侧开关启停。**坑**：`config.json` 损坏时必须弹框而不是显示空列表（空列表会诱导用户重新导入、覆盖原配置），`refreshModules()` 用 `configErrorDialogShowing` 防 `onResume` 叠弹框；`onCreate` 不再重复调 `refreshModules()`（`onResume` 必然紧随）。**验证**：`javac --release 21 -Xlint:all` 对 box-xposed 全部 26 个源文件零警告通过；app 侧两个新类用临时 R/ViewBinding/BaseAdapter 桩编译通过（真实 R 由 AGP 生成，本地无法全量编译 app）。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.8.26-W | 待提交 | **feat: Xposed 支持（新增 `Bcore/box-xposed`，被 box-client 依赖）**。需求：模块 `Bcore/box-xposed`、client 依赖它、启动时加载 `cache/xposed/config.json`、确认作用域后加载 `cache/xposed/xxx.apk`。**改**：① 新 Gradle 模块 `:Bcore:box-xposed`（`settings.gradle` 加 `include`，`box-client/build.gradle` 加 `implementation`），依赖只有 `box-share` + `box-native`（反向会成环）。② 配置层 `config/`：`XposedConfig`（apiVersion/enabled/modules）、`XposedModuleConfig`、`XposedScope`（包名+进程名两维匹配，`*`/`com.x.*`/`:remote` 三种写法）、`XposedConfigParser`（**单条容错**：坏条目跳过，只有 JSON 语法错或 `apiVersion != 1` 才整体停用；文件不存在 = `empty()`，永不抛）。③ 加载层 `loader/`：`XposedModuleLoader` 读 `assets/xposed_init` → 解 `lib/arm64-v8a/*.so` 到 `cache/xposed/lib/<id>` 并 chmod → `DexClassLoader(parent=XposedBridge 的加载器，保证 parent-first)` → 按接口分组实例化；`XposedModuleRegistry` 进程内只增不减。④ hook 层 `hook/XposedHookEngine`：**全项目唯一 import lsplant 的地方**（DEVELOPER.md 禁令的例外），维护 `Member → 回调链`（LSPlant 对同一 Member 只能 hook 一次），priority 降序执行、快照发布不持锁。⑤ 模块侧 ABI `de.robv.android.xposed.*`：`XposedBridge`（hookMethod/hookAllMethods/hookAllConstructors/log）、`XC_MethodHook`（+`MethodHookParam`、`Unhook`）、`XC_MethodReplacement`、`XposedHelpers`（反射工具子集）、`XSharedPreferences`（按文件路径直读，无 root 通道）、三个入口接口 + `XC_LoadPackage`。⑥ 调用点只有 `BClient.handleBindApplication` 一处（`makeApplication` 之前，`VMCore.load()` 之后），删掉 `AppInstrumentation.newApplication` 里历史上「曾在这里 loadXposed」的注释并写明原因。⑦ `gradle/consumer-rules.pro` 加 `-keep de.robv.android.xposed.**` / `xin.micro.blackbox.xposed.**`（模块 ABI 被外部写死，混淆即全废）。⑧ 文档：`Bcore/box-xposed/README.md`（目录/config schema/scope 语义/模块要求/与真实 Xposed 差异表/排错）、`Bcore/module.md` 分层图、本文件 §1 表 + 依赖图 + 新增 §3.7。**与真实 Xposed 的差异**：无 zygote —— `handleLoadPackage`/`initZygote` 都是**每进程一次**；资源替换未实现（`IXposedHookInitPackageResources` 只编译兼容）；模块回调异常被吞并记日志（before 出错按默认返回值短路）。**验证**：`javac --release 21` 对 box-xposed 全部 22 个源文件通过（`-Xlint:all` 零警告），`BClient` / `AppInstrumentation` 对 box-client 依赖树通过。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.8.21+ | 待提交 | **perf: 解开 `BProcessManager` 自锁 —— 访客冷启动省掉 3 秒空等**。现象（日志）：`:p0` 启动后 `link-sock: request 1 to pid 15020 timed out`（800ms）→ `link: clientconfig not received within 3000 ms (vpid=0)` → `Binder transaction to IContentProvider code 21 took 3013ms` → `Long monitor contention ... startProcessIfNeedLocked(BProcessManager.java:112) ... for 3.012s`，锁一放开注册立刻成功。**根因**：`startProcessIfNeedLocked` 在持有 `mProcessLock` 时调 `initProcessL`（同步 `ProviderCall` 到访客 stub provider），访客 `BClient.initProcess → VMCore.setVPID → native link 注册 → LinkManager.resolveByVpid → findProcessByVpid` 要的正是同一把锁 → 自锁，只有 native 的 800ms 请求超时才能解开。**改**：① 锁内只做登记（`newRecordLocked` / `findByVpidLocked`），`initLock.block()` 与 `initProcessL` 移到锁外；等待方醒来发现 `client == null` 即重新进入接管。② `ProcessRecord` 新增 `volatile boolean initializing`，只有它为 true 才值得等 `initLock`；陈旧记录（登记了但没人唤醒）直接接管并 `open()` 旧闸门放行等待者。③ 失败路径 `rollback()` 补上 `initLock.open()`（历史上根本没 open，`initProcessL` 抛异常时调用者永久阻塞），`initProcessL` 的异常在调用处 `catch (Throwable)`。④ `onProcessDie` / `killAllByPackageName` / `killPackageAsUser` 的 `record.kill()` 移到锁外（后两个的注释早就写「放锁外做」，代码却在锁内）。⑤ `vpid >= 0` 路径也复用已有记录（原实现每次都新登记，同一槽位可能出现两条 Record）。⑥ `:pN` 的 pid 由 `StubContentProvider` 在回包里自报（`_VM_|_client_pid_`），`getRunningAppProcesses()` 只作回退。⑦ native `link_socket.cpp` 的注册失败退避从固定 `usleep(2000ms)` 改为 200ms 起指数退避（上限 2s），成功后再归零 —— 原来一次退避就吃掉 preload 3000ms 预算的大半，且每次重连前的 `backoff_ms = 200` 会让退避退化。细节见 §5.5-15。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.8.21+ | 待提交 | **feat: link 提升为必须组件 + 只传 vpid 的引导协议（docs/new-native.md 任务）**。需求：① link 在 native 提升为「必须组件、优先加载」；② `io/exec_env.cpp` 构造 LD_PRELOAD 不再传一堆环境变量、只传一个 vpid；③ PRELOAD 正式开始直接向 service 注册并传 vpid、service 按 vpid 发放 clientconfig；④ 拿到 clientconfig 后才继续 PRELOAD；⑤ vmcore 增 `setVPID`、删 `setHostPackageName`/`setExternalDirectoryPrefix`/`setInternalDirectoryPrefix`（连带 setUserId）。**改**：新增 `box-native/src/main/jni/vm_vpid.h`（`box::kVpidEnvName="BOX_VPID"` / `kVpidUnknown=-1`）。① `preload.cpp`：`register_module("link",...,0)` 提到最前（原 500 最后）；安全依据 —— `set_maps_line_filter`/`set_extra_disguise_matcher` 只是写原子槽，hide 后装 read hook 不会覆盖；`is_enabled()` 改判 `BOX_VPID`（`strtol>=0`）。② `io/redirect.{h,cpp}`：`RedirectSnapshot` 增 `int vpid`；新增 `set_vpid(int)`/`redirect_vpid()`，`publish_snapshot_locked` 填 vpid。③ `io/exec_env.{h,cpp}`：删 `syscall_hook_env`/`BOX_VM_PRELOAD`/`BOX_HIDE_FEATURES`/4 个 `BOX_IO_*`，只 push 一条 `BOX_VPID=<vpid>`（取自 `redirect_snapshot()->vpid`）；`kInjectedEnvEntries` 10→4、EnvScratch 删 5 个旧 entry 缓冲加 `box_vpid_entry[64]`。`io/hooks_exec.cpp` 同步删 `ExecState.syscall_hook_env` 与 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 透传、`ExecEnvRequest` 字段。④ `io/io_install.cpp preload_init()` 不再读任何 `BOX_IO_*`（配置由 link 提前注入快照），仅 `init_file_redirect_hooks()`。⑤ `link/link_protocol.h`：`kProtocolVersion` 1→2；`kSockRegister` 线格式改为 `in: i32 version, i32 vpid` / `out: i32 result, ClientInfo, i32 hasHidden, RemoteConfig, [hidden]`。⑥ `link_socket.{h,cpp}`：`Registered` 回调签名加 `const ClientInfo&`；`ClientState` 加 `first_config_ready`；新增 `client_wait_for_first_config(timeout_ms)`（`cv.wait_for`），`client_loop` 在 `on_registered` 后置位并 notify，fork 两处重建状态都清 `first_config_ready`；`client_register` 发 `(version,vpid)`、读 `(result,ClientInfo,hasHidden,RemoteConfig,hidden)`；`merge_identity` 允许 `vpid>=0`（0 是合法槽位）；被拒判断从 `seed.processName` 改 `seed.vpid>=0`。⑦ `link_client.cpp`：`on_registered(info,config,hidden)` 回填完整身份+`set_vpid`；`preload_init()` 读 `BOX_VPID`→`client_start`→`client_wait_for_first_config(3000ms)` 阻塞（超时只 `LOGW` 降级、不永久卡）；vpid 未知（ART 首轮 `initPreload`）只 `prepare_state` 不注册；新增 `set_vpid(int32_t,bool)` 供 JNI 调；删 `BOX_LINK_HIDDEN`/`BOX_LINK_IDENTITY` 两个兼容层函数。⑧ service 侧：`link_service.h` 加 `VpidResolver = bool(*)(int32_t vpid, ClientInfo*, RemoteConfig*)` + `service_set_vpid_resolver`；`link_service.cpp`：`State.vpid_resolver`、`resolve_client_by_vpid`（锁外回调 Java）、`handle_register` 读 `(version,vpid)` 校验版本、优先按 vpid 解析否则回退 pid 三级解析、回包带 `ClientInfo`。⑨ `bmlink.cpp`：`JavaBridge.resolve_by_vpid` + `java_resolve_by_vpid`（调 `LinkNative.resolveByVpid(int)`，返回 8 段 `{vuid,userId,baseVUid,packageName,processName,internalPrefix,externalPrefix,hostPackage}`），`nInstallResolvers` 取该 methodID（缺失只 `LOGW` 降级、不 return false）并 `service_set_vpid_resolver`。⑩ Java：`BProcessManager.findProcessByVpid(int)`；`LinkManager.resolveByVpid(int)` 按 vpid 查 ProcessRecord 拼 8 段；`LinkNative.resolveByVpid(int)` @Keep 转发。⑪ VMCore：`VMCore.java` 增 `native setVPID(int)`、删 4 个 setter（`setUserId`/3 个 prefix）；`load()` 仍调 `initPreload()`（此时 vpid 未知，只装 hook 不注册）；`vmcore.cpp` 删对应 4 个 JNI、加 `Java_..._setVPID` → `box::link::set_vpid(vpid,true)`；`BClient.initProcess` 用 `VMCore.setVPID(clientConfig.vpid)` 取代 4 个 setter。⑫ **DEVELOPER.md 同步**：`PathRedirect.java`（`redirect.cpp` 的 Java 版）同构加 `sVpid`/`Snapshot.vpid`/`setVpid(int)`/`vpid()`（默认 -1，不参与路径映射），`BClient.initProcess` 在 `PathRedirect.configure` 前调 `PathRedirect.setVpid(clientConfig.vpid)`；`configure(int,String,String,String)` 签名保持不变。⑬ 文档：`docs/link.md`（概述/架构图 priority/协议表/身份解析零级/preload 顺序/exec 子孙/运行时配置节）与 `AGENTS_MEMORY.md` §4.1/§4.8 同步。**时序**：exec 纯 native 子进程=constructor 读 BOX_VPID→link(0) 阻塞注册拿 config→再 hide/io/syscall；ART `:pN`=`VMCore.load()` 先装 hook（vpid 未知不阻塞）→`BClient.initProcess`→`setVPID` 触发注册+阻塞等 config→`initIORedirect`（idempotent）→配置经快照对已装 hook 生效。**验证**：NDK clang++ `-fsyntax-only` 对 9 个改动 TU 全通过；javac 对 VMCore.java 通过；Java 全量编译因缺 AIDL 生成物/R 类无法在本地做（与改动无关）。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.8.21+ | 待提交 | **fix: hide 模块破坏性过强 —— 抽策略层 + 三项危险隐藏默认关闭 + 视图自检自动降级**。现象：启用 native hide 后 GameGuardian 扫不到 A（匿名）内存，`preload.cpp` 里 `register_module("hide", ...)` 一直挂着 `//会有严重问题`。根因是 hide 无条件改写**所有工具共用的 maps 视图**：① `map_hider` 做相邻 VMA 合并（改分区拓扑）；② `handle_line` 丢弃被隐藏行时没有 `flush_pending`，pending 拖到后面才 flush，输出顺序与内核不一致（**更正旧记录**：`can_merge` 要求 `next.start==previous.end`，跨空洞合并本来就不可能，真问题是顺序）；③ `memory_hider` 把 7 个注入库的文件后备段换成匿名页（扫描器看到凭空多出的 A 区间，且与 link_map 记账脱钩，实测长期 `replaced 0`）；④ `phdr_hider` 整条删 `libvat_native.so` 记录。**改**：新增 `hide/hide_policy.{h,cpp}` —— 8 位掩码策略层（`kHideMapsFilter` / `kHideMapsMerge` / `kHideMapsCrossProcess` / `kHideMemoryReplace` / `kHideProbeModule` / `kHideModuleDisguise` / `kHideFakeProp` / `kHideFakeBuild`），`kDefaultHideFeatures` 只留 filter + disguise + fake-prop + fake-build（跨进程 maps 默认也不碰），`normalize()` 保证「无 filter 则无 merge/mem-replace」「开 merge 必带 cross-process」；`BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` / `BOX_HIDE_OFF` / `BOX_HIDE_ON` 四个环境变量，`io/exec_env.cpp` 下发 `BOX_HIDE_FEATURES=<掩码>` 让策略沿 exec 链继承（`kInjectedEnvEntries` 8→10、新增 `EnvScratch::box_hide_entry[64]`、envp 过滤加 `BOX_HIDE_` 前缀）；`VMCore.setHideFeatures(int)` / `getHideFeatures()` 提供运行期开关（注入的 hook 不卸载，只停止改写）。`map_hider.cpp`：`handle_line` 丢弃行前 `flush_pending`，并新增 `MapsStream::pending_raw` + `flush_pending_verbatim()` / `flush_pending_by_policy()` / `drop_pending()` 处理「合并开着时压下的 pending 在策略关掉后仍会被拼成假区间」；合并受 `kHideMapsMerge` 门控、关闭时跳过解析；非 self 的 `/proc/<pid>/maps` 受 `kHideMapsCrossProcess` 门控；`passthrough_read` 快路径（无过滤器+无合并+该 fd 无状态时不分类）；`handle_line_guarded` 的 try/catch + `MapsStream::broken` 降级，转换失败就把原始字节原样交回（**fail-open**：宁可漏隐藏也不能少字节）；`hooked_read` 里“读内核期间 fd 被回收”的分支原本 `return 0`（等于吞掉刚读到的 chunk 并冒充 EOF，扫描器会把只读了一半的 maps 当完整文件）改为把 chunk 原样交出；`g_enabled == false` 时新增 `drain_or_passthrough()`，先 `collapse_output()` 把该 fd 欠的 `out`/`raw` 字节退回原文交完再清槽，避免“关掉的那一瞬间丢一段”。新增 `verify_map_view()` 自检：原始/hook/原始三份快照，要求 hook 视图里每个 `start-end` token 在两份原始快照里出现过（用两份是因为 maps 是活视图，避免把新加载模块误判成伪造区间），不一致就 `LOGE` 返回 false；`link_hidden::set_hidden_libraries` 与 `VMCore.setHideFeatures` 两处调用，失败即 `set_map_hider_enabled(false)`。`phdr_hider.cpp` 与 `fake_build.cpp` 的改写分别受 `kHideProbeModule` / `kHideModuleDisguise` / `kHideFakeBuild` 门控。`hide_init.cpp` 重写为按策略逐项安装并 `LOGI` 说明跳过原因，删掉原 `/* */` 里 11-07 13:21 的 `replaced 0` 历史日志。不动 `can_merge` / 行过滤器语义 / read 热路径锁序（ART CMC GC 的 userfaultfd 锁序反转会 SIGBUS）。**默认行为变化**：merge / mem-replace / probe / cross-process 关；`BOX_HIDE_PROFILE=full` 恢复旧行为。 |

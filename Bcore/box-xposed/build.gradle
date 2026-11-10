@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
+    namespace = "xin.micro.blackbox.xposed"
+
+    defaultConfig {
+        minSdkVersion = rootProject.ext.minSdkVersion
+        targetSdkVersion = rootProject.ext.targetSdkVersion
+        consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]
+    }
+
+    buildTypes {
+        release {
+            // 库模块不单独跑 R8（见根目录 gradle/consumer-rules.pro 的说明）。
+            minifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        // 本模块没有任何 .aidl / 资源，关掉空转的 task。
+        aidl = false
+        buildConfig = false
+    }
+}
+
+dependencies {
+    // BEnvironmentX / FileUtils（虚拟树目录定位、chmod、删目录）
+    implementation project(':Bcore:box-share')
+
+    // LSPlant：DEVELOPER.md 规定「lsplant 只给插件用」，本模块是全项目唯一被允许的
+    // 例外 —— Xposed 语义必须能替换任意方法体，框架现有的方法 hook 只有 LSPlant。
+    // 例外只在 hook/XposedHookEngine.java 一处落地，其它类不得直接 import lsplant。
+    implementation project(':Bcore:box-native')
+}
