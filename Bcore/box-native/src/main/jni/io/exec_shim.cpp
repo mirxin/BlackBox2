@@ -32,11 +32,17 @@ constexpr size_t kZipTailCapacity = 65557;
 // 三个 hook 库全部列出，不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT 配置下
 // 同样会用到 libdobby.so。libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都
 // 必须落盘到同一目录，否则 LD_PRELOAD 解析依赖失败（访客进程 exit 127）。
+//
+// libshadowhook_nothing.so 不是可选的：libshadowhook 在 sh_linker_init() 里用
+// dlopen("libshadowhook_nothing.so") 触发 linker 的 soinfo 布局扫描，拿不到就以
+// init-errno 12（INIT_LINKER）失败，从而 PLT 腿整体不可用。访客进程的搜索路径只有
+// LD_LIBRARY_PATH（本 shim 目录）+ 系统目录，不解出这一份就必然按名找不到。
 const char *const kShimLibraries[] = {
         "libvmpreload.so",
         "libdobby.so",
         "libbytehook.so",
         "libshadowhook.so",
+        "libshadowhook_nothing.so",
         "libc++_shared.so",
 };
 

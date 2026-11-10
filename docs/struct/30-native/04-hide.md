@@ -16,7 +16,7 @@
 | 文件 | 职责 |
 |---|---|
 | `hide/hide_policy.{h,cpp}` | **唯一开关表**：8 位 `uint32_t` 掩码、默认值、`normalize()` 两不变量、`parse_hide_features()` / `apply_hide_environment()` / `hide_features()` / `set_hide_features()` / `hide_feature_enabled()` |
-| `hide/hide_init.{h,cpp}` | `preload_init()` 初始化顺序；`own_library_dir()`；`kHiddenLibraries[]` 7 个短名 |
+| `hide/hide_init.{h,cpp}` | `preload_init()` 初始化顺序；`own_library_dir()`；`kHiddenLibraries[]` 8 个短名 |
 | `hide/map_hider.{h,cpp}` | hook libc `read`（+`close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps` 等读取结果**行过滤 / 相邻 VMA 合并**；挂点全集、fail-open、`verify_map_view()` |
 | `hide/memory_hider.{h,cpp}` | `replace_module_mappings()`：把注入库映射换成匿名映射（`mmap` 匿名 + `memcpy` + `mprotect` + `mremap(MREMAP_FIXED)`）；**默认关闭** |
 | `hide/phdr_hider.{h,cpp}` | hook `dl_iterate_phdr` / `__loader_dl_iterate_phdr`，隐藏本库目录与框架目录下的模块；`set_extra_disguise_matcher` 挂点 |
@@ -122,7 +122,7 @@ hook 视图（经本模块 read）           ├─ invariant: hook 视图里每
 
 ## 其余三个子模块
 
-**`memory_hider`**：`kHiddenLibraries[]` 7 个短名（`vmcore`/`vmpreload`/`lzma`/`dobby`/`lsplant`/`bytehook`/`shadowhook`），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行（历史上是 `BOX_HIDE_PROFILE=full`）。
+**`memory_hider`**：`kHiddenLibraries[]` 8 个短名（`vmcore`/`vmpreload`/`lzma`/`dobby`/`lsplant`/`bytehook`/`shadowhook`/`shadowhook_nothing`），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行（历史上是 `BOX_HIDE_PROFILE=full`）。
 
 **`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口 `b` 解目标），隐藏**本库目录**与 `/virtual/cache/`、`/virtual/system/`、`/files/.shim/` 下的模块；框架自己的回调（`dladdr` 落在宿主库目录内）直通；`filtered_callback` 传的 `size` 必须是**复制后**的大小。两个 `force_inline` 点在 `phdr_hider.cpp:210`（`dl_iterate_phdr`）与 `:242-244`（`__loader_dl_iterate_phdr`，`callee="ld-android.so"`）—— 见 [02-hook-backend.md](./02-hook-backend.md)。`kHideModuleDisguise` 关时直接 `bridge->callback` 不碰 `dlpi_name`；`kHideProbeModule` 关（默认）不再整条删 `libvat_native.so`。`set_extra_disguise_matcher` 供 link 下发额外伪装判定。
 

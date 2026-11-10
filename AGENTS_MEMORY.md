@@ -730,12 +730,16 @@ box-native 开了 `prefab = true` 且 `vmpreload` 通过 prefab 目标链接，A
 AGP 9 的 `pickFirsts` 是只读 Set 属性无 setter）。**不要**改用 `packaging { excludes }`
 删掉 `jni/` 那一份：prefab 副本在 `library_jni` 里、由 CMake 运行时依赖决定是否入包，
 exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢。
-（ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳，prefab 里没有对应项，不冲突。）
+（ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳，prefab 里没有对应项，不冲突。
+**这个空壳不能删**：libshadowhook 在 `sh_linker_init()` 末尾按名 `dlopen` 它来触发
+linker 的 soinfo 布局扫描，拿不到就 `init-errno 12` 整条初始化失败、PLT 腿全灭 ——
+详见 §5.5-16。）
 
 **新增任何注入库时必须一起改的三处**：
 1. `hook/self_libraries.h` 的 `kSelfLibraries[]`（so 全名）；
 2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`）；
-3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（短名，无 `lib`/`.so`）。
+3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（短名，无 `lib`/`.so`），以及
+   `Bcore` 的 `LinkManager.DEFAULT_HIDDEN_LIBRARIES`（同一份短名）。
 `libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客
 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
 
@@ -1000,7 +1004,7 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
     视图的时刻）→ 失败则 `set_map_hider_enabled(false)` 并 `LOGE`；`VMCore.setHideFeatures()`
     改完策略后同样重跑。
 - `memory_hider`：把本库目录下的注入库（`hide_init.cpp:33` 的 `kHiddenLibraries[]`：vmcore /
-  vmpreload / lzma / dobby / lsplant / bytehook / shadowhook，共 **7** 个）的内存映射替换为
+  vmpreload / lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing，共 **8** 个）的内存映射替换为
   匿名映射（`mmap` 匿名 + memcpy + `mprotect` + `mremap(MREMAP_FIXED)`）。**默认关闭**：它让文件
   后备的 exec/data 段变成匿名页，对扫描器就是“凭空多出的 A 区间”，并且与 linker 的 link_map
   记账脱钩（不可 dlclose）。实测长期 `replaced 0`，纯风险无收益。
@@ -1514,6 +1518,37 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
     provider 回包里自报（`_VM_|_client_pid_`），不再每次 `getRunningAppProcesses()` 全量枚举。
     排查同类问题时，先搜「`synchronized (mProcessLock)` 之外的慢调用有没有被包进去」。
 
+16. **`shadowhook_init failed: 12 - Init linker mod failed` ≠ 「配置里开了 shadowhook」**（已修）。
+    现象：每个进程启动都刷三行 `shadowhook_tag: shadowhook init(...) , init-errno: 12, real-init: yes`
+    → `hook backend: shadowhook_init failed: 12 - Init linker mod failed` → `PLT hook disabled`
+    → `preload: PLT hook backend is unavailable; continuing with the inline backend (dobby) only`，
+    但 `hook_config.h` 里 `kInlineFramework = kDobby`、`kPltFramework = kBytehook`，**根本没人启用
+    ShadowHook 的 inline 腿**。原因：`bytehook_backend.cpp` 的 `ensure_initialized()` 必须先
+    `shadowhook_prepare()` —— ByteHook 1.1.x 的「自动 hook 新加载的 so」完全建立在 ShadowHook 的
+    dl-init/dl-fini 监视上（`bh_task_manager.c` 直接 `shadowhook_register_dl_init_callback`，
+    `libbytehook.so` 的 `DT_NEEDED` 里也有 `libshadowhook.so`）。所以 **PLT 腿 = ShadowHook 的 linker
+    模块**，它一失败整条 PLT 腿就废，普通符号全部静默退回 Dobby inline（功能还能跑，代价是改代码页、
+    island 耗尽、rwxp 页权限这些问题全部复发）。
+    errno 12 只有一个来源：`shadowhook.c` 的 `if (0 != sh_linker_init()) GOTO_END(INIT_LINKER)`。
+    `sh_linker_init()` 三步都可能失败，**先看新版日志里的第二条 LOGE 判定是哪一种**（为此
+    `shadowhook_prepare()` 现在会在 init 期间把 debuggable 打开，把 libshadowhook 自己的
+    `linker: ... FAILED` 诊断打出来，结束后恢复）：
+    a. `dlopen("libshadowhook_nothing.so")` 找不到 —— 这是**最常见的真因**。ShadowHook 2.0 用它
+       触发 linker 的 soinfo 布局扫描（load_bias/name/phdr/phnum/constructors_called 偏移全靠这次
+       加载扫描确定），拿不到就整条失败。该库由 ShadowHook AAR 附带（1112 字节空壳，**不能删**），
+       但访客进程的搜索路径只有 `LD_LIBRARY_PATH`(=shim 目录)+系统目录，原来
+       `io/exec_shim.cpp` 的 `kShimLibraries[]` **漏了它** → 访客/`LD_PRELOAD` 场景必然失败。
+       已补进 `kShimLibraries[]`、`kHiddenLibraries[]`、`LinkManager.DEFAULT_HIDDEN_LIBRARIES`；
+       并在 `shadowhook_prepare()` 里先「按名 dlopen，失败则按 `dladdr(自己)` 的目录拼绝对路径
+       dlopen」预加载一次（句柄故意不 dlclose），让库内那次按名查找必定命中（bionic 按名查找会先
+       在已加载库的 soname 里匹配）。
+    b. 系统 linker 不是 AArch64（Houdini / 32 位兼容层）→ `sh_linker_check_arch()` 拒绝。进程内
+       无法修，只能接受「纯 inline」。
+    c. linker 的 soinfo 布局扫描失败（新 Android 改了 `call_constructors` 附近字段）→ 只能等
+       ShadowHook 升级；本项目已固定在 2.0.1（Maven 上的 latest）。
+    **不要**用「把 `kPltFramework` 改成 `kNone`」来消这条日志 —— 那会连 ByteHook 一起关掉，io 表
+    ~100 个符号全部退化成 inline，正是 `0.8.10` 冷启动 SIGSEGV 的配置。
+
 ---
 
 ## 6. 无害日志噪音（别当 bug 查）
@@ -1583,6 +1618,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.8.33-W | 待提交 | **fix: `shadowhook init-errno 12 (Init linker mod failed)` → PLT 腿整体失效**。现象：每个进程（宿主 `:p0`、访客）启动都刷 `shadowhook init(... , init-errno: 12, real-init: yes)` → `hook backend: shadowhook_init failed: 12 - Init linker mod failed` → `PLT hook disabled` → `preload: PLT hook backend is unavailable; continuing with the inline backend (dobby) only`，而 `hook_config.h` 里 `kInlineFramework = kDobby` / `kPltFramework = kBytehook`，**没有人配置 ShadowHook 的 inline 腿**——用户因此以为「hook_config 里没启用 shadowhook，日志不该出现它」。**根因**：PLT 腿本身就是 ShadowHook —— ByteHook 1.1.x 的「自动 hook 新加载的 so」靠 `shadowhook_register_dl_init_callback`（`libbytehook.so` 的 `DT_NEEDED` 里也有 `libshadowhook.so`），所以 `bytehook_backend.cpp::ensure_initialized()` 必须先 `shadowhook_prepare()`。errno 12 只有一个来源：`shadowhook.c` 里 `if (0 != sh_linker_init()) GOTO_END(INIT_LINKER)`。`sh_linker_init()` 的最后一个动作是 `dlopen("libshadowhook_nothing.so", RTLD_NOW)`（靠这次加载触发 linker 的 soinfo 布局扫描），而 `io/exec_shim.cpp` 的 `kShimLibraries[]` **漏了这一份** → 访客/`LD_PRELOAD` 场景按名 dlopen 必然失败 → PLT 腿全灭，io 表 ~100 个普通符号静默退回 Dobby inline。**改**：① `kShimLibraries[]` 补 `libshadowhook_nothing.so`；② `shadowhook_prepare()` 先按名 dlopen 探测库，失败则按 `dladdr(自己)` 的目录拼绝对路径再 dlopen 一次（句柄不 dlclose），让它自己那次按名查找必定命中；③ 该次 init 传 `debuggable = true` 并在结束后 `shadowhook_set_debuggable(previous)` 恢复 —— libshadowhook 的诊断走 `SH_LOG_INFO/ERROR`，默认 SILENT，不打开就只剩 “init-errno: 12” 一行无法定位（注意 debuggable 必须在 `shadowhook_init` 调用时传入，事先 set 会被 init 覆盖）；④ errno 12 时按 `probe_ready` 打第二条 LOGE 区分「探测库拿不到」与「linker 架构不匹配 / soinfo 扫描失败」；INIT_SAFE / DISABLED 也各加一条；⑤ `hide/hide_init.cpp` 的 `kHiddenLibraries[]` 与 `LinkManager.DEFAULT_HIDDEN_LIBRARIES` 补 `shadowhook_nothing`（它确实会进进程）；⑥ **没有**改 `kPltFramework`（改成 `kNone` 会让 io 表全量 inline，正是 `0.8.10` 冷启动 SIGSEGV 的配置）。同步 `AGENTS_MEMORY.md` §5.5-16、`docs/struct/30-native/02-hook-backend.md`、`04-hide.md`、`docs/link.md`。按 AGENTS.md 未编译/未运行。 |
 | 0.8.32-W-H | 待提交 | **feat: `Bcore/src/main/AndroidManifest.xml` 权限穷举（声明面拉满）**。需求：「能申请的所有权限尽力全部申请」。做法：不限手工列表，直接用本机 SDK 的权威来源生成 —— ① `android-37.0/android.jar` 的 `android.Manifest$permission` 常量表（353 条，SDK 公开常量）；② AOSP `core/res/AndroidManifest.xml`（frameworks/base main，1032 个 `<permission>` 声明，其中 `android.permission.*` 1004 条）；③ 手工维护的厂商/三方私有权限表（122 条，三星/华为/荣耀/小米/OPPO/vivo/魅族/联想/nubia/一加/JPush/腾讯/Google 等）。最终清单：`uses-permission` 从 201 条涨到 **1199 条**（去重后无重复），覆盖 ①②③ 全部名称（`WRITE_APN_SETTINGS` 原本被注释，这次一并启用）。插入位置：原 `#region Permission` 末尾（`<!-- #endregion -->` 之前），新开 `#region 全量权限（穷举）` 区块，按语义分组（公开补齐 / 公开但 signature 级 / AOSP 已声明但 SDK 未公开按前缀分桶 / AOSP 非 android 命名空间 / 厂商私有），组内按名字排序便于 diff。全部条目加 `tools:ignore="ProtectedPermissions"`（仅压 lint 告警，不影响行为）。**注意（别当 bug）**：① 声明 ≠ 授予，signature/privileged 权限普通应用申请也拿不到，声明只消除「宿主未声明 → 访客调用直接 SecurityException」这一类失败；② 未安装对应 App 的厂商权限名（如 `com.samsung.*`）系统直接忽略，不影响安装，但会让 `aapt2`/lint 的 UnusedPermission 提示变多；③ `MANAGE_DEVICE_POLICY_*` 是 A16+ 的 device policy 细粒度权限，Android 14 及更早系统不认识这些名字，同样只是忽略。按 AGENTS.md 未编译/未运行/未测试；仅 `xmllint --noout` 验证 XML 合法、`ElementTree` 解析校验 1199 条无重名、名称字符集合法。 |
 | 0.8.32-W | 待提交 | **fix: `findMethodBestMatch` 误报 ambiguous 挡掉整个模块 + 类加载日志洪水**。真机日志：`NoSuchMethodError: ambiguous method java.lang.reflect.Method#setAccessible, use findMethodExact with parameter types`，从 `top.sacz.xphelper.base.BaseFinder` 反复抛出（每个 HookItem 一次）。**根因**：`XposedHelpers.callMethod(obj,"setAccessible",true)` 这类调用只给值不给签名，而 `AccessibleObject.setAccessible` 在 android.jar 里有**两个**重载（`(boolean)` + 静态 `(AccessibleObject[],boolean)`）；旧实现在「按名字找到多个」时直接抛 ambiguous，导致模块的 hook 全部失败（`[hook] 新增 0 个`）。**改**：① `findMethodBestMatch` 改为 api82 语义 —— 先按 Class 精确匹配，失败则沿继承链找「参数个数相同且每个实参可赋给形参」的第一个（`accepts()` + `isPrimitiveMatch()`，处理基本类型装箱：`Boolean.class != boolean.class`）；② `callMethod`/`callStaticMethod` 直接用**实参值**匹配（不再先转 `argTypes()` 成 Class，否则 `setAccessible(boolean)` 永远匹配不到），找不到时抛带参数列表的 `NoSuchMethodError`；③ 删除不再使用的 `argTypes()`。④ **日志洪水**：`XposedModuleClassLoader` 原来每加载一个类打一行 `class ... <- 模块 dex`，模块动辄上万类（okhttp/fastjson2/compose）把 logcat 淹掉；改为累计计数 + `getSummary()`，模块装载完只打一行「模块 dex 命中 N 个类，回退宿主 M 个」；为此 `XposedModuleClassLoader` 与其构造器/`getSummary()`/`getDexPaths()` 提为 public，`LoadedXposedModule` 增加 `setModuleClassLoader/getModuleClassLoader`。**验证**：用真实 JDK 的 `AccessibleObject`/`String`/`Object` 跑匹配逻辑单测式校验，`setAccessible(true)`、`setAccessible(arr,true)`、`substring(1)`、`equals("x")`、`wait(1,1)` 全部命中正确重载；`javac --release 21` 对全部 29 个源文件通过。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.8.31-W | 待提交 | **fix: `XposedModuleClassLoader` 用 `getClassLoadingLock` 导致 AGP 编译失败**。报错 `找不到符号: 方法 getClassLoadingLock(String)` —— 该方法在 libcore 是 bootclasspath-only，**android.jar 里没有导出**。**改**：换成**按类名分片的静态锁表**（`LOAD_LOCKS` 16 把，`lockFor(name)` 用 `hashCode & 0x7fffffff % 16`），既能避免 `synchronized(this)` 的全局串行（加载 A 时可能触发加载 B），也不会随类数量增长。已用 android.jar 逐个核对本类用到的 ClassLoader 成员：`loadClass` / `findClass` / `findLoadedClass` / `resolveClass` 均在，`getClassLoadingLock` 确认缺失。**方法论教训（已写入 §3.7）**：`javac --release 21 -cp android.jar` **验证不到这类问题** —— JDK 21 下 `java.*` 从 JDK platform module 解析，android.jar 只作普通 classpath，而 AGP 把它当 bootclasspath；`-bootclasspath`/`-Xbootclasspath/p` 又与 `--release` 互斥（仅 `-source 8` 可用，但 8 不支持 lambda）。正确校验：解出 android.jar 的 `java/**/*.class` 再 `javap -p <文件>`（`javap -cp android.jar java.lang.X` 同样优先走 JDK，会误报 OK），与源码调用比对。按 AGENTS.md 未编译/未运行/未测试（编译由开发者执行）。 |

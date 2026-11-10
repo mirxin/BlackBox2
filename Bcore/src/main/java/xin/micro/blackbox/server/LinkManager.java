@@ -36,10 +36,15 @@ public final class LinkManager {
 
     public static final String TAG = "LinkManager";
 
-    /** 与 native hide 模块的编译期名单一致；运行期可用 {@link #setHiddenLibraries} 覆盖。 */
+    /**
+     * 与 native hide 模块的编译期名单一致；运行期可用 {@link #setHiddenLibraries} 覆盖。
+     *
+     * <p>{@code shadowhook_nothing} 也在内：它是 libshadowhook 初始化时按名 dlopen 的探测库
+     * （见 {@code hook/shadowhook/shadowhook_backend.cpp}），会真实载入本进程，所以要一起伪装。
+     */
     private static final List<String> DEFAULT_HIDDEN_LIBRARIES = Arrays.asList(
             "vmcore", "vmpreload", "lzma", "dobby", "lsplant", "bytehook", "shadowhook",
-            "bmlink");
+            "shadowhook_nothing", "bmlink");
 
     private static volatile boolean initialized = false;
 

@@ -149,13 +149,13 @@ constexpr bool entry_may_be_rewritten(InlineOutcome o) { return o != kFailed; }
 2 files found with path 'lib/arm64-v8a/lib….so'
 ```
 
-因此 `app/build.gradle` 的 `packagingOptions.jniLibs` 里必须 `pickFirsts.add('**/libbytehook.so')` 与 `pickFirsts.add('**/libshadowhook.so')`（和 `libc++_shared.so` 一样用 `.add()`，AGP 9 的 `pickFirsts` 是只读 Set 无 setter）。**不要**改用 `packaging { excludes }` 删 `jni/` 那份：prefab 副本在 `library_jni` 里、由 CMake 运行时依赖决定是否入包，exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢。ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳，prefab 里没有对应项，不冲突。`libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
+因此 `app/build.gradle` 的 `packagingOptions.jniLibs` 里必须 `pickFirsts.add('**/libbytehook.so')` 与 `pickFirsts.add('**/libshadowhook.so')`（和 `libc++_shared.so` 一样用 `.add()`，AGP 9 的 `pickFirsts` 是只读 Set 无 setter）。**不要**改用 `packaging { excludes }` 删 `jni/` 那份：prefab 副本在 `library_jni` 里、由 CMake 运行时依赖决定是否入包，exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢。ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳（prefab 里没有对应项，不冲突）——**它绝不能删**：libshadowhook 在 `sh_linker_init()` 末尾按名 `dlopen("libshadowhook_nothing.so")`，用这次加载触发 linker 的 `soinfo` 布局扫描；拿不到就整条初始化以 `init-errno 12`（`INIT_LINKER`）失败，PLT 腿（ByteHook 1.1.x 的 dl-init 监视也建在这上面）整体不可用。`libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
 
 **新增任何注入库时必须一起改三处**：
 
 1. `hook/self_libraries.h` 的 `kSelfLibraries[]`（so 全名，当前 8 项：vmcore/vmpreload/dobby/lsplant/lzma/bytehook/shadowhook/shadowhook_nothing）；
-2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`，当前含 `libvmpreload.so`/`libdobby.so`/`libbytehook.so`/`libshadowhook.so`/`libc++_shared.so`）；
-3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（**短名，无 `lib`/`.so`**，当前 7 个：vmcore/vmpreload/lzma/dobby/lsplant/bytehook/shadowhook）。
+2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`，当前含 `libvmpreload.so`/`libdobby.so`/`libbytehook.so`/`libshadowhook.so`/`libshadowhook_nothing.so`/`libc++_shared.so`）；
+3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（**短名，无 `lib`/`.so`**，当前 8 个：vmcore/vmpreload/lzma/dobby/lsplant/bytehook/shadowhook/shadowhook_nothing），以及 `Bcore` 里 `LinkManager.DEFAULT_HIDDEN_LIBRARIES` 的同一份短名列表。
 
 ## 三个后端的模式选择
 

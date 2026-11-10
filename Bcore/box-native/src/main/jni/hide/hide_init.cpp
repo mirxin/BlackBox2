@@ -28,16 +28,19 @@ namespace box::hide
         // 并补上重命名后的 vmpreload）。
         //
         // bytehook / shadowhook 是 libvmpreload.so 的 DT_NEEDED（见 jni/CMakeLists.txt），
-        // 一定会被载入；列在这里是为了让它们的映射也被伪装。没载入时
-        // replace_module_mappings 找不到对应映射直接返回 0，不会报错。
+        // 一定会被载入；shadowhook_nothing 则是 libshadowhook 初始化时按名 dlopen 的
+        // 探测库（见 hook/shadowhook/shadowhook_backend.cpp），同样会进本进程。列在这里
+        // 是为了让它们的映射也被伪装。没载入时 replace_module_mappings 找不到对应映射
+        // 直接返回 0，不会报错。
         constexpr const char *kHiddenLibraries[] = {
+            "bytehook",
             "vmcore",
             "vmpreload",
             "lzma",
             "dobby",
             "lsplant",
-            "bytehook",
             "shadowhook",
+            "shadowhook_nothing",
         };
 
         // 本库所在目录，以 '/' 结尾；解析失败返回空串。

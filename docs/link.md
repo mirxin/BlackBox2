@@ -408,7 +408,7 @@ public static void init() {
 
 调用点在 `BlackBoxCore` 里，位于 `DaemonService.start` 之后、`BAppClient` 的 `ClientMain.init()` 之前；`BLinkManagerService.systemReady()` 还会再调一次（幂等）。
 
-`DEFAULT_HIDDEN_LIBRARIES` = `vmcore, vmpreload, lzma, dobby, lsplant, bytehook, shadowhook, bmlink` —— 即 `hide/hide_init.cpp` 的编译期 `kHiddenLibraries`（7 项，不含 `bmlink`）**再加上** `bmlink`。两者都保留是有意的：编译期那份管"hide 模块自己能看见的 so"，link 下发的这份是运行期的权威名单，多出来的 `bmlink` 只存在于宿主 `:black` 进程，在访客进程里根本不会被载入，列上不会有副作用。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
+`DEFAULT_HIDDEN_LIBRARIES` = `vmcore, vmpreload, lzma, dobby, lsplant, bytehook, shadowhook, shadowhook_nothing, bmlink` —— 即 `hide/hide_init.cpp` 的编译期 `kHiddenLibraries`（8 项，不含 `bmlink`）**再加上** `bmlink`。两者都保留是有意的：编译期那份管"hide 模块自己能看见的 so"，link 下发的这份是运行期的权威名单，多出来的 `bmlink` 只存在于宿主 `:black` 进程，在访客进程里根本不会被载入，列上不会有副作用。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
 
 ### 连接断开
 
