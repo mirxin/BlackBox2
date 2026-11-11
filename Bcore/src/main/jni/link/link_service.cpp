@@ -7,7 +7,8 @@
 //     链找已注册的虚拟进程祖先 —— 后者覆盖了 `ls` / `sh` / fork 出来的子进程。
 //   * 每个客户端一份运行时配置：装了 ConfigResolver 就按身份现算（不同虚拟应用
 //     的目录前缀不同），否则用 service_set_remote_config 的兜底值。
-//   * 注册回包里直接带上当前生效的配置与隐藏名单，省一次往返。**绝不能**在注册
+//   * 注册回包里直接带上当前生效的配置与框架名单（隐藏 / 自身 / shim / 自有目录 /
+//     探针模块），省一次往返。**绝不能**在注册
 //     的处理函数里再用同一连接发同步请求 —— 那个函数正跑在这条连接的读线程上，
 //     回包永远没人读，必然等满超时。
 
@@ -23,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "config/framework_config.h"
 #include "link_ancestry.h"
 #include "link_registry.h"
 #include "link_shm.h"
@@ -60,8 +62,9 @@ namespace box::link
             // 也绝不在持有 region_mutex 时发 socket 请求。
             std::mutex region_mutex;
             std::vector<Client> clients;
-            std::vector<std::string> hidden_libraries;
-            bool has_hidden_libraries = false;
+            // 框架自有 native 制品的整份名单（隐藏 / 自身 / shim / 自有目录 / 探针）。
+            // 注册回包与运行期下发都用它；各桶的 has_* 标志表示「这一桶是否已下发」。
+            box::config::LibrarySets library_sets;
             RemoteConfig fallback_config{};
             bool has_fallback_config = false;
             ClientResolver client_resolver = nullptr;
@@ -122,6 +125,42 @@ namespace box::link
                 }
             }
             return false;
+        }
+
+        // 把 incoming 里带 has_* 标志的桶覆盖到 target 上（其余桶保留）。
+        // 语义与客户端侧的 config::publish 一致：没有标志 = 不动，有标志 = 整份替换。
+        void merge_library_sets(box::config::LibrarySets *target,
+                               const box::config::LibrarySets &incoming)
+        {
+            if (target == nullptr)
+            {
+                return;
+            }
+            if (incoming.has_hidden)
+            {
+                target->has_hidden = true;
+                target->hidden = incoming.hidden;
+            }
+            if (incoming.has_self)
+            {
+                target->has_self = true;
+                target->self = incoming.self;
+            }
+            if (incoming.has_shim)
+            {
+                target->has_shim = true;
+                target->shim = incoming.shim;
+            }
+            if (incoming.has_directories)
+            {
+                target->has_directories = true;
+                target->directories = incoming.directories;
+            }
+            if (incoming.has_probes)
+            {
+                target->has_probes = true;
+                target->probes = incoming.probes;
+            }
         }
 
         // 给一个身份算运行时配置：优先解析器，其次兜底值。
@@ -224,6 +263,20 @@ namespace box::link
         // ------------------------------------------------------------------
         // 下发（都在非读线程上调用：server_request 是同步的）
         // ------------------------------------------------------------------
+
+        bool push_library_sets_to(int32_t pid, const box::config::LibrarySets &sets)
+        {
+            wire::Writer writer;
+            writer.library_sets(sets);
+            std::vector<uint8_t> reply;
+            if (!sock::server_request(pid, kSockSetLibrarySets, writer.data(), &reply))
+            {
+                return false;
+            }
+            wire::Reader reader(reply.data(), reply.size());
+            int32_t result = kErrRemote;
+            return reader.i32(&result) && result == kOk;
+        }
 
         bool push_hidden_to(int32_t pid, const std::vector<std::string> &libraries)
         {
@@ -506,7 +559,7 @@ namespace box::link
                 config.vpid = vpid;
             }
 
-            std::vector<std::string> hidden;
+            box::config::LibrarySets sets;
             bool reject_full = false;
             {
                 State &s = state();
@@ -515,9 +568,9 @@ namespace box::link
                 {
                     reject_full = true;
                 }
-                if (!reject_full && s.has_hidden_libraries)
+                if (!reject_full)
                 {
-                    hidden = s.hidden_libraries;
+                    sets = s.library_sets;
                 }
             }
 
@@ -533,11 +586,11 @@ namespace box::link
 
             writer.i32(kOk);
             writer.client_info(info);
-            writer.i32(hidden.empty() ? 0 : 1);
+            writer.i32(sets.empty() ? 0 : 1);
             writer.remote_config(config);
-            if (!hidden.empty())
+            if (!sets.empty())
             {
-                writer.strings(hidden);
+                writer.library_sets(sets);
             }
             *reply = std::move(writer.data());
             LOGI("link: pid=%d registered (%s, vpid=%d)",
@@ -702,7 +755,8 @@ namespace box::link
                 case kSockInvoke:
                     return handle_invoke(peer_pid, body, size, reply);
                 case kSockSetHiddenLibraries:
-                    // 只接受服务端下发的方向；客户端不该发这个。
+                case kSockSetLibrarySets:
+                    // 只接受服务端下发的方向；客户端不该发这两个。
                     return false;
                 default:
                     break;
@@ -782,14 +836,43 @@ namespace box::link
         return result;
     }
 
+    size_t service_set_library_sets(const box::config::LibrarySets &sets)
+    {
+        State &s = state();
+        std::vector<int32_t> targets;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            // 整份替换（五桶各由自己的 has_* 标志决定是否覆盖）。
+            merge_library_sets(&s.library_sets, sets);
+            targets.reserve(s.clients.size());
+            for (const Client &client : s.clients)
+            {
+                targets.push_back(client.info.pid);
+            }
+        }
+        size_t delivered = 0;
+        for (int32_t pid : targets)
+        {
+            if (push_library_sets_to(pid, sets))
+            {
+                ++delivered;
+            }
+            else
+            {
+                LOGW("link: unable to push the framework library sets to pid=%d", pid);
+            }
+        }
+        return delivered;
+    }
+
     size_t service_set_hidden_libraries(const std::vector<std::string> &libraries)
     {
         State &s = state();
         std::vector<int32_t> targets;
         {
             std::lock_guard<std::mutex> lock(s.mutex);
-            s.hidden_libraries = libraries;
-            s.has_hidden_libraries = true;
+            s.library_sets.has_hidden = true;
+            s.library_sets.hidden = libraries;
             targets.reserve(s.clients.size());
             for (const Client &client : s.clients)
             {

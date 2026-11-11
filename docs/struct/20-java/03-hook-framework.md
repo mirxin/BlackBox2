@@ -38,9 +38,10 @@ Hook 框架做一件事：把访客进程里对「系统服务 Java 接口」的
 | `ClassInvocationStub` | `class:24`（`implements InvocationHandler, IInjectHook`）；`injectHook():67`；`createProxyInvocation(Object):51`；`getMethodHookFor(String):58`；`getBase():62`；`addMethodHook():89/:93`；`invoke():98` | **Java 层代理基类**（约 120 行）。见下方专门小节 |
 | `BinderInvocationStub` | `class:24`（legacy，继承 `ClassInvocationStub implements IBinder`）；`getMarshallingBinder():40`；`queryLocalInterface():80`；`replaceSystemService():111/:115` | 旧式 binder 代理，用 `java.lang.reflect.Proxy` 生成接口对象。⚠️ `queryLocalInterface()` 返回 reflect.Proxy，见 §3.3 |
 | `BinderProxy` | `class:34`（`extends Binder`）；`queryLocalInterface():72`；`onTransact():84` | 真 `android.os.Binder` 外壳；`queryLocalInterface` 有 local 就返回 local，`onTransact` **原样转发给 base（不跑 hook）** |
-| `BinderInvocationStubX` | `class:32`（较新，`implements IInjectHook`）；`injectHook():67`；`getMarshallingBinder():452`（brief 写 :422 是旧版）；`SmartBinderHandler.transact` 拦 `:94`；`parseParamsFromParcel():205` | Binder 级代理：拦 `transact` 按 `code → 方法名` 查 Hook；`getMarshallingBinder()` 用 `new BinderProxy(proxyBinder, null)` 规避 reflect.Proxy 泄露；`injectHook():67` 连发两次 `ON_PREPARE_PROXY`（`:69/:70`） |
+| `BinderInvocationStubX` | `implements IInjectHook`；`SmartBinderHandler.invoke` 拦 `transact`；编解码全部委托 `AidlParcelCodec` | Binder 级**调用方**代理：拦 `transact` 按 `code → 方法名` 查 Hook，命中就在本地解码 → 跑 hook → 按声明类型回写 reply，未命中转发给 `baseBinder`。`getMarshallingBinder()` 用 `new BinderProxy(proxyBinder, null)` 规避 reflect.Proxy 泄露（`queryLocalInterface` 也返回 null 强制走远程）。code→名字、名字→`Method`、hook 表都预计算进 `ConcurrentHashMap` |
+| `AidlParcelCodec` | `decodeArgs` / `decodeArgsAfterInterfaceToken` / `writeResult` | 两个 binder 级基类共用的 AIDL 编解码器：按**方法声明类型**读写，编码变体（Parcelable presence / Bundle typed）自协商并缓存在方法级 `MethodInfo`。以前两份各自维护的副本已删除 |
 | `BinderMethodHook` | `class:7`；`beforeHook(Object[]):8`；`afterHook(Object):12` / `afterHook(Object, Method):20`；`isEnable():24` | binder 级 hook；与 `MethodHook` 平行的另一套，面向 Parcel 解码后的 `Object[] args` |
-| `InvocationBridgeBinder` | `class:44`（`extends Binder`）；构造 `(IBinder target, ClassInvocationStub stub, Object base):55`；`onTransact():114`；`forward():148` | 系统 AIDL 接口的**正确桥接 Binder**（§3.3 修复模板）。见下方专门小节 |
+| `InvocationBridgeBinder` | `extends Binder`；构造 `(IBinder target, ClassInvocationStub stub, Object base)`；`onTransact` / `forward` | 系统 AIDL 接口的**正确桥接 Binder**（§3.3 修复模板）。译码同样走 `AidlParcelCodec`，hook 执行走 `ClassInvocationStub.invoke()`（这样 `afterHook` 与 hook 内部异常的兜底都在）。见下方专门小节 |
 
 > 行号说明：brief 中部分行号来自旧版本源码，本表以当前源码 grep 核实的为准（`getMarshallingBinder()`、
 > `injectAll()` 定义位置、构造签名等）。按符号名 grep 才是可靠锚点。
@@ -258,19 +259,27 @@ return asInterface.invoke(null, bridge);                             :114  ← d
   [1] getCallingWorkSourceUid()（不传播 WorkSource 时是 kUnsetWorkSource）
   [2] kHeader = B_PACK_CHARS('S','Y','S','T')
   ```
-  之后才是 `writeString16(描述符)`。**只 `readString()` 会错 12 字节** —— 这是
-  `BinderInvocationStubX.parseParamsFromParcel():205` 的历史 bug，**已修**（现按 `headerInts = {3, 0}`
-  两种头长度各试一次，`:208-228`；见 `BinderInvocationStubX.java:189-203` 的详细注释）。
+  之后才是 `writeString16(描述符)`。**只 `readString()` 会错 12 字节**。这一层已收敛到
+  `hook/AidlParcelCodec.decodeArgsAfterInterfaceToken()`：`headerInts = {3, 0}` 两种头长度各试一次，
+  并用「解码完正好读到 `dataSize()`」校验。
+- **Parcelable 参数必须跳过 presence int**（`writeTypedObject` 语义）。少了这一步，参数整体
+  前移 4 字节、末尾校验必然失败，`getActivityInfo`/`getServiceInfo`/`getReceiverInfo`/
+  `getProviderInfo` 这类带 `ComponentName` 的查询会全部静默退化成转发 —— 这正是
+  「pm 拿不到虚拟空间内已安装应用」的根因（见 `AGENTS_MEMORY.md` §5.5-17）。
 - **拦在调用方 `transact()` 上时**，`data` 的数据指针停在**末尾**（参数已全部写完，
-  `dataPosition() == dataSize()`），必须先 `setDataPosition(0)` 回到开头解析，读完**还原成进入时的
-  位置**再转发，否则转发出去的 Parcel 已经不是原作（`parseParamsFromParcel():206` 记 `enterPos`，
-  `:222/:229` 还原；`InvocationBridgeBinder.forward():150` 也先 `setDataPosition(0)`）。
+  `dataPosition() == dataSize()`）。解析前必须归零；`BinderInvocationStubX` 现在用
+  `Parcel.obtain()` + `appendFrom` 复制一份只读视图来解析，原始事务无论命中与否都不受影响。
+  注意**转发并不要求**归零：`IPCThreadState::writeTransactionData()` 发出的长度是
+  `Parcel::ipcDataSize() == max(mDataSize, mDataPos)`、缓冲区始终是 `mData`（偏移 0）。
 - **返回值回写按方法声明类型**，不是运行时类型（见 §3.3 的 `writeResult` 清单）。
 - **参数解码按声明参数类型**；接口类型走 `$Stub.asInterface(readStrongBinder())`；
-  Parcelable 反射解码走公开的 `Parcelable.Creator`。
-- **解码失败一律退化转发**：`BinderInvocationStubX.invokeMethodOnProxy()` 返回 null 时
-  `SmartBinderHandler` 不写 reply、走 `method.invoke(baseBinder, args)`；`InvocationBridgeBinder`
-  的 `decode`/`hook` 异常都走 `forward()`。宁可少一个 Hook，不能把一个畸形事务写回调用方。
+  Parcelable 解码走公开的 `Parcelable.Creator`。
+- **「hook 返回 null」要能区分两种含义**：默认 null = 不拦截；需要「正确答案就是 null」的接口
+  覆写 `BinderMethodHook.returnsNullResult()` 返回 true。没有这个开关时，
+  `getSuspendedPackageAppExtras` 这类接口只能放弃拦截、带着访客包名落到真实服务。
+- **解码失败一律退化转发**：`AidlParcelCodec.decodeArgs*` 返回 null 时两个基类都不写 reply、
+  原样转发。宁可少一个 Hook，不能把一个畸形事务写回调用方。
+  但**hook 自己抛异常**时不要转发（那时 data 已被消费），按 AIDL 约定 `reply.writeException()`。
 
 > 历史设计备忘见 [doc/Hooks_AboutBinder.md](../../../doc/Hooks_AboutBinder.md)（接口与 IBinder 混用的
 > 痛点）与 [doc/proxyX-readme.md](../../../doc/proxyX-readme.md)（`BinderInvocationStubX` 只适合单例类）。

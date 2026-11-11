@@ -9,14 +9,14 @@
 - 让访客进程读 `/proc/self/maps`、枚举模块、读系统属性时，看不到注入库的痕迹、看到一台「新设备」；
 - **不**改真实映射、不改 link_map、不改内存字节（那是 `memory_hider` 这个默认关闭的可选项，且它的后果被明确标注为「破坏性」）；
 - 优先级 `hide=100` 最早注册（见 [01-overview.md](./01-overview.md)），必须先于 `syscall` 装好 `dl_iterate_phdr` 过滤（否则访客 so 被 `dlopen` 时框架模块已经暴露）；
-- `link=500` 最后注册，会**接管** hide 的 maps 行过滤器并下发运行期隐藏名单（见 [07-link-channel.md](./07-link-channel.md)）。
+- `link=0` 最先注册，拿到 service 下发的框架名单后接管 hide 的 maps 行过滤器（见 [07-link-channel.md](./07-link-channel.md)）。
 
 ## 文件 / 子目录 → 职责
 
 | 文件 | 职责 |
 |---|---|
 | `hide/hide_policy.{h,cpp}` | **唯一开关表**：8 位 `uint32_t` 掩码、默认值、`normalize()` 两不变量、`parse_hide_features()` / `apply_hide_environment()` / `hide_features()` / `set_hide_features()` / `hide_feature_enabled()` |
-| `hide/hide_init.{h,cpp}` | `preload_init()` 初始化顺序；`own_library_dir()`；`kHiddenLibraries[]` 8 个短名 |
+| `hide/hide_init.{h,cpp}` | `preload_init()` 初始化顺序；`own_library_dir()`；内存替换循环遍历 `box::config` 的 hidden 表（不再是本地常量） |
 | `hide/map_hider.{h,cpp}` | hook libc `read`（+`close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps` 等读取结果**行过滤 / 相邻 VMA 合并**；挂点全集、fail-open、`verify_map_view()` |
 | `hide/memory_hider.{h,cpp}` | `replace_module_mappings()`：把注入库映射换成匿名映射（`mmap` 匿名 + `memcpy` + `mprotect` + `mremap(MREMAP_FIXED)`）；**默认关闭** |
 | `hide/phdr_hider.{h,cpp}` | hook `dl_iterate_phdr` / `__loader_dl_iterate_phdr`，隐藏本库目录与框架目录下的模块；`set_extra_disguise_matcher` 挂点 |
@@ -122,9 +122,9 @@ hook 视图（经本模块 read）           ├─ invariant: hook 视图里每
 
 ## 其余三个子模块
 
-**`memory_hider`**：`kHiddenLibraries[]` 8 个短名（`vmcore`/`vmpreload`/`lzma`/`dobby`/`lsplant`/`bytehook`/`shadowhook`/`shadowhook_nothing`），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行（历史上是 `BOX_HIDE_PROFILE=full`）。
+**`memory_hider`**：遍历 `box::config` 的 hidden 表（短名，运行时由 link service 下发，见 [07-link-channel.md](./07-link-channel.md) 的「框架名单」），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行（历史上是 `BOX_HIDE_PROFILE=full`）。
 
-**`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口 `b` 解目标），隐藏**本库目录**与 `/virtual/cache/`、`/virtual/system/`、`/files/.shim/` 下的模块；框架自己的回调（`dladdr` 落在宿主库目录内）直通；`filtered_callback` 传的 `size` 必须是**复制后**的大小。两个 `force_inline` 点在 `phdr_hider.cpp:210`（`dl_iterate_phdr`）与 `:242-244`（`__loader_dl_iterate_phdr`，`callee="ld-android.so"`）—— 见 [02-hook-backend.md](./02-hook-backend.md)。`kHideModuleDisguise` 关时直接 `bridge->callback` 不碰 `dlpi_name`；`kHideProbeModule` 关（默认）不再整条删 `libvat_native.so`。`set_extra_disguise_matcher` 供 link 下发额外伪装判定。
+**`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口 `b` 解目标），隐藏**本库目录**与 `/virtual/cache/`、`/virtual/system/`、`/files/.shim/` 下的模块；框架自己的回调（`dladdr` 落在宿主库目录内）直通；`filtered_callback` 传的 `size` 必须是**复制后**的大小。两个 `force_inline` 点在 `phdr_hider.cpp:210`（`dl_iterate_phdr`）与 `:242-244`（`__loader_dl_iterate_phdr`，`callee="ld-android.so"`）—— 见 [02-hook-backend.md](./02-hook-backend.md)。`kHideModuleDisguise` 关时直接 `bridge->callback` 不碰 `dlpi_name`；`kHideProbeModule` 关（默认）不再整条删探针模块（名单见 `box::config` 的 probe 表，默认 `libvat_native.so`）。`set_extra_disguise_matcher` 供 link 下发额外伪装判定。
 
 **`fake_prop` / `fake_build`**：hook 属性读取入口 + JNI `SetStaticObjectField` 覆写 `android.os.Build.BRAND` / `MODEL` / `DEVICE`（JNI 写 `final` 字段是合法的）。`hooked_find` 把自己造出的 `prop_info*` 交调用方，因此**只有 `read_callback` 已接管时才这么做**（类型混淆面），两项分别由 `kHideFakeProp` / `kHideFakeBuild` 门控。
 
@@ -162,6 +162,6 @@ hide_init.cpp:65  preload_init()
 ## 延伸阅读
 
 - [./07-link-channel.md](./07-link-channel.md) — `kSockSetHiddenLibraries` 下发隐藏名单、接管 `set_maps_line_filter`、`verify_map_view()` 调用点
-- [./02-hook-backend.md](./02-hook-backend.md) — `force_inline` 两处使用点、`self_libraries` / `kHiddenLibraries` 三处清单
+- [./02-hook-backend.md](./02-hook-backend.md) — `force_inline` 两处使用点、`box::config` 的名单表
 - [../50-guides/03-config-and-env.md](../50-guides/03-config-and-env.md) — `BOX_HIDE_*` 四个环境变量
 - [../../AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) — §4.4 hide 全量、§8 策略层拆分与「三项危险隐藏默认关」

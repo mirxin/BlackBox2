@@ -7,6 +7,7 @@ import androidx.annotation.Keep;
 
 import java.io.File;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import xin.micro.blackbox.BEnvironmentX;
@@ -37,14 +38,44 @@ public final class LinkManager {
     public static final String TAG = "LinkManager";
 
     /**
-     * 与 native hide 模块的编译期名单一致；运行期可用 {@link #setHiddenLibraries} 覆盖。
+     * 框架自有 native 制品的**权威名单**。native 侧不再有任何硬编码副本：hide 的
+     * /proc/self/maps 过滤与 dl_iterate_phdr 过滤、io 的 exec 解包表、PLT 后端的
+     * 「不给自己打补丁」忽略表、syscall 的访客 so 判定，全部只查这一份（native 侧落在
+     * {@code config/framework_config}，见那边的注释）。
      *
-     * <p>{@code shadowhook_nothing} 也在内：它是 libshadowhook 初始化时按名 dlopen 的探测库
-     * （见 {@code hook/shadowhook/shadowhook_backend.cpp}），会真实载入本进程，所以要一起伪装。
+     * <p>新增/删除注入库时**只改这里**，然后重新编译 —— 老版本 native 里的兜底表只是
+     * 「service 还没连上时」的应急名单，不再需要同步维护。
      */
-    private static final List<String> DEFAULT_HIDDEN_LIBRARIES = Arrays.asList(
+    // 需要从 /proc/self/maps 与 dl_iterate_phdr 视图里藏掉的库（短名：无 lib 前缀、无 .so）。
+    //
+    // shadowhook_nothing 也在内：它是 libshadowhook 初始化时按名 dlopen 的探测库
+    // （见 hook/shadowhook/shadowhook_backend.cpp），会真实载入本进程，所以要一起伪装。
+    // bmlink 只存在于宿主 :black，但列上不会有副作用（访客进程里根本不会载入）。
+    private static final List<String> HIDDEN_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
             "vmcore", "vmpreload", "lzma", "dobby", "lsplant", "bytehook", "shadowhook",
-            "shadowhook_nothing", "bmlink");
+            "shadowhook_nothing", "bmlink"));
+
+    // 框架自己注入的库（so 全名）：PLT 后端不给它们打补丁、syscall 不把它们当访客 so。
+    private static final List<String> SELF_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
+            "libvmcore.so", "libvmpreload.so", "libdobby.so", "liblsplant.so", "liblzma.so",
+            "libbytehook.so", "libshadowhook.so", "libshadowhook_nothing.so"));
+
+    // 需要从 APK 解包到 <私有目录>/files/.shim 的库（so 全名）。
+    // 三个 hook 库都列上：force_inline 的安装点在纯 PLT 配置下同样会用到 libdobby.so；
+    // libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个必须落在同一目录，否则
+    // LD_PRELOAD 解析依赖失败（访客进程 exit 127）；libshadowhook_nothing.so 是
+    // libshadowhook 初始化时按名 dlopen 的探测库，解不出来 PLT 腿整体不可用。
+    private static final List<String> SHIM_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
+            "libvmpreload.so", "libdobby.so", "libbytehook.so", "libshadowhook.so",
+            "libshadowhook_nothing.so", "libc++_shared.so"));
+
+    // 框架自有目录（按子串匹配）：插件缓存 / 虚拟系统镜像 / 访客 shim。
+    private static final List<String> OWNED_DIRECTORIES = Collections.unmodifiableList(Arrays.asList(
+            "/virtual/cache/", "/virtual/system/", "/files/.shim/"));
+
+    // 检测方自己的模块（basename）：开启 kHideProbeModule 时整条从 dl_iterate_phdr 删掉。
+    private static final List<String> PROBE_MODULES = Collections.unmodifiableList(Arrays.asList(
+            "libvat_native.so"));
 
     private static volatile boolean initialized = false;
 
@@ -78,9 +109,9 @@ public final class LinkManager {
                         + "clients will only fall back to the chain of parent processes");
             }
 
-            // 默认名单与 hide 模块的编译期名单保持一致。之后注册的进程会在注册回包里
-            // 直接收到它，不需要额外再推一次。
-            LinkNative.setHiddenLibraries(DEFAULT_HIDDEN_LIBRARIES);
+            // 整份名单一次下发：之后注册的进程会在注册回包里直接收到它，不需要额外
+            // 再推一次。这也是 native 侧唯一的名单来源（见 HIDDEN_LIBRARIES 的注释）。
+            pushLibrarySets();
 
             final boolean socketReady = LinkNative.startSocketServer();
             if (!socketReady) {
@@ -96,6 +127,21 @@ public final class LinkManager {
             initialized = true;
             Log.i(TAG, "the native link service is ready");
         }
+    }
+
+    /**
+     * 把 {@link #HIDDEN_LIBRARIES} 一族下发给 native。幂等，失败只打日志。
+     *
+     * @return 成功推送的进程数
+     */
+    public static int pushLibrarySets() {
+        return LinkNative.setLibrarySets(HIDDEN_LIBRARIES, SELF_LIBRARIES, SHIM_LIBRARIES,
+                OWNED_DIRECTORIES, PROBE_MODULES);
+    }
+
+    /** 当前生效的隐藏名单（只读）。native 侧下发失败时可据此诊断。 */
+    public static List<String> getDefaultHiddenLibraries() {
+        return HIDDEN_LIBRARIES;
     }
 
     /** 把宿主当前的公共配置推给所有已注册进程（解析器算不出时的兜底值）。 */

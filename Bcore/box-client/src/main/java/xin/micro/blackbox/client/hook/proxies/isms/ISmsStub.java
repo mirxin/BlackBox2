@@ -1,11 +1,9 @@
 package xin.micro.blackbox.client.hook.proxies.isms;
 
-import android.os.Build;
 
 import mirror.android.os.ServiceManager;
 import mirror.com.android.internal.telephony.ISms;
 import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
 import xin.micro.blackbox.client.hook.base.ReplaceSpecPkgMethodHook;
 
 /**
@@ -35,39 +33,22 @@ public class ISmsStub extends BinderInvocationStub {
     @Override
     protected void onBindMethod() {
         super.onBindMethod();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            addMethodHook(new ReplaceSpecPkgMethodHook("getAllMessagesFromIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("updateMessageOnIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("copyMessageToIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendDataForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendDataForSubscriberWithSelfPermissions", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendTextForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendTextForSubscriberWithSelfPermissions", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendMultipartTextForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredText", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredMultipartText", 1));
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            addMethodHook(new ReplaceCallingPkgMethodHook("getAllMessagesFromIccEf"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("getAllMessagesFromIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceCallingPkgMethodHook("updateMessageOnIccEf"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("updateMessageOnIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceCallingPkgMethodHook("copyMessageToIccEf"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("copyMessageToIccEfForSubscriber", 1));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendData"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendDataForSubscriber", 1));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendText"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendTextForSubscriber", 1));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendMultipartText"));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendMultipartTextForSubscriber", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredText", 1));
-            addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredMultipartText", 1));
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-            addMethodHook(new ReplaceCallingPkgMethodHook("getAllMessagesFromIccEf"));
-            addMethodHook(new ReplaceCallingPkgMethodHook("updateMessageOnIccEf"));
-            addMethodHook(new ReplaceCallingPkgMethodHook("copyMessageToIccEf"));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendData"));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendText"));
-            addMethodHook(new ReplaceCallingPkgMethodHook("sendMultipartText"));
-        }
+        // module 的 minSdk 是 23（Android 6 = M），所以这里只需要 M 这一支：
+        // 原来还挂着 `>= LOLLIPOP` 与 `>= JELLY_BEAN_MR2` 两个分支，在当前 minSdk 下
+        // 永远不可达；而 LOLLIPOP 那支曾把「无 subscriber 重载」再注册一遍，
+        // 因 addMethodHook 是 Map.put，等于给排查时留下两份同名项（那是上一轮已清掉的）。
+        //
+        // 注册的方法名与 AOSP ISms.aidl 的 M+ 签名一一对应（第二个参数是 callingPackage，
+        // 必须换成宿主包名，否则 TelephonyRegistry 的包名校验会抛 SecurityException）。
+        addMethodHook(new ReplaceSpecPkgMethodHook("getAllMessagesFromIccEfForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("updateMessageOnIccEfForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("copyMessageToIccEfForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendDataForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendDataForSubscriberWithSelfPermissions", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendTextForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendTextForSubscriberWithSelfPermissions", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendMultipartTextForSubscriber", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredText", 1));
+        addMethodHook(new ReplaceSpecPkgMethodHook("sendStoredMultipartText", 1));
     }
 }

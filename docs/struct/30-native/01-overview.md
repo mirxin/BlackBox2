@@ -46,11 +46,11 @@ libvmpreload.so  │  io(路径) / hide(视图) / syscall(svc) / link(socket) / 
 
 | priority | 模块 | 回调 | 为什么是这个位置 |
 |---|---|---|---|
-| 100 | `hide` | `box::hide::preload_init` | 先装 `/proc/self/maps` 行过滤，之后的 io / syscall 才能看到隐藏后的映射视图 |
-| 200 | `io` | `box::io::preload_init` | 依赖 hide 已就绪的映射视图；装 100 条 libc 路径 hook |
+| 0 | `link` | `box::link::preload_init` | **最前**：必须组件。凭 `BOX_VPID` 向 :black 注册并阻塞到 clientconfig + 框架名单（`box::config` 的五份表）下发为止，之后的 hide / io / syscall 才能查到正确的名单；写 `set_maps_line_filter` / `set_extra_disguise_matcher` 只是写原子槽，hide 之后无论何时装 read hook 都认这份 |
+| 100 | `hide` | `box::hide::preload_init` | 先装 `/proc/self/maps` 行过滤，之后的 io / syscall 才能看到隐藏后的映射视图；要处理的库名查 `box::config` |
+| 200 | `io` | `box::io::preload_init` | 依赖 hide 已就绪的映射视图；装 100 条 libc 路径 hook；exec 解包清单查 `box::config` 的 shim 表 |
 | 300 | `syscall` | `box::syscall_hook::preload_init` | 挂 vApp SO 加载监听与 `svc #0` 插桩 |
 | 400 | `crc` | `box::crc::preload_init` | 依赖 hide 的 `read` hook（挂 read sink）与 io/syscall 的既有 hook 布局；**该行当前是注释、默认不注册** |
-| 500 | `link` | `box::link::preload_init` | **最后**：要接管 hide 的 maps 行过滤器（运行期下发隐藏名单）与 phdr 的额外伪装判定，必须等 hide 把 hook 装好；它自己只起一条 AF_UNIX 后台连接线程，不阻塞前面几个模块 |
 
 **crc 的当前状态（以源码为准，AGENTS_MEMORY.md §4.6 已过时）**：`crc=400` 的注册行当前在
 `Bcore/box-native/src/main/jni/preload.cpp:85` 是 **注释状态**，且 HEAD 里同样是注释：

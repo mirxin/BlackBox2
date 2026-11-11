@@ -46,8 +46,8 @@
 | `hook/env/`（`VirtualRuntime`、`ClientSystemEnv`） | 访客运行期环境（Runtime、系统环境） |
 | `hook/fixer/`（`ActivityFixer`、`ContextFixer`） | Activity / Context 修正（包名、资源等） |
 | `hook/provider/`（`FileProvider`、`FileProviderHandler`） | 文件 Provider 的 Hook |
-| `hook/proxies/`（**约 50 个系统服务子目录**，一个服务一个 Stub） | `am/ActivityManagerStub`、`pm/PackageManagerStub`、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明 |
-| `managers/`（`BAccountManager`、`BActivityManager`、`BJobManager`、`BlackManager`、`BLocationManager`、`BNotificationManager`、`BPackageManager`、`BStorageManager`、`BUserManager`、`ServicesMain`） | 访客侧各系统服务门面，`BlackManager` 基类，`ServicesMain` 汇聚 |
+| `hook/proxies/`（**约 50 个系统服务子目录**，一个服务一个 Stub） | `am/ActivityManagerStub`、`pm/LitePackageManagerStub`（`pm/PackageManagerStub` 已废弃为 `@Deprecated` 空壳）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明 |
+| `managers/`（`BAccountManager`、`BActivityManager`、`BJobManager`、`BLinkManager`、`BlackManager`、`BLocationManager`、`BNotificationManager`、`BPackageManager`、`BStorageManager`、`BUserManager`、`ServicesMain`） | 访客侧各系统服务门面，`BlackManager` 基类，`ServicesMain` 汇聚 |
 | `plugins/`（`BlackBoxPlugin`、`PluginDescriptor`、`PluginEvent`、`PluginManager`） | 插件 ABI：接口、描述符、事件、加载/启用/禁用管理 |
 | `record/service/ServiceRecord.java` | 服务记录 |
 | `stub/`（`StubActivity`、`StubService`、`StubContentProvider`、`StubJobService`、`StubBroadcastReceiver`、`StubManifest`、`ClientServiceManager`、`ClientJobServiceManager`、`record/*`、`stub-readme.md`） | 占位组件类 + 名字格式化（`StubManifest.FREE_COUNT=100`）+ 客户端 Service/Job 管理 + 记录类 |

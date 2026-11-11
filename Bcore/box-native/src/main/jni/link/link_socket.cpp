@@ -731,7 +731,7 @@ namespace box::link::sock
         // 与运行期配置（RemoteConfig）。没有 vpid 的进程（宿主辅助进程）会被拒绝。
         RegisterResult client_register(Connection &conn, const ClientInfo &seed,
                                        ClientInfo *identity, RemoteConfig *config,
-                                       std::vector<std::string> *hidden)
+                                       box::config::LibrarySets *sets)
         {
             wire::Writer writer;
             writer.i32(kProtocolVersion);
@@ -760,19 +760,24 @@ namespace box::link::sock
                 return RegisterResult::kFailed;
             }
 
-            // 回包：ClientInfo（解析好的身份）+ hasHidden + RemoteConfig（clientconfig）
-            // + [隐藏名单]。服务端在注册回包里一次给全，省掉额外的拉取往返。
+            // 回包：ClientInfo（解析好的身份）+ hasSets + RemoteConfig（clientconfig）
+            // + [框架名单五份表]。服务端在注册回包里一次给全，省掉额外的拉取往返。
             ClientInfo loaded_info{};
-            int32_t has_hidden = 0;
+            int32_t has_sets = 0;
             RemoteConfig loaded_config{};
-            if (!reader.client_info(&loaded_info) || !reader.i32(&has_hidden) ||
+            if (!reader.client_info(&loaded_info) || !reader.i32(&has_sets) ||
                 !reader.remote_config(&loaded_config))
             {
                 return RegisterResult::kFailed;
             }
-            if (has_hidden != 0 && !reader.strings(hidden))
+            box::config::LibrarySets loaded_sets;
+            if (has_sets != 0 && !reader.library_sets(&loaded_sets))
             {
                 return RegisterResult::kFailed;
+            }
+            if (sets != nullptr)
+            {
+                *sets = loaded_sets;
             }
             if (identity != nullptr)
             {
@@ -859,9 +864,9 @@ namespace box::link::sock
 
                 ClientInfo identity{};
                 RemoteConfig config{};
-                std::vector<std::string> hidden;
+                box::config::LibrarySets sets;
                 const RegisterResult registered =
-                        client_register(*conn, seed, &identity, &config, &hidden);
+                        client_register(*conn, seed, &identity, &config, &sets);
                 if (registered != RegisterResult::kOk)
                 {
                     // 被拒或网络/协议失败：一律放慢重试，不永久放弃。
@@ -899,7 +904,7 @@ namespace box::link::sock
                 if (on_registered != nullptr)
                 {
                     // 回调在后台线程执行：实现只做发布式写入（换快照指针），不阻塞。
-                    on_registered(identity, config, hidden);
+                    on_registered(identity, config, sets);
                 }
                 {
                     // 配置已经应用完，叫醒在 preload 里阻塞等待 clientconfig 的线程。

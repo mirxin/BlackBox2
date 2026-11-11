@@ -31,7 +31,7 @@ constexpr char kProbeLibraryName[] = "libshadowhook_nothing.so";
 //   * 宿主进程有 nativeLibraryDir 在搜索路径里，按名能直接找到；
 //   * 访客进程是 LD_PRELOAD 进 <私有目录>/files/.shim/libvmpreload.so 的，搜索路径
 //     只剩 LD_LIBRARY_PATH + 系统目录。shim 解包清单里虽然也列了它（见
-//     io/exec_shim.cpp 的 kShimLibraries），但只要有一份进程里目录不同（例如库从
+//     config/framework_config 的 shim 表，宿主下发），但只要有一份进程里目录不同（例如库从
 //     APK 内路径 "base.apk!/lib/arm64-v8a/" 加载），按名查找就会落空。
 // 加载成功的句柄故意不 dlclose：它要一直活到进程结束。
 bool preload_probe_library() {

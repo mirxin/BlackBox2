@@ -19,14 +19,35 @@
 2. `inject()` —— 把代理对象写回单例或 `ServiceManager.sCache`；
 3. `onBindMethod()` —— `addMethodHook(...)` 注册要拦截的方法名 → `MethodHook` 映射。
 
-目录按「一个系统服务一个子目录」组织。当前源码 `proxies/` 下有 **49 个一级目录**（brief 写 50 是约数，
-按实际目录数）：`accessibility / account / am / app / appops / appos / appwidget / audio / backup /
-battery_stats / bluetooth / clipboard / context / context_hub / devicepolicy / display / dropbox /
-fingerprint / global / gms / hardware / imms / input / isms / isub / libcore / location / media /
-miui / net / network / notification / os / permission / persistent_data_block / phonesubinfo / pm /
-power / search / session / storage_stats / system / telecom / telephony / usage / vibrator / view /
-vm / wifi`。其中 `am/`（ActivityManager / ActivityTaskManager）、`context/providers/`（ContentProvider
-桥接）、`notification/`（两套语义）是改动最频繁、坑最多的三处。
+目录按「一个系统服务一个子目录」组织。当前源码 `proxies/` 下有 **50 个一级目录**（另有一个
+`proxy-readme.md`）：`accessibility / account / am / app / appops / appos / appwidget / audio /
+backup / battery_stats / bluetooth / clipboard / context / context_hub / devicepolicy / display /
+dropbox / fingerprint / global / gms / hardware / imms / input / isms / isub / libcore / location /
+media / miui / net / network / notification / os / permission / persistent_data_block / phonesubinfo /
+pm / power / search / session / storage_stats / system / telecom / telephony / usage / vibrator /
+view / vm / wallpaper / wifi`。其中 `am/`（ActivityManager / ActivityTaskManager）、
+`context/providers/`（ContentProvider 桥接）、`notification/`（两套语义）是改动最频繁、坑最多的三处。
+
+`pm/` 是「应用可见性」的总入口，四个文件各有分工，改之前先分清：
+
+| 文件 | 基类 | 职责 |
+|---|---|---|
+| `pm/LitePackageManagerStub` | `BinderInvocationStubX` | **唯一**活着的 `IPackageManager` 代理。对外暴露 dex 真实的 `IPackageManager$Stub$Proxy`，hook 在 `BinderProxy.transact` 上，编解码走 `AidlParcelCodec` |
+| `pm/PackageManagerStub` | —（`@Deprecated` 空壳） | 旧 reflect.Proxy 版，已停用。它与上一行会互相覆盖（都写 `ActivityThread.sPackageManager`），且会被 JNI 调用导致 CheckJNI abort（§3.3） |
+| `pm/LauncherAppsStub` | `BinderInvocationStub` | `ILauncherApps`：桌面看到的「已安装应用」列表、图标是否可用 |
+| `pm/ShortcutManagerStub` | `BinderInvocationStub` | `IShortcutService`：快捷方式读写与配额 |
+
+`pm` 的三条经验（详见 `AGENTS_MEMORY.md` §5.5-17..19）：① 带 `ComponentName` 的查询一旦参数解码少跳
+AIDL 的 presence int，就会整条静默退化成转发，现象就是「虚拟空间里的应用一个都查不到」；
+② 会改状态的接口（`setPackageStoppedState` / `revokeRuntimePermission` /
+`setApplicationEnabledSetting`）第一个参数是「作用在谁身上」，改成宿主包名会 **停用宿自己**；
+③ `getNameForUid`（返回 `String`）与 `getPackagesForUid`（返回 `String[]`）不能共用一个 hook。
+
+本版新增的三个服务 stub（补的是「访客里某些功能永久不可用」的空白）：
+`app/RoleManagerStub`（默认应用角色，`IRoleManager` 在 Q+）、
+`wallpaper/WallpaperManagerStub`（Android 14+ `isWallpaperSupported` 恒 false → 「设为壁纸」被禁用）、
+`vibrator/VibratorManagerStub`（S 起 `VibratorService` 被 `VibratorManagerService` 取代，
+`HookManager` 原本只对 `< S` 注册旧 `VibratorStub`，S+ 完全没人接管振动）。
 
 ---
 

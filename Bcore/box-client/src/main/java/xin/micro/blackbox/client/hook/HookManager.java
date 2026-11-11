@@ -16,6 +16,7 @@ import xin.micro.blackbox.client.hook.proxies.app.AlarmManagerStub;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.app.JobServiceStub;
 import xin.micro.blackbox.client.hook.proxies.app.LocaleManagerStub;
+import xin.micro.blackbox.client.hook.proxies.app.RoleManagerStub;
 import xin.micro.blackbox.client.hook.proxies.appops.FlymePermissionServiceStub;
 import xin.micro.blackbox.client.hook.proxies.appops.SmtOpsManagerStub;
 import xin.micro.blackbox.client.hook.proxies.appos.AppOpsManagerStub;
@@ -69,10 +70,12 @@ import xin.micro.blackbox.client.hook.proxies.telephony.HwTelephonyStub;
 import xin.micro.blackbox.client.hook.proxies.telephony.TelephonyManagerStub;
 import xin.micro.blackbox.client.hook.proxies.telephony.TelephonyRegistryStub;
 import xin.micro.blackbox.client.hook.proxies.usage.UsageStatsManagerStub;
+import xin.micro.blackbox.client.hook.proxies.vibrator.VibratorManagerStub;
 import xin.micro.blackbox.client.hook.proxies.vibrator.VibratorStub;
 import xin.micro.blackbox.client.hook.proxies.view.AutofillManagerStub;
 import xin.micro.blackbox.client.hook.proxies.view.GraphicsStatsStub;
 import xin.micro.blackbox.client.hook.proxies.vm.WindowManagerStub;
+import xin.micro.blackbox.client.hook.proxies.wallpaper.WallpaperManagerStub;
 import xin.micro.blackbox.client.hook.proxies.wifi.WifiManagerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
@@ -101,7 +104,12 @@ public class HookManager {
             addInjector(new DisplayManagerStub());
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
-            // addInjector(new PackageManagerStub());
+            // PackageManagerStub（ClassInvocationStub 版，走 Java Proxy）已停用：它把
+            // java.lang.reflect.Proxy 写进 ActivityThread.sPackageManager，而
+            // ApplicationPackageManager#mPM 会被 JNI 直接调用，CheckJNI 会因 proxy 的
+            // dex cache 错位而 abort（知识库 §3.3）。现在的实现是
+            // LitePackageManagerStub：对外暴露 dex 定义的真实
+            // IPackageManager$Stub$Proxy，hook 放在 BinderProxy 的 transact 上。
             addInjector(new LitePackageManagerStub());
             addInjector(new SearchManagerStub());
             addInjector(new TelephonyManagerStub());
@@ -129,6 +137,13 @@ public class HookManager {
             addInjector(new LocationManagerStub());
             addInjector(new StorageManagerStub());
             addInjector(new LauncherAppsStub());
+            // 角色管理（默认浏览器 / 短信 / 桌面）：10+ 才有。之前完全没有代理，
+            // 访客问「我是不是默认浏览器」时带着自己的包名落到真实服务，要么
+            // SecurityException，要么恒 false。见 RoleManagerStub 的类注释。
+            addInjector(new RoleManagerStub());
+            // 壁纸服务：callingPackage 一族必须换成宿主包名，否则 Android 14+ 上
+            // isWallpaperSupported / isSetWallpaperAllowed 恒 false、"设为壁纸"永久禁用。
+            addInjector(new WallpaperManagerStub());
             addInjector(new JobServiceStub());
             addInjector(new AccessibilityManagerStub());
             addInjector(new ConnectivityManagerStub());
@@ -140,6 +155,11 @@ public class HookManager {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 // 该类自 Android 12 (API 31) 起被 VibratorManagerService 取代，不再存在。
                 addInjector(new VibratorStub());
+            } else {
+                // S+ 的替代服务。之前这里什么都不加，等于 S+ 上访客完全没有人接管振动：
+                // 系统按 (uid, opPkg) 查 OP_VIBRATE 时对不上，振动静默失效，部分 ROM 直接抛
+                // SecurityException。见 VibratorManagerStub 的类注释。
+                addInjector(new VibratorManagerStub());
             }
 
             // 5.0+
@@ -240,9 +260,12 @@ public class HookManager {
                 addInjector(new GraphicsStatsStub());
             }
             // 5.0
-            if (BuildCompat.isL()) {
-                addInjector(new JobServiceStub());
-            }
+            //
+            // 这里原来又 addInjector(new JobServiceStub()) 一次：同一个 HashMap key 第二次
+            // put 会把上面（:132，JobServiceStub 的正式注册点）那个实例覆盖掉，等于凭空多
+            // 构造一个 Stub、并把它自己重新注入一次（JobServiceStub 会把代理写进
+            // ActivityManagerService 相关单例，重复注入会套两层代理）。与 :217 那处被删掉的
+            // ActivityTaskManagerStub 重复注册是同一类问题，一并删掉。
 
             // ---------------------------------------------------------------------------------
             // Process-wide compatibility fix that does not proxy a Binder object. The former

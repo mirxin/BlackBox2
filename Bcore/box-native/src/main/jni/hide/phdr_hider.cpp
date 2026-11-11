@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 
+#include "config/framework_config.h"
 #include "hide/hide_policy.h"
 #include "hook/hook_slot.h"
 #include "hook/libc/libc_hook.h"
@@ -43,15 +44,14 @@ void *g_own_base = nullptr;
 // 的重算值不一致。把这条记录藏掉，它的基线采样根本不会发生（采样数为 0 时
 // 自检直接返回），同时它也不会把自己的 so 列进“非系统模块”。
 //
-// 只按这一个名字过滤：其它访客 so 仍然保留记录（否则 libc++_shared 这类库的
-// unwind 表会从 dl_iterate_phdr 里消失，C++ 异常展开可能失败）。
+// 名单来自 config/framework_config（宿主可下发，未下发时是编译期兜底表，默认
+// libvat_native.so）。只按 basename 过滤：其它访客 so 仍然保留记录（否则
+// libc++_shared 这类库的 unwind 表会从 dl_iterate_phdr 里消失，C++ 异常展开可能失败）。
 bool is_probe_module(const char *path) {
     if (path == nullptr || path[0] != '/') {
         return false;
     }
-    const char *slash = strrchr(path, '/');
-    const char *name = slash != nullptr ? slash + 1 : path;
-    return strcmp(name, "libvat_native.so") == 0;
+    return box::config::is_probe_module(path);
 }
 
 // 需要在外部枚举者眼里“改个名字”的模块。
@@ -63,9 +63,9 @@ bool needs_disguise(const char *path) {
         strncmp(path, g_own_directory.c_str(), g_own_directory.size()) == 0) {
         return true;
     }
-    if (strstr(path, "/virtual/cache/") != nullptr ||
-        strstr(path, "/virtual/system/") != nullptr ||
-        strstr(path, "/files/.shim/") != nullptr) {
+    // 框架自有目录（插件缓存 / 虚拟系统镜像 / 访客 shim），名单见
+    // config/framework_config（宿主可下发）。
+    if (box::config::is_owned_directory(path)) {
         return true;
     }
     // 宿主库有时按文件名被重新映射到别的目录（hide 的 replace_module_mappings），

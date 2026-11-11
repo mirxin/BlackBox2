@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "config/framework_config.h"
 #include "link_protocol.h"
 
 namespace box::link::wire
@@ -89,6 +90,47 @@ namespace box::link::wire
             string(config.internalPrefix);
             string(config.externalPrefix);
             string(config.hostPackage);
+        }
+
+        // 框架名单的五份表。
+        //
+        // 先写一个 presence 掩码，只写带标志的表：**没有标志 = 这一桶保持调用方当前
+        // 值**，有标志且为空 = 显式清空。两者必须能区分 —— 否则一次「只下发隐藏名单」
+        // 会把对端的自身库表 / shim 表清空，PLT 腿随即开始给自己打补丁。
+        void library_sets(const box::config::LibrarySets &sets)
+        {
+            int32_t mask = 0;
+            if (sets.has_hidden) {
+                mask |= kLibrarySetHidden;
+            }
+            if (sets.has_self) {
+                mask |= kLibrarySetSelf;
+            }
+            if (sets.has_shim) {
+                mask |= kLibrarySetShim;
+            }
+            if (sets.has_directories) {
+                mask |= kLibrarySetDirectories;
+            }
+            if (sets.has_probes) {
+                mask |= kLibrarySetProbes;
+            }
+            i32(mask);
+            if (sets.has_hidden) {
+                strings(sets.hidden);
+            }
+            if (sets.has_self) {
+                strings(sets.self);
+            }
+            if (sets.has_shim) {
+                strings(sets.shim);
+            }
+            if (sets.has_directories) {
+                strings(sets.directories);
+            }
+            if (sets.has_probes) {
+                strings(sets.probes);
+            }
         }
 
         // 消息头：先占位一个 i32 填总长度用不到（SEQPACKET 有消息边界），所以这里
@@ -241,6 +283,37 @@ namespace box::link::wire
                    string_into(config->internalPrefix, sizeof(config->internalPrefix)) &&
                    string_into(config->externalPrefix, sizeof(config->externalPrefix)) &&
                    string_into(config->hostPackage, sizeof(config->hostPackage));
+        }
+
+        // 与 Writer::library_sets 严格对称。任一表超限立即失败（不截断，见 link_protocol.h）。
+        bool library_sets(box::config::LibrarySets *sets)
+        {
+            if (sets == nullptr)
+            {
+                return fail();
+            }
+            int32_t mask = 0;
+            if (!i32(&mask))
+            {
+                return false;
+            }
+            // 收到就代表「显式整份替换」，哪怕是空表。
+            sets->has_hidden = (mask & kLibrarySetHidden) != 0;
+            sets->has_self = (mask & kLibrarySetSelf) != 0;
+            sets->has_shim = (mask & kLibrarySetShim) != 0;
+            sets->has_directories = (mask & kLibrarySetDirectories) != 0;
+            sets->has_probes = (mask & kLibrarySetProbes) != 0;
+
+            if ((sets->has_hidden && !strings(&sets->hidden, kMaxHiddenLibraries, kMaxLibraryName)) ||
+                (sets->has_self && !strings(&sets->self, kMaxHiddenLibraries, kMaxLibraryName)) ||
+                (sets->has_shim && !strings(&sets->shim, kMaxHiddenLibraries, kMaxLibraryName)) ||
+                (sets->has_directories &&
+                 !strings(&sets->directories, kMaxOwnedDirectories, kMaxDirectoryLength)) ||
+                (sets->has_probes && !strings(&sets->probes, kMaxHiddenLibraries, kMaxLibraryName)))
+            {
+                return fail();
+            }
+            return ok_;
         }
 
         bool code(uint32_t *out)

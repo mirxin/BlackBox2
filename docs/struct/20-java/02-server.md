@@ -92,7 +92,7 @@ client 文件在 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/manag
 | `BNotificationManager` | `IBNotificationManagerService.aidl` | `server/notification/BNotificationManagerService` | `notification_manager` |
 | `BLocationManager` | `IBLocationManagerService.aidl` | `server/location/BLocationManagerService` | `location_manager` |
 | `BAccountManager` | `IBAccountManagerService.aidl` | `server/accounts/BAccountManagerService` | `account_manager`（未注册） |
-| （link 专用） | `ILinkManager.aidl` | `server/BLinkManagerService.java:24` | `link_manager` |
+| `BLinkManager` | `ILinkManager.aidl` | `server/BLinkManagerService.java:24` | `link_manager` |
 
 `BlackManager`（`client/managers/BlackManager.java:18`）是这些门面的基类：
 `getService():20` → `ServicesMain.getInstance().getService(getServiceName()):25`；`ServicesMain`

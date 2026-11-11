@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "config/framework_config.h"
 #include "exec_shim.h"
 #include "io_util.h"
 #include "log.h"
@@ -27,24 +28,6 @@ constexpr size_t kZipNameCapacity = 512;
 constexpr size_t kZipChunkSize = 4096;
 // EOCD 固定 22 字节 + 最多 65535 字节注释。
 constexpr size_t kZipTailCapacity = 65557;
-
-// shim 需要的原生库，缺失条目跳过（例如静态 STL 时没有 libc++_shared.so）。
-// 三个 hook 库全部列出，不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT 配置下
-// 同样会用到 libdobby.so。libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都
-// 必须落盘到同一目录，否则 LD_PRELOAD 解析依赖失败（访客进程 exit 127）。
-//
-// libshadowhook_nothing.so 不是可选的：libshadowhook 在 sh_linker_init() 里用
-// dlopen("libshadowhook_nothing.so") 触发 linker 的 soinfo 布局扫描，拿不到就以
-// init-errno 12（INIT_LINKER）失败，从而 PLT 腿整体不可用。访客进程的搜索路径只有
-// LD_LIBRARY_PATH（本 shim 目录）+ 系统目录，不解出这一份就必然按名找不到。
-const char *const kShimLibraries[] = {
-        "libvmpreload.so",
-        "libdobby.so",
-        "libbytehook.so",
-        "libshadowhook.so",
-        "libshadowhook_nothing.so",
-        "libc++_shared.so",
-};
 
 const char *const kAbiDirectories[] = {
         "arm64",
@@ -84,8 +67,17 @@ bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
 }
 
 // 条目名是否是需要解包的原生库（APK 内形如 lib/<abi>/<libname>）。
+//
+// 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期兜底
+// 表）。缺失条目会被跳过（例如静态 STL 时没有 libc++_shared.so），所以多列无害，
+// 但少列一定会出事 —— 见那里 kBootstrapShimLibraries 的注释。
 bool zip_entry_is_shim_library(const char *name, size_t length) {
-    for (const char *library : kShimLibraries) {
+    const size_t count = box::config::shim_library_count();
+    for (size_t index = 0; index < count; ++index) {
+        const char *library = box::config::shim_library_at(index);
+        if (library == nullptr) {
+            continue;
+        }
         const size_t library_length = strlen(library);
         if (length > library_length && name[length - library_length - 1] == '/' &&
             memcmp(name + length - library_length, library, library_length) == 0) {

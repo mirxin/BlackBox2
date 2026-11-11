@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "config/framework_config.h"
 #include "io/redirect.h"
 #include "link_hidden.h"
 #include "link_registry.h"
@@ -250,12 +251,13 @@ namespace box::link
         // ------------------------------------------------------------------
 
         void on_registered(const ClientInfo &info, const RemoteConfig &config,
-                           const std::vector<std::string> &hidden)
+                           const box::config::LibrarySets &sets)
         {
             // 服务端名单是权威值：先应用它（maps 立刻按它过滤），再应用配置。
-            if (!hidden.empty())
+            // 一次发布五份表：隐藏 / 自身 / shim / 自有目录 / 探针模块。
+            if (!sets.empty())
             {
-                const size_t applied = set_hidden_libraries(hidden);
+                const size_t applied = set_library_sets(sets);
                 state().hidden_count.store(static_cast<int>(applied), std::memory_order_release);
             }
             apply_remote_config(config);
@@ -356,6 +358,23 @@ namespace box::link
                         return true;
                     }
                     const size_t applied = set_hidden_libraries(libraries);
+                    current.hidden_count.store(static_cast<int>(applied),
+                                              std::memory_order_release);
+                    writer.i32(kOk);
+                    writer.i32(static_cast<int32_t>(applied));
+                    *reply = std::move(writer.data());
+                    return true;
+                }
+                case kSockSetLibrarySets:
+                {
+                    box::config::LibrarySets sets;
+                    if (!reader.library_sets(&sets))
+                    {
+                        writer.i32(kErrBadArgument);
+                        *reply = std::move(writer.data());
+                        return true;
+                    }
+                    const size_t applied = set_library_sets(sets);
                     current.hidden_count.store(static_cast<int>(applied),
                                               std::memory_order_release);
                     writer.i32(kOk);

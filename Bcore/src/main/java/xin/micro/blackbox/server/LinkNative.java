@@ -118,6 +118,33 @@ public final class LinkNative {
     }
 
     /**
+     * 下发**整份框架名单**（隐藏 / 自身 / shim / 自有目录 / 探针模块五份表）。
+     *
+     * <p>这是「不再各处硬编码 so 名单」的落点：native 侧 hide / io / hook / syscall 的
+     * 判断全部只查这一份（见 {@code config/framework_config.h}），注册上来的每个进程
+     * 都会在注册回包里收到它。
+     *
+     * <p>传 {@code null} 的桶表示「这一桶不下发、保持当前值」，传空数组表示「显式清空」。
+     *
+     * @return 成功推送的进程数
+     */
+    public static int setLibrarySets(List<String> hidden, List<String> self,
+                                     List<String> shim, List<String> directories,
+                                     List<String> probes) {
+        if (!LOADED) {
+            return 0;
+        }
+        try {
+            return nSetLibrarySets(toArrayOrNull(hidden), toArrayOrNull(self),
+                    toArrayOrNull(shim), toArrayOrNull(directories),
+                    toArrayOrNull(probes));
+        } catch (Throwable e) {
+            Log.e(TAG, "unable to push the framework library sets", e);
+            return 0;
+        }
+    }
+
+    /**
      * 下发隐藏 so 列表（整份替换）。列表项 {@code libfoo.so} / {@code libfoo} / {@code foo}
      * 等价，native 侧统一归一成短名再比对 /proc/self/maps。
      *
@@ -186,6 +213,11 @@ public final class LinkNative {
         }
     }
 
+    /** null 保持原样传下去（native 侧用它区分「不下发」与「下发空表」）。 */
+    private static String[] toArrayOrNull(List<String> values) {
+        return values == null ? null : values.toArray(new String[0]);
+    }
+
     /** 关闭监听并清空注册表。 */
     public static void release() {
         if (!LOADED) {
@@ -242,6 +274,9 @@ public final class LinkNative {
     private static native int nClientCount();
 
     private static native String[] nClientSnapshot();
+
+    private static native int nSetLibrarySets(String[] hidden, String[] self, String[] shim,
+                                             String[] directories, String[] probes);
 
     private static native int nSetHiddenLibraries(String[] libraries);
 

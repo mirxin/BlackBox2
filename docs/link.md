@@ -78,8 +78,8 @@ graph TD
 
     A5 -->|"connect 抽象地址 .blackbox.link.uid"| S3
     C3 -->|connect| S3
-    S5 -->|"注册回包：RemoteConfig + 隐藏名单"| A4
-    S5 -->|"kSockQuit / kSockSetHiddenLibraries / kSockSetClientConfig / kSockInvoke"| A4
+    S5 -->|"注册回包：RemoteConfig + 框架名单"| A4
+    S5 -->|"kSockQuit / kSockSetHiddenLibraries / kSockSetLibrarySets / kSockSetClientConfig / kSockInvoke"| A4
     A4 -->|"kSockInvoke（反向）"| S5
 ```
 
@@ -103,7 +103,7 @@ graph TD
 | `link_socket.h/.cpp` | AF_UNIX 传输层：连接、消息帧、同步请求、fork 处理 | 两个 so |
 | `link_shm.h/.cpp` | 共享内存数据面（SPSC 环形缓冲） | 两个 so |
 | `link_registry.h/.cpp` | `functionId → handler` 函数表（两端各一份） | 两个 so |
-| `link_hidden.h/.cpp` | 运行期下发的隐藏 so 名单（接管 hide 模块挂点） | 只编进 `libvmpreload.so` |
+| `link_hidden.h/.cpp` | 运行期下发的框架名单（发布进 `box::config`，并接管 hide 模块挂点） | 只编进 `libvmpreload.so` |
 | `link_client.h/.cpp` | 客户端端点：`preload_init()` / `client_invoke_service()` | 只编进 `libvmpreload.so` |
 
 **`Bcore/src/main/jni/link/`（共 4 个文件，service 侧专属）**：
@@ -194,10 +194,11 @@ body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节
 
 | 码 | 值 | 方向 | in | out |
 | --- | --- | --- | --- | --- |
-| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 version, i32 vpid` | `i32 result, ClientInfo, i32 hasHidden, RemoteConfig, [string[] hidden]` |
+| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 version, i32 vpid` | `i32 result, ClientInfo, i32 hasSets, RemoteConfig, [LibrarySets]` |
 | `kSockInvoke` | 4 | 双向 | `i32 functionId, i32 useRegion, [i32 length \| byte[] payload]` | `i32 status, i32 replyRegion, [i32 length \| byte[] reply]` |
 | `kSockQuit` | 5 | 服务端 → 客户端 | 空 | `i32 result` |
 | `kSockSetHiddenLibraries` | 6 | 服务端 → 客户端 | `string[] libraries` | `i32 result, i32 appliedCount` |
+| `kSockSetLibrarySets` | 9 | 服务端 → 客户端 | `LibrarySets`（presence 掩码 + 各桶 `string[]`） | `i32 result, i32 appliedCount` |
 | `kSockSetClientConfig` | 7 | 服务端 → 客户端 | `RemoteConfig` | `i32 result` |
 | `kSockAttachRegion` | 8 | 双向 | 空（fd 走 `SCM_RIGHTS`） | 空 |
 | `kSockReply` | 0 | 内部 | — | — |
@@ -399,7 +400,7 @@ public static void init() {
     if (!LinkNative.isLoaded()) { /* libbmlink 不可用，整条功能关闭 */ return; }
 
     LinkNative.installResolvers();          // 必须先装：第一个注册上来的进程就用到
-    LinkNative.setHiddenLibraries(DEFAULT_HIDDEN_LIBRARIES);
+    LinkManager.pushLibrarySets();          // 五份表一次下发（隐藏 / 自身 / shim / 目录 / 探针）
     if (!LinkNative.startSocketServer()) return;
     pushDefaultConfig();                    // 兜底配置 + 运行期改配置的入口
     initialized = true;
@@ -408,7 +409,7 @@ public static void init() {
 
 调用点在 `BlackBoxCore` 里，位于 `DaemonService.start` 之后、`BAppClient` 的 `ClientMain.init()` 之前；`BLinkManagerService.systemReady()` 还会再调一次（幂等）。
 
-`DEFAULT_HIDDEN_LIBRARIES` = `vmcore, vmpreload, lzma, dobby, lsplant, bytehook, shadowhook, shadowhook_nothing, bmlink` —— 即 `hide/hide_init.cpp` 的编译期 `kHiddenLibraries`（8 项，不含 `bmlink`）**再加上** `bmlink`。两者都保留是有意的：编译期那份管"hide 模块自己能看见的 so"，link 下发的这份是运行期的权威名单，多出来的 `bmlink` 只存在于宿主 `:black` 进程，在访客进程里根本不会被载入，列上不会有副作用。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
+名单不再有第二份：`LinkManager` 的 `HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` / `PROBE_MODULES` 就是**唯一权威**，native 侧的 `config/framework_config` 只有一份「service 还没连上时」的编译期兜底表（见 [框架名单](#框架名单隐藏--自身--shim--自有目录--探针模块)）。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
 
 ### 连接断开
 
@@ -453,24 +454,58 @@ if (LinkNative.isLoaded() && LinkNative.quit(pid) > 0) {
 Process.killProcess(pid);   // 没有注册记录时才直杀
 ```
 
-### 隐藏 so 列表
+### 框架名单（隐藏 / 自身 / shim / 自有目录 / 探针模块）
+
+名单以前散落在四处硬编码（`hook/self_libraries.h` 的 `kSelfLibraries`、`hide/hide_init.cpp`
+的 `kHiddenLibraries`、`io/exec_shim.cpp` 的 `kShimLibraries`、Java 侧
+`LinkManager.DEFAULT_HIDDEN_LIBRARIES`），另有三份重复的「框架自有目录」与一个写死的
+`libvat_native.so`。任何一处漏改都会造成两类事故：漏在 self 名单里 → PLT 后端给自己打
+GOT 补丁 / syscall 把注入库当访客 so 插桩；漏在 hidden 名单里 → maps 与
+`dl_iterate_phdr` 里留下注入痕迹。
+
+现在**权威名单只有一份**：Java 侧 `LinkManager`（`HIDDEN_LIBRARIES` /
+`SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` / `PROBE_MODULES`），在子进程
+注册时随回包下发，native 侧落在 `config/framework_config.{h,cpp}` 的不可变快照里。
+
+| 表 | 内容 | 谁在用 |
+|---|---|---|
+| hidden | 短名（`vmcore` / `libvmcore.so` 等价） | `hide/map_hider` 行过滤器、`hide/phdr_hider` 枚举过滤、`hide_init` 的 memory hider |
+| self | so 全名 | PLT 后端的 `bytehook_add_ignore`、`syscall_scan` 的访客 so 判定 |
+| shim | so 全名 | `io/exec_shim` 的 APK 解包表（访客进程 `LD_PRELOAD` 依赖它） |
+| directories | 目录前缀子串 | `syscall_scan` / `bytehook_backend` / `phdr_hider` 的「框架自有目录」判定 |
+| probes | 模块 basename | `phdr_hider` 在 `kHideProbeModule` 打开时整条删除 |
 
 ```java
-LinkManager.setHiddenLibraries(List<String>)      // 整份替换，不是追加
-LinkManager.setHiddenLibraries(String...)
+LinkManager.pushLibrarySets()                     // 五份表一次下发（init 里自动调）
+LinkManager.setHiddenLibraries(List<String>)      // 只换 hidden 一桶，整份替换
+LinkNative.setLibrarySets(hidden, self, shim, directories, probes)  // null 桶 = 不下发
 ```
 
 三处生效：
 
-1. **注册回包里直接带**：新注册的进程第一次就拿到当前名单，不需要额外一次往返。
-2. **`service_set_hidden_libraries`**：记住并广播给所有已注册进程（`kSockSetHiddenLibraries`）。
-3. **客户端 `set_hidden_libraries`**：接管 hide 模块的两个挂点 ——
+1. **注册回包里直接带**：新注册的进程第一次就拿到当前五份表，不需要额外一次往返
+   （回包字段是 `i32 hasSets` + `LibrarySets`，见下）；
+2. **`service_set_library_sets`**（`kSockSetLibrarySets`）/ `service_set_hidden_libraries`
+   （`kSockSetHiddenLibraries`）：记住并广播给所有已注册进程；
+3. **客户端 `set_library_sets`**：发布进 `box::config`，再接管 hide 的两个挂点 ——
    - `box::hide::set_maps_line_filter(&maps_line_filter)`：`/proc/self/maps`、`smaps` 的**文本视图**；
    - `box::hide::set_extra_disguise_matcher(&extra_disguise_matcher)`：`dl_iterate_phdr` 的**枚举视图**。
 
-名字归一：`vmcore` / `vmcore.so` / `libvmcore` / `libvmcore.so` 四种写法等价，内部统一成短名再比对（`link_hidden.cpp:59` 的 `matches_name`）。条目存在定长 `g_entries[64]` 里，先写条目再 `release` 发布 `g_count` —— 读侧看到非零 `g_count` 时条目一定已经写完。
+线上格式：`i32 presence 掩码` + 只对置位的桶写一份 `string[]`（`kLibrarySetHidden` /
+`kLibrarySetSelf` / `kLibrarySetShim` / `kLibrarySetDirectories` / `kLibrarySetProbes`）。
+**没有标志 = 这一桶保持对端当前值**，有标志且为空 = 显式清空 —— 两者必须能区分，否则
+一次「只下发隐藏名单」会把对端的 self/shim 表清空。
 
-hide 模块没装成行过滤器时（`has_map_read_hook()` 为 false），名单仍然被记录下来，但 `/proc/self/maps` 视图藏不住，`LOGW` 并返回 0。
+名字归一在发布时做一次（去目录、去 `lib` 前缀、去 `.so` 后缀），查询侧只做 `strcmp`。
+快照是定长数组（`kMaxLibraries=64` / `kMaxDirectories=16`），读路径（maps 过滤器、
+`dl_iterate_phdr` 回调、GOT 过滤、svc 扫描）**无锁、无分配、无系统调用**；发布用
+「整份填好再换指针」，旧快照永不释放（`vfork` 出来的子进程可能还在读它）。
+
+`box::config` 注册了一个发布监听者给 PLT 后端：运行期新增的自家库会补一次
+`bytehook_add_ignore`，否则它会被当成访客 so 打补丁。
+
+hide 模块没装成行过滤器时（`has_map_read_hook()` 为 false），名单仍然被记录下来，但
+`/proc/self/maps` 视图藏不住，`LOGW` 并返回 0。
 
 ### 运行时配置
 
@@ -617,6 +652,8 @@ byte[] invokeClient(int pid, int functionId, in byte[] payload);
 
 由 `BLinkManagerService extends ILinkManager.Stub implements ISystemService` 实现，注册名 `ServicesNames.LINK_MANAGER = "link_manager"`。注意 `ServicesNames` 的 package 是 `xin.micro.blackbox.share`（文件在 `share/model/` 下但少一层包）。
 
+客户端侧（宿主/访客进程内）不用自己拼 `ProviderCall`：`BLinkManager`（`box-client/.../client/managers/`）已经把它包成 `BlackManager<ILinkManager>`，用法与其它 `BXxxManager` 一致（`BLinkManager.get().getClients()`）。`ILinkManager` 本身在 `box-share` 的 AIDL 产物里，`box-client` 直接可见，不需要反向依赖 `Bcore`。
+
 `quit(0)` 刻意返回 0 而不是广播 —— 广播请用 `quitAll()`，避免"pid 传 0 意外杀掉全部进程"。
 
 AIDL 只能在 `box-share`（`aidl = true`）里，宿主 `Bcore` 模块是 `aidl = false`。
@@ -660,7 +697,7 @@ graph TD
 ## 已知限制
 
 - **同 uid 才能互通**：抽象地址只由 uid 推导，跨 uid 的进程（不同用户、工作资料）连不到一起。这是有意的 —— 它同时充当了访问控制。
-- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 2）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
+- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 3）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`；v3 的回包把「隐藏名单」升级成五份表的 `LibrarySets`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
 - **`kMaxRegisteredClients = 512`**：超过就拒绝新注册。正常使用远达不到。
 - **单条载荷上限 64KB**：单次函数调用的参数与返回值都受此限制。需要更大就自己分片。
 - **共享内存 256KB / 方向**：环满时 `write_record` 返回 false，调用方退回内联；不会阻塞等待。
@@ -674,5 +711,6 @@ graph TD
 - 服务端 JNI：`Bcore/src/main/jni/bmlink.cpp`、`Bcore/src/main/jni/CMakeLists.txt`
 - Java：`Bcore/src/main/java/xin/micro/blackbox/server/{LinkNative,LinkManager,BLinkManagerService}.java`
 - AIDL：`Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/ILinkManager.aidl`
+- 客户端门面：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/managers/BLinkManager.java`（`extends BlackManager<ILinkManager>`，`getClients()` / `getClientCount()` / `getClientList()` / `quit(pid)` / `quitAll()` / `setHiddenLibraries(...)` / `invokeClient(...)`，另带 `Client` 解析视图）
 - app：`app/src/main/java/xin/micro/blackboxa/data/{LinkRepository,LinkProcess}.java`、`view/link/`
 - 混淆规则：`gradle/consumer-rules.pro`（6 条 `-keep`，JNI 按名字查找，R8 改名会直接断）

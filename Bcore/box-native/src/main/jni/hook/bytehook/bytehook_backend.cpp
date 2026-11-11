@@ -84,17 +84,28 @@ bool caller_is_guest_so(const char *path) {
     }
 
     // 框架自有目录：插件缓存、虚拟系统镜像、访客 shim。
-    static const char *const kOwnedDirectories[] = {
-        "/virtual/cache/", "/virtual/system/", "/files/.shim/",
-    };
-    for (const char *directory : kOwnedDirectories) {
-        if (strstr(normalized, directory) != nullptr) {
-            return false;
-        }
+    // 名单来自 config/framework_config（宿主可下发，见那里的说明）。
+    if (box::config::is_owned_directory(normalized)) {
+        return false;
     }
 
     const char *slash = strrchr(normalized, '/');
     return !is_self_library(slash != nullptr ? slash + 1 : normalized);
+}
+
+// 把新发布的自家库补登记到 ByteHook 的忽略表。由 config 的发布监听者调用，
+// 运行在发布线程上（service 的注册读线程 / Java 侧下发线程），只做一次入库登记。
+void refresh_self_libraries() {
+    if (!g_ready.load(std::memory_order_acquire)) {
+        // 还没初始化：ensure_initialized() 自己会把当时的整份名单登记一遍。
+        return;
+    }
+    for (size_t i = 0; i < box::config::self_library_count(); ++i) {
+        const char *library = box::config::self_library_at(i);
+        if (library != nullptr) {
+            (void) bytehook_add_ignore(library);
+        }
+    }
 }
 
 void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
@@ -169,13 +180,20 @@ bool ensure_initialized() {
         // hook 本体，换掉它的 GOT 等于自己调自己。传 basename 即可：
         // bh_linker_elf_is_match() 对不含 '/' 的名字用 ends_with 匹配，同一份库解包到
         // 不同目录都会被忽略。返回 0 才算成功，非 0 都是 IGNORE(25)。
-        for (const char *library : kSelfLibraries) {
-            const int r = bytehook_add_ignore(library);
-            if (r != 0) {
+        //
+        // 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期
+        // 兜底）。运行期新下发的条目由下面的 publish 监听者补登记。
+        for (size_t i = 0; i < box::config::self_library_count(); ++i) {
+            const char *library = box::config::self_library_at(i);
+            if (library != nullptr) {
+                (void) bytehook_add_ignore(library);
             }
         }
 
         g_ready.store(true, std::memory_order_release);
+        // 名单是运行期可下发的：service 之后补进来的自家库也要补一次 ignore，
+        // 否则它会被当成访客 so 打 GOT 补丁。监听者只登记一次，回调里不再回调 Java。
+        box::config::set_publish_listener(&refresh_self_libraries);
     });
     return g_ready.load(std::memory_order_acquire);
 }

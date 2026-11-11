@@ -24,6 +24,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include "../config/framework_config.h"
 #include "../log.h"
 #include "../hook/self_libraries.h"
 #include "BinarySyscallFinder.h"
@@ -116,21 +117,12 @@ namespace box::syscall_hook
 
         // 本框架自己加载的库所在目录：插件缓存、虚拟系统镜像、访客 shim。
         // 按目录排除而不是按文件名：插件由用户编译，文件名可能与访客 so 重名。
+        //
+        // 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期
+        // 兜底表），与 PLT 后端的 caller_is_guest_so 共用同一份。
         bool is_framework_owned_directory(const char *path)
         {
-            static const char *const kOwnedDirectories[] = {
-                "/virtual/cache/",  // 插件缓存（kirito / boxdebug / 解包的 so）
-                "/virtual/system/", // 虚拟系统镜像
-                "/files/.shim/",    // 访客 shim（libvmpreload.so 副本）
-            };
-            if (path == nullptr)
-                return false;
-            for (const char *directory : kOwnedDirectories)
-            {
-                if (strstr(path, directory) != nullptr)
-                    return true;
-            }
-            return false;
+            return box::config::is_owned_directory(path);
         }
 
         bool ranges_overlap(uintptr_t a_start, uintptr_t a_end,

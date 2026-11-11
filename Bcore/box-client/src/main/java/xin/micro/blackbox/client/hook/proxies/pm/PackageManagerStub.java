@@ -1,358 +1,44 @@
 package xin.micro.blackbox.client.hook.proxies.pm;
 
-import android.content.ComponentName;
-import android.content.Intent;
-import android.content.pm.ActivityInfo;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.content.pm.ProviderInfo;
-import android.content.pm.ResolveInfo;
-import android.content.pm.ServiceInfo;
-import android.os.IInterface;
-import android.os.Process;
-
-import java.lang.reflect.Method;
-import java.util.List;
-
-import mirror.android.app.ActivityThread;
-import mirror.android.app.ContextImpl;
-import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
-import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.utils.Reflector;
-import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
-
 /**
- * Created by Milk on 3/30/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
+ * 旧版 {@code IPackageManager} 代理 —— <b>已停用</b>，仅保留类名以防外部（插件 / Xposed 模块）
+ * 按名字引用它。
+ *
+ * <h3>为什么删掉实现</h3>
+ *
+ * <p>本类原来是 {@code BinderInvocationStub}（走 {@code java.lang.reflect.Proxy}）版本，
+ * 与 {@link LitePackageManagerStub} 功能重叠，且有两个致命问题：</p>
+ *
+ * <ol>
+ *   <li><b>会被 native 调到</b>：{@code inject()} 把 reflect.Proxy 写进
+ *       {@code ActivityThread.sPackageManager} 与 {@code ApplicationPackageManager#mPM}。
+ *       {@code ApplicationPackageManager} 会被 JNI（{@code CallObjectMethod}）直接调用，
+ *       而 reflect.Proxy 生成类的 ArtMethod 用的是 {@code java.lang.reflect.Proxy} 自己的
+ *       dex cache，CheckJNI 取 shorty 时索引到无关方法 → 直接
+ *       {@code Runtime aborting}（知识库 §3.3）。</li>
+ *   <li><b>两套 hook 会互相覆盖</b>：两者都往 {@code ActivityThread.sPackageManager} 写，
+ *       同时启用时后注入的那个赢，前一个的 hook 表全部失效，且会在每次
+ *       {@code getPackageInfo} 上多套一层代理（binder 往返翻倍）。</li>
+ * </ol>
+ *
+ * <p>真正的实现见 {@link LitePackageManagerStub}：对外只暴露 dex 定义的真实
+ * {@code IPackageManager$Stub$Proxy}，hook 放在 {@code BinderProxy} 的 {@code transact} 上，
+ * 并用 {@code AidlParcelCodec} 按 AIDL 声明类型编解码。</p>
+ *
+ * <p>本类<b>不再</b>实现 {@code IInjectHook}，所以即使有人误把它注册进
+ * {@code HookManager} 也编译不过，不会再出现「两套 PM 代理互相覆盖」。</p>
  */
-public class PackageManagerStub extends BinderInvocationStub {
-    public static final String TAG = "PackageManagerStub";
+@Deprecated
+public final class PackageManagerStub {
+
+    private PackageManagerStub() {
+    }
 
     /**
-     * 安全地从参数中获取flags值，兼容Android 14+ (Long) 和旧版本 (Integer)
-     * Android 14+ 使用 long 类型的 flags
+     * @deprecated 用 {@link LitePackageManagerStub}。
      */
-    private static long getFlags(Object arg) {
-        if (arg instanceof Long) {
-            return (Long) arg;
-        } else if (arg instanceof Integer) {
-            return ((Integer) arg).longValue();
-        }
-        return 0L;
-    }
-
-    public PackageManagerStub() {
-        super(ActivityThread.sPackageManager.get().asBinder());
-    }
-
-    @Override
-    protected Object getWho() {
-        return ActivityThread.sPackageManager.get();
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        ActivityThread.sPackageManager.set((IInterface) proxyInvocation);
-        replaceSystemService("package");
-        Object systemContext = ActivityThread.getSystemContext.call(BClient.mainThread());
-        PackageManager packageManager = ContextImpl.mPackageManager.get(systemContext);
-        if (packageManager != null) {
-            try {
-                Reflector.on("android.app.ApplicationPackageManager")
-                        .field("mPM")
-                        .set(packageManager, proxyInvocation);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-    }
-
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ResolveIntent());
-        addMethodHook(new SetComponentEnabledSetting());
-        addMethodHook(new GetPackageInfo());
-        addMethodHook(new GetProviderInfo());
-        addMethodHook(new GetServiceInfo());
-        addMethodHook(new GetActivityInfo());
-        addMethodHook(new GetReceiverInfo());
-        addMethodHook(new GetInstalledApplications());
-        addMethodHook(new GetInstalledPackages());
-        addMethodHook(new GetApplicationInfo());
-        addMethodHook(new QueryContentProviders());
-        addMethodHook(new ResolveContentProvider());
-        addMethodHook(new CanRequestPackageInstalls());
-        addMethodHook(new GetPackageUid());
-    }
-
-    static class ResolveIntent extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "resolveIntent";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Intent intent = (Intent) args[0];
-            String resolvedType = (String) args[1];
-            long flags = getFlags(args[2]);
-            ResolveInfo resolveInfo = BPackageManager.get().resolveIntent(intent, resolvedType, flags, BClient.getUserId());
-            if (resolveInfo != null) {
-                return resolveInfo;
-            }
-            return method.invoke(who, args);
-        }
-    }
-
-    static class SetComponentEnabledSetting extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "setComponentEnabledSetting";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // todo
-            return 0;
-        }
-    }
-
-    static class GetPackageInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getPackageInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String packageName = (String) args[0];
-            long flag = getFlags(args[1]);
-//            if (ClientSystemEnv.isFakePackage(packageName)) {
-//                packageName = ProcessCore.getInstance().getHostPackageName();
-//            }
-            PackageInfo packageInfo = BPackageManager.get().getPackageInfo(packageName, flag, BClient.getUserId());
-            if (packageInfo != null) {
-                return packageInfo;
-            }
-            if (ClientSystemEnv.isOpenPackage(packageName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class GetPackageUid extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getPackageUid";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
-        }
-    }
-
-    static class GetProviderInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getProviderInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ComponentName componentName = (ComponentName) args[0];
-            long flags = getFlags(args[1]);
-            ProviderInfo providerInfo = BPackageManager.get().getProviderInfo(componentName, flags, BClient.getUserId());
-            if (providerInfo != null)
-                return providerInfo;
-            if (ClientSystemEnv.isOpenPackage(componentName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class GetReceiverInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getReceiverInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ComponentName componentName = (ComponentName) args[0];
-            long flags = getFlags(args[1]);
-            ActivityInfo receiverInfo = BPackageManager.get().getReceiverInfo(componentName, flags, BClient.getUserId());
-            if (receiverInfo != null)
-                return receiverInfo;
-            if (ClientSystemEnv.isOpenPackage(componentName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class GetActivityInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getActivityInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ComponentName componentName = (ComponentName) args[0];
-            long flags = getFlags(args[1]);
-            ActivityInfo activityInfo = BPackageManager.get().getActivityInfo(componentName, flags, BClient.getUserId());
-            if (activityInfo != null)
-                return activityInfo;
-            if (ClientSystemEnv.isOpenPackage(componentName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class GetServiceInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getServiceInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ComponentName componentName = (ComponentName) args[0];
-            long flags = getFlags(args[1]);
-            ServiceInfo serviceInfo = BPackageManager.get().getServiceInfo(componentName, flags, BClient.getUserId());
-            if (serviceInfo != null)
-                return serviceInfo;
-            if (ClientSystemEnv.isOpenPackage(componentName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class GetInstalledApplications extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getInstalledApplications";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            long flags = getFlags(args[0]);
-            List<ApplicationInfo> installedApplications = BPackageManager.get().getInstalledApplications(flags, BClient.getUserId());
-            return ParceledListSliceCompat.create(installedApplications);
-        }
-    }
-
-    static class GetInstalledPackages extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getInstalledPackages";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            long flags = getFlags(args[0]);
-            List<PackageInfo> installedPackages = BPackageManager.get().getInstalledPackages(flags, BClient.getUserId());
-            return ParceledListSliceCompat.create(installedPackages);
-        }
-    }
-
-    static class GetApplicationInfo extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "getApplicationInfo";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String packageName = (String) args[0];
-            long flags = getFlags(args[1]);
-//            if (ClientSystemEnv.isFakePackage(packageName)) {
-//                packageName = ProcessCore.getInstance().getHostPackageName();
-//            }
-            ApplicationInfo applicationInfo = BPackageManager.get().getApplicationInfo(packageName, flags, BClient.getUserId());
-            if (applicationInfo != null) {
-                return applicationInfo;
-            }
-            if (ClientSystemEnv.isOpenPackage(packageName)) {
-                return method.invoke(who, args);
-            }
-            return null;
-        }
-    }
-
-    static class QueryContentProviders extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "queryContentProviders";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            long flags = getFlags(args[2]);
-            List<ProviderInfo> providers = BPackageManager.get().
-                    queryContentProviders(BClient.getVProcessName(), Process.myUid(), flags, BClient.getUserId());
-            return ParceledListSliceCompat.create(providers);
-        }
-    }
-
-    static class ResolveContentProvider extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "resolveContentProvider";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String authority = (String) args[0];
-            long flags = getFlags(args[1]);
-            ProviderInfo providerInfo = BPackageManager.get().resolveContentProvider(authority, flags, BClient.getUserId());
-            if (providerInfo == null) {
-                return method.invoke(who, args);
-            }
-            return providerInfo;
-        }
-    }
-
-    static class CanRequestPackageInstalls extends MethodHook {
-
-        @Override
-        protected String getMethodName() {
-            return "canRequestPackageInstalls";
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
-        }
+    @Deprecated
+    public static String liveImplementation() {
+        return LitePackageManagerStub.class.getName();
     }
 }

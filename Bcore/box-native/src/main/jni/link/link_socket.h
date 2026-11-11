@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "config/framework_config.h"
 #include "link_protocol.h"
 
 namespace box::link::sock
@@ -49,12 +50,12 @@ namespace box::link::sock
     // 对端断开时回调（服务端用它清理注册表）。可为 nullptr。
     using PeerGone = void (*)(int32_t peer_pid);
 
-    // 注册成功后的回调：service 按 vpid 下发的完整身份 + 运行期配置 + 需要隐藏的 so
-    // 名单（本进程从 preload 起就要按它过滤 /proc/self/maps，所以由实现方应用，
-    // socket 层不关心隐藏模块的存在）。在后台线程里执行，实现必须无锁、不做阻塞调用。
-    // 可为 nullptr。
+    // 注册成功后的回调：service 按 vpid 下发的完整身份 + 运行期配置 + 框架自有 native
+    // 制品名单（隐藏 / 自身 / shim / 自有目录 / 探针模块）。本进程从 preload 起就要按
+    // 它过滤 /proc/self/maps，所以由实现方应用，socket 层不关心这些模块的存在。
+    // 在后台线程里执行，实现必须无锁、不做阻塞调用。可为 nullptr。
     using Registered = void (*)(const ClientInfo &info, const RemoteConfig &config,
-                                const std::vector<std::string> &hidden_libraries);
+                                const box::config::LibrarySets &library_sets);
 
     // ------------------------------------------------------------------
     // 客户端（访客进程侧，包括没有 ART 的 native 子进程）

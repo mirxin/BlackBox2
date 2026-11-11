@@ -12,6 +12,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_subdirectory(../../../Dobby-latest dobby_build)
 
 
+# 框架自有 native 制品的名单层（隐藏 / 解包 / 自识别 / 自有目录 / 探针模块）。
+# hide / io / hook / syscall / link 全部从这里查，运行时由宿主 link service 下发覆盖，
+# 见 config/framework_config.h。只编进 vmpreload：vmcore 通过 DT_NEEDED 从它取符号
+# （与 hide_policy 等模块同样的做法），不能再编一份 —— 同一进程里两份 box::config
+# （与 hide_policy 等模块同样的做法），不能再编一份 —— 同一进程里两份 box::config
+# 的全局快照会互相看不见对方的发布。
+set(BOX_CONFIG_SOURCES
+        config/framework_config.cpp
+)
+
 # hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，以及三个
 # 互相独立的后端实现（见 hook/hook_config.h）：
 #   * hook/dobby/      inline，DobbyHook
@@ -150,6 +160,7 @@ set(BOX_PRELOAD_SOURCES
 # libbytehook.so / libshadowhook.so 会作为 DT_NEEDED 一起进来，它们同样是纯 C、
 # 不依赖 STL，对 guest 进程没有额外负担。
 add_library(vmpreload SHARED
+        ${BOX_CONFIG_SOURCES}
         ${BOX_HOOK_SOURCES}
         ${BOX_HIDE_SOURCES}
         ${BOX_SYSCALL_SOURCES}

@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "config/framework_config.h"
 #include "link_protocol.h"
 
 namespace box::link
@@ -67,8 +68,14 @@ namespace box::link
 
     // ---- 下发 ----
 
-    // 隐藏 so 列表：记住并广播给所有已注册客户端。返回成功推送的客户端数。
-    // 之后新注册的客户端会在注册回包里直接收到同一份名单。
+    // 框架自有 native 制品的整份名单（隐藏 / 自身 / shim / 自有目录 / 探针模块）。
+    // 记住并广播给所有已注册客户端，返回成功推送的客户端数。之后新注册的客户端会在
+    // 注册回包里直接收到同一份 —— 这是「不再各处硬编码」的落点：名单的权威来源是
+    // 宿主 Java 侧（LinkManager），native 只是执行者。
+    size_t service_set_library_sets(const box::config::LibrarySets &sets);
+
+    // 隐藏 so 列表：只换「隐藏」那一份表，其余四份沿用上次下发的值。
+    // 返回成功推送的客户端数；之后新注册的客户端会在注册回包里直接收到同一份。
     size_t service_set_hidden_libraries(const std::vector<std::string> &libraries);
 
     // 兜底运行时配置：记住并广播。装了 ConfigResolver 时优先用解析器的结果，

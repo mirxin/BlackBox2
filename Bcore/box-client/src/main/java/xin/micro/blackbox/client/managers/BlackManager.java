@@ -17,6 +17,18 @@ public abstract class BlackManager<Service extends IInterface> {
 
     protected abstract String getServiceName();
 
+    /**
+     * 丢弃缓存的代理。
+     *
+     * <p>只在「缓存的 binder 一定不可用」时调用：{@link #getService()} 自己会校验
+     * {@code isBinderAlive()}，但服务进程被 Cached Apps Freezer 冻结时 binder 仍然
+     * "活着"，识别不出来。收到 {@code DeadObjectException} / 冻结错误后由子类清空，
+     * 下一次 {@link #getService()} 会重新走 {@link ServicesMain} 解析。</p>
+     */
+    protected void resetService() {
+        mService = null;
+    }
+
     public Service getService() {
         if (mService != null && mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive()) {
             return mService;

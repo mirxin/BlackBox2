@@ -652,7 +652,7 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 | `hook/dobby/dobby_backend.{h,cpp}` | **inline 后端 A**：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
 | `hook/shadowhook/shadowhook_backend.{h,cpp}` | **inline 后端 B**：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；按 errno 分类打日志：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook/bytehook_backend.{h,cpp}` | **PLT/GOT 后端**：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务，见 §4.2.1 |
-| `hook/self_libraries.h` | `kSelfLibraries[]` + `is_self_library(basename)`：注入库名单**唯一来源**，被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
+| `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单的唯一存放点是 `config/framework_config`（宿主下发），被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")`+`dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `HookSpec` 表 |
 
 #### 4.2.1 hook 后端：三个后端，两个互相独立的槽位
@@ -707,10 +707,11 @@ dlsym 函数指针不再被自动覆盖，必须由调用方标 `force_inline`�
 `force_inline_framework()`），不是静默跳过 —— 静默跳过的后果是路径翻译和反检测悄悄失效，
 比多载入一份 Dobby 糟得多。这也解释了为什么纯 PLT 配置下日志里仍会出现 libdobby.so。
 
-**为什么不做成构建参数**：`io/exec_shim.cpp` 的 `kShimLibraries` 是固定清单，参数化后
-Gradle 属性与 CMake 缓存一旦不同步，就会出现「链接了却没解包」或「解包了却没链接」——
-这类失败只在访客进程里炸（`exit 127`），排查成本远高于收益；三个库都是 prefab AAR，
-打包成本一次性付出，关掉某条腿只省几十毫秒初始化。
+**为什么不做成构建参数**：三个库（Dobby / ByteHook / ShadowHook）都无条件编译链接，
+`hook_config.h` 只决定哪条腿真的下 hook；`io/exec_shim` 的解包清单同理不参数化（清单来自
+宿主下发的 `box::config` shim 表）。参数化后 Gradle 属性与 CMake 缓存一旦不同步，就会出现
+「链接了却没解包」或「解包了却没链接」——这类失败只在访客进程里炸（`exit 127`），排查成本
+远高于收益；三个库都是 prefab AAR，打包成本一次性付出，关掉某条腿只省几十毫秒初始化。
 
 **依赖**：`com.bytedance:bytehook:1.1.2` + `com.bytedance.android:shadowhook:2.0.1`
 （AAR prefab，目标名 `bytehook::bytehook` / `shadowhook::shadowhook`），在
@@ -735,11 +736,11 @@ exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢�
 linker 的 soinfo 布局扫描，拿不到就 `init-errno 12` 整条初始化失败、PLT 腿全灭 ——
 详见 §5.5-16。）
 
-**新增任何注入库时必须一起改的三处**：
-1. `hook/self_libraries.h` 的 `kSelfLibraries[]`（so 全名）；
-2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`）；
-3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（短名，无 `lib`/`.so`），以及
-   `Bcore` 的 `LinkManager.DEFAULT_HIDDEN_LIBRARIES`（同一份短名）。
+**新增任何注入库时只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java`
+的五份名单 —— `HIDDEN_LIBRARIES`（短名）/ `SELF_LIBRARIES`（so 全名）/ `SHIM_LIBRARIES`
+（so 全名，exec 解包到 `/files/.shim/`）/ `OWNED_DIRECTORIES`（目录子串）/
+`PROBE_MODULES`（模块 basename）。它们在子进程注册时随回包下发，native 侧统一落在
+`config/framework_config.{h,cpp}` 的不可变快照里（见 §4.7 的「框架名单」）。
 `libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客
 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
 
@@ -1003,8 +1004,8 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
   - 调用点：`link/link_hidden.cpp` 的 `set_hidden_libraries()`（行过滤器刚生效、第一次真正改写
     视图的时刻）→ 失败则 `set_map_hider_enabled(false)` 并 `LOGE`；`VMCore.setHideFeatures()`
     改完策略后同样重跑。
-- `memory_hider`：把本库目录下的注入库（`hide_init.cpp:33` 的 `kHiddenLibraries[]`：vmcore /
-  vmpreload / lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing，共 **8** 个）的内存映射替换为
+- `memory_hider`：把本库目录下的注入库（遍历 `box::config` 的 hidden 表，默认 8 项：vmcore /
+  vmpreload / lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing）的内存映射替换为
   匿名映射（`mmap` 匿名 + memcpy + `mprotect` + `mremap(MREMAP_FIXED)`）。**默认关闭**：它让文件
   后备的 exec/data 段变成匿名页，对扫描器就是“凭空多出的 A 区间”，并且与 linker 的 link_map
   记账脱钩（不可 dlclose）。实测长期 `replaced 0`，纯风险无收益。
@@ -1241,7 +1242,8 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 - **身份与配置由宿主解析**：服务端用 `SO_PEERCRED` 拿到内核可信的 pid，回问 Java 侧注册的 `ClientResolver`（`LinkManager.resolveClient(pid)` → `BProcessManager.findProcessByPid`），拿不到再沿 `/proc/<pid>/stat` 的 ppid 链找已注册的虚拟进程祖先（`link_ancestry`）；`RemoteConfig` 由 `ConfigResolver`（`LinkManager.resolveConfig` → `BEnvironmentX` + `ProcessCore`）当场算。客户端**不需要**任何 Java 侧代码，也不需要环境变量。
 - 事务码（`link_protocol.h`，`enum SockCode : uint32_t`）：`kSockRegister=1`（客户端注册，回包顺带带 `RemoteConfig` 与隐藏名单）/ `kSockInvoke=4`（双向调对方函数）/ `kSockQuit=5`（服务端下发的自杀）/ `kSockSetHiddenLibraries=6` / `kSockSetClientConfig=7` / `kSockAttachRegion=8`（`SCM_RIGHTS` 传共享内存 fd）；`kSockReply=0` 是回复专用码。方向由发起方决定，不是「客户端码 / 服务端码」。注册即隐含「keep alive」——**没有 unregister / pull-config 这类码**：连接断了就等于注销，配置总在注册回包里给全。
 - `link_registry`：`register_handler(functionId, Handler)` / `dispatch_handler` 是「互相调用对方 native 函数」的函数表，`Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`。**dispatch 时不持锁调 handler**（handler 内部再注册会自锁）。载荷超过 `kMaxPayload=64KB` 时回 `kErrTooLarge` 并回空数组，**不截断**。
-- `link_hidden`：运行期下发的「需要隐藏的 so 列表」，接的是 `hide/map_hider.h` 的 `set_maps_line_filter` + **新增的** `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在 socket **注册回包里就地带回并立刻应用**，不等后续推送。
+- **框架名单（`box::config`，本轮新增的单一来源）**：`config/framework_config.{h,cpp}` 持有五份表 —— `hidden`（短名）/ `self`（so 全名）/ `shim`（so 全名）/ `directories`（目录子串）/ `probes`（模块 basename）。**权威来源是 Java 侧 `LinkManager`**，注册回包（`kProtocolVersion=3`：`i32 hasSets` + `LibrarySets`）与 `kSockSetLibrarySets` 下发，native 侧只保留一份「service 还没连上」的编译期兜底表 `kBootstrap*`。查询接口 `is_self_library` / `is_hidden_library` / `is_owned_directory` / `is_probe_module` / `is_shim_library` + 五个 `*_count()`/`*_at()` 遍历，**全部无锁、无分配**（定长快照 + 一次 acquire 读；旧快照永不释放，vfork 子进程可能还在读）。发布 `publish(LibrarySets)` 是「整份填好再换指针」，`has_*` 标志区分「这一桶不动」与「显式清空」；`set_publish_listener` 给 PLT 后端补 `bytehook_add_ignore`。改了名单却漏了标志 → 一次「只下发隐藏名单」会把 self/shim 表清空，PLT 腿立刻给自己打补丁。
+- `link_hidden`：把下发内容发布进 `box::config`，再接管 `hide/map_hider.h` 的 `set_maps_line_filter` + `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在 socket **注册回包里就地带回并立刻应用**，不等后续推送。
 - `link_shm`：每端一块 256KB 的环形区（`kRegionCapacity=256*1024`，头 4KB，记录 = `u32 length` + 数据，可跨环尾两段拷）。同步用 `__atomic_*` 的 acquire/release，**不用 `PTHREAD_PROCESS_SHARED` 互斥量**（单生产者单消费者不需要锁，bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_create=279, MFD_CLOEXEC)`（`memfd_create` 的 libc 包装是 API 30 才有，minSdk 23 只能走 syscall），失败退回 `/dev/ashmem`。
 - 构建（按工作范围分目录，**service 侧不放在 box-native**）：`libvmpreload.so` 编 `Bcore/box-native/src/main/jni/link/` 下的 `link_registry/link_hidden/link_client/link_socket/link_shm`（`BOX_LINK_SOURCES`，`preload.cpp` 里 `register_module("link", &box::link::preload_init, 0)` —— link 是必须组件，排最前并阻塞等 clientconfig）；`Bcore/src/main/jni/link/` 下的 `link_service.*`（注册表/下发/反向调用）与 `link_ancestry.*`（祖先链归属，唯一调用方是 `link_service.cpp` 的 `resolve_client`）**只**编进宿主 `libbmlink.so`（`Bcore/src/main/jni/`，`Bcore/build.gradle` 新增了 `externalNativeBuild`），该库再从 box-native 取两端共用的 `link_registry/link_socket/link_shm`。`bmlink` 的 `target_include_directories` 挂三个根：本模块 `jni/`（`link/link_service.h`）、`box-native/.../jni/link/`（共用头裸名互引）、`box-native/.../jni/`（`log.h`）。`bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程时符号串味。
 - ⚠️ **绝不能在 socket 连接的读线程里对同一条连接发同步请求**（例如 `kSockRegister` 里调 `push_*_to`）：回包没人读，必然等满 800ms 超时。配置/隐藏名单必须随注册回包一起返回。同理，**客户端的读线程必须在发注册请求之前启动**（`start_reader` 要排在 `client_register` 前面），否则注册回包同样没人读 —— 症状就是 `link-sock: request 1 to pid X timed out` 每 800ms 刷一次、无限重连。
@@ -1549,6 +1551,64 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
     **不要**用「把 `kPltFramework` 改成 `kNone`」来消这条日志 —— 那会连 ByteHook 一起关掉，io 表
     ~100 个符号全部退化成 inline，正是 `0.8.10` 冷启动 SIGSEGV 的配置。
 
+17. **虚拟空间里「pm 拿不到已安装应用」= 参数解码器错位，不是数据源问题**（本版已修）。
+    现象：访客里 `PackageManager.getInstalledApplications()` 只有自己、
+    `getActivityInfo(自己的组件)` 抛 `NameNotFoundException`、桌面类访客 `LauncherApps.getActivityList()` 全空。
+    **根因不在服务端**：`BPackageManagerService` 一直有数据，错在客户端 `BinderInvocationStubX` 的
+    Parcel 解码 —— 它把 `ComponentName`/`Intent` 直接交给 `CREATOR.createFromParcel()`，**没跳过 AIDL
+    `writeTypedObject` 的 presence int**，参数整体前移 4 字节，末尾 `dataPosition()==dataSize()`
+    校验必然失败，于是安静地退化成「纯转发」→ 真实 PMS 不认识虚拟包 → 上述症状。
+    同时旧代码「hook 返回 null」与「hook 没处理」不可区分（`if (result != null)`），无法表达
+    「正确答案就是 null」；结果按**运行时类型**回写（声明 `void` 的多写一个 int、声明 `List<String>`
+    的写成 ParceledListSlice），客户端整条 reply 错位。
+    **同类的第二个坑：`replaceFirstAppPkg` 改错了参数**。`LauncherAppsStub.invoke()` 原本对每个
+    事务都调它，而 `ILauncherApps` 的签名是 `(callingPackage, 目标包名, ...)` —— 第一个「装着」的
+    String 恰好就是**目标**包名，改成宿主包名后 hook 再也认不出「这次问的是虚拟应用」，
+    又变回纯转发。改包名只能在**转发路径**上做（`forward()`），判断路径必须看原值。
+**改法**：新增 `hook/AidlParcelCodec` 统一「按方法声明类型编解码 + 编码变体自协商」
+    （Parcelable presence / Bundle typed 两种变体，命中后缓存在方法级 `MethodInfo`）；
+    `BinderMethodHook` 增加 `returnsNullResult()` 区分「不拦截」与「拦截并返回 null」；
+    `BinderInvocationStubX` 的 code→名字→Method→hook 全部预计算进 `ConcurrentHashMap`
+    （原来每个事务一次 `getMethods()` 全类扫描），解析走 `appendFrom` 出来的 Parcel 副本
+    （原来直接在调用方 data 上读，解码中途抛异常就把指针留在乱处）。
+    **注意 `data` 指针语义**：`IPCThreadState::writeTransactionData()` 发出的长度是
+    `Parcel::ipcDataSize() == max(mDataSize, mDataPos)`、缓冲区始终是 `mData`（偏移 0），
+    所以「调用方把 dataPosition 推到末尾」**不影响**转发；显式 `setDataPosition(0)` 只是让状态收敛。
+18. **`LitePackageManagerStub` 的 hook 必须按「守卫类型」分流，混用会打到宿主自己**（本版已修）。
+    `checkCallerIsSameApp(pkg)` 类守卫换包名即可过；`checkCallerIsSystem()` / 只认 `MANAGE_*`
+    权限的换包名无用，只能给类型正确的默认值。**最容易踩的是「会改状态」的三个接口**：
+    `setPackageStoppedState(pkg, stopped, userId)`、`revokeRuntimePermission(pkg, perm, userId)`、
+    `setApplicationEnabledSetting(pkg, state, flags, userId, callingPackage)` —— 第一个参数是
+    「作用在谁身上」而不是 callingPackage，**改成宿主包名会停用/吊销宿主自己**（不可逆）。
+    虚拟包在真实 PMS 里不存在、本来也无从停用，正确处理是对虚拟包 **no-op 假装成功**、
+    其余包原样透传（见 `NoOpForVirtualHook`，它用 `ThreadLocal` 记录「本次是否命中虚拟包」，
+    因为 `returnsNullResult()` 是方法级常量、无法按参数变化）。
+    同理 `getSharedLibraries` 要用 `VirtualOnlyHook` 而不是全局空切片，否则宿主/系统应用的
+    共享库查询也被抹掉；`getFlagsForUid`/`getPrivateFlagsForUid`/`isUidPrivileged` **不要** hook
+    （入参是 uid 不是包名，访客与宿主同 uid，一律回答 0/false 会改错宿主的标志位）。
+19. **`getNameForUid` 与 `getPackagesForUid` 的返回类型不同，不能共用一个 hook**（本版已修）。
+    前者声明 `String`（单包名），后者声明 `String[]`。旧实现共用「返回 `String[]`」的 hook，
+    按声明类型回写时 `String[]` 被 `String.valueOf()` 成 `"[Ljava.lang.String;@1f2a"`，
+    访客任何一次 `PackageManager.getNameForUid()` 都拿到垃圾串。AIDL 里三个名字要分清：
+    `getPackagesForUid(int)→String[]`、`getNameForUid(int)→String`、`getNamesForUids(int[])→String[]`
+    （旧的 `getNamesForUid` 是笔误，那个方法**不存在**，注册了也永远不命中）。
+20. **`addMethodHook` 是 `Map.put`：同名重复注册会静默覆盖，且「看起来注册成功」**。
+    本版清掉三处：`LocationManagerStub` 的 `addNmeaListener`/`removeNmeaListener`
+    （`NmeaMethodHook` 之后又被 `FakeOrForwardMethodHook` 覆盖 → `FakeLocationDispatcher`
+    永远收不到 `addNmea`，伪造 NMEA 一条都发不出去）、`ISmsStub` 的 13 个 `*ForSubscriber`
+    （M- 只调无 subscriber 重载，那些是死注册）、`HookManager` 里重复的 `addInjector(new JobServiceStub())`
+    （第二个会把第一个覆盖掉，等于凭空多构造一个 Stub 并重复注入、套两层代理）。
+    顺带把 `ISmsStub` 另外两个分支删了：模块 `minSdk = 23`（见根 `build.gradle:42`），
+    `>= LOLLIPOP` / `>= JELLY_BEAN_MR2` 两支永远不可达，留着只会让「同名注册」审计报假阳性。
+    **排查手法**：对每个 stub 用正则抽 `addMethodHook("name"` + `addMethodHook(new X("name")`
+    两项，检查同名出现次数。
+21. **`InvocationBridgeBinder` 与 `BinderInvocationStubX` 共用 `AidlParcelCodec`**（本版重构）。
+    两者原先各有一份 `readArgs/readValue/writeResult` 副本，修一边另一边还是错的。
+    另外 `InvocationBridgeBinder` 现在走 `ClassInvocationStub.invoke()` 而不是直接
+    `getMethodHookFor()` —— 后者只解决 hook 查找，`afterHook` 与 hook 内部异常的兜底都会丢；
+    hook 抛异常时按 AIDL 约定 `reply.writeException()`，**不要**转发一份 `data`（那时指针已在
+    末尾或已被消费，对端会解出全零参数）。
+
 ---
 
 ## 6. 无害日志噪音（别当 bug 查）
@@ -1618,6 +1678,9 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.4-W | 待提交 | **fix/feat: `proxies/pm` 维护 —— 修「pm 拿不到虚拟空间内已安装应用」+ 补 stub + 热路径优化**。**① 根因（最关键）**：`BinderInvocationStubX` 的参数解码没跳 AIDL `writeTypedObject` 的 presence int，`ComponentName`/`Intent` 类参数整体错位 4 字节 → 末尾校验失败 → `getActivityInfo`/`getServiceInfo`/`getReceiverInfo`/`getProviderInfo` 全部静默退化成转发 → 真实 PMS 不认识虚拟包 → 访客查不到自己的组件与应用。**改**：新增 `hook/AidlParcelCodec`（按方法声明类型编解码 + Parcelable-presence / Bundle-typed 两种变体自协商，命中后缓存在方法级 `MethodInfo`；泛型 `List` 按元素类型选 `writeStringList`/`writeTypedList`/`writeList`；`void` 不写任何东西）；`BinderMethodHook` 增 `returnsNullResult()` 区分「不拦截」与「拦截并返回 null」；`BinderInvocationStubX` 重写（code→名字、名字→`Method`、hook 表全部预计算进 `ConcurrentHashMap`；去掉每事务 `Log.d` 与 `getMethods()` 全类扫描；解析改用 `appendFrom` 副本，不再污染调用方 Parcel；非 `transact` 的 IBinder 方法转发给 `baseBinder` 而不是 `IInterface`；hook 抛异常时 `writeException`）。**② `LitePackageManagerStub` 重写**：`getNameForUid`（声明 `String`）与 `getPackagesForUid`（`String[]`）拆开——共用会让前者被写成 `[Ljava.lang.String;@...`；`getInstalledPackages`/`getInstalledApplications`/`getAllPackages` 改为「虚拟 + 真实」合并去重（原来只返回虚拟列表，宿主与系统应用被整体抹掉，而 `queryIntentActivities` 又走合并，两者数量自相矛盾）；补 `getPackageInfoVersioned`（Android 14+ `getPackageInfo` 的真实入口）、`getAllPackages`、`getPackagesForUid`、`getNameForUid`、`getNamesForUids`、`getComponentEnabledSetting`/`getApplicationEnabledSetting`（虚拟包恒 `ENABLED`，`DEFAULT` 会被启动器判成已停用）、`getInstallSourceInfo`、`getTargetSdkVersion`、`getPackagesHoldingPermissions`、`queryIntentServices`/`queryIntentContentProviders`、`isPackageStoppedForUser`/`isPackageQuarantinedForUser`/`isPackageSuspendedForUser`、`checkSignatures`/`checkUidSignatures`、`canForwardTo`、`isPackageAvailable`；`setPackageStoppedState`/`revokeRuntimePermission`/`setApplicationEnabledSetting` 改用 `NoOpForVirtualHook`（这三个的第一个参数是「作用在谁身上」，改成宿主包名会停用/吊销宿主自己）；`getSharedLibraries`/`getDeclaredSharedLibraries` 用 `VirtualOnlyHook`（原来全局空切片会抹掉宿主与系统应用的共享库）；`getFlagsForUid`/`getPrivateFlagsForUid`/`isUidPrivileged` 不 hook（入参是 uid、访客与宿主同 uid）。**③ 热路径**：`BPackageManager.isInstalled()`（`MethodParameterUtils.replaceFirstAppPkg` 对每个 String 参数都要问一次，`queryIntentActivities` 一次十几个参数、每秒几十次）加进程内正/负结果缓存 `sInstalledCache`/`sNotInstalledCache` + `invalidateInstalledCache()`，在 `installPackageAsUser`/`uninstallPackage*`/`crash(DeadObjectException)`/`getService()` 重连时失效；新增 `queryIntentServices(Intent,long,String,int)`（服务端 AIDL 只有 long 版且没有 resolvedType 参数）。**④ 新 stub**：`pm/LauncherAppsStub` 从「零 hook」补到 `getLauncherActivities`/`resolveLauncherActivityInternal`/`resolveActivity`(≤11)/`isPackageEnabled`/`isActivityEnabled`/`getApplicationInfo`/`shouldHideFromSuggestions`（`v.getLauncherActivities` 的元素类型在 S 前后不同：≤11 是 `ResolveInfo`、12+ 是 @hide 的 `LauncherActivityInfoInternal`，后者逐版本试构造签名；同时删掉 `invoke()` 里统一调用的 `replaceFirstAppPkg`，它改坏了目标包名）；`pm/ShortcutManagerStub` 改为「虚拟包给空/合理值、写接口假装成功但**不**改包名」（原来 `replaceAllAppPkg` 会把宿主自己的动态快捷方式污染，`createShortcutResultIntent` 还返回裸 `Intent` 让调用方 NPE）；新增 `app/RoleManagerStub`（默认浏览器/短信/桌面，`isRoleHeld` 原本恒 false 或 `SecurityException`）、`wallpaper/WallpaperManagerStub`（Android 14+ `isWallpaperSupported`/`isSetWallpaperAllowed` 恒 false → 「设为壁纸」永久禁用）、`vibrator/VibratorManagerStub`（S 起 `VibratorService` 被 `VibratorManagerService` 取代，`HookManager` 只对 `<S` 注册旧 stub，S+ 完全没人接管振动 → appops 按 (uid,opPkg) 对不上，静音振动或抛 `SecurityException`）；新增 mirror `android/os/IVibratorManagerService`。**⑤ 清理**：`pm/PackageManagerStub`（358 行死代码，reflect.Proxy 版，与 live 版会互相覆盖）改为 `@Deprecated` 空壳且不再 `implements IInjectHook`；`HookManager` 删掉的重复 `addInjector(new JobServiceStub())`；`LocationManagerStub` 删掉覆盖 `NmeaMethodHook` 的 `FakeOrForwardMethodHook` 注册（`FakeLocationDispatcher` 因此永远收不到 `addNmea`）；`ISmsStub` 删 13 个死注册的 `*ForSubscriber`。按 AGENTS.md 未编译/未运行/未测试（本地用 `javac -cp` 做过类型检查）。详见 §5.5-17..21 |
+| 0.9.3-W2 | 待提交 | **feat: 框架自有 so 名单收敛到 link service 统一下发（消除四处硬编码）**。需求：「当前很多 hide 的 so 都硬编码，配置在 Link Service 中统一下发」。原先同一批库名散落在四处：`hook/self_libraries.h` 的 `kSelfLibraries`（8 项 so 全名）、`hide/hide_init.cpp` 的 `kHiddenLibraries`（8 项短名）、`io/exec_shim.cpp` 的 `kShimLibraries`（6 项 so 全名）、Java 侧 `LinkManager.DEFAULT_HIDDEN_LIBRARIES`（9 项短名，多一个 `bmlink`）；另有三份重复的「框架自有目录」（`/virtual/cache/` `/virtual/system/` `/files/.shim/`）与一个写死的 `libvat_native.so`。漏改任一处 → PLT 后端给自己打 GOT 补丁 / syscall 把注入库当访客 so 插桩 / maps 里留下注入痕迹。**改**：① 新增 `box-native/src/main/jni/config/framework_config.{h,cpp}`（`BOX_CONFIG_SOURCES`，**只编进 vmpreload**，vmcore 经 DT_NEEDED 取符号，避免同进程两份全局快照）—— 五份表的定长不可变快照（`kMaxLibraries=64` / `kMaxDirectories=16`），查询 `is_self_library` / `is_hidden_library` / `is_owned_directory` / `is_probe_module` / `is_shim_library` + `*_count()` / `*_at()`，无锁无分配；`publish(LibrarySets)` 整份发布，`has_*` 标志区分「不动」与「清空」，`set_publish_listener` 供 PLT 后端补 ignore；编译期兜底表 `kBootstrap*` 只在 service 未下发时生效。② `hook/self_libraries.h` 瘦身为转发到 `box::config::is_self_library`。③ `hide/hide_init.cpp`、`io/exec_shim.cpp`、`hide/phdr_hider.cpp`（`is_probe_module` / `needs_disguise` 的自有目录判定）、`syscall/syscall_scan.cpp`（`is_framework_owned_directory`）、`hook/bytehook/bytehook_backend.cpp`（`caller_is_guest_so` 的自有目录 + `bytehook_add_ignore` 改为遍历 self 表）全部改为查 `box::config`。④ `link/link_hidden.cpp` 重写：只发布 + 接线两个 hide 挂点，删掉自己的 `g_entries[64]` 名字表（原 `matches_name`/`normalize` 移进 `box::config`），新增 `set_library_sets`。⑤ 协议：`kProtocolVersion` 2→3；注册回包 `i32 hasHidden` 改为 `i32 hasSets` + `LibrarySets`；新增 `kSockSetLibrarySets=9`；`link_wire.h` 增 `library_sets()` 编解码（**先写 presence 掩码 `kLibrarySet*`，只写置位的桶** —— 否则一次「只下发隐藏名单」会把对端的 self/shim 表清空）；`Registered` 回调签名改为收 `LibrarySets`；`link_socket.cpp` 的 `client_register` 同步。⑥ service 侧：`State.hidden_libraries/has_hidden_libraries` 换成 `box::config::LibrarySets library_sets`，新增 `service_set_library_sets` + `push_library_sets_to`（`kSockSetLibrarySets`）+ `merge_library_sets`；`service_set_hidden_libraries` 保留（只换 hidden 一桶）。⑦ `bmlink.cpp` 新增 JNI `nSetLibrarySets(hidden, self, shim, directories, probes)`（**null 桶 = 不下发，空数组 = 显式清空**）。⑧ Java：`LinkNative.setLibrarySets(...)` + `toArrayOrNull`；`LinkManager` 把 `DEFAULT_HIDDEN_LIBRARIES` 换成 `HIDDEN_LIBRARIES`/`SELF_LIBRARIES`/`SHIM_LIBRARIES`/`OWNED_DIRECTORIES`/`PROBE_MODULES` 五份只读表 + `pushLibrarySets()`（`init()` 里调用）+ `getDefaultHiddenLibraries()`；`setHiddenLibraries` 语义不变（只换 hidden 桶）。⑨ 文档：`docs/link.md`（协议表 / 版本 / 新增「框架名单」节）、`docs/struct/30-native/{02-hook-backend,03-io-redirect,04-hide,07-link-channel}.md`、`docs/struct/50-guides/02-hard-rules.md` 与本节 §4.2 / §4.7 同步。**未改**：`kShimLibraryName`（`libvmpreload.so` 是 shim 自身的名字常量，不是可配置清单）、`shadowhook_backend.cpp` 的 `kProbeLibraryName`（ShadowHook 自己的探测库）、`Bcore/bin/`（Pine 的 ART 模块清单，与本框架无关）。按 AGENTS.md 未编译/未运行/未测试。 |
+| 0.9.3-W | 待提交 | **feat: `box-client` 新增 `client/managers/BLinkManager`** —— 需求：`managers` 里补 link 门面。此前 `ILinkManager` 只有 app 侧 `LinkRepository` 一份手写 `ProviderCall` 调用，宿主/访客进程内要用就得复制一遍。**改**：① 新增 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/managers/BLinkManager.java`，`extends BlackManager<ILinkManager>`，注册名 `ServicesNames.LINK_MANAGER`；方法 `isReady()` / `getClients()`（`String[]`，空数组而非 null）/ `getClientCount()` / `getClientList()`（结构化，返回内部 `Client` 视图，字段常量 `FIELD_PID..FIELD_PROCESS_NAME` 与服务端 `BLinkManagerService.FIELD_*` 及 native 拼串顺序一致 —— **不直接 import 服务端常量，依赖方向是 Bcore→box-client，改一边要同步另一边**）/ `quit(pid)`（pid≤0 直接返回 0，广播走 `quitAll()`，与服务端 `quit(0)` 刻意不广播的语义对齐）/ `quitAll()` / `setHiddenLibraries(String...)` 与 `setHiddenLibraries(List)`（整份替换语义，沿用服务端）/ `invokeClient(pid, functionId, payload)` / `invalidate()`。② 所有 binder 调用同时 catch `RemoteException` 与 `RuntimeException`，异常时 `invalidate()`（`resetService()` + `ServicesMain.invalidate(LINK_MANAGER)`）—— 冻结（`Transaction failed because process frozen`）时 binder 仍 `isBinderAlive()==true`，只靠基类校验识别不出来。③ `BlackManager` 补 `protected void resetService()`（原先 `mService` 是 private 且无清理入口，子类无法丢弃缓存代理）。④ 文档：`docs/link.md`（客户端门面 + 相关文件）、`docs/struct/10-modules/box-client.md`、`docs/struct/20-java/02-server.md` 的 managers↔services 表把「（link 专用）」改成 `BLinkManager`。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.8.33-W | 待提交 | **fix: `shadowhook init-errno 12 (Init linker mod failed)` → PLT 腿整体失效**。现象：每个进程（宿主 `:p0`、访客）启动都刷 `shadowhook init(... , init-errno: 12, real-init: yes)` → `hook backend: shadowhook_init failed: 12 - Init linker mod failed` → `PLT hook disabled` → `preload: PLT hook backend is unavailable; continuing with the inline backend (dobby) only`，而 `hook_config.h` 里 `kInlineFramework = kDobby` / `kPltFramework = kBytehook`，**没有人配置 ShadowHook 的 inline 腿**——用户因此以为「hook_config 里没启用 shadowhook，日志不该出现它」。**根因**：PLT 腿本身就是 ShadowHook —— ByteHook 1.1.x 的「自动 hook 新加载的 so」靠 `shadowhook_register_dl_init_callback`（`libbytehook.so` 的 `DT_NEEDED` 里也有 `libshadowhook.so`），所以 `bytehook_backend.cpp::ensure_initialized()` 必须先 `shadowhook_prepare()`。errno 12 只有一个来源：`shadowhook.c` 里 `if (0 != sh_linker_init()) GOTO_END(INIT_LINKER)`。`sh_linker_init()` 的最后一个动作是 `dlopen("libshadowhook_nothing.so", RTLD_NOW)`（靠这次加载触发 linker 的 soinfo 布局扫描），而 `io/exec_shim.cpp` 的 `kShimLibraries[]` **漏了这一份** → 访客/`LD_PRELOAD` 场景按名 dlopen 必然失败 → PLT 腿全灭，io 表 ~100 个普通符号静默退回 Dobby inline。**改**：① `kShimLibraries[]` 补 `libshadowhook_nothing.so`；② `shadowhook_prepare()` 先按名 dlopen 探测库，失败则按 `dladdr(自己)` 的目录拼绝对路径再 dlopen 一次（句柄不 dlclose），让它自己那次按名查找必定命中；③ 该次 init 传 `debuggable = true` 并在结束后 `shadowhook_set_debuggable(previous)` 恢复 —— libshadowhook 的诊断走 `SH_LOG_INFO/ERROR`，默认 SILENT，不打开就只剩 “init-errno: 12” 一行无法定位（注意 debuggable 必须在 `shadowhook_init` 调用时传入，事先 set 会被 init 覆盖）；④ errno 12 时按 `probe_ready` 打第二条 LOGE 区分「探测库拿不到」与「linker 架构不匹配 / soinfo 扫描失败」；INIT_SAFE / DISABLED 也各加一条；⑤ `hide/hide_init.cpp` 的 `kHiddenLibraries[]` 与 `LinkManager.DEFAULT_HIDDEN_LIBRARIES` 补 `shadowhook_nothing`（它确实会进进程）；⑥ **没有**改 `kPltFramework`（改成 `kNone` 会让 io 表全量 inline，正是 `0.8.10` 冷启动 SIGSEGV 的配置）。同步 `AGENTS_MEMORY.md` §5.5-16、`docs/struct/30-native/02-hook-backend.md`、`04-hide.md`、`docs/link.md`。按 AGENTS.md 未编译/未运行。 |
 | 0.8.32-W-H | 待提交 | **feat: `Bcore/src/main/AndroidManifest.xml` 权限穷举（声明面拉满）**。需求：「能申请的所有权限尽力全部申请」。做法：不限手工列表，直接用本机 SDK 的权威来源生成 —— ① `android-37.0/android.jar` 的 `android.Manifest$permission` 常量表（353 条，SDK 公开常量）；② AOSP `core/res/AndroidManifest.xml`（frameworks/base main，1032 个 `<permission>` 声明，其中 `android.permission.*` 1004 条）；③ 手工维护的厂商/三方私有权限表（122 条，三星/华为/荣耀/小米/OPPO/vivo/魅族/联想/nubia/一加/JPush/腾讯/Google 等）。最终清单：`uses-permission` 从 201 条涨到 **1199 条**（去重后无重复），覆盖 ①②③ 全部名称（`WRITE_APN_SETTINGS` 原本被注释，这次一并启用）。插入位置：原 `#region Permission` 末尾（`<!-- #endregion -->` 之前），新开 `#region 全量权限（穷举）` 区块，按语义分组（公开补齐 / 公开但 signature 级 / AOSP 已声明但 SDK 未公开按前缀分桶 / AOSP 非 android 命名空间 / 厂商私有），组内按名字排序便于 diff。全部条目加 `tools:ignore="ProtectedPermissions"`（仅压 lint 告警，不影响行为）。**注意（别当 bug）**：① 声明 ≠ 授予，signature/privileged 权限普通应用申请也拿不到，声明只消除「宿主未声明 → 访客调用直接 SecurityException」这一类失败；② 未安装对应 App 的厂商权限名（如 `com.samsung.*`）系统直接忽略，不影响安装，但会让 `aapt2`/lint 的 UnusedPermission 提示变多；③ `MANAGE_DEVICE_POLICY_*` 是 A16+ 的 device policy 细粒度权限，Android 14 及更早系统不认识这些名字，同样只是忽略。按 AGENTS.md 未编译/未运行/未测试；仅 `xmllint --noout` 验证 XML 合法、`ElementTree` 解析校验 1199 条无重名、名称字符集合法。 |
 | 0.8.32-W | 待提交 | **fix: `findMethodBestMatch` 误报 ambiguous 挡掉整个模块 + 类加载日志洪水**。真机日志：`NoSuchMethodError: ambiguous method java.lang.reflect.Method#setAccessible, use findMethodExact with parameter types`，从 `top.sacz.xphelper.base.BaseFinder` 反复抛出（每个 HookItem 一次）。**根因**：`XposedHelpers.callMethod(obj,"setAccessible",true)` 这类调用只给值不给签名，而 `AccessibleObject.setAccessible` 在 android.jar 里有**两个**重载（`(boolean)` + 静态 `(AccessibleObject[],boolean)`）；旧实现在「按名字找到多个」时直接抛 ambiguous，导致模块的 hook 全部失败（`[hook] 新增 0 个`）。**改**：① `findMethodBestMatch` 改为 api82 语义 —— 先按 Class 精确匹配，失败则沿继承链找「参数个数相同且每个实参可赋给形参」的第一个（`accepts()` + `isPrimitiveMatch()`，处理基本类型装箱：`Boolean.class != boolean.class`）；② `callMethod`/`callStaticMethod` 直接用**实参值**匹配（不再先转 `argTypes()` 成 Class，否则 `setAccessible(boolean)` 永远匹配不到），找不到时抛带参数列表的 `NoSuchMethodError`；③ 删除不再使用的 `argTypes()`。④ **日志洪水**：`XposedModuleClassLoader` 原来每加载一个类打一行 `class ... <- 模块 dex`，模块动辄上万类（okhttp/fastjson2/compose）把 logcat 淹掉；改为累计计数 + `getSummary()`，模块装载完只打一行「模块 dex 命中 N 个类，回退宿主 M 个」；为此 `XposedModuleClassLoader` 与其构造器/`getSummary()`/`getDexPaths()` 提为 public，`LoadedXposedModule` 增加 `setModuleClassLoader/getModuleClassLoader`。**验证**：用真实 JDK 的 `AccessibleObject`/`String`/`Object` 跑匹配逻辑单测式校验，`setAccessible(true)`、`setAccessible(arr,true)`、`substring(1)`、`equals("x")`、`wait(1,1)` 全部命中正确重载；`javac --release 21` 对全部 29 个源文件通过。按 AGENTS.md 未编译/未运行/未测试。 |

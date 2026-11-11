@@ -76,7 +76,8 @@ RemoteConfig 由 ConfigResolver **当场算**（不是客户端发来的）
 | `1` | `kSockRegister` | 注册；**回包带 `RemoteConfig` + 隐藏名单**（`:40`） |
 | `4` | `kSockInvoke` | 调用 `link_registry` 里注册的 native 函数 |
 | `5` | `kSockQuit` | 服务端下发「自杀」（`link_client.cpp:101` `kill(getpid(), SIGKILL)`） |
-| `6` | `kSockSetHiddenLibraries` | 下发需隐藏的 so 列表 |
+| `6` | `kSockSetHiddenLibraries` | 下发需隐藏的 so 列表（只换 hidden 一桶） |
+| `9` | `kSockSetLibrarySets` | 下发整份框架名单（hidden / self / shim / directories / probes） |
 | `7` | `kSockSetClientConfig` | 运行期配置 |
 | `8` | `kSockAttachRegion` | 附加共享内存区 |
 
@@ -110,7 +111,7 @@ box::hide::set_extra_disguise_matcher(&extra_disguise_matcher);
 if (!box::hide::verify_map_view()) { /* 降级 */ }
 ```
 
-- `set_maps_line_filter` 接 [04-hide.md](./04-hide.md) `map_hider` 的行过滤器（运行期名单，补编译期 `kHiddenLibraries[]` 的不足）；
+- `set_maps_line_filter` 接 [04-hide.md](./04-hide.md) `map_hider` 的行过滤器（运行期名单，权威来源是宿主 `LinkManager`，落点 `box::config`）；
 - `set_extra_disguise_matcher` 接 `phdr_hider` 的额外伪装判定；
 - 失败即 `set_map_hider_enabled(false)`（`link_hidden.cpp:184` 调 `verify_map_view()`，见 04 的三份快照）。
 

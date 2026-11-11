@@ -19,7 +19,7 @@
 | `hook/dobby/dobby_backend.{h,cpp}` | inline 后端 A：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
 | `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，`call_once`）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；按 errno 分类打日志：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务 |
-| `hook/self_libraries.h` | `kSelfLibraries[]` + `is_self_library(basename)`：**注入库名单唯一来源**，被 `syscall/syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
+| `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单的**唯一存放点**是 `config/framework_config`（宿主 Link Service 下发），被 `syscall/syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")` + `dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装） |
 | `hook/README.md` / `hook/docs.md` | 机制层自带的设计说明（`docs.md` §9/§11/§12 讲 `InlineOutcome` 与 0.8.10 事故） |
 
@@ -106,7 +106,7 @@ inline constexpr bool            kPltScopeAll     = true;                     //
 
 ### 不做构建参数的理由
 
-`io/exec_shim.cpp` 的 `kShimLibraries` 是固定清单；参数化后 Gradle 属性与 CMake 缓存一旦不同步，就会出现「链接了却没解包」或「解包了却没链接」——这类失败只在访客进程里炸（`exit 127`），排查成本远高于收益。三个库都是 prefab AAR，打包成本一次性付出，关掉某条腿只省几十毫秒初始化。
+三个库（Dobby / ByteHook / ShadowHook）都无条件编译链接，`hook/hook_config.h` 只决定哪条腿真的下 hook；`io/exec_shim` 的解包清单同样不做构建参数化（清单来自宿主下发的 `box::config` shim 表）。参数化后 Gradle 属性与 CMake 缓存一旦不同步，就会出现「链接了却没解包」或「解包了却没链接」——这类失败只在访客进程里炸（`exit 127`），排查成本远高于收益。三个库都是 prefab AAR，打包成本一次性付出，关掉某条腿只省几十毫秒初始化。
 
 ## 关键数据结构
 
@@ -153,9 +153,10 @@ constexpr bool entry_may_be_rewritten(InlineOutcome o) { return o != kFailed; }
 
 **新增任何注入库时必须一起改三处**：
 
-1. `hook/self_libraries.h` 的 `kSelfLibraries[]`（so 全名，当前 8 项：vmcore/vmpreload/dobby/lsplant/lzma/bytehook/shadowhook/shadowhook_nothing）；
-2. `io/exec_shim.cpp` 的 `kShimLibraries[]`（so 全名，exec 时解包到 `/files/.shim/`，当前含 `libvmpreload.so`/`libdobby.so`/`libbytehook.so`/`libshadowhook.so`/`libshadowhook_nothing.so`/`libc++_shared.so`）；
-3. `hide/hide_init.cpp` 的 `kHiddenLibraries[]`（**短名，无 `lib`/`.so`**，当前 8 个：vmcore/vmpreload/lzma/dobby/lsplant/bytehook/shadowhook/shadowhook_nothing），以及 `Bcore` 里 `LinkManager.DEFAULT_HIDDEN_LIBRARIES` 的同一份短名列表。
+**只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java` 里的
+`HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` /
+`PROBE_MODULES` —— 注册时随回包下发，native 侧落在 `config/framework_config` 的
+不可变快照里（编译期兜底表 `kBootstrap*` 只在 service 还没连上时生效，不必同步维护）。
 
 ## 三个后端的模式选择
 

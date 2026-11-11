@@ -97,8 +97,12 @@ public class LocationManagerStub extends BinderInvocationStub {
         addMethodHook(new FakeOrForwardMethodHook("addProximityAlert", 0));
         addMethodHook(new FakeOrForwardMethodHook("requestGeofence", 0));
         addMethodHook(new FakeOrForwardMethodHook("removeGeofence", 0));
-        addMethodHook(new FakeOrForwardMethodHook("addNmeaListener", 0));
-        addMethodHook(new FakeOrForwardMethodHook("removeNmeaListener", 0));
+        // addNmeaListener / removeNmeaListener 已经由上面的 NmeaMethodHook 接管：
+        // 它既负责把监听器登记进 FakeLocationDispatcher（伪造定位时才有意义），
+        // 也负责非伪造时把包名换成宿主。这里<b>不能</b>再用 FakeOrForwardMethodHook 注册
+        // 同名项 —— ClassInvocationStub.addMethodHook 是 Map.put，后注册的会静默覆盖先
+        // 注册的，结果就是 FakeLocationDispatcher 永远收不到 addNmea，伪造 NMEA 语句
+        // 一条都发不出去（而 hook 看起来「注册成功了」）。
         addMethodHook(new FakeOrForwardMethodHook("addGpsMeasurementListener", true));
         addMethodHook(new FakeOrForwardMethodHook("addGpsNavigationMessageListener", true));
         addMethodHook(new FakeOrForwardMethodHook("removeGpsMeasurementListener", 0));

@@ -9,6 +9,7 @@
 #include <vector>
 
 // 两端共用的协议 / 函数表仍在 Bcore/box-native/src/main/jni/link/，按裸名引用
+#include "config/framework_config.h"
 #include "link_protocol.h"
 #include "link_registry.h"
 // service 侧实现在本模块的 link/ 子目录
@@ -502,6 +503,45 @@ Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass cl
         env->DeleteLocalRef(element);
     }
     return array;
+}
+
+// 整份框架名单。Java 侧一次给全五份表（隐藏 / 自身 / shim / 自有目录 / 探针模块），
+// 传 null 的桶表示「这一桶不下发、保持当前值」，传空数组表示「显式清空」。
+JNIEXPORT jint JNICALL
+Java_xin_micro_blackbox_server_LinkNative_nSetLibrarySets(JNIEnv *env, jclass clazz,
+                                                          jobjectArray hidden, jobjectArray self,
+                                                          jobjectArray shim,
+                                                          jobjectArray directories,
+                                                          jobjectArray probes)
+{
+    (void) clazz;
+    box::config::LibrarySets sets;
+    if (hidden != nullptr)
+    {
+        sets.has_hidden = true;
+        sets.hidden = to_string_vector(env, hidden);
+    }
+    if (self != nullptr)
+    {
+        sets.has_self = true;
+        sets.self = to_string_vector(env, self);
+    }
+    if (shim != nullptr)
+    {
+        sets.has_shim = true;
+        sets.shim = to_string_vector(env, shim);
+    }
+    if (directories != nullptr)
+    {
+        sets.has_directories = true;
+        sets.directories = to_string_vector(env, directories);
+    }
+    if (probes != nullptr)
+    {
+        sets.has_probes = true;
+        sets.probes = to_string_vector(env, probes);
+    }
+    return static_cast<jint>(box::link::service_set_library_sets(sets));
 }
 
 JNIEXPORT jint JNICALL

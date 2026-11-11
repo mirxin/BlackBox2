@@ -15,6 +15,8 @@ import android.os.RemoteException;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
@@ -34,6 +36,17 @@ import xin.micro.blackbox.share.process.ProcessCore;
 public class BPackageManager {
     private static BPackageManager sPackageManager = new BPackageManager();
     private IBPackageManagerService mService;
+
+    /**
+     * {@link #isInstalled(String, int)} 的正/负结果缓存。
+     *
+     * <p>拆成两张表而不是 {@code Map<String, Boolean>}：绝大多数查询的答案都是 false，
+     * 一张只装 true 的小表 + 一张装 false 的大表，命中判断少一次装箱拆箱。</p>
+     */
+    private static final Set<String> sInstalledCache = Collections.newSetFromMap(
+            new ConcurrentHashMap<String, Boolean>());
+    private static final Set<String> sNotInstalledCache = Collections.newSetFromMap(
+            new ConcurrentHashMap<String, Boolean>());
 
     public static BPackageManager get() {
         return sPackageManager;
@@ -246,8 +259,31 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) {
+    /**
+     * {@code queryIntentServices(intent, flags, resolvedType, userId)}。
+     *
+     * <p>服务端 AIDL 只有 long 版（{@code queryIntentServices(Intent, long, int)}，注意
+     * <b>没有</b> resolvedType 参数），而真实 {@code IPackageManager} 的签名是
+     * {@code (Intent, String, long, int)}。这里把 resolvedType 在客户端补进 intent
+     * （服务端本来也会自己 {@code resolveTypeIfNeeded}），保证两个调用点语义一致。</p>
+     */
+    public List<ResolveInfo> queryIntentServices(Intent intent, long flags, String resolvedType,
+                                                 int userId) {
+        if (intent == null) {
+            return null;
+        }
+        if (resolvedType != null && intent.getType() == null) {
+            intent.setType(resolvedType);
+        }
         try {
+            return getService().queryIntentServices(intent, flags, userId);
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return null;
+    }
+
+    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) {        try {
             return getService().queryContentProviders(processName, uid, flags, userId);
         } catch (RemoteException e) {
             crash(e);
@@ -256,6 +292,7 @@ public class BPackageManager {
     }
 
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {
+        invalidateInstalledCache();
         try {
             return getService().installPackageAsUser(file, option, userId);
         } catch (RemoteException e) {
@@ -293,6 +330,7 @@ public class BPackageManager {
     }
 
     public void uninstallPackageAsUser(String packageName, int userId) {
+        invalidateInstalledCache();
         try {
             getService().uninstallPackageAsUser(packageName, userId);
         } catch (RemoteException e) {
@@ -301,6 +339,7 @@ public class BPackageManager {
     }
 
     public void uninstallPackage(String packageName) {
+        invalidateInstalledCache();
         try {
             getService().uninstallPackage(packageName);
         } catch (RemoteException e) {
@@ -309,12 +348,50 @@ public class BPackageManager {
     }
 
     public boolean isInstalled(String packageName, int userId) {
+        if (packageName == null) {
+            return false;
+        }
+        // 这是全项目最热的跨进程调用：MethodParameterUtils.replaceFirstAppPkg() 对每个
+        // String 参数都要问一次「这包装了吗」，queryIntentActivities 一次带十几个参数、
+        // 每秒几十次，等于每秒几百次 binder 往返（每次 ~0.1ms 用户态+内核态拷贝，
+        // 累计就是主线程可见的卡顿）。
+        //
+        // 缓存键带上 userId（多用户下同一个包在不同用户里的安装状态不同）。安装/卸载会
+        // 走本类的 installPackageAsUser / uninstallPackageAsUser，那时整表失效；
+        // 服务端被别的进程改动（宿主 UI 里装应用）也会通过下面的「服务端 binder 换代」
+        // 检测失效 —— getService() 一旦重连就说明进程重启过，包表可能已经变了。
+        String key = packageName + '@' + userId;
+        Set<String> installed = sInstalledCache;
+        if (installed.contains(key)) {
+            return true;
+        }
+        if (sNotInstalledCache.contains(key)) {
+            return false;
+        }
+        boolean result;
         try {
-            return getService().isInstalled(packageName, userId);
+            result = getService().isInstalled(packageName, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
+            return false;
         }
-        return false;
+        if (result) {
+            sInstalledCache.add(key);
+        } else {
+            sNotInstalledCache.add(key);
+        }
+        return result;
+    }
+
+    /**
+     * 丢弃 {@link #isInstalled} 的进程内缓存。
+     *
+     * <p>安装 / 卸载 / 服务端 binder 换代 / 用户切换时必须调用，否则「刚装好的应用」会被
+     * 记忆成未安装，表现为装完应用在列表里不出现、重启才正常。</p>
+     */
+    public static void invalidateInstalledCache() {
+        sInstalledCache.clear();
+        sNotInstalledCache.clear();
     }
 
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
@@ -484,19 +561,26 @@ public class BPackageManager {
         if (e instanceof DeadObjectException) {
             mService = null;
             ServicesMain.getInstance().invalidate(ServicesNames.PACKAGE_MANAGER);
+            // 服务端重启后包表可能已经变化（用户刚装/卸了应用）：缓存的「装了/没装」结论
+            // 必须一起作废，否则新装的应用在列表里永远不出现，直到进程重启。
+            invalidateInstalledCache();
         }
         e.printStackTrace();
     }
 
     private IBPackageManagerService getService() {
-        if (mService != null && mService.asBinder().isBinderAlive()) {
-            return mService;
+        IBPackageManagerService service = mService;
+        if (service != null && service.asBinder().isBinderAlive()) {
+            return service;
         }
         IBinder binder = ServicesMain.getInstance().getService(ServicesNames.PACKAGE_MANAGER);
         if (binder == null) {
             return null;
         }
-        mService = IBPackageManagerService.Stub.asInterface(binder);
-        return mService;
+        service = IBPackageManagerService.Stub.asInterface(binder);
+        mService = service;
+        // 首次取到 / 重新取到 binder：旧缓存可能来自上一个服务端进程。
+        invalidateInstalledCache();
+        return service;
     }
 }

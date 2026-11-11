@@ -33,7 +33,7 @@
 | `io/path_trace.{h,cpp}` | 记录映射轨迹（`set_path_trace_enabled(true)` 开启），正常运行时零开销 |
 | `io/syscall_util.{h,cpp}` | **~55 个 `sys_*` 裸 syscall 兜底**（`sys_fchownat` / `sys_utimensat` / `sys_statfs` …） |
 | `io/exec_util.{h,cpp}` | exec 通用工具（shebang 解释器解析、DT_RUNPATH → LD_LIBRARY_PATH、SELinux 判定） |
-| `io/exec_shim.{h,cpp}` | `resolve_guest_shim()` 产出 `ShimPaths{library, directory}`；`kShimLibraries[]` 列出 exec 时解包到 `/files/.shim/` 的 so |
+| `io/exec_shim.{h,cpp}` | `resolve_guest_shim()` 产出 `ShimPaths{library, directory}`；解包清单查 `box::config` 的 shim 表（运行时由 link service 下发，编译期兜底见 `config/framework_config.h`） |
 | `io/exec_env.{h,cpp}` | `build_exec_env(const ExecEnvRequest &)` 构造下发给新进程的 env |
 | `io/hooks_exec.cpp` | `prepare_exec_hook()` + `hooked_execve()`（本模块最危险的函数，见下） |
 | `io/hooks_open.cpp` | `open` / `open64` / `openat` / `__open_2` / `creat` 等 |

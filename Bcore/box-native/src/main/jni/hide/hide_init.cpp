@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "config/framework_config.h"
 #include "fake_prop.h"
 #include "hide_policy.h"
 #include "log.h"
@@ -23,25 +24,6 @@ namespace box::hide
 {
     namespace
     {
-
-        // 需要从 /proc/self/maps 中隐藏的注入库（与旧 ClientMain.HIDDEN_LIBRARIES 对齐，
-        // 并补上重命名后的 vmpreload）。
-        //
-        // bytehook / shadowhook 是 libvmpreload.so 的 DT_NEEDED（见 jni/CMakeLists.txt），
-        // 一定会被载入；shadowhook_nothing 则是 libshadowhook 初始化时按名 dlopen 的
-        // 探测库（见 hook/shadowhook/shadowhook_backend.cpp），同样会进本进程。列在这里
-        // 是为了让它们的映射也被伪装。没载入时 replace_module_mappings 找不到对应映射
-        // 直接返回 0，不会报错。
-        constexpr const char *kHiddenLibraries[] = {
-            "bytehook",
-            "vmcore",
-            "vmpreload",
-            "lzma",
-            "dobby",
-            "lsplant",
-            "shadowhook",
-            "shadowhook_nothing",
-        };
 
         // 本库所在目录，以 '/' 结尾；解析失败返回空串。
         std::string own_library_dir()
@@ -136,8 +118,17 @@ namespace box::hide
             return;
         }
 
-        for (const char *name : kHiddenLibraries)
+        // 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期
+        // 兜底表）。条目是短名（无 lib 前缀 / .so 后缀）；没载入的库找不到映射，
+        // replace_module_mappings 直接返回 0，不会报错。
+        const size_t count = box::config::hidden_library_count();
+        for (size_t index = 0; index < count; ++index)
         {
+            const char *name = box::config::hidden_library_at(index);
+            if (name == nullptr)
+            {
+                continue;
+            }
             const std::string library = directory + "lib" + name + ".so";
             const int replaced = replace_module_mappings(library.c_str());
             LOGI("hide preload: replaced %d %s memory mappings for %s", replaced, name,

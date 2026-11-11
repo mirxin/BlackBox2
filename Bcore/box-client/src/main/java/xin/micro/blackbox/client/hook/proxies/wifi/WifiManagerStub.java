@@ -149,6 +149,10 @@ public class WifiManagerStub extends BinderInvocationStub {
         addMethodHook(new ResultStaticMethodHook("setWifiApConfiguration", 0));
         addMethodHook(new ReplaceCallingPkgMethodHook("startLocalOnlyHotspot"));
 
+        // startScan 只需注册一次：两支持续各自的回调都做「去 WorkSource」，
+        // Oreo+ 额外把 callingPackage 换宿主。if/else-if 的分支本身没有重复注册，
+        // 这里保留注释是为了提醒：若将来在前面再加一处 addMethodHook("startScan")，
+        // 就会因 Map.put 语义静默覆盖掉这里的包名改写。
         if (BuildCompat.isOreo()) {
             addMethodHook(new RemoveWorkSourceMethodHook("startScan") {
                 @Override
