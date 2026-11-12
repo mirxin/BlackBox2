@@ -22,8 +22,8 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
  */
 public class ResultBinderHook extends BinderMethodHook {
 
-    private final Object mResult;
-    private final boolean mInterceptNull;
+    private final Object result;
+    private final boolean interceptNull;
 
     public ResultBinderHook(Object result) {
         this(result, false);
@@ -35,22 +35,22 @@ public class ResultBinderHook extends BinderMethodHook {
      *                      {@link #returnsNullResult()}）
      */
     public ResultBinderHook(Object result, boolean interceptNull) {
-        this.mResult = result;
-        this.mInterceptNull = interceptNull;
+        this.result = result;
+        this.interceptNull = interceptNull;
     }
 
     @Override
     protected Object beforeHook(Object[] args) {
-        return mResult;
+        return result;
     }
 
     @Override
     protected boolean returnsNullResult() {
-        return mInterceptNull;
+        return interceptNull;
     }
 
     /** 供需要在 {@code afterHook} 里改写的子类读取。 */
     protected Object getResult() {
-        return mResult;
+        return result;
     }
 }

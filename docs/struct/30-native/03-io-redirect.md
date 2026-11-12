@@ -14,7 +14,7 @@
 |---|---|---|
 | `io/io_install.cpp:25` | `const HookSpec kPathHooks[]` | **100 条** `make_hook_spec(...)`，每条给出 symbol / replacement / `HookSlot` / `force_inline` |
 | `io/io_install.cpp` | `install_all_hooks()` | `libc::Installer installer("libc.so")` → `installer.install(kPathHooks, std::size(kPathHooks))`（全量安装，无符号跳过开关） |
-| `io/io_install.cpp:221` | `init_file_redirect_hooks()` | `InstallOnce` 幂等保护；先 `prepare_exec_hook()` 备好 exec 所需常量，再 `install_all_hooks()`，最后 `finish()` |
+| `io/io_install.cpp:180` | `init_file_redirect_hooks()` | `InstallOnce` 幂等保护；先 `prepare_exec_hook()` 备好 exec 所需常量，再 `install_all_hooks()`，最后 `finish()` |
 | `io/io_install.cpp` | `preload_init()` | 只调 `init_file_redirect_hooks()`。重定向配置不读任何环境变量：link 模块（priority=0，排在 io 之前）已按 vpid 从宿主 service 取回 clientconfig 并发布到快照里；宿主进程的配置由 JNI 入口写入 |
 
 > 装表交给 `hook/libc/libc_hook.{h,cpp}` 的 `Installer`（`dlopen("libc.so")` + `dlsym`）。**访客进程**的配置来自 link service 按 vpid 下发的 clientconfig，**宿主进程**的配置由 JNI `set*` 接口写入 —— 两条路都落到同一个重定向快照里。

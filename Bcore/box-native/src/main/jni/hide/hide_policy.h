@@ -19,7 +19,7 @@
 //     maps 里的路径消失、区间凭空多出来。
 //
 // 这两项的反检测收益都很窄，破坏面却是所有工具共用的 maps 视图，因此默认关闭，
-// 需要时用 JNI setHideFeatures（宿主侧）显式打开。
+// 需要时用 JNI native_setHideFeatures（宿主侧）显式打开。
 //
 // 默认（kDefaultHideFeatures）只做无损的视图伪装：
 //   - maps 行过滤：只删「本框架注入的 so」那几行，匿名区间一条都不碰；

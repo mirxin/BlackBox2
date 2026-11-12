@@ -142,7 +142,7 @@ loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())
 - `dispatchEvent()` 遍历 `new ArrayList<>(LOADED_PLUGINS)` 快照，**单个插件抛异常只被 catch 记日志**，
   不影响其它插件与框架；
 - 加载时机 `ClientMain.init():20` → `loadPlugins(...):25`，在 `VMCore.load():23` /
-  `VMCore.fakeBuild():24` 之后。所以 `onLoad` 时 native 侧已可用（`VMCore` 已 load），
+  `VMCore.native_fakeBuild():24` 之后。所以 `onLoad` 时 native 侧已可用（`VMCore` 已 load），
   但**还没到 `AFTER_APPLICATION_CREATE`**，此时拿不到 guest Application，要等事件。
 
 ---

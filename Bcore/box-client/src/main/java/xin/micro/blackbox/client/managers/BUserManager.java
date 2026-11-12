@@ -19,11 +19,11 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BUserManager {
-    private static BUserManager sUserManager = new BUserManager();
-    private IBUserManagerService mService;
+    private static BUserManager userManager = new BUserManager();
+    private IBUserManagerService service;
 
     public static BUserManager get() {
-        return sUserManager;
+        return userManager;
     }
 
     public BUserInfo createUser(int userId) {
@@ -53,14 +53,14 @@ public class BUserManager {
     }
 
     private IBUserManagerService getService() {
-        if (mService != null && mService.asBinder().isBinderAlive()) {
-            return mService;
+        if (service != null && service.asBinder().isBinderAlive()) {
+            return service;
         }
         IBinder binder = ServicesMain.getInstance().getService(ServicesNames.USER_MANAGER);
         if (binder == null) {
             return null;
         }
-        mService = IBUserManagerService.Stub.asInterface(binder);
-        return mService;
+        service = IBUserManagerService.Stub.asInterface(binder);
+        return service;
     }
 }

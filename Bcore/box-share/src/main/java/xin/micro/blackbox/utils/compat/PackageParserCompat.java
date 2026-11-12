@@ -40,7 +40,7 @@ public class PackageParserCompat {
     private static final int API_LEVEL = Build.VERSION.SDK_INT;
     private static final boolean USE_MODERN_PACKAGE_PARSER = API_LEVEL >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
     private static final int myUserId = 0;
-    private static final Object sUserState = createUserState();
+    private static final Object userState = createUserState();
 
     @SuppressWarnings("unchecked")
     private static <T> T mirrorField(String className, String fieldName) {
@@ -196,22 +196,22 @@ public class PackageParserCompat {
         if (API_LEVEL == Build.VERSION_CODES.M) {
             RefStaticMethod<ServiceInfo> method = getGenerateServiceInfo("mirror.android.content.pm.PackageParserMarshmallow");
             if (method != null) {
-                return method.call(service, flags, sUserState, myUserId);
+                return method.call(service, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
             RefStaticMethod<ServiceInfo> method = getGenerateServiceInfo("mirror.android.content.pm.PackageParserLollipop22");
             if (method != null) {
-                return method.call(service, flags, sUserState, myUserId);
+                return method.call(service, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
             RefStaticMethod<ServiceInfo> method = getGenerateServiceInfo("mirror.android.content.pm.PackageParserLollipop");
             if (method != null) {
-                return method.call(service, flags, sUserState, myUserId);
+                return method.call(service, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
             RefStaticMethod<ServiceInfo> method = getGenerateServiceInfo("mirror.android.content.pm.PackageParserJellyBean17");
             if (method != null) {
-                return method.call(service, flags, sUserState, myUserId);
+                return method.call(service, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
             RefStaticMethod<ServiceInfo> method = getGenerateServiceInfo("mirror.android.content.pm.PackageParserJellyBean");
@@ -229,22 +229,22 @@ public class PackageParserCompat {
         if (API_LEVEL == Build.VERSION_CODES.M) {
             RefStaticMethod<ApplicationInfo> method = getGenerateApplicationInfo("mirror.android.content.pm.PackageParserMarshmallow");
             if (method != null) {
-                return method.call(p, flags, sUserState);
+                return method.call(p, flags, userState);
             }
         } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
             RefStaticMethod<ApplicationInfo> method = getGenerateApplicationInfo("mirror.android.content.pm.PackageParserLollipop22");
             if (method != null) {
-                return method.call(p, flags, sUserState);
+                return method.call(p, flags, userState);
             }
         } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
             RefStaticMethod<ApplicationInfo> method = getGenerateApplicationInfo("mirror.android.content.pm.PackageParserLollipop");
             if (method != null) {
-                return method.call(p, flags, sUserState);
+                return method.call(p, flags, userState);
             }
         } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
             RefStaticMethod<ApplicationInfo> method = getGenerateApplicationInfo("mirror.android.content.pm.PackageParserJellyBean17");
             if (method != null) {
-                return method.call(p, flags, sUserState);
+                return method.call(p, flags, userState);
             }
         } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
             RefStaticMethod<ApplicationInfo> method = getGenerateApplicationInfo("mirror.android.content.pm.PackageParserJellyBean");
@@ -262,22 +262,22 @@ public class PackageParserCompat {
         if (API_LEVEL == Build.VERSION_CODES.M) {
             RefStaticMethod<ActivityInfo> method = getGenerateActivityInfo("mirror.android.content.pm.PackageParserMarshmallow");
             if (method != null) {
-                return method.call(activity, flags, sUserState, myUserId);
+                return method.call(activity, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
             RefStaticMethod<ActivityInfo> method = getGenerateActivityInfo("mirror.android.content.pm.PackageParserLollipop22");
             if (method != null) {
-                return method.call(activity, flags, sUserState, myUserId);
+                return method.call(activity, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
             RefStaticMethod<ActivityInfo> method = getGenerateActivityInfo("mirror.android.content.pm.PackageParserLollipop");
             if (method != null) {
-                return method.call(activity, flags, sUserState, myUserId);
+                return method.call(activity, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
             RefStaticMethod<ActivityInfo> method = getGenerateActivityInfo("mirror.android.content.pm.PackageParserJellyBean17");
             if (method != null) {
-                return method.call(activity, flags, sUserState, myUserId);
+                return method.call(activity, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
             RefStaticMethod<ActivityInfo> method = getGenerateActivityInfo("mirror.android.content.pm.PackageParserJellyBean");
@@ -295,22 +295,22 @@ public class PackageParserCompat {
         if (API_LEVEL == Build.VERSION_CODES.M) {
             RefStaticMethod<ProviderInfo> method = getGenerateProviderInfo("mirror.android.content.pm.PackageParserMarshmallow");
             if (method != null) {
-                return method.call(provider, flags, sUserState, myUserId);
+                return method.call(provider, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
             RefStaticMethod<ProviderInfo> method = getGenerateProviderInfo("mirror.android.content.pm.PackageParserLollipop22");
             if (method != null) {
-                return method.call(provider, flags, sUserState, myUserId);
+                return method.call(provider, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
             RefStaticMethod<ProviderInfo> method = getGenerateProviderInfo("mirror.android.content.pm.PackageParserLollipop");
             if (method != null) {
-                return method.call(provider, flags, sUserState, myUserId);
+                return method.call(provider, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
             RefStaticMethod<ProviderInfo> method = getGenerateProviderInfo("mirror.android.content.pm.PackageParserJellyBean17");
             if (method != null) {
-                return method.call(provider, flags, sUserState, myUserId);
+                return method.call(provider, flags, userState, myUserId);
             }
         } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
             RefStaticMethod<ProviderInfo> method = getGenerateProviderInfo("mirror.android.content.pm.PackageParserJellyBean");
@@ -328,8 +328,8 @@ public class PackageParserCompat {
             }
             PackageInfo info = new PackageInfo();
             info.packageName = p.packageName;
-            info.versionCode = p.mVersionCode;
-            info.versionName = p.mVersionName;
+            info.versionCode = p.versionCode;
+            info.versionName = p.versionName;
             info.applicationInfo = p.applicationInfo;
             if (p.activities != null) {
                 info.activities = new ActivityInfo[p.activities.size()];
@@ -366,22 +366,22 @@ public class PackageParserCompat {
         if (API_LEVEL == Build.VERSION_CODES.M) {
             RefStaticMethod<PackageInfo> method = getGeneratePackageInfo("mirror.android.content.pm.PackageParserMarshmallow");
             if (method != null) {
-                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, sUserState);
+                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, userState);
             }
         } else if (API_LEVEL >= LOLLIPOP_MR1 && API_LEVEL < Build.VERSION_CODES.M) {
             RefStaticMethod<PackageInfo> method = getGeneratePackageInfo("mirror.android.content.pm.PackageParserLollipop22");
             if (method != null) {
-                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, sUserState);
+                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, userState);
             }
         } else if (API_LEVEL >= LOLLIPOP && API_LEVEL < LOLLIPOP_MR1) {
             RefStaticMethod<PackageInfo> method = getGeneratePackageInfo("mirror.android.content.pm.PackageParserLollipop");
             if (method != null) {
-                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, sUserState);
+                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, userState);
             }
         } else if (API_LEVEL >= JELLY_BEAN_MR1 && API_LEVEL < LOLLIPOP) {
             RefStaticMethod<PackageInfo> method = getGeneratePackageInfo("mirror.android.content.pm.PackageParserJellyBean17");
             if (method != null) {
-                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, sUserState);
+                return method.call(p, GIDS, flags, firstInstallTime, lastUpdateTime, null, userState);
             }
         } else if (API_LEVEL >= JELLY_BEAN && API_LEVEL < JELLY_BEAN_MR1) {
             RefStaticMethod<PackageInfo> method = getGeneratePackageInfo("mirror.android.content.pm.PackageParserJellyBean");

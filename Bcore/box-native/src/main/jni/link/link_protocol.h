@@ -50,7 +50,7 @@ namespace box::link
         //
         // vpid 是身份键，但含义由 isChild 决定：
         //   * isChild == 0：这是本进程**自己**的 vpid（虚拟应用主进程，由
-        //     VMCore.setVPID 从 clientconfig 拿到）。service 据此查 ProcessRecord，
+        //     VMCore.native_setVpid 从 clientconfig 拿到）。service 据此查 ProcessRecord，
         //     把完整 clientconfig 一次性发回。
         //   * isChild == 1：这是本进程**父进程**的 vpid（exec 继承来的 BOX_VPID，
         //     或者 fork 之后继承的状态）。它自己还没有 vpid，service 查父记录、从

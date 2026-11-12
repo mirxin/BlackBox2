@@ -62,9 +62,9 @@ public final class SystemLibraryCompat {
             "/system/framework/org.apache.http.legacy.apk",
     };
 
-    private static final Object sLock = new Object();
-    private static boolean sApacheHttpResolved;
-    private static File sApacheHttpDex;
+    private static final Object lock = new Object();
+    private static boolean apacheHttpResolved;
+    private static File apacheHttpDex;
 
     private SystemLibraryCompat() {
     }
@@ -281,16 +281,16 @@ public final class SystemLibraryCompat {
      * 同一个进程内只解析/拷贝一次。
      */
     public static File getApacheHttpLegacyDex() {
-        synchronized (sLock) {
-            if (sApacheHttpResolved) {
-                return sApacheHttpDex;
+        synchronized (lock) {
+            if (apacheHttpResolved) {
+                return apacheHttpDex;
             }
-            sApacheHttpResolved = true;
+            apacheHttpResolved = true;
             File target = BEnvironmentX.SystemLibrary.getDexFile(APACHE_HTTP_LEGACY);
             if (isUsableDex(target)) {
                 ensureReadOnly(target);
-                sApacheHttpDex = target;
-                return sApacheHttpDex;
+                apacheHttpDex = target;
+                return apacheHttpDex;
             }
 
             File source = findFirstUsableSource(APACHE_HTTP_SOURCES);
@@ -301,9 +301,9 @@ public final class SystemLibraryCompat {
             if (!copyAsDex(source, target)) {
                 return null;
             }
-            sApacheHttpDex = target;
+            apacheHttpDex = target;
             Slog.i(TAG, "materialized " + source + " -> " + target);
-            return sApacheHttpDex;
+            return apacheHttpDex;
         }
     }
 

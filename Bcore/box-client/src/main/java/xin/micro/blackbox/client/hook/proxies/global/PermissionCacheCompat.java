@@ -20,7 +20,7 @@ public class PermissionCacheCompat implements IInjectHook {
 
     private static final String TAG = "PermissionCacheCompat";
 
-    private static volatile boolean sInstalled;
+    private static volatile boolean installed;
 
     @Override
     public void injectHook() {
@@ -28,11 +28,11 @@ public class PermissionCacheCompat implements IInjectHook {
     }
 
     public static void install() {
-        if (sInstalled) {
+        if (installed) {
             return;
         }
         synchronized (PermissionCacheCompat.class) {
-            if (sInstalled) {
+            if (installed) {
                 return;
             }
             try {
@@ -50,7 +50,7 @@ public class PermissionCacheCompat implements IInjectHook {
             // 独立缓存，访客的「未授予」结论同样会被记住，一并关掉（失败静默）。
             // 尤其是「所有文件访问」：hook 生效前 AppOpsManager 可能已经缓存了 MODE_DEFAULT。
             AllFilesAccess.disableFrameworkCaches();
-            sInstalled = true;
+            installed = true;
         }
     }
 }

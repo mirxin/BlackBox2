@@ -90,10 +90,10 @@ public class PackageManagerCompat {
         // checks such as Tinker/RFix's.
         clearReflectiveField(pi, "signatures");
         pi.packageName = p.packageName;
-        pi.versionCode = p.mVersionCode;
-        pi.versionName = p.mVersionName;
-        pi.sharedUserId = p.mSharedUserId;
-        pi.sharedUserLabel = p.mSharedUserLabel;
+        pi.versionCode = p.versionCode;
+        pi.versionName = p.versionName;
+        pi.sharedUserId = p.sharedUserId;
+        pi.sharedUserLabel = p.sharedUserLabel;
         pi.applicationInfo = generateApplicationInfo(p, flags, state, userId);
         if (pi.applicationInfo == null) {
             // PackageInfo#writeToParcel tolerates a null here (it writes a 0 presence flag), but
@@ -265,21 +265,21 @@ public class PackageManagerCompat {
      * certificates are read once from the base APK and cached back onto the {@link BPackage}.</p>
      */
     private static Signature[] resolveSignatures(BPackage p) {
-        Signature[] signatures = p.mSigningDetails != null ? p.mSigningDetails.signatures : null;
+        Signature[] signatures = p.signingDetails != null ? p.signingDetails.signatures : null;
         if ((signatures == null || signatures.length == 0)
-                && p.mSignatures != null && p.mSignatures.length > 0) {
-            signatures = p.mSignatures;
+                && p.signatures != null && p.signatures.length > 0) {
+            signatures = p.signatures;
         }
         if (signatures == null || signatures.length == 0) {
             signatures = loadSignaturesFromArchive(p);
             if (signatures != null && signatures.length > 0) {
                 // Cache so subsequent lookups (and the next save() of the package settings) keep
                 // the certificates without re-parsing the APK.
-                p.mSignatures = signatures;
-                if (p.mSigningDetails == null) {
-                    p.mSigningDetails = new BPackage.SigningDetails(signatures);
+                p.signatures = signatures;
+                if (p.signingDetails == null) {
+                    p.signingDetails = new BPackage.SigningDetails(signatures);
                 } else {
-                    p.mSigningDetails.signatures = signatures;
+                    p.signingDetails.signatures = signatures;
                 }
             }
         }
@@ -290,7 +290,7 @@ public class PackageManagerCompat {
      * Cached {@code android.content.pm.SigningInfo} per virtual package, read from the base APK.
      * Keyed by identity: a re-parsed package is a new {@link BPackage} and drops its stale entry.
      */
-    private static final Map<BPackage, android.content.pm.SigningInfo> sSigningInfoCache =
+    private static final Map<BPackage, android.content.pm.SigningInfo> signingInfoCache =
             Collections.synchronizedMap(new WeakHashMap<BPackage, android.content.pm.SigningInfo>());
 
     /**
@@ -303,13 +303,13 @@ public class PackageManagerCompat {
      * the certificate history, rotation and signing scheme knowledge intact.</p>
      */
     private static android.content.pm.SigningInfo resolveSigningInfo(BPackage p) {
-        android.content.pm.SigningInfo cached = sSigningInfoCache.get(p);
+        android.content.pm.SigningInfo cached = signingInfoCache.get(p);
         if (cached != null) {
             return cached;
         }
         PackageInfo archiveInfo = loadArchivePackageInfo(p);
         if (archiveInfo != null && archiveInfo.signingInfo != null) {
-            sSigningInfoCache.put(p, archiveInfo.signingInfo);
+            signingInfoCache.put(p, archiveInfo.signingInfo);
             return archiveInfo.signingInfo;
         }
         return null;
@@ -564,14 +564,14 @@ public class PackageManagerCompat {
         // and overflows the binder buffer.
         ai.metaData = null;
         if ((flags & PackageManager.GET_META_DATA) != 0) {
-            ai.metaData = p.mAppMetaData;
+            ai.metaData = p.appMetaData;
         }
         ai.dataDir = BEnvironmentX.PrivateRoot.Data.User.getPackageDir(ai.packageName,userId).getAbsolutePath();
         ai.nativeLibraryDir = BEnvironmentX.PrivateRoot.Data.App.Lib.getDir(ai.packageName).getAbsolutePath();
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
-//        ai.uid = p.mExtras.appId;
+//        ai.uid = p.extras.appId;
         // Virtual packages run as the host, so their uid is the host's uid.
         ai.uid = baseApplication != null ? baseApplication.uid : Process.myUid();
         // App Bundle 安装的应用，一部分资源和代码在 split APK 里。只给 base.apk 会让访客

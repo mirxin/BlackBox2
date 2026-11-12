@@ -28,8 +28,8 @@ public final class DexKitScanner {
     private static final Object BRIDGE_LOCK = new Object();
 
     /** 解析 APK 很贵，跨调用缓存一个 bridge；换 APK（多开/多进程）时才重建。 */
-    private static DexKitBridge sBridge;
-    private static String sBridgeApkPath;
+    private static DexKitBridge bridge;
+    private static String bridgeApkPath;
 
     private DexKitScanner() {
     }
@@ -70,9 +70,9 @@ public final class DexKitScanner {
     /** 释放缓存的 bridge；访客进程结束或插件停用时调用。 */
     public static void release() {
         synchronized (BRIDGE_LOCK) {
-            DexKitCompat.closeQuietly(sBridge);
-            sBridge = null;
-            sBridgeApkPath = null;
+            DexKitCompat.closeQuietly(bridge);
+            bridge = null;
+            bridgeApkPath = null;
         }
     }
 
@@ -81,14 +81,14 @@ public final class DexKitScanner {
             String apkPath = guestApplication.getApplicationInfo() != null
                     ? guestApplication.getApplicationInfo().sourceDir
                     : null;
-            if (sBridge != null && sBridge.isValid()
-                    && apkPath != null && apkPath.equals(sBridgeApkPath)) {
-                return sBridge;
+            if (bridge != null && bridge.isValid()
+                    && apkPath != null && apkPath.equals(bridgeApkPath)) {
+                return bridge;
             }
-            DexKitCompat.closeQuietly(sBridge);
-            sBridge = DexKitCompat.createForApplication(guestApplication);
-            sBridgeApkPath = apkPath;
-            return sBridge;
+            DexKitCompat.closeQuietly(bridge);
+            bridge = DexKitCompat.createForApplication(guestApplication);
+            bridgeApkPath = apkPath;
+            return bridge;
         }
     }
 }

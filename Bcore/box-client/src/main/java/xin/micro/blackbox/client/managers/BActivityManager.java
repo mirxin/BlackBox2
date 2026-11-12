@@ -27,11 +27,11 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BActivityManager {
-    private static BActivityManager sActivityManager = new BActivityManager();
-    private IBActivityManagerService mService;
+    private static BActivityManager activityManager = new BActivityManager();
+    private IBActivityManagerService service;
 
     public static BActivityManager get() {
-        return sActivityManager;
+        return activityManager;
     }
 
     public ClientConfig initProcess(String packageName, String processName, int userId) {
@@ -350,21 +350,21 @@ public class BActivityManager {
      */
     private void onRemoteException(RemoteException e) {
         if (e instanceof DeadObjectException) {
-            mService = null;
+            service = null;
             ServicesMain.getInstance().invalidate(ServicesNames.ACTIVITY_MANAGER);
         }
         e.printStackTrace();
     }
 
     private IBActivityManagerService getService() {
-        if (mService != null && mService.asBinder().isBinderAlive()) {
-            return mService;
+        if (service != null && service.asBinder().isBinderAlive()) {
+            return service;
         }
         IBinder binder = ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
         if (binder == null) {
             return null;
         }
-        mService = IBActivityManagerService.Stub.asInterface(binder);
-        return mService;
+        service = IBActivityManagerService.Stub.asInterface(binder);
+        return service;
     }
 }

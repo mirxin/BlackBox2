@@ -31,7 +31,7 @@ public final class Entry implements BlackBoxPlugin {
             // native 库随 zip 下发，解包后位于 <pluginDir>/lib/arm64-v8a/。
             File nativeLibrary = new File(pluginDir, "lib/arm64-v8a/libexample.so");
             System.load(nativeLibrary.getAbsolutePath());
-            Log.i(TAG, "Hello World from plugin: " + nativeHello());
+            Log.i(TAG, "Hello World from plugin: " + native_hello());
             return true;
         } catch (Throwable error) {
             // 返回 false 后宿主会记录失败并跳过本插件，不会重试。
@@ -68,5 +68,5 @@ public final class Entry implements BlackBoxPlugin {
         }
     }
 
-    private static native String nativeHello();
+    private static native String native_hello();
 }

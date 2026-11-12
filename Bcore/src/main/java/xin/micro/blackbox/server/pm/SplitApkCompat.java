@@ -217,7 +217,7 @@ public final class SplitApkCompat {
             // 查不到版本号就无法确认是同一份安装包，保守返回 false。
             return false;
         }
-        if (deviceVersionCode != pkg.mVersionCode) {
+        if (deviceVersionCode != pkg.versionCode) {
             return false;
         }
         File deviceBase = new File(deviceBasePath);

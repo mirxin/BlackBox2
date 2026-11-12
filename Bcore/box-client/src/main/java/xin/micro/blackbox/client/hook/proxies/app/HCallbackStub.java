@@ -35,8 +35,8 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public class HCallbackStub implements IInjectHook, Handler.Callback {
     public static final String TAG = "HCallbackStub";
-    private Handler.Callback mOtherCallback;
-    private AtomicBoolean mBeing = new AtomicBoolean(false);
+    private Handler.Callback otherCallback;
+    private AtomicBoolean being = new AtomicBoolean(false);
 
     private Handler.Callback getHCallback() {
         return mirror.android.os.Handler.mCallback.get(getH());
@@ -49,9 +49,9 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
 
     @Override
     public void injectHook() {
-        mOtherCallback = getHCallback();
-        if (mOtherCallback != null && (mOtherCallback == this || mOtherCallback.getClass().getName().equals(this.getClass().getName()))) {
-            mOtherCallback = null;
+        otherCallback = getHCallback();
+        if (otherCallback != null && (otherCallback == this || otherCallback.getClass().getName().equals(this.getClass().getName()))) {
+            otherCallback = null;
         }
         mirror.android.os.Handler.mCallback.set(getH(), this);
     }
@@ -64,7 +64,7 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
 
     @Override
     public boolean handleMessage(@NonNull Message msg) {
-        if (!mBeing.getAndSet(true)) {
+        if (!being.getAndSet(true)) {
             try {
                 // Ported from VirtualBox HCallbackStub: swallow the system's SCHEDULE_CRASH
                 // message so a vapp crash is not reported back to the system server.
@@ -95,12 +95,12 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
                         }
                     }
                 }
-                if (mOtherCallback != null) {
-                    return mOtherCallback.handleMessage(msg);
+                if (otherCallback != null) {
+                    return otherCallback.handleMessage(msg);
                 }
                 return false;
             } finally {
-                mBeing.set(false);
+                being.set(false);
             }
         }
         return false;
@@ -119,12 +119,12 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             return null;
         }
 
-        List<Object> mActivityCallbacks = ClientTransaction.mActivityCallbacks.get(clientTransaction);
-        if (mActivityCallbacks == null || mActivityCallbacks.isEmpty()) {
+        List<Object> activityCallbacks = ClientTransaction.mActivityCallbacks.get(clientTransaction);
+        if (activityCallbacks == null || activityCallbacks.isEmpty()) {
             return null;
         }
 
-        for (Object obj : mActivityCallbacks) {
+        for (Object obj : activityCallbacks) {
             if (obj == null) {
                 continue;
             }
@@ -207,10 +207,10 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             return false;
 
         StubActivityRecord stubRecord = StubActivityRecord.create(intent);
-        ActivityInfo activityInfo = stubRecord.mActivityInfo;
+        ActivityInfo activityInfo = stubRecord.activityInfo;
         if (activityInfo != null) {
             if (BClient.getClientConfig() == null) {
-                BActivityManager.get().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
+                BActivityManager.get().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.userId);
                 return true;
             }
             // bind
@@ -231,13 +231,13 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
                     e.printStackTrace();
                 }
             }
-            BActivityManager.get().onActivityCreated(taskId, token, stubRecord.mActivityRecordId);
+            BActivityManager.get().onActivityCreated(taskId, token, stubRecord.activityRecordId);
 
             if (BuildCompat.isPie()) {
-                LaunchActivityItem.mIntent.set(r, stubRecord.mTarget);
+                LaunchActivityItem.mIntent.set(r, stubRecord.target);
                 LaunchActivityItem.mInfo.set(r, activityInfo);
             } else {
-                ActivityThread.ActivityClientRecord.intent.set(r, stubRecord.mTarget);
+                ActivityThread.ActivityClientRecord.intent.set(r, stubRecord.target);
                 ActivityThread.ActivityClientRecord.activityInfo.set(r, activityInfo);
             }
         }

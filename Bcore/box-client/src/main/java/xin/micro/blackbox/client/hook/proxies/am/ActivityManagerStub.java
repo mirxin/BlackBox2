@@ -253,9 +253,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
                     }
 
                     IBinder providerBinder = null;
-                    if (BClient.getVPid() != -1) {
+                    if (BClient.getVpid() != -1) {
                         ClientConfig clientConfig = BActivityManager.get().initProcess(providerInfo.packageName, providerInfo.processName, BClient.getUserId());
-                        if (clientConfig.vpid != BClient.getVPid()) {
+                        if (clientConfig.vpid != BClient.getVpid()) {
                             providerBinder = BActivityManager.get().acquireContentProviderClient(providerInfo);
                         }
                         args[authIndex] = StubManifest.getStubAuthorities(clientConfig.vpid);
@@ -511,9 +511,9 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (guestPackage != null && BClient.getClientConfig() != null) {
                 RunningAppProcessInfo processInfo =
                         BActivityManager.get().getRunningAppProcesses(guestPackage);
-                if (processInfo != null && processInfo.mAppProcessInfoList != null
-                        && !processInfo.mAppProcessInfoList.isEmpty()) {
-                    return new ArrayList<>(processInfo.mAppProcessInfoList);
+                if (processInfo != null && processInfo.appProcessInfoList != null
+                        && !processInfo.appProcessInfoList.isEmpty()) {
+                    return new ArrayList<>(processInfo.appProcessInfoList);
                 }
             }
             // 服务端不可用时的兜底：保留旧的“至少把当前进程改名”的行为。
@@ -570,7 +570,7 @@ public class ActivityManagerStub extends ClassInvocationStub {
             if (result instanceof IInterface) {
                 try {
                     BActivityManager.get().recordIntentSender(((IInterface) result).asBinder(),
-                            BClient.getVPackageName(), BClient.getVUid());
+                            BClient.getVPackageName(), BClient.getVuid());
                 } catch (Throwable ignored) {
                     // best effort
                 }

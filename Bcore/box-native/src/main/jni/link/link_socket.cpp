@@ -1327,7 +1327,7 @@ namespace box::link::sock
             std::lock_guard<std::mutex> lock(state.mutex);
             const int32_t previous_vpid = state.seed.vpid;
             merge_identity(state.seed, seed);
-            // vpid 变了（例如 ART 进程在 VMCore.setVPID 之前是 -1，之后是真实槽位）：
+            // vpid 变了（例如 ART 进程在 VMCore.native_setVpid 之前是 -1，之后是真实槽位）：
             // 旧配置可能属于另一个虚拟应用，必须等按新 vpid 重新注册后才算就绪。
             if (state.seed.vpid != previous_vpid)
             {

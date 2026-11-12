@@ -18,29 +18,29 @@ import mirror.dalvik.system.VMRuntime;
  */
 public class VirtualRuntime {
 
-    private static final Handler sUIHandler = new Handler(Looper.getMainLooper());
+    private static final Handler uiHandler = new Handler(Looper.getMainLooper());
 
-    private static String sInitialPackageName;
-    private static String sProcessName;
+    private static String initialPackageName;
+    private static String processName;
 
-    public static Handler getUIHandler() {
-        return sUIHandler;
+    public static Handler getUiHandler() {
+        return uiHandler;
     }
 
     public static String getProcessName() {
-        return sProcessName;
+        return processName;
     }
 
     public static String getInitialPackageName() {
-        return sInitialPackageName;
+        return initialPackageName;
     }
 
     public static void setupRuntime(String processName, ApplicationInfo appInfo) {
-        if (sProcessName != null) {
+        if (VirtualRuntime.processName != null) {
             return;
         }
-        sInitialPackageName = appInfo.packageName;
-        sProcessName = processName;
+        initialPackageName = appInfo.packageName;
+        VirtualRuntime.processName = processName;
         mirror.android.os.Process.setArgV0.call(processName);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
             DdmHandleAppNameJBMR1.setAppName.call(processName, 0);

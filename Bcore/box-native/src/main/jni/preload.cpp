@@ -27,7 +27,7 @@
 // 所有已注册模块的初始化，后续访客进程再依次继承 LD_PRELOAD，形成链式覆盖。
 //
 // 宿主进程 / zygote fork 出来的 ART 进程：libvmcore.so 通过 DT_NEEDED 加载本库，
-// 但它们没有 BOX_VPID，所以构造函数直接返回，改由 JNI 入口（VMCore.initPreload）
+// 但它们没有 BOX_VPID，所以构造函数直接返回，改由 JNI 入口（VMCore.native_initPreload）
 // 显式调用 box::preload::run()，与访客共用同一套回调（同一份代码，不再重复编译）。
 //
 // 已移除的模块：早期还有 quit（终止广播接收者）与 fatal（致命信号接管），两者都
@@ -159,7 +159,7 @@ int run() {
 bool is_enabled() {
     // 引导开关与身份合并成一个变量：只有被 exec 注入 BOX_VPID 的虚拟进程才在构造函数
     // 里自动跑 preload。宿主进程 / zygote fork 出来还没身份的进程没有这个变量，改由
-    // JNI 入口（VMCore 的 initPreload / setVPID）显式触发。
+    // JNI 入口（VMCore 的 native_initPreload / native_setVpid）显式触发。
     const char *value = getenv(box::kVpidEnvName);
     if (value == nullptr || value[0] == '\0') {
         return false;

@@ -33,7 +33,7 @@ Hook 框架做一件事：把访客进程里对「系统服务 Java 接口」的
 | 类 / 接口 | 关键符号（行） | 职责 |
 |---|---|---|
 | `IInjectHook` | `interface:11`；`injectHook():12`；`default isBadEnv(){return false}:24-26` | 注入器接口。`isBadEnv()` **只影响日志 / `checkEnv` 是否补注入一次**，默认 false；真正能否注入由各 Stub 的 `getWho()` 是否为空决定 |
-| `HookManager` | `class:88`；`init():99`；`addInjector():283`；`checkEnv(Class):275`；`injectAll():287`（brief 说的「定义 :287」即此；`init():272` 是调用点） | 收集 `IInjectHook`（`mInjectors:93`），`init()` 在虚拟进程里 `addInjector(new XxxStub())` 几十个；`injectAll()` 逐条注入 |
+| `HookManager` | `class:88`；`init():99`；`addInjector():283`；`checkEnv(Class):275`；`injectAll():287`（brief 说的「定义 :287」即此；`init():272` 是调用点） | 收集 `IInjectHook`（`injectors:93`），`init()` 在虚拟进程里 `addInjector(new XxxStub())` 几十个；`injectAll()` 逐条注入 |
 | `MethodHook` | `class:15`；`getMethodName():16` 默认 **null**；`beforeHook():24`；`hook():29` abstract；`afterHook():20`；`isEnable():31` | 方法级 Hook 基类。`getMethodName()` 默认返回 null → **必须覆写**或走 `addMethodHook(String, MethodHook)`，否则 map 里是 null 键永远命中不到；`beforeHook` 返回非 null 直接短路；`isEnable()` 默认 `ProcessCore.isVirtualProcess()` |
 | `ClassInvocationStub` | `class:24`（`implements InvocationHandler, IInjectHook`）；`injectHook():67`；`createProxyInvocation(Object):51`；`getMethodHookFor(String):58`；`getBase():62`；`addMethodHook():89/:93`；`invoke():98` | **Java 层代理基类**（约 120 行）。见下方专门小节 |
 | `BinderInvocationStub` | `class:24`（legacy，继承 `ClassInvocationStub implements IBinder`）；`getMarshallingBinder():40`；`queryLocalInterface():80`；`replaceSystemService():111/:115` | 旧式 binder 代理，用 `java.lang.reflect.Proxy` 生成接口对象。⚠️ `queryLocalInterface()` 返回 reflect.Proxy，见 §3.3 |
@@ -58,7 +58,7 @@ HookManager.get().init()                                          :99
       └─ injectAll()                                              :272（调用）/ :287（定义）
 
 injectAll()                                                       :287
-└─ for (IInjectHook value : mInjectors.values())
+└─ for (IInjectHook value : injectors.values())
       try {
           value.injectHook();                                      :292  ★ 先注入
           if (value.isBadEnv())
@@ -87,11 +87,11 @@ skip injectHook` 都是**正常路径**（该服务在该 ROM 上不存在），
 | 符号 | 行 | 逻辑 |
 |---|---|---|
 | `createProxyInvocation(Object base)` | 51 | **工厂**：默认 `Proxy.newProxyInstance(base.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(base.getClass()), this)`；需要给 native 的服务必须覆写（见 §3.3） |
-| `getMethodHookFor(String methodName)` | 58 | 供 `InvocationBridgeBinder` 按方法名查 `mMethodHookMap`（`:27`） |
-| `getBase()` | 62 | 返回被代理的原始对象 `mBase` |
-| `injectHook()` | 67 | `getWho()` → 判空/`getWho()` 抛异常都安全退化（`:73/:79`）→ `mProxyInvocation = createProxyInvocation(mBase)`:82 → `PluginManager.dispatchEvent(ON_PREPARE_PROXY, 代理Class, 真实Class)`:84 → `inject(mBase, mProxyInvocation)`:85 → `onBindMethod()`:86 |
-| `addMethodHook(MethodHook)` / `addMethodHook(String, MethodHook)` | 89 / 93 | `mMethodHookMap.put(...)`。**Map.put 语义**：后注册覆盖先注册（§3.5 的踩坑点） |
-| `invoke(Object proxy, Method method, Object[] args)` | 98 | 按 `method.getName()` 取 `MethodHook`；未命中或 `!isEnable()` → `method.invoke(mBase, args)`（只 unwrap 真正的 `InvocationTargetException`，cause 为 null 时抛原异常，`:103-109`）；命中 → `beforeHook`（非 null 短路）→ `hook` → `afterHook` |
+| `getMethodHookFor(String methodName)` | 58 | 供 `InvocationBridgeBinder` 按方法名查 `methodHookMap`（`:27`） |
+| `getBase()` | 62 | 返回被代理的原始对象 `base` |
+| `injectHook()` | 67 | `getWho()` → 判空/`getWho()` 抛异常都安全退化（`:73/:79`）→ `proxyInvocation = createProxyInvocation(base)`:82 → `PluginManager.dispatchEvent(ON_PREPARE_PROXY, 代理Class, 真实Class)`:84 → `inject(base, proxyInvocation)`:85 → `onBindMethod()`:86 |
+| `addMethodHook(MethodHook)` / `addMethodHook(String, MethodHook)` | 89 / 93 | `methodHookMap.put(...)`。**Map.put 语义**：后注册覆盖先注册（§3.5 的踩坑点） |
+| `invoke(Object proxy, Method method, Object[] args)` | 98 | 按 `method.getName()` 取 `MethodHook`；未命中或 `!isEnable()` → `method.invoke(base, args)`（只 unwrap 真正的 `InvocationTargetException`，cause 为 null 时抛原异常，`:103-109`）；命中 → `beforeHook`（非 null 短路）→ `hook` → `afterHook` |
 
 `abstract` 方法：`getWho():31`（拿原始系统服务接口）、`inject(Object baseInvocation, Object proxyInvocation):33`
 （把代理写回 Singleton / ServiceManager）；`onBindMethod():35` 是子类注册 `MethodHook` 的钩子。
@@ -107,19 +107,19 @@ skip injectHook` 都是**正常路径**（该服务在该 ROM 上不存在），
         ▼
   ClassInvocationStub.invoke(proxy, method, args)                    :98
         │
-        ├─ mMethodHookMap.get(method.getName())                      :99
+        ├─ methodHookMap.get(method.getName())                      :99
         │
         ├─ [未命中 / !isEnable()] ──────────────────────────────────┐
         │                                                          ▼
-        │                              method.invoke(mBase, args)    :102
+        │                              method.invoke(base, args)    :102
         │                              (原样转发给真实系统服务)        │
         │                              catch InvocationTargetException│
         │                                throw cause != null ? cause : e
         │
         └─ [命中且 isEnable]                                         │
-             ├─ result = beforeHook(mBase, method, args)             :112
+             ├─ result = beforeHook(base, method, args)             :112
              ├─ if (result != null) return result;  ★ 非 null 短路   :113-115
-             ├─ result = hook(mBase, method, args)                   :116
+             ├─ result = hook(base, method, args)                   :116
              ├─ result = afterHook(result)                           :117
              └─ return result
 ```
@@ -129,17 +129,17 @@ skip injectHook` 都是**正常路径**（该服务在该 ROM 上不存在），
 ```
   ClassInvocationStub.injectHook()                                  :67
      getWho() ──null/throw──> Log.w + return（跳过该服务，不崩）      :73/:79
-        │ 非 null = mBase
+        │ 非 null = base
         ▼
-     mProxyInvocation = createProxyInvocation(mBase)                 :82
+     proxyInvocation = createProxyInvocation(base)                 :82
         │  默认 Proxy.newProxyInstance(...)；AM/ATMS 覆写成 Stub$Proxy
         ▼
      PluginManager.dispatchEvent(ON_PREPARE_PROXY,
-             代理.getClass(), mBase.getClass())                      :84
+             代理.getClass(), base.getClass())                      :84
         ▼
-     inject(mBase, mProxyInvocation)  ← 子类写回 Singleton / sCache   :85
+     inject(base, proxyInvocation)  ← 子类写回 Singleton / sCache   :85
         ▼
-     onBindMethod()  ← 子类 addMethodHook(...) 填 mMethodHookMap      :86
+     onBindMethod()  ← 子类 addMethodHook(...) 填 methodHookMap      :86
 ```
 
 ---
@@ -153,7 +153,7 @@ skip injectHook` 都是**正常路径**（该服务在该 ROM 上不存在），
 | 拦截点 | Java `InvocationHandler.invoke` | `SmartBinderHandler` 拦 `transact(code,data,reply,flags)`，`TRANSACTION_*` 反射建 code→方法名表（`:355-384`） | `onTransact(code,data,reply,flags)`:114 |
 | `getMarshallingBinder()` | `:40` = `new BinderProxy(baseBinder, (IInterface) getProxyInvocation())` | `:452` = `new BinderProxy(proxyBinder, null)`（**local 传 null**，避免 reflect.Proxy 泄露给 native） | 自身即 Binder，无需外壳 |
 | `queryLocalInterface()` | `:80` 返回 reflect.Proxy（**危险**，见 §3.3） | `SmartBinderHandler` 对 `queryLocalInterface` 返回 null（`:128-130`），强制走远程 | 不适用（由系统 `Stub.asInterface` 处理） |
-| 未命中事务 | `transact():95` 原样 `baseBinder.transact` | `method.invoke(this.baseBinder, args)`:124 | `forward()`：`data.setDataPosition(0)` 后 `mTarget.transact(...)`:148-152 |
+| 未命中事务 | `transact():95` 原样 `baseBinder.transact` | `method.invoke(this.baseBinder, args)`:124 | `forward()`：`data.setDataPosition(0)` 后 `target.transact(...)`:148-152 |
 | 服务替换 | `replaceSystemService(name):111` → `ServiceManager.sCache.get().put(name, binder):116` | `replaceSystemService():435` 同上 | 由 `ActivityManagerStub.inject()` / `ActivityTaskManagerStub.inject()` 写回 |
 
 `BinderProxy.onTransact():84` 的语义要记牢：它是**原样转发、不跑 hook** 的外壳；hook 只在
@@ -211,13 +211,13 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 （`Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/InvocationBridgeBinder.java:44`）
 
 - 构造 `(IBinder target, ClassInvocationStub stub, Object base):55`：反射扫 `TRANSACTION_*` 常量建
-  `code → 方法名` 表（`mNames:51`，`:64-71`），收集接口方法（`mMethods:52`），找 `DESCRIPTOR`。
+  `code → 方法名` 表（`names:51`，`:64-71`），收集接口方法（`methods:52`），找 `DESCRIPTOR`。
 - `onTransact(int code, Parcel data, Parcel reply, int flags):114`：
-  - 命中「已注册且 `isEnable()`」的 `MethodHook` → 本地 `data.enforceInterface(mDescriptor)`:124 →
-    `decodeArgs(data, method)`:125 → `mStub.invoke(null, method, args)`:136 →
+  - 命中「已注册且 `isEnable()`」的 `MethodHook` → 本地 `data.enforceInterface(descriptor)`:124 →
+    `decodeArgs(data, method)`:125 → `stub.invoke(null, method, args)`:136 →
     `reply.writeNoException()` + `writeResult(reply, method, result)`:138-139 → `return true`；
   - 解码失败 / 参数长度不符 / hook 抛异常 **一律退化成 `forward(...)`**（`:148`）——只丢 hook 不崩；
-  - 未命中 → `forward()`：`data.setDataPosition(0)` 后原样 `mTarget.transact(code, data, reply, flags)`:152。
+  - 未命中 → `forward()`：`data.setDataPosition(0)` 后原样 `target.transact(code, data, reply, flags)`:152。
 - 参数解码 `readValue():191` 按**声明参数类型**：接口类型走 `$Stub.asInterface(readStrongBinder())`
   （`asInterface():286-295`），Parcelable 反射解码一律走**公开的 `Parcelable.Creator`**
   （`readParcelable():276-284`，匿名 Creator 实现类不可访问）。

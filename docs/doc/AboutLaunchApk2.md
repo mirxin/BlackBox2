@@ -33,8 +33,8 @@ IBActivityManagerService.startActivity(intent, userId)               Bcore/src/m
                         pkg, proc, userId, -1, callingUid, callingPid)       ActivityStack.java:403
                      └─ BProcessManager.java:65
                          ├─ 复用已有 ProcessRecord（等 initLock.block()）     BProcessManager.java:79-88
-                         ├─ 分配 vpid = getUsingVPidL()                      BProcessManager.java:89
-                         ├─ 登记 mProcessMap / mPidsSelfLocked               BProcessManager.java:102-103
+                         ├─ 分配 vpid = getUsingVpidL()                      BProcessManager.java:89
+                         ├─ 登记 processMap / pidsSelfLocked               BProcessManager.java:102-103
                          └─ if (!initProcessL(app))                          BProcessManager.java:105
                              └─ BProcessManager.initProcessL(record)         BProcessManager.java:165
                                  └─ ProviderCall.callSafely(               BProcessManager.java:170
@@ -57,12 +57,12 @@ StubContentProvider$StubContentProviderP{N}.call(                    box-client/
 
 [ :black 进程] 回到 initProcessL
  ├─ BundleCompat.getBinder(init, "_VM_|_client_")                     BProcessManager.java:171
- ├─ client == null || !client.isBinderAlive() → return false          BProcessManager.java:172
- └─ attachClientL(record, client)                                     BProcessManager.java:175 → :179
-     ├─ IBClient.Stub.asInterface(client)                             BProcessManager.java:180
-     ├─ client.linkToDeath(...)  // 死因 → GuestExitReport → onProcessDie   BProcessManager.java:186
-     ├─ app.client = ivClient / app.appThread = ...                    BProcessManager.java:200-205
-     └─ app.initLock.open()   // 唤醒 BProcessManager.java:83 处阻塞的并发调用者   BProcessManager.java:206
+ ├─ client == null || !client.isBinderAlive() → return false          BProcessManager.java:384
+ └─ attachClientL(record, client)                                     BProcessManager.java:394 → :401
+     ├─ IBClient.Stub.asInterface(client)                             BProcessManager.java:402
+     ├─ client.linkToDeath(...)  // binderDied → onProcessDie   BProcessManager.java:407
+     ├─ app.client = ivClient / app.appThread = ...                    BProcessManager.java:419-424
+     └─ app.initLock.open()   // 唤醒 initLock.block() 的并发调用者   BProcessManager.java:429
 ```
 
 `initProcessL` 返回后 `startActivityProcess` 才用 `targetApp.vpid` 拼 stub Intent，
@@ -97,9 +97,9 @@ ActivityStack.startActivityProcess                     ActivityStack.java:401
 :pN 进程启动
 BlackBoxCore.doAttachBaseContext(context)                    Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java:145
  ├─ ProcessCore.instance.init(context) → ProcessType.BAppClient        BlackBoxCore.java:152-153
- └─ if (mProcessType == ProcessType.BAppClient)                        BlackBoxCore.java:181
+ └─ if (processType == ProcessType.BAppClient)                        BlackBoxCore.java:181
      ├─ ClientMain.getInstance().init()                                BlackBoxCore.java:186
-     │   └─ VMCore.load(); VMCore.fakeBuild(); Loader.hookLog();
+     │   └─ VMCore.load(); VMCore.native_fakeBuild(); Loader.hookLog();
      │      PluginManager.loadPlugins(...)              box-client/.../client/ClientMain.java:19-36
      └─ HookManager.get().init()   // 装 ActivityManagerStub 等          BlackBoxCore.java:187
 ```
@@ -112,7 +112,7 @@ BlackBoxCore.doAttachBaseContext(context)                    Bcore/src/main/java
 StubActivity.onCreate(savedInstanceState)                  box-client/.../client/stub/StubActivity.java:26
  ├─ finish()                                                  StubActivity.java:29
  ├─ HookManager.get().checkEnv(HCallbackStub.class)           StubActivity.java:31
- └─ StubActivityRecord.create(getIntent()).mTarget → startActivity(target)   StubActivity.java:34-38
+ └─ StubActivityRecord.create(getIntent()).target → startActivity(target)   StubActivity.java:34-38
                     ↓
 HCallbackStub.handleMessage                                   box-client/.../client/hook/proxies/app/HCallbackStub.java:66
    （EXECUTE_TRANSACTION 分支 :79，LAUNCH_ACTIVITY 分支 :91）
@@ -123,7 +123,7 @@ HCallbackStub.handleMessage                                   box-client/.../cli
      │         └─ (binder) IBActivityManagerService.restartProcess   BActivityManagerService.java:414
      │             └─ BProcessManager.restartProcess          BProcessManager.java:136
      │                 ├─ 已有 ProcessRecord → return           BProcessManager.java:139-141
-     │                 ├─ vpid = parseVPid(进程名 ":pN")        BProcessManager.java:145-146
+     │                 ├─ vpid = parseVpid(进程名 ":pN")        BProcessManager.java:145-146
      │                 └─ startProcessIfNeedLocked(...)        BProcessManager.java:147   ← 又回到 §0
      │       （补登记完成后 return true，消息被重投，下一轮进 bind 分支）
      ├─ if (!BClient.getClient().isInit())                   HCallbackStub.java:217
@@ -163,7 +163,7 @@ ActivityManagerStub$GetContentProvider.hook                box-client/.../hook/p
          └─ (binder) IBActivityManagerService.initProcess   BActivityManagerService.java:405
 ```
 
-`clientConfig.vpid != BClient.getVPid()` 时改走
+`clientConfig.vpid != BClient.getVpid()` 时改走
 `BActivityManager.acquireContentProviderClient(providerInfo)`（ActivityManagerStub.java:258-259），
 并把 authority 换成 `StubManifest.getStubAuthorities(vpid)`。
 
@@ -197,7 +197,7 @@ provider client —— 这样会重新经过 system_server 的 `getContentProvid
    `BProcessManager.java:206` 的 `open()` 成对，保证多个调用者同时要求启动同一 guest
    进程时只有一个真正走 `initProcessL`。
 4. `initProcessL` 返回 false 时，`startProcessIfNeedLocked` 会把刚登记的
-   `vProcess` / `mPidsSelfLocked` 回滚（BProcessManager.java:106-110），上层
+   `vProcess` / `pidsSelfLocked` 回滚（BProcessManager.java:106-110），上层
    `ActivityStack` 抛 `Unable to create process`（ActivityStack.java:405）。
 5. `BClient.initProcess` 里的 `VMCore.load()`（BClient.java:151，
    源码注释 `// wtf??? 这个应该不被加载的`）是重复调用：`ClientMain.init()`

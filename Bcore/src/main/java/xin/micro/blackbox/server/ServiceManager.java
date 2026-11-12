@@ -25,21 +25,21 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public final class ServiceManager {
-    private static volatile ServiceManager sServiceManager;
+    private static volatile ServiceManager serviceManager;
 
     /**
      * 服务表在构造器里一次性填满，之后只读，因此用不可变视图暴露，避免被意外改写。
      */
-    private final Map<String, IBinder> mCaches;
+    private final Map<String, IBinder> caches;
 
     public static ServiceManager get() {
-        ServiceManager manager = sServiceManager;
+        ServiceManager manager = serviceManager;
         if (manager == null) {
             synchronized (ServiceManager.class) {
-                manager = sServiceManager;
+                manager = serviceManager;
                 if (manager == null) {
                     manager = new ServiceManager();
-                    sServiceManager = manager;
+                    serviceManager = manager;
                 }
             }
         }
@@ -61,10 +61,10 @@ public final class ServiceManager {
         caches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
         // native link 注册表的对外视图：app 主进程靠它查已注册进程、发自杀请求。
         caches.put(ServicesNames.LINK_MANAGER, BLinkManagerService.get());
-        mCaches = Collections.unmodifiableMap(caches);
+        this.caches = Collections.unmodifiableMap(caches);
     }
 
     public IBinder getServiceInternal(String name) {
-        return mCaches.get(name);
+        return caches.get(name);
     }
 }

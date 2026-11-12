@@ -28,46 +28,46 @@ import java.util.Iterator;
  * @hide
  */
 public final class FastImmutableArraySet<T> extends AbstractSet<T> {
-    FastIterator<T> mIterator;
-    T[] mContents;
+    FastIterator<T> iterator;
+    T[] contents;
 
     public FastImmutableArraySet(T[] contents) {
-        mContents = contents;
+        this.contents = contents;
     }
 
     @Override
     public Iterator<T> iterator() {
-        FastIterator<T> it = mIterator;
+        FastIterator<T> it = iterator;
         if (it == null) {
-            it = new FastIterator<T>(mContents);
-            mIterator = it;
+            it = new FastIterator<T>(contents);
+            iterator = it;
         } else {
-            it.mIndex = 0;
+            it.index = 0;
         }
         return it;
     }
 
     @Override
     public int size() {
-        return mContents.length;
+        return contents.length;
     }
 
     private static final class FastIterator<T> implements Iterator<T> {
-        private final T[] mContents;
-        int mIndex;
+        private final T[] contents;
+        int index;
 
         public FastIterator(T[] contents) {
-            mContents = contents;
+            this.contents = contents;
         }
 
         @Override
         public boolean hasNext() {
-            return mIndex != mContents.length;
+            return index != contents.length;
         }
 
         @Override
         public T next() {
-            return mContents[mIndex++];
+            return contents[index++];
         }
 
         @Override

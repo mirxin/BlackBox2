@@ -16,35 +16,35 @@ import java.util.List;
  * 此处无Bug
  */
 public class ClientSystemEnv {
-    private static final List<String> sSystemPackages = new ArrayList<>();
-    private static final List<String> sSuPackages = new ArrayList<>();
-    private static final List<String> sPreInstallPackages = new ArrayList<>();
+    private static final List<String> systemPackages = new ArrayList<>();
+    private static final List<String> suPackages = new ArrayList<>();
+    private static final List<String> preInstallPackages = new ArrayList<>();
 
     static {
-        sSystemPackages.add("android");
-        sSystemPackages.add("com.google.android.webview");
-        sSystemPackages.add("com.google.android.webview.dev");
-        sSystemPackages.add("com.google.android.webview.beta");
-        sSystemPackages.add("com.google.android.webview.canary");
-        sSystemPackages.add("com.android.webview");
-        sSystemPackages.add("com.android.camera");
+        systemPackages.add("android");
+        systemPackages.add("com.google.android.webview");
+        systemPackages.add("com.google.android.webview.dev");
+        systemPackages.add("com.google.android.webview.beta");
+        systemPackages.add("com.google.android.webview.canary");
+        systemPackages.add("com.android.webview");
+        systemPackages.add("com.android.camera");
 
         // 华为
-        sSystemPackages.add("com.huawei.webview");
+        systemPackages.add("com.huawei.webview");
 
         // su
-        sSuPackages.add("com.noshufou.android.su");
-        sSuPackages.add("com.noshufou.android.su.elite");
-        sSuPackages.add("eu.chainfire.supersu");
-        sSuPackages.add("com.koushikdutta.superuser");
-        sSuPackages.add("com.thirdparty.superuser");
-        sSuPackages.add("com.yellowes.su");
+        suPackages.add("com.noshufou.android.su");
+        suPackages.add("com.noshufou.android.su.elite");
+        suPackages.add("eu.chainfire.supersu");
+        suPackages.add("com.koushikdutta.superuser");
+        suPackages.add("com.thirdparty.superuser");
+        suPackages.add("com.yellowes.su");
 
-        sPreInstallPackages.add("com.huawei.hwid");
+        preInstallPackages.add("com.huawei.hwid");
     }
 
     public static boolean isOpenPackage(String packageName) {
-        return sSystemPackages.contains(packageName);
+        return systemPackages.contains(packageName);
     }
 
     public static boolean isOpenPackage(ComponentName componentName) {
@@ -53,13 +53,13 @@ public class ClientSystemEnv {
 
     public static boolean isBlackPackage(String packageName) {
         //暂时绕过
-        // if (BlackBoxCore.get().isHideRoot() && sSuPackages.contains(packageName)) {
+        // if (BlackBoxCore.get().isHideRoot() && suPackages.contains(packageName)) {
         //     return true;
         // }
         return false;
     }
 
     public static List<String> getPreInstallPackages() {
-        return sPreInstallPackages;
+        return preInstallPackages;
     }
 }

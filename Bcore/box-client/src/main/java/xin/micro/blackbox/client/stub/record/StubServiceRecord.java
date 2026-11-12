@@ -12,16 +12,16 @@ import android.content.pm.ServiceInfo;
  * 此处无Bug
  */
 public class StubServiceRecord {
-    public Intent mServiceIntent;
-    public ServiceInfo mServiceInfo;
-    public int mUserId;
-    public int mStartId;
+    public Intent serviceIntent;
+    public ServiceInfo serviceInfo;
+    public int userId;
+    public int startId;
 
     public StubServiceRecord(Intent serviceIntent, ServiceInfo serviceInfo, int userId, int startId) {
-        mServiceIntent = serviceIntent;
-        mServiceInfo = serviceInfo;
-        mUserId = userId;
-        mStartId = startId;
+        this.serviceIntent = serviceIntent;
+        this.serviceInfo = serviceInfo;
+        this.userId = userId;
+        this.startId = startId;
     }
 
     public static void saveStub(Intent shadow, Intent target, ServiceInfo serviceInfo, int userId, int startId) {

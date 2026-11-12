@@ -27,16 +27,16 @@ import xin.micro.blackbox.share.process.ProcessCore;
 public class WindowSessionStub extends BinderInvocationStub {
     public static final String TAG = "WindowSessionStub";
 
-    private final IInterface mSession;
+    private final IInterface session;
 
     public WindowSessionStub(IInterface session) {
         super(session.asBinder());
-        mSession = session;
+        this.session = session;
     }
 
     @Override
     protected Object getWho() {
-        return mSession;
+        return session;
     }
 
     @Override

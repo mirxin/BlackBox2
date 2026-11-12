@@ -31,17 +31,17 @@ import xin.micro.blackbox.server.user.BUserManagerService;
  * 此处无Bug
  */
 public final class BlackBoxSystem {
-    private static volatile BlackBoxSystem sBlackBoxSystem;
+    private static volatile BlackBoxSystem blackBoxSystem;
     private static final AtomicBoolean isStartup = new AtomicBoolean(false);
 
     public static BlackBoxSystem getSystem() {
-        BlackBoxSystem system = sBlackBoxSystem;
+        BlackBoxSystem system = blackBoxSystem;
         if (system == null) {
             synchronized (BlackBoxSystem.class) {
-                system = sBlackBoxSystem;
+                system = blackBoxSystem;
                 if (system == null) {
                     system = new BlackBoxSystem();
-                    sBlackBoxSystem = system;
+                    blackBoxSystem = system;
                 }
             }
         }

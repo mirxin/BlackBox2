@@ -77,7 +77,7 @@ public final class AidlParcelCodec {
             0,
     };
 
-    private static final Map<Method, MethodInfo> sMethods = new ConcurrentHashMap<>();
+    private static final Map<Method, MethodInfo> methods = new ConcurrentHashMap<>();
 
     private AidlParcelCodec() {
     }
@@ -495,10 +495,10 @@ public final class AidlParcelCodec {
     }
 
     private static MethodInfo infoOf(Method method) {
-        MethodInfo info = sMethods.get(method);
+        MethodInfo info = methods.get(method);
         if (info == null) {
             MethodInfo created = new MethodInfo(method);
-            info = sMethods.putIfAbsent(method, created);
+            info = methods.putIfAbsent(method, created);
             if (info == null) {
                 info = created;
             }

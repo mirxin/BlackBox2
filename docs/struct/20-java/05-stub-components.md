@@ -116,7 +116,7 @@ call(method, arg, extras)                                        :32
           └─ BClient.initProcess(clientConfig)                   :37  ← 唯一入口
                  │
                  ├─ VMCore.load()（native，幂等）
-                 ├─ ClientMain.init()（插件 + VMCore.fakeBuild）
+                 ├─ ClientMain.init()（插件 + VMCore.native_fakeBuild）
                  ├─ HookManager.init()（装系统服务 Hook）
                  ├─ bindApplication() → 访客 Application.onCreate
                  └─ PluginManager.dispatchEvent(AFTER_APPLICATION_CREATE, guest Application)

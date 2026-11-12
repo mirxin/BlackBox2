@@ -23,7 +23,7 @@ import android.os.Parcelable;
  *   <li>{@link #userId}：Android 用户 id。</li>
  * </ul>
  *
- * <p>刻意不再有 {@code uid} / {@code baseVUid}：前者与 {@link #vuid} 在虚拟进程里恒等
+ * <p>刻意不再有 {@code uid} / {@code baseVuid}：前者与 {@link #vuid} 在虚拟进程里恒等
  * （进程真身就以宿主 uid 运行，{@code Process.myUid()} 才是真实 uid），后者是宿主 appId，
  * 客户端用 {@code BUserHandle.getAppId(Process.myUid())} 就能算出来。也不再有
  * {@code token}：它是宿主侧的 {@code ProcessRecord}，客户端从来只把它当不透明 binder

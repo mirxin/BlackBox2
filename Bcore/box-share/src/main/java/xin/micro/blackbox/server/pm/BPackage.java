@@ -38,18 +38,18 @@ public class BPackage implements Parcelable {
     public ArrayList<Permission> permissions = new ArrayList<Permission>(0);
     public ArrayList<PermissionGroup> permissionGroups = new ArrayList<PermissionGroup>(0);
     public ArrayList<String> requestedPermissions = new ArrayList<String>();
-    public Signature[] mSignatures;
-    public SigningDetails mSigningDetails;
-    public Bundle mAppMetaData;
-    public BPackageSettings mExtras;
+    public Signature[] signatures;
+    public SigningDetails signingDetails;
+    public Bundle appMetaData;
+    public BPackageSettings extras;
     public String packageName;
-    public int mPreferredOrder;
-    public String mSharedUserId;
+    public int preferredOrder;
+    public String sharedUserId;
     public ArrayList<String> usesLibraries;
     public ArrayList<String> usesOptionalLibraries;
-    public int mVersionCode;
+    public int versionCode;
     public ApplicationInfo applicationInfo;
-    public String mVersionName;
+    public String versionName;
     public String baseCodePath;
     /**
      * App Bundle 形式安装的应用，除 base.apk 之外的 split APK
@@ -64,7 +64,7 @@ public class BPackage implements Parcelable {
     /** splitCodePaths 是对哪个 base.apk 查询出来的，用于判断缓存是否失效。 */
     public transient String splitCodePathsBase;
 
-    public int mSharedUserLabel;
+    public int sharedUserLabel;
     // Applications hardware preferences
     public ArrayList<ConfigurationInfo> configPreferences = null;
     // Applications requested features
@@ -134,25 +134,25 @@ public class BPackage implements Parcelable {
 
         this.requestedPermissions = aPackage.requestedPermissions;
         if (BuildCompat.isPie()) {
-            this.mSigningDetails = new SigningDetails(aPackage.mSigningDetails);
-            this.mSignatures = this.mSigningDetails.signatures != null
-                    ? this.mSigningDetails.signatures
-                    : aPackage.mSignatures;
+            this.signingDetails = new SigningDetails(aPackage.signingDetails);
+            this.signatures = this.signingDetails.signatures != null
+                    ? this.signingDetails.signatures
+                    : aPackage.signatures;
         } else {
-            this.mSignatures = aPackage.mSignatures;
+            this.signatures = aPackage.signatures;
         }
-        this.mAppMetaData = aPackage.mAppMetaData;
-        // this.mExtras = new BPackageSettings((PackageSetting) aPackage.mExtras);
+        this.appMetaData = aPackage.appMetaData;
+        // this.extras = new BPackageSettings((PackageSetting) aPackage.extras);
         this.packageName = aPackage.packageName;
-        this.mPreferredOrder = aPackage.mPreferredOrder;
-        this.mSharedUserId = aPackage.mSharedUserId;
+        this.preferredOrder = aPackage.preferredOrder;
+        this.sharedUserId = aPackage.sharedUserId;
         this.usesLibraries = aPackage.usesLibraries;
         this.usesOptionalLibraries = aPackage.usesOptionalLibraries;
-        this.mVersionCode = aPackage.mVersionCode;
+        this.versionCode = aPackage.versionCode;
         this.applicationInfo = aPackage.applicationInfo;
-        this.mVersionName = aPackage.mVersionName;
+        this.versionName = aPackage.versionName;
         this.baseCodePath = aPackage.baseCodePath;
-        this.mSharedUserLabel = aPackage.mSharedUserLabel;
+        this.sharedUserLabel = aPackage.sharedUserLabel;
         this.configPreferences = aPackage.configPreferences;
         this.reqFeatures = aPackage.reqFeatures;
     }
@@ -228,21 +228,21 @@ public class BPackage implements Parcelable {
 
         in.readStringList(this.requestedPermissions);
         if (BuildCompat.isPie()) {
-            this.mSigningDetails = in.readParcelable(SigningDetails.class.getClassLoader());
+            this.signingDetails = in.readParcelable(SigningDetails.class.getClassLoader());
         }
-        this.mSignatures = in.createTypedArray(Signature.CREATOR);
-        this.mAppMetaData = in.readBundle(Bundle.class.getClassLoader());
-//        this.mExtras = in.readParcelable(BPackageSettings.class.getClassLoader());
+        this.signatures = in.createTypedArray(Signature.CREATOR);
+        this.appMetaData = in.readBundle(Bundle.class.getClassLoader());
+//        this.extras = in.readParcelable(BPackageSettings.class.getClassLoader());
         this.packageName = in.readString();
-        this.mPreferredOrder = in.readInt();
-        this.mSharedUserId = in.readString();
+        this.preferredOrder = in.readInt();
+        this.sharedUserId = in.readString();
         this.usesLibraries = in.createStringArrayList();
         this.usesOptionalLibraries = in.createStringArrayList();
-        this.mVersionCode = in.readInt();
+        this.versionCode = in.readInt();
         this.applicationInfo = in.readParcelable(ApplicationInfo.class.getClassLoader());
-        this.mVersionName = in.readString();
+        this.versionName = in.readString();
         this.baseCodePath = in.readString();
-        this.mSharedUserLabel = in.readInt();
+        this.sharedUserLabel = in.readInt();
         this.configPreferences = in.createTypedArrayList(ConfigurationInfo.CREATOR);
         this.reqFeatures = in.createTypedArrayList(FeatureInfo.CREATOR);
     }
@@ -722,21 +722,21 @@ public class BPackage implements Parcelable {
 
         dest.writeStringList(this.requestedPermissions);
         if (BuildCompat.isPie()) {
-            dest.writeParcelable(this.mSigningDetails, flags);
+            dest.writeParcelable(this.signingDetails, flags);
         }
-        dest.writeTypedArray(this.mSignatures, flags);
-        dest.writeBundle(this.mAppMetaData);
-//        dest.writeParcelable(this.mExtras, flags);
+        dest.writeTypedArray(this.signatures, flags);
+        dest.writeBundle(this.appMetaData);
+//        dest.writeParcelable(this.extras, flags);
         dest.writeString(this.packageName);
-        dest.writeInt(this.mPreferredOrder);
-        dest.writeString(this.mSharedUserId);
+        dest.writeInt(this.preferredOrder);
+        dest.writeString(this.sharedUserId);
         dest.writeStringList(this.usesLibraries);
         dest.writeStringList(this.usesOptionalLibraries);
-        dest.writeInt(this.mVersionCode);
+        dest.writeInt(this.versionCode);
         dest.writeParcelable(this.applicationInfo, flags);
-        dest.writeString(this.mVersionName);
+        dest.writeString(this.versionName);
         dest.writeString(this.baseCodePath);
-        dest.writeInt(this.mSharedUserLabel);
+        dest.writeInt(this.sharedUserLabel);
         dest.writeTypedList(this.configPreferences);
         dest.writeTypedList(this.reqFeatures);
     }

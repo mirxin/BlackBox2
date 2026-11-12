@@ -120,15 +120,15 @@ public class TelephonyManagerStub extends BinderInvocationStub {
     }
 
     private static final class EmptyStringMethodHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         private EmptyStringMethodHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override

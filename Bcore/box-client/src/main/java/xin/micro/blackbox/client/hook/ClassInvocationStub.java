@@ -24,9 +24,9 @@ import xin.micro.blackbox.client.plugins.PluginManager;
 public abstract class ClassInvocationStub implements InvocationHandler, IInjectHook {
     public static final String TAG = ClassInvocationStub.class.getSimpleName();
 
-    private final Map<String, MethodHook> mMethodHookMap = new HashMap<>();
-    private Object mBase;
-    private Object mProxyInvocation;
+    private final Map<String, MethodHook> methodHookMap = new HashMap<>();
+    private Object base;
+    private Object proxyInvocation;
 
     protected abstract Object getWho();
 
@@ -37,7 +37,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     }
 
     protected Object getProxyInvocation() {
-        return mProxyInvocation;
+        return proxyInvocation;
     }
 
     /**
@@ -56,50 +56,50 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
      * 供 {@link InvocationBridgeBinder} 按方法名查找 Hook。
      */
     protected MethodHook getMethodHookFor(String methodName) {
-        return mMethodHookMap.get(methodName);
+        return methodHookMap.get(methodName);
     }
 
     protected Object getBase() {
-        return mBase;
+        return base;
     }
 
     @Override
     public void injectHook() {
         try {
-            mBase = getWho();
+            base = getWho();
         } catch (Throwable t) {
             // A mirror field can be null on some ROMs (e.g. a hidden Stub.asInterface that failed to
             // bind). A single un-hookable service must never abort the whole injection pass.
             Log.w(TAG, "getWho() threw, skip injectHook: " + getClass().getName(), t);
             return;
         }
-        if (mBase == null) {
+        if (base == null) {
             // Ported robustness from VirtualBox: a service can be absent on some devices/ROMs.
             // Do not crash the whole injection; simply leave the service un-hooked.
             Log.w(TAG, "getWho() returned null, skip injectHook: " + getClass().getName());
             return;
         }
-        mProxyInvocation = createProxyInvocation(mBase);
+        proxyInvocation = createProxyInvocation(base);
         //插件可以处理Proxy 给予伪装等
-        PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, mProxyInvocation.getClass(), mBase.getClass());
-        inject(mBase, mProxyInvocation);
+        PluginManager.dispatchEvent(PluginEvent.ON_PREPARE_PROXY, proxyInvocation.getClass(), base.getClass());
+        inject(base, proxyInvocation);
         onBindMethod();
     }
 
     protected void addMethodHook(MethodHook methodHook) {
-        mMethodHookMap.put(methodHook.getMethodName(), methodHook);
+        methodHookMap.put(methodHook.getMethodName(), methodHook);
     }
 
     protected void addMethodHook(String name, MethodHook methodHook) {
-        mMethodHookMap.put(name, methodHook);
+        methodHookMap.put(name, methodHook);
     }
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        MethodHook methodHook = mMethodHookMap.get(method.getName());
+        MethodHook methodHook = methodHookMap.get(method.getName());
         if (methodHook == null || !methodHook.isEnable()) {
             try {
-                return method.invoke(mBase, args);
+                return method.invoke(base, args);
             } catch (InvocationTargetException e) {
                 // Ported from VirtualBox MethodInvocationStub: only unwrap a real
                 // InvocationTargetException, never call getCause() blindly (it can be null and
@@ -109,11 +109,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             }
         }
 
-        Object result = methodHook.beforeHook(mBase, method, args);
+        Object result = methodHook.beforeHook(base, method, args);
         if (result != null) {
             return result;
         }
-        result = methodHook.hook(mBase, method, args);
+        result = methodHook.hook(base, method, args);
         result = methodHook.afterHook(result);
         return result;
     }

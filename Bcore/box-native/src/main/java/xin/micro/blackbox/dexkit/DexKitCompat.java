@@ -46,8 +46,8 @@ public final class DexKitCompat {
     /** AAR 里的原生库名：{@code jni/<abi>/libdexkit.so}。 */
     private static final String DEXKIT_LIBRARY = "dexkit";
 
-    private static volatile boolean sLibraryLoaded;
-    private static volatile boolean sLibraryFailed;
+    private static volatile boolean libraryLoaded;
+    private static volatile boolean libraryFailed;
 
     private DexKitCompat() {
     }
@@ -58,22 +58,22 @@ public final class DexKitCompat {
      * @return 原生库可用时返回 true
      */
     public static synchronized boolean loadLibrary() {
-        if (sLibraryLoaded) {
+        if (libraryLoaded) {
             return true;
         }
-        if (sLibraryFailed) {
+        if (libraryFailed) {
             return false;
         }
         try {
             System.loadLibrary(DEXKIT_LIBRARY);
-            sLibraryLoaded = true;
+            libraryLoaded = true;
             Log.i(TAG, "libdexkit.so loaded");
         } catch (Throwable error) {
             // 找不到 .so（ABI 不匹配、宿主没打包原生库）或依赖库缺失都会走到这里。
-            sLibraryFailed = true;
+            libraryFailed = true;
             Log.e(TAG, "unable to load libdexkit.so", error);
         }
-        return sLibraryLoaded;
+        return libraryLoaded;
     }
 
     /**

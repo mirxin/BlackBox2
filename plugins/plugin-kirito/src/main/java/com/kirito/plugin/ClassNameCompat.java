@@ -22,7 +22,7 @@ public final class ClassNameCompat {
     /** 代理 Class -> 被冒充的真实类名。 */
     private static final Map<Class<?>, String> PROXY_NAMES = new ConcurrentHashMap<>();
 
-    private static volatile boolean sInstalled;
+    private static volatile boolean installed;
 
     private ClassNameCompat() {
     }
@@ -67,14 +67,14 @@ public final class ClassNameCompat {
     }
 
     public static void install() {
-        if (sInstalled) {
+        if (installed) {
             return;
         }
-        sInstalled = true;
+        installed = true;
 
         Log.i(TAG, "install ClassNameCompat, hooking Class name methods");
 
-        // 塞进 ServiceManager.sCache / 直接暴露出去的 android.os.Binder 外壳，
+        // 塞进 ServiceManager.cache / 直接暴露出去的 android.os.Binder 外壳，
         // 其运行时类名是 xin.micro.blackbox...BinderProxy，同样会露馅。
         // register(BinderProxy.class, "android.os.BinderProxy");
 

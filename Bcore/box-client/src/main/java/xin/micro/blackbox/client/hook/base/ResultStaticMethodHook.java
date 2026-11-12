@@ -9,19 +9,19 @@ import java.lang.reflect.Method;
  */
 public class ResultStaticMethodHook extends StaticMethodHook {
 
-    private final Object mResult;
+    private final Object result;
 
     public ResultStaticMethodHook(String name, Object result) {
         super(name);
-        this.mResult = result;
+        this.result = result;
     }
 
     public Object getResult() {
-        return mResult;
+        return result;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-        return mResult;
+        return result;
     }
 }

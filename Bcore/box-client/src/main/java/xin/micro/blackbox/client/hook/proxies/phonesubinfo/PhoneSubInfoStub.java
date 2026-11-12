@@ -71,15 +71,15 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
     }
 
     private static final class SubscriberIdMethodHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         private SubscriberIdMethodHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -90,21 +90,21 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
     }
 
     private static final class EmptyIdentifierMethodHook extends MethodHook {
-        private final String mName;
-        private final boolean mIccId;
+        private final String name;
+        private final boolean iccId;
 
         private EmptyIdentifierMethodHook(String name) {
             this(name, false);
         }
 
         private EmptyIdentifierMethodHook(String name, boolean iccId) {
-            this.mName = name;
-            this.mIccId = iccId;
+            this.name = name;
+            this.iccId = iccId;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -112,7 +112,7 @@ public class PhoneSubInfoStub extends BinderInvocationStub {
             // Ported shape from VirtualBox phonesubinfo/MethodProxies: use the configured fake when
             // available, otherwise keep BlackBox's blank answer.
             DeviceConfig config = DeviceConfig.get();
-            if (mIccId) {
+            if (iccId) {
                 if (config.hasIccId()) {
                     return config.iccId;
                 }

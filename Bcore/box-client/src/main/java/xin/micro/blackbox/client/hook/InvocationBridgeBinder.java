@@ -46,23 +46,23 @@ import java.util.Map;
 public final class InvocationBridgeBinder extends Binder {
     private static final String TAG = "InvocationBridge";
 
-    private final IBinder mTarget;
-    private final ClassInvocationStub mStub;
-    private final Class<?> mInterface;
-    private final String mDescriptor;
-    private final Map<Integer, String> mNames;
-    private final Map<String, Method> mMethods;
+    private final IBinder target;
+    private final ClassInvocationStub stub;
+    private final Class<?> interfaceClass;
+    private final String descriptor;
+    private final Map<Integer, String> names;
+    private final Map<String, Method> methods;
 
     public InvocationBridgeBinder(IBinder target, ClassInvocationStub stub, Object base)
             throws Exception {
-        mTarget = target;
-        mStub = stub;
-        mInterface = findInterface(base.getClass());
-        if (mInterface == null) {
+        this.target = target;
+        this.stub = stub;
+        interfaceClass = findInterface(base.getClass());
+        if (interfaceClass == null) {
             throw new IllegalArgumentException("no AIDL interface on " + base.getClass().getName());
         }
-        Class<?> stubClass = Class.forName(mInterface.getName() + "$Stub");
-        mDescriptor = findDescriptor(stubClass, mInterface);
+        Class<?> stubClass = Class.forName(interfaceClass.getName() + "$Stub");
+        descriptor = findDescriptor(stubClass, interfaceClass);
 
         Map<Integer, String> names = new HashMap<>();
         for (Field field : stubClass.getDeclaredFields()) {
@@ -77,20 +77,20 @@ public final class InvocationBridgeBinder extends Binder {
                 // R8 改名 / 非静态常量：跳过该条，其余仍可用
             }
         }
-        mNames = Collections.unmodifiableMap(names);
+        this.names = Collections.unmodifiableMap(names);
 
         Map<String, Method> methods = new HashMap<>();
-        for (Method method : mInterface.getMethods()) {
+        for (Method method : interfaceClass.getMethods()) {
             if (!methods.containsKey(method.getName())) {
                 method.setAccessible(true);
                 methods.put(method.getName(), method);
             }
         }
-        mMethods = Collections.unmodifiableMap(methods);
+        this.methods = Collections.unmodifiableMap(methods);
     }
 
     public String getDescriptor() {
-        return mDescriptor;
+        return descriptor;
     }
 
     private static Class<?> findInterface(Class<?> clazz) {
@@ -125,16 +125,16 @@ public final class InvocationBridgeBinder extends Binder {
 
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-        String name = mNames.get(code);
-        Method method = name == null ? null : mMethods.get(name);
-        MethodHook hook = name == null ? null : mStub.getMethodHookFor(name);
+        String name = names.get(code);
+        Method method = name == null ? null : methods.get(name);
+        MethodHook hook = name == null ? null : stub.getMethodHookFor(name);
         // 只有 Java 层注册过 Hook 的事务才需要在本地解码；其余一律原样转发。
         if (method == null || hook == null || !hook.isEnable() || data == null) {
             return forward(code, data, reply, flags);
         }
         Object[] args;
         try {
-            data.enforceInterface(mDescriptor);
+            data.enforceInterface(descriptor);
         } catch (Throwable t) {
             // 描述符对不上（不是本接口的事务）：直接转发，别动指针。
             return forward(code, data, reply, flags);
@@ -146,9 +146,9 @@ public final class InvocationBridgeBinder extends Binder {
         }
         try {
             // 走 ClassInvocationStub.invoke()：它负责查 hook、调 beforeHook/hook/afterHook，
-            // 未命中的方法再转发给 mBase 上真正的方法。直接调 mStub.getMethodHookFor()
+            // 未命中的方法再转发给 base 上真正的方法。直接调 stub.getMethodHookFor()
             // 只解决了 hook 查找，afterHook 与「hook 内部再抛异常」的兜底都会被丢掉。
-            Object result = mStub.invoke(null, method, args);
+            Object result = stub.invoke(null, method, args);
             if (reply != null) {
                 reply.writeNoException();
                 AidlParcelCodec.writeResult(reply, method, result);
@@ -171,6 +171,6 @@ public final class InvocationBridgeBinder extends Binder {
         if (data != null) {
             data.setDataPosition(0);
         }
-        return mTarget.transact(code, data, reply, flags);
+        return target.transact(code, data, reply, flags);
     }
 }

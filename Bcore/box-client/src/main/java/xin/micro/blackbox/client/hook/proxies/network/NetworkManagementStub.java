@@ -44,7 +44,7 @@ public class NetworkManagementStub extends BinderInvocationStub {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
                 if (args != null && args.length > 0 && args[0] instanceof Integer
-                        && (int) args[0] == BClient.getVUid()) {
+                        && (int) args[0] == BClient.getVuid()) {
                     args[0] = Process.myUid();
                 }
                 return super.hook(who, method, args);

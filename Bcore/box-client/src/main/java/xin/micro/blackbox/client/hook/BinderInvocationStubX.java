@@ -81,9 +81,9 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     private final Map<String, BinderMethodHook> methodHookMap = new ConcurrentHashMap<>();
 
     /** code → 方法名。第一次 {@code transact} 时才构建。 */
-    private volatile Map<Integer, String> mCodeToName;
+    private volatile Map<Integer, String> codeToName;
     /** 方法名 → 接口上的 {@link Method}。 */
-    private volatile Map<String, Method> mNameToMethod;
+    private volatile Map<String, Method> nameToMethod;
 
     // 必须提供一个asBinder有效的IInterface
     // @CallSuper
@@ -273,7 +273,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
                 return proxyBinder;
             }
             // Ported behaviour from ClassInvocationStub: hooks must also apply to the
-            // IInterface path (ApplicationPackageManager.mPM), not only to transact() on the
+            // IInterface path (ApplicationPackageManager.pm), not only to transact() on the
             // proxy binder.
             BinderMethodHook hook = getHookMethod(methodName);
             if (hook != null) {
@@ -344,13 +344,13 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     // ---------------------------------------------------------------- 方法名 / 方法表
 
     private String getMethodNameFromCode(int code) {
-        Map<Integer, String> map = mCodeToName;
+        Map<Integer, String> map = codeToName;
         if (map == null) {
             synchronized (this) {
-                map = mCodeToName;
+                map = codeToName;
                 if (map == null) {
                     map = buildCodeToName();
-                    mCodeToName = map;
+                    codeToName = map;
                 }
             }
         }
@@ -404,13 +404,13 @@ public abstract class BinderInvocationStubX implements IInjectHook {
         if (methodName == null) {
             return null;
         }
-        Map<String, Method> map = mNameToMethod;
+        Map<String, Method> map = nameToMethod;
         if (map == null) {
             synchronized (this) {
-                map = mNameToMethod;
+                map = nameToMethod;
                 if (map == null) {
                     map = buildNameToMethod();
-                    mNameToMethod = map;
+                    nameToMethod = map;
                 }
             }
         }
@@ -499,7 +499,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     }
 
     protected void replaceSystemService(String name, IBinder binder) {
-        Map<String, IBinder> services = ServiceManager.sCache.get();
+        Map<String, IBinder> services = ServiceManager.cache.get();
         if (services == null) {
             Log.w(TAG, "ServiceManager.sCache is null, cannot replace " + name);
             return;

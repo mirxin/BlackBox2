@@ -36,8 +36,8 @@ public class DisplayManagerStub extends ClassInvocationStub {
     @Override
     public boolean isBadEnv() {
         Object dmg = DisplayManagerGlobal.getInstance.call();
-        IInterface mDm = DisplayManagerGlobal.mDm.get(dmg);
-        return mDm != getProxyInvocation();
+        IInterface dm = DisplayManagerGlobal.mDm.get(dmg);
+        return dm != getProxyInvocation();
     }
 
     @Override

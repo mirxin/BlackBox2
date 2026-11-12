@@ -25,19 +25,19 @@ import xin.micro.blackboxa.view.main.MainViewModel;
 public class AppsFragment extends Fragment {
     private static final String ARG_USER_ID = "arg_user_id";
 
-    private int userID;
+    private int userId;
     private AppsViewModel viewModel;
     private MainViewModel mainViewModel;
-    private AppsAdapter mAdapter;
+    private AppsAdapter adapter;
     private FragmentAppsBinding viewBinding;
     private ProgressDialog loadingDialog;
 
     public AppsFragment() {
     }
 
-    public AppsFragment(int userID) {
+    public AppsFragment(int userId) {
         Bundle args = new Bundle();
-        args.putInt(ARG_USER_ID, userID);
+        args.putInt(ARG_USER_ID, userId);
         setArguments(args);
     }
 
@@ -45,7 +45,7 @@ public class AppsFragment extends Fragment {
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (getArguments() != null) {
-            userID = getArguments().getInt(ARG_USER_ID, 0);
+            userId = getArguments().getInt(ARG_USER_ID, 0);
         }
         viewModel = new ViewModelProvider(this, InjectionUtil.getAppsFactory()).get(AppsViewModel.class);
         mainViewModel = new ViewModelProvider(requireActivity()).get(MainViewModel.class);
@@ -55,17 +55,17 @@ public class AppsFragment extends Fragment {
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         viewBinding = FragmentAppsBinding.inflate(inflater, container, false);
-        mAdapter = new AppsAdapter();
-        viewBinding.recyclerView.setAdapter(mAdapter);
+        adapter = new AppsAdapter();
+        viewBinding.recyclerView.setAdapter(adapter);
         viewBinding.recyclerView.setLayoutManager(new GridLayoutManager(requireContext(), 4));
         viewBinding.stateView.showEmpty();
 
-        mAdapter.setOnItemClick((position, binding, data) -> {
+        adapter.setOnItemClick((position, binding, data) -> {
             showLoading();
-            viewModel.launchApk(data.getPackageName(), userID);
+            viewModel.launchApk(data.getPackageName(), userId);
         });
 
-        mAdapter.setOnItemLongClick((position, binding, data) -> unInstallApk(data.getPackageName()));
+        adapter.setOnItemLongClick((position, binding, data) -> unInstallApk(data.getPackageName()));
         return viewBinding.getRoot();
     }
 
@@ -75,7 +75,7 @@ public class AppsFragment extends Fragment {
 
         viewModel.appsLiveData.observe(this, apps -> {
             if (apps != null) {
-                mAdapter.replaceData(apps);
+                adapter.replaceData(apps);
                 if (apps.isEmpty()) {
                     viewBinding.stateView.showEmpty();
                 } else {
@@ -93,7 +93,7 @@ public class AppsFragment extends Fragment {
                 if (context != null) {
                     ToastEx.toast(context, result);
                 }
-                viewModel.getInstalledApps(userID);
+                viewModel.getInstalledApps(userId);
                 scanUser();
             }
         });
@@ -113,14 +113,14 @@ public class AppsFragment extends Fragment {
         // 来自 Activity 结果回调的一次性安装请求：可能在本 Fragment 尚未 attach 时就已经发出，
         // 这里（attach 之后）再消费，避免直接调用 requireContext() 崩溃
         mainViewModel.getPendingInstall().observe(this, request -> {
-            if (request != null && request.userId == userID) {
+            if (request != null && request.userId == userId) {
                 mainViewModel.consumeInstall(request);
                 installApk(request.source);
             }
         });
 
         viewBinding.stateView.showLoading();
-        viewModel.getInstalledApps(userID);
+        viewModel.getInstalledApps(userId);
     }
 
     @Override
@@ -152,7 +152,7 @@ public class AppsFragment extends Fragment {
                 .setMessage("是否卸载该软件，卸载后相关数据将被清除？")
                 .setPositiveButton("确定", (dialog, which) -> {
                     showLoading();
-                    viewModel.unInstall(packageName, userID);
+                    viewModel.unInstall(packageName, userId);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -164,7 +164,7 @@ public class AppsFragment extends Fragment {
             return;
         }
         showLoading();
-        viewModel.install(source, userID);
+        viewModel.install(source, userId);
     }
 
     private void scanUser() {

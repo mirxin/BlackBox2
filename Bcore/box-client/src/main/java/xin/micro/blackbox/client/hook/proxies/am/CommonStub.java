@@ -308,8 +308,8 @@ public class CommonStub {
             RunningServiceInfo info = BActivityManager.get()
                     .getRunningServices(BClient.getVPackageName());
             List<android.app.ActivityManager.RunningServiceInfo> list =
-                    info != null && info.mRunningServiceInfoList != null
-                            ? info.mRunningServiceInfoList
+                    info != null && info.runningServiceInfoList != null
+                            ? info.runningServiceInfoList
                             : new ArrayList<android.app.ActivityManager.RunningServiceInfo>();
             if (maxNum > 0 && maxNum != Integer.MAX_VALUE && list.size() > maxNum) {
                 return new ArrayList<>(list.subList(0, maxNum));

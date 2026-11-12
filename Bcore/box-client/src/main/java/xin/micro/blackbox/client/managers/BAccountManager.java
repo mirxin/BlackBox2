@@ -18,10 +18,10 @@ import xin.micro.blackbox.share.ServicesNames;
  */
 public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
-    private static final BAccountManager sManager = new BAccountManager();
+    private static final BAccountManager manager = new BAccountManager();
 
     public static BAccountManager get() {
-        return sManager;
+        return manager;
     }
 
     @Override

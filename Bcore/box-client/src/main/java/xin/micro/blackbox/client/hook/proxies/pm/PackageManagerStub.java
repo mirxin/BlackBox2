@@ -11,12 +11,12 @@ package xin.micro.blackbox.client.hook.proxies.pm;
  *
  * <ol>
  *   <li><b>会被 native 调到</b>：{@code inject()} 把 reflect.Proxy 写进
- *       {@code ActivityThread.sPackageManager} 与 {@code ApplicationPackageManager#mPM}。
+ *       {@code ActivityThread.packageManager} 与 {@code ApplicationPackageManager#pm}。
  *       {@code ApplicationPackageManager} 会被 JNI（{@code CallObjectMethod}）直接调用，
  *       而 reflect.Proxy 生成类的 ArtMethod 用的是 {@code java.lang.reflect.Proxy} 自己的
  *       dex cache，CheckJNI 取 shorty 时索引到无关方法 → 直接
  *       {@code Runtime aborting}（知识库 §3.3）。</li>
- *   <li><b>两套 hook 会互相覆盖</b>：两者都往 {@code ActivityThread.sPackageManager} 写，
+ *   <li><b>两套 hook 会互相覆盖</b>：两者都往 {@code ActivityThread.packageManager} 写，
  *       同时启用时后注入的那个赢，前一个的 hook 表全部失效，且会在每次
  *       {@code getPackageInfo} 上多套一层代理（binder 往返翻倍）。</li>
  * </ol>

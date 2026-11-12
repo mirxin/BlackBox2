@@ -86,7 +86,7 @@ extern "C" __attribute__((constructor)) void vm_preload_init() {
 
 - **只由 `BOX_VPID` 门控**：`is_enabled()` 只读 `getenv(box::kVpidEnvName)` 并 `strtol` 判定 `>= 0`，不读第二个变量。
 - 早期还有 `quit`（终止广播接收者）与 `fatal`（致命信号接管）两个「无条件安装、不受门控」的特例，已在 `0.7.66` / `0.7.80-W` 删除；注释里关于「quit 必须无条件安装」的描述同属历史遗留。
-- 宿主进程也执行这个构造函数（它也是被 `System.loadLibrary` 加载的），但宿主环境里没有 `BOX_VPID`，于是直接返回，改由 JNI 入口 `VMCore.initPreload()` 显式调 `run()`。
+- 宿主进程也执行这个构造函数（它也是被 `System.loadLibrary` 加载的），但宿主环境里没有 `BOX_VPID`，于是直接返回，改由 JNI 入口 `VMCore.native_initPreload()` 显式调 `run()`。
 
 ### registry / mutex 放堆上且永不析构
 

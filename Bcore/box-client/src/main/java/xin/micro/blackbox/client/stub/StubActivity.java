@@ -32,9 +32,9 @@ public class StubActivity extends Activity {
 //        HookManager.get().checkEnv(AppInstrumentation.class);
 
         StubActivityRecord record = StubActivityRecord.create(getIntent());
-        if (record.mTarget != null) {
-            record.mTarget.setExtrasClassLoader(BClient.getApplication().getClassLoader());
-            startActivity(record.mTarget);
+        if (record.target != null) {
+            record.target.setExtrasClassLoader(BClient.getApplication().getClassLoader());
+            startActivity(record.target);
         }
     }
 

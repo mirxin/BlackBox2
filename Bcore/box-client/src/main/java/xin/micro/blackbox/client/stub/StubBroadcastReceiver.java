@@ -17,14 +17,14 @@ public class StubBroadcastReceiver extends BroadcastReceiver {
   public void onReceive(Context context, Intent intent) {
     intent.setExtrasClassLoader(context.getClassLoader());
     StubBroadcastRecord record = StubBroadcastRecord.create(intent);
-    if (record.mIntent == null) {
+    if (record.intent == null) {
       return;
     }
     PendingResult pendingResult = goAsync();
     try {
       BActivityManager.get()
           .scheduleBroadcastReceiver(
-              record.mIntent, new PendingResultData(pendingResult), record.mUserId);
+              record.intent, new PendingResultData(pendingResult), record.userId);
     } catch (RemoteException e) {
       pendingResult.finish();
     }

@@ -41,14 +41,14 @@ public final class PathRedirect {
 
     private static final Object CONFIG_LOCK = new Object();
 
-    private static volatile int sUserId = 0;
+    private static volatile int userId = 0;
     // 本进程所属的虚拟进程槽位号。与 native box::io 的 RedirectSnapshot.vpid 同构：
     // 它不参与路径映射，只是随 clientconfig 一起下发的配置元数据（native 侧用它给
     // exec 出的子进程写 BOX_VPID）。按 DEVELOPER.md 的要求与 redirect.cpp 同步。
-    private static volatile int sVpid = -1;
-    private static volatile String sInternalPrefix = "";
-    private static volatile String sExternalPrefix = "";
-    private static volatile String sHostPackage = "";
+    private static volatile int vpid = -1;
+    private static volatile String internalPrefix = "";
+    private static volatile String externalPrefix = "";
+    private static volatile String hostPackage = "";
 
     /** 不可变快照：set* 时整体重建并原子发布，读方只做一次 get。 */
     private static final AtomicReference<Snapshot> SNAPSHOT =
@@ -76,14 +76,14 @@ public final class PathRedirect {
     }
 
     private static void publishSnapshotLocked() {
-        SNAPSHOT.set(new Snapshot(sUserId, sVpid, sInternalPrefix, sExternalPrefix,
-                                  sHostPackage));
+        SNAPSHOT.set(new Snapshot(userId, vpid, internalPrefix, externalPrefix,
+                                  hostPackage));
     }
 
     /** 单独设置 vpid（clientconfig 到手后由 BClient.initProcess 调用）。 */
     public static void setVpid(int vpid) {
         synchronized (CONFIG_LOCK) {
-            sVpid = vpid;
+            PathRedirect.vpid = vpid;
             publishSnapshotLocked();
         }
     }
@@ -99,15 +99,15 @@ public final class PathRedirect {
                                  @Nullable String externalPrefix,
                                  @Nullable String hostPackage) {
         synchronized (CONFIG_LOCK) {
-            sUserId = Math.max(userId, 0);
+            PathRedirect.userId = Math.max(userId, 0);
             if (internalPrefix != null) {
-                sInternalPrefix = internalPrefix;
+                PathRedirect.internalPrefix = internalPrefix;
             }
             if (externalPrefix != null) {
-                sExternalPrefix = externalPrefix;
+                PathRedirect.externalPrefix = externalPrefix;
             }
             if (hostPackage != null) {
-                sHostPackage = hostPackage;
+                PathRedirect.hostPackage = hostPackage;
             }
             publishSnapshotLocked();
         }

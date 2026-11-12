@@ -104,7 +104,7 @@ namespace box::hide
 
         // 把模块的映射换成匿名页。这一项会改变段的后备身份（maps 里的路径消失、
         // 区间变成匿名），对任何按 maps 扫描内存的工具都是破坏性的，且收益很窄，
-        // 因此默认关闭；只在 setHideFeatures 显式打开时执行。
+        // 因此默认关闭；只在 native_setHideFeatures 显式打开时执行。
         if (!hide_feature_enabled(kHideMemoryReplace))
         {
             LOGI("hide preload: memory replacement disabled by policy");

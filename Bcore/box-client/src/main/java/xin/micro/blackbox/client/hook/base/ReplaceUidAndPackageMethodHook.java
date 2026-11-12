@@ -12,16 +12,16 @@ import xin.micro.blackbox.share.process.ProcessCore;
  */
 public class ReplaceUidAndPackageMethodHook extends StaticMethodHook {
 
-    private final int mPkgIndex;
+    private final int pkgIndex;
 
     public ReplaceUidAndPackageMethodHook(String name, int pkgIndex) {
         super(name);
-        this.mPkgIndex = pkgIndex;
+        this.pkgIndex = pkgIndex;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-        replaceUidAndPackage(args, mPkgIndex);
+        replaceUidAndPackage(args, pkgIndex);
         return super.hook(who, method, args);
     }
 

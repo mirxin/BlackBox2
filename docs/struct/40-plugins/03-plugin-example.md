@@ -28,8 +28,8 @@
 onLoad(File pluginDir)                                            Entry.java:29-41
    ├─ new File(pluginDir, "lib/arm64-v8a/libexample.so")
    ├─ System.load(nativeLibrary.getAbsolutePath())   ← 加载 zip 里随包下发的 so
-   ├─ Log.i(TAG, "Hello World from plugin: " + nativeHello())
-   │     nativeHello() → JNI Java_com_example_plugin_Entry_nativeHello
+   ├─ Log.i(TAG, "Hello World from plugin: " + native_hello())
+   │     native_hello() → JNI Java_com_example_plugin_Entry_native_1hello
    │     → 返回 "Hello World from native code"                   native-lib.cpp:10-14
    └─ return true（异常则 Log.e 后 return false，宿主丢弃且不重试）
 
@@ -54,9 +54,9 @@ onEvent(PluginEvent event, Object... args)                       Entry.java:44-6
 
 | 文件 | 职责 |
 |---|---|
-| `java/com/example/plugin/Entry.java` | 唯一 Java 类：`implements BlackBoxPlugin`，`onLoad` 加载 so 打 Hello World，`onEvent` 打印四个事件；`private static native String nativeHello()`（`Entry.java:71`） |
+| `java/com/example/plugin/Entry.java` | 唯一 Java 类：`implements BlackBoxPlugin`，`onLoad` 加载 so 打 Hello World，`onEvent` 打印四个事件；`private static native String native_hello()`（`Entry.java:71`，声明在文件末尾） |
 | `cpp/CMakeLists.txt` | `project(example_plugin)`；`add_library(example SHARED native-lib.cpp)` + 链 `log`（`CMakeLists.txt:15-18`）；注释里给出接 Dobby 时抄 kirito 的写法与 `../../../../` 层数说明（`CMakeLists.txt:4-13`） |
-| `cpp/native-lib.cpp` | 最小 JNI：`Java_com_example_plugin_Entry_nativeHello` 打一行 log 并返回 `"Hello World from native code"`（`native-lib.cpp:10-14`） |
+| `cpp/native-lib.cpp` | 最小 JNI：`Java_com_example_plugin_Entry_native_1hello` 打一行 log 并返回 `"Hello World from native code"`（`native-lib.cpp:10-14`） |
 | `plugin/boxplugin.json` | 七字段元数据（见下） |
 | `AndroidManifest.xml` | 占位清单（不参与运行，打包只取 `classes.dex`） |
 | `build.gradle` | `plugins{}` + `ext.pluginId = 'example'` + `namespace` + `apply from: gradle/plugin-common.gradle` |
@@ -131,7 +131,7 @@ onEvent(PluginEvent event, Object... args)                       Entry.java:44-6
 5. **改 `src/main/plugin/boxplugin.json`**：`id` → `"myplugin"`、`mainClass` → 新入口全类名
    （如 `"com.my.plugin.Entry"`），顺带改 `name` / `description`。**id 必须和最终 zip 文件名一致**。
 6. **有 native 代码时同步两处**：`native-lib.cpp` 的 JNI 符号
-   `Java_<包名下划线化>_Entry_nativeHello` 与 `CMakeLists.txt` 的 `add_library` 名 / so 名，
+   `Java_<包名下划线化>_Entry_native_1hello` 与 `CMakeLists.txt` 的 `add_library` 名 / so 名，
    以及 `Entry.java` 里 `new File(pluginDir, "lib/arm64-v8a/libxxx.so")` 的路径。
 7. **依赖只 `compileOnly`**：别把 `:Bcore:box-client` / `:Bcore:box-native` 用 `implementation`
    打进插件 dex，否则两份 `BlackBoxPlugin` 类型不匹配。公共脚本已固定

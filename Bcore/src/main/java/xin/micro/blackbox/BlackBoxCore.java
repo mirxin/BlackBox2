@@ -124,7 +124,7 @@ public class BlackBoxCore {
         return processName;
     }
 
-    private ProcessType mProcessType;
+    private ProcessType processType;
 
     private BlackBoxCore() {
 
@@ -151,9 +151,9 @@ public class BlackBoxCore {
         this.context = context;
         String processName = getProcessName(this.context);
         ProcessCore.getInstance().init(context);
-        mProcessType = ProcessCore.getInstance().getProcessType();
+        processType = ProcessCore.getInstance().getProcessType();
 
-        if (this.mProcessType == ProcessType.Main) {
+        if (this.processType == ProcessType.Main) {
             initJarEnv();
             PluginManager.syncInstalledPlugins(context);
         }
@@ -173,7 +173,7 @@ public class BlackBoxCore {
         // guest 进程里的 bindService() 会被 ActivityManagerStub 接管并改写成
         // “绑定虚拟服务”，这里的 keep-alive 绑定就会失效。
         DaemonService.start(this.context);
-        if (this.mProcessType != ProcessType.Server) {
+        if (this.processType != ProcessType.Server) {
             // 第二条保险：用 BIND_IMPORTANT 绑住服务端，把 :black 的 oom_adj
             // 抬到 PERCEPTIBLE，即使前台服务被 ROM 限制也不会被 Freezer 冻结。
             DaemonService.keepAlive(this.context);
@@ -185,7 +185,7 @@ public class BlackBoxCore {
             LinkEncapsulation.init();
         }
 
-        if (this.mProcessType == ProcessType.BAppClient) {
+        if (this.processType == ProcessType.BAppClient) {
             // if (processName.endsWith("p0")) {
             // android.os.Debug.waitForDebugger();
             // }
@@ -280,15 +280,15 @@ public class BlackBoxCore {
     }
 
     public boolean isVirtualProcess() {
-        return mProcessType == ProcessType.BAppClient;
+        return processType == ProcessType.BAppClient;
     }
 
     public boolean isMainProcess() {
-        return mProcessType == ProcessType.Main;
+        return processType == ProcessType.Main;
     }
 
     public boolean isServerProcess() {
-        return mProcessType == ProcessType.Server;
+        return processType == ProcessType.Server;
     }
 
     // ================

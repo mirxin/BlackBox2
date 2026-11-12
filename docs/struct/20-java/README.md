@@ -60,7 +60,7 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 │ :p0 .. :p99               访客进程 (ProcessType.BAppClient)                  │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  BClient / ClientMain                    ← BlackBoxCore 的 BAppClient 分支    │
-│    ├─ ClientMain.init(): VMCore.load() → VMCore.fakeBuild()                  │
+│    ├─ ClientMain.init(): VMCore.load() → VMCore.native_fakeBuild()                  │
 │    │      → PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache...)    │
 │    └─ HookManager.get().init() → injectAll()                                 │
 │         ├─ HookManager / ClassInvocationStub / MethodHook / IInjectHook      │
@@ -95,7 +95,7 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 | `BlackBoxCore` | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` (`class:60`) | 框架门面；`doAttachBaseContext(Context):146`、`doCreate():200` 两段初始化；全部公开 API 的汇聚点 |
 | `BClient` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/BClient.java` (`extends IBClient.Stub:102`) | 访客进程内被 `:black` 持有的 binder；`initProcess(ClientConfig):145`、插件事件派发点 |
 | `HookManager` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/HookManager.java` (`class:88`) | 收集 `IInjectHook`、`init():99` 只在虚拟进程注册、`injectAll():287` 逐条注入 |
-| `ClientMain` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java` (`class:9`) | `init():20` —— `VMCore.load()` → `VMCore.fakeBuild()` → `PluginManager.loadPlugins(...)`:25 |
+| `ClientMain` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java` (`class:9`) | `init():20` —— `VMCore.load()` → `VMCore.native_fakeBuild()` → `PluginManager.loadPlugins(...)`:25 |
 
 四个入口的调用顺序（`:pN`）：`BlackBoxCore.doAttachBaseContext()` → `ClientMain.init()` →
 `HookManager.init()` →（稍后被 `:black` 反向调用）`BClient.initProcess()` → 访客 `Application` 起来。

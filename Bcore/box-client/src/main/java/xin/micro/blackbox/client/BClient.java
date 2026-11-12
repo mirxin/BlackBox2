@@ -104,16 +104,16 @@ public class BClient extends IBClient.Stub {
     public static final String TAG = "BClient";
 
     private static final BClient INSTANCE = new BClient(); //自初始化
-    private AppBindData mBoundApplication;
-    private Application mInitialApplication;
+    private AppBindData boundApplication;
+    private Application initialApplication;
     private ClientConfig clientConfig;
-    private List<ProviderInfo> mProviders = new ArrayList<>();
+    private List<ProviderInfo> providers = new ArrayList<>();
     /**
      * bind 阶段因加固壳尚未解密/挂载真实 dex 而无法实例化的 provider。
      * 壳通常在 Application.onCreate 里才把 classes*.dex 挂上 ClassLoader，
      * 所以这里先跳过，等 onCreate 执行完再重试一次。
      */
-    private final List<ProviderInfo> mDeferredProviders = new ArrayList<>();
+    private final List<ProviderInfo> deferredProviders = new ArrayList<>();
     /**
      * 写进 framework {@code ActivityThread.AppBindData.providers} 的列表，<b>故意保持为空</b>。
      *
@@ -130,14 +130,14 @@ public class BClient extends IBClient.Stub {
      * 两种情况都会让异常冒回壳的 native 代码，在 JNI 边界被 {@code -Xcheck:jni} 抓到直接
      * abort 整个进程。所以这里给 framework 一个空列表，guest 的 provider 全部由 BlackBox
      * 自己安装（{@link #installProviders} / {@link #retryDeferredProviders}），
-     * 既避免重复 attachInfo，也避免壳把进程带崩。完整列表仍保留在 {@link #mProviders}。
+     * 既避免重复 attachInfo，也避免壳把进程带崩。完整列表仍保留在 {@link #providers}。
      */
-    private final List<ProviderInfo> mAdvertisedProviders = new ArrayList<>();
+    private final List<ProviderInfo> advertisedProviders = new ArrayList<>();
 
     public static final int HANDLE_FINISH = 0;
     public static final int HANDLE_NEW_INTENT = 0;
 
-    private final Handler mH = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static BClient getClient() {
         return INSTANCE;
@@ -157,8 +157,8 @@ public class BClient extends IBClient.Stub {
         // 把 vpid 交给 native：link 会按它向宿主 :black 的 service 注册，并拿回完整
         // clientconfig（目录前缀 / user id / 宿主包名 / 身份）。之后 io 重定向不再需要
         // 单独下发 setUserId / set*DirectoryPrefix / setHostPackageName。
-        VMCore.setVPID(clientConfig.vpid);
-        VMCore.initIORedirect();
+        VMCore.native_setVpid(clientConfig.vpid);
+        VMCore.native_initIoRedirect();
 
         //java space的实现 见 DEVELPOER.md
         // 与 native 的 RedirectSnapshot.vpid 同步（DEVELOPER.md 要求 PathRedirect 与
@@ -179,14 +179,14 @@ public class BClient extends IBClient.Stub {
     }
 
     public boolean isInit() {
-        return mBoundApplication != null;
+        return boundApplication != null;
     }
 
     public Service createService(ServiceInfo serviceInfo) {
         if (!BClient.getClient().isInit()) {
             BClient.getClient().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
-        ClassLoader classLoader = LoadedApk.getClassLoader.call(mBoundApplication.info);
+        ClassLoader classLoader = LoadedApk.getClassLoader.call(boundApplication.info);
         Service service;
         try {
             service = (Service) classLoader.loadClass(serviceInfo.name).newInstance();
@@ -208,7 +208,7 @@ public class BClient extends IBClient.Stub {
                     BClient.mainThread(),
                     serviceInfo.name,
                     BClient.getClient().getActivityThread(),
-                    mInitialApplication,
+                    initialApplication,
                     ActivityManagerNative.getDefault.call());
             ContextFixer.fix(context);
             service.onCreate();
@@ -225,7 +225,7 @@ public class BClient extends IBClient.Stub {
         if (!BClient.getClient().isInit()) {
             BClient.getClient().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
-        ClassLoader classLoader = LoadedApk.getClassLoader.call(mBoundApplication.info);
+        ClassLoader classLoader = LoadedApk.getClassLoader.call(boundApplication.info);
         JobService service;
         try {
             service = (JobService) classLoader.loadClass(serviceInfo.name).newInstance();
@@ -247,7 +247,7 @@ public class BClient extends IBClient.Stub {
                     BClient.mainThread(),
                     serviceInfo.name,
                     BClient.getClient().getActivityThread(),
-                    mInitialApplication,
+                    initialApplication,
                     ActivityManagerNative.getDefault.call());
             ContextFixer.fix(context);
             service.onCreate();
@@ -289,14 +289,14 @@ public class BClient extends IBClient.Stub {
     }
 
     public static class CrashHandler implements Thread.UncaughtExceptionHandler {
-        private Thread.UncaughtExceptionHandler mDefaultHandler;
+        private Thread.UncaughtExceptionHandler defaultHandler;
 
         public static void create() {
             new CrashHandler();
         }
 
         public CrashHandler() {
-            mDefaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+            defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler(this);
         }
 
@@ -306,7 +306,7 @@ public class BClient extends IBClient.Stub {
             if (handler != null) {
                 handler.uncaughtException(t, e);
             }
-            mDefaultHandler.uncaughtException(t, e);
+            defaultHandler.uncaughtException(t, e);
         }
     }
 
@@ -330,7 +330,7 @@ public class BClient extends IBClient.Stub {
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[] {};
         }
-        mProviders.addAll(Arrays.asList(packageInfo.providers));
+        providers.addAll(Arrays.asList(packageInfo.providers));
 
         Object boundApplication = ActivityThread.mBoundApplication.get(BClient.mainThread());
         Context packageContext = createPackageContext(applicationInfo);
@@ -404,8 +404,8 @@ public class BClient extends IBClient.Stub {
         bindData.info = loadedApk;
         // 只给 framework 一个空列表：加固壳会在 onCreate 里拿它重装 provider，
         // 重装非幂等（attachInfo 二次调用会抛 SecurityException / NoClassDefFoundError）。
-        // guest 的 provider 由 BlackBox 自己按 mProviders 安装。
-        bindData.providers = mAdvertisedProviders;
+        // guest 的 provider 由 BlackBox 自己按 providers 安装。
+        bindData.providers = advertisedProviders;
 
         try {
             ActivityThread.AppBindData.instrumentationName.set(boundApplication,
@@ -418,7 +418,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
 
         }
-        mBoundApplication = bindData;
+        this.boundApplication = bindData;
 
         // ssl适配
         if (NetworkSecurityConfigProvider.install != null) {
@@ -490,9 +490,9 @@ public class BClient extends IBClient.Stub {
 
                 // 检查 loadedApk 的 mApplication 字段
                 try {
-                    Field mApplicationField = loadedApk.getClass().getDeclaredField("mApplication");
-                    mApplicationField.setAccessible(true);
-                    Object loadedApkApp = mApplicationField.get(loadedApk);
+                    Field applicationField = loadedApk.getClass().getDeclaredField("mApplication");
+                    applicationField.setAccessible(true);
+                    Object loadedApkApp = applicationField.get(loadedApk);
 
                     // 尝试手动创建 Application
                     if (applicationInfo.className != null) {
@@ -508,11 +508,11 @@ public class BClient extends IBClient.Stub {
                 }
             }
 
-            mInitialApplication = application;
-            ActivityThread.mInitialApplication.set(BClient.mainThread(), mInitialApplication);
+            initialApplication = application;
+            ActivityThread.mInitialApplication.set(BClient.mainThread(), initialApplication);
             ContextFixer.fix((Context) ActivityThread.getSystemContext.call(BClient.mainThread()));
-            ContextFixer.fix(mInitialApplication);
-            installProviders(mInitialApplication, bindData.processName, mProviders);
+            ContextFixer.fix(initialApplication);
+            installProviders(initialApplication, bindData.processName, providers);
 
             // [已停用] AppLifecycleCallback - beforeApplicationOnCreate
             // BlackBoxCore.get().getAppLifecycleCallback().beforeApplicationOnCreate(...)
@@ -526,12 +526,11 @@ public class BClient extends IBClient.Stub {
             // 让虚拟 app 自己的日志进入 logcat。
             //
             // QQ 的网络/连接诊断全部走 QLog，而 QLog 在 UIN_REPORTLOG_LEVEL 达到阈值前
-            // 不会调用 android.util.Log，所以只看 logcat 是看不到“无网络”的真实原因的
-            // （Loader.hookLog 只会给已经打印出来的 tag 加 VA- 前缀）。
+            // 不会调用 android.util.Log，所以只看 logcat 是看不到“无网络”的真实原因的。
             // 放在 onCreate 之后调用：此时 QQ 自己已经初始化过 QLog 的 <clinit>，
             // 我们只是改一个静态标志位，不会抢在 QQ 之前强制初始化它的类。
             try {
-                QQHacker.enableQQLogOutput(bindData.appInfo.packageName, application.getClassLoader());
+                QQHacker.enableQqLogOutput(bindData.appInfo.packageName, application.getClassLoader());
             } catch (Throwable e) {
                 Log.e(TAG, "enable guest log output failed: " + e);
             }
@@ -539,7 +538,7 @@ public class BClient extends IBClient.Stub {
             // 加固壳（如网易易盾 StubApp）往往在 Application.onCreate 里才解密并挂载真实的
             // classes*.dex。bind 阶段解析不到的 provider 这时再装一次，避免
             // NoClassDefFoundError: androidx.core.content.FileProvider 之类的崩溃。
-            retryDeferredProviders(mInitialApplication);
+            retryDeferredProviders(initialApplication);
 
             // 把 guest 的 Application 一并交给插件：插件的 DexClassLoader 父加载器是宿主
             // (box-client) 的加载器，看不到访客 APK 里的类；插件要想 Class.forName 访客的类
@@ -547,7 +546,7 @@ public class BClient extends IBClient.Stub {
             PluginManager.dispatchEvent(PluginEvent.AFTER_APPLICATION_CREATE,
                     packageName, processName, application);
 
-            registerReceivers(mInitialApplication);
+            registerReceivers(initialApplication);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());
             HookManager.get().checkEnv(HCallbackStub.class);
         } catch (Exception e) {
@@ -635,7 +634,7 @@ public class BClient extends IBClient.Stub {
     // 直接往 framework 托管的 AssetManager 追加资源路径没有这个问题：
     // AssetManager.addAssetPath() 内部按 ApkAssets.getAssetPath() 去重，路径已存在
     // 时是 no-op；ResourcesManager 重建 ResourcesImpl 时会用 ResourcesKey（其
-    // mResDir 就是访客 ApplicationInfo.sourceDir）重新加载同一批路径，不会丢资源。
+    // resDir 就是访客 ApplicationInfo.sourceDir）重新加载同一批路径，不会丢资源。
     private void installGuestResources(ApplicationInfo applicationInfo, Context packageContext) {
         try {
             Resources guestResources = packageContext.getResources();
@@ -758,7 +757,7 @@ public class BClient extends IBClient.Stub {
                 try {
                     if (processName.equals(providerInfo.processName)) {
                         if (!installProvider(context, providerInfo)) {
-                            mDeferredProviders.add(providerInfo);
+                            deferredProviders.add(providerInfo);
                         }
                     }
                 } catch (Throwable ignored) {
@@ -843,12 +842,12 @@ public class BClient extends IBClient.Stub {
      * 也不能让缺失的 provider 类把整个进程带崩。
      */
     private void retryDeferredProviders(Context context) {
-        if (mDeferredProviders.isEmpty() || context == null) {
+        if (deferredProviders.isEmpty() || context == null) {
             return;
         }
         long origId = Binder.clearCallingIdentity();
         try {
-            Iterator<ProviderInfo> iterator = mDeferredProviders.iterator();
+            Iterator<ProviderInfo> iterator = deferredProviders.iterator();
             while (iterator.hasNext()) {
                 ProviderInfo providerInfo = iterator.next();
                 if (installProvider(context, providerInfo)) {
@@ -858,11 +857,11 @@ public class BClient extends IBClient.Stub {
         } finally {
             Binder.restoreCallingIdentity(origId);
         }
-        for (ProviderInfo providerInfo : mDeferredProviders) {
+        for (ProviderInfo providerInfo : deferredProviders) {
             Slog.w(TAG, "provider still unavailable after Application.onCreate, skipped: "
                     + providerInfo.name + " (authority=" + providerInfo.authority + ")");
         }
-        mDeferredProviders.clear();
+        deferredProviders.clear();
         ContentProviderDelegate.init();
     }
 
@@ -879,9 +878,9 @@ public class BClient extends IBClient.Stub {
                             && !resolve.activityInfo.processName.equals(BClient.getVProcessName())) {
                         continue;
                     }
-                    BroadcastReceiver broadcastReceiver = (BroadcastReceiver) mInitialApplication.getClassLoader()
+                    BroadcastReceiver broadcastReceiver = (BroadcastReceiver) initialApplication.getClassLoader()
                             .loadClass(resolve.activityInfo.name).newInstance();
-                    mInitialApplication.registerReceiver(broadcastReceiver, resolve.filter);
+                    initialApplication.registerReceiver(broadcastReceiver, resolve.filter);
                 } catch (Throwable e) {
                     // e.printStackTrace();
                     Slog.d(TAG, "Unable to registerReceiver " + resolve.activityInfo.name
@@ -955,10 +954,10 @@ public class BClient extends IBClient.Stub {
 
     @Override
     public void finishActivity(final IBinder token) {
-        mH.post(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
+                Map<IBinder, Object> activities = ActivityThread.activities.get(BClient.mainThread());
                 if (activities.isEmpty())
                     return;
                 Object clientRecord = activities.get(token);
@@ -988,7 +987,7 @@ public class BClient extends IBClient.Stub {
             Log.w(TAG, "handleNewIntent: no live activity for the token, let the server start again");
             return false;
         }
-        mH.post(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 Intent newIntent;
@@ -1024,7 +1023,7 @@ public class BClient extends IBClient.Stub {
      */
     private static boolean isActivityAlive(IBinder token) {
         try {
-            Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
+            Map<IBinder, Object> activities = ActivityThread.activities.get(BClient.mainThread());
             if (activities == null) {
                 // Unknown environment: keep the previous behaviour instead of breaking launches.
                 return true;
@@ -1054,14 +1053,14 @@ public class BClient extends IBClient.Stub {
     }
 
     public static List<ProviderInfo> getProviders() {
-        return getClient().mProviders;
+        return getClient().providers;
     }
 
     public static String getVProcessName() {
         if (getClient().clientConfig != null) {
             return getClient().clientConfig.processName;
-        } else if (getClient().mBoundApplication != null) {
-            return getClient().mBoundApplication.processName;
+        } else if (getClient().boundApplication != null) {
+            return getClient().boundApplication.processName;
         } else {
             return null;
         }
@@ -1070,27 +1069,27 @@ public class BClient extends IBClient.Stub {
     public static String getVPackageName() {
         if (getClient().clientConfig != null) {
             return getClient().clientConfig.packageName;
-        } else if (getClient().mInitialApplication != null) {
-            return getClient().mInitialApplication.getPackageName();
+        } else if (getClient().initialApplication != null) {
+            return getClient().initialApplication.getPackageName();
         } else {
             return null;
         }
     }
 
     public static Application getApplication() {
-        return getClient().mInitialApplication;
+        return getClient().initialApplication;
     }
 
-    public static int getVPid() {
+    public static int getVpid() {
         return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
     }
 
     /** 父进程的 vpid；虚拟应用主进程为 -1。 */
-    public static int getParentVPid() {
+    public static int getParentVpid() {
         return getClient().clientConfig == null ? -1 : getClient().clientConfig.parentVpid;
     }
 
-    public static int getVUid() {
+    public static int getVuid() {
         return getClient().clientConfig == null ? 10000 : getClient().clientConfig.vuid;
     }
 
@@ -1108,18 +1107,18 @@ public class BClient extends IBClient.Stub {
         if (!isInit()) {
             bindApplication();
         }
-        mH.post(() -> {
-            BroadcastReceiver mReceiver = null;
+        mainHandler.post(() -> {
+            BroadcastReceiver receiver = null;
             Intent intent = data.intent;
             ActivityInfo activityInfo = data.activityInfo;
             BroadcastReceiver.PendingResult pendingResult = data.data.build();
 
             try {
-                Context baseContext = mInitialApplication.getBaseContext();
+                Context baseContext = initialApplication.getBaseContext();
                 ClassLoader classLoader = baseContext.getClassLoader();
                 intent.setExtrasClassLoader(classLoader);
 
-                mReceiver = (BroadcastReceiver) classLoader.loadClass(activityInfo.name).newInstance();
+                receiver = (BroadcastReceiver) classLoader.loadClass(activityInfo.name).newInstance();
 
                 // 使用 Mirror 框架设置 PendingResult
                 // 注意：Mirror 框架中 BroadcastReceiver 类的结构
@@ -1130,19 +1129,19 @@ public class BClient extends IBClient.Stub {
                             mirror.android.content.BroadcastReceiver.PendingResultM.mToken.get(pendingResult));
                 } else {
                     // 低版本使用 PendingResult
-                    mirror.android.content.BroadcastReceiver.setPendingResult.call(mReceiver, pendingResult);
+                    mirror.android.content.BroadcastReceiver.setPendingResult.call(receiver, pendingResult);
                 }
 
-                mReceiver.onReceive(baseContext, intent);
+                receiver.onReceive(baseContext, intent);
 
                 // 获取并完成 PendingResult
                 BroadcastReceiver.PendingResult finish;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     finish = (BroadcastReceiver.PendingResult) mirror.android.content.BroadcastReceiver.getPendingResult
-                            .call(mReceiver);
+                            .call(receiver);
                 } else {
                     finish = (BroadcastReceiver.PendingResult) mirror.android.content.BroadcastReceiver.getPendingResult
-                            .call(mReceiver);
+                            .call(receiver);
                 }
 
                 if (finish != null) {
@@ -1154,7 +1153,7 @@ public class BClient extends IBClient.Stub {
 
             } catch (Throwable throwable) {
                 throwable.printStackTrace();
-                Slog.e(TAG, "Error receiving broadcast " + intent + " in " + mReceiver);
+                Slog.e(TAG, "Error receiving broadcast " + intent + " in " + receiver);
             }
         });
     }

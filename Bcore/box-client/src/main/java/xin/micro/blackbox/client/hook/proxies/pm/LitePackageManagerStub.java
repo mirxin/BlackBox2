@@ -83,16 +83,16 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     private static final String SERVICE_NAME = "package";
 
     /** 未 hook 之前的 {@code IPackageManager}（SearchManagerStub 等要拿它判断「真实存在」）。 */
-    private static IInterface sOriginalPackageManager;
+    private static IInterface originalPackageManager;
 
     public LitePackageManagerStub() {
         super(ActivityThread.sPackageManager.get(), "android.content.pm.IPackageManager$Stub");
-        // 必须在这里抓：injectHook() 之后 sPackageManager 里已经是我们的代理了。
-        sOriginalPackageManager = ActivityThread.sPackageManager.get();
+        // 必须在这里抓：injectHook() 之后 packageManager 里已经是我们的代理了。
+        originalPackageManager = ActivityThread.sPackageManager.get();
     }
 
     public static IInterface getOriginalPackageManager() {
-        return sOriginalPackageManager;
+        return originalPackageManager;
     }
 
     // ---------------------------------------------------------------- 注入
@@ -143,11 +143,11 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
     }
 
     /**
-     * 替换进程里已经缓存好的 {@code ApplicationPackageManager#mPM}。
+     * 替换进程里已经缓存好的 {@code ApplicationPackageManager#pm}。
      *
-     * <p>只改 {@code ActivityThread.sPackageManager} 不够：{@code ContextImpl} 把第一次
+     * <p>只改 {@code ActivityThread.packageManager} 不够：{@code ContextImpl} 把第一次
      * {@code getPackageManager()} 的结果缓存在 {@code mPackageManager}，而
-     * {@code ApplicationPackageManager} 又把 {@code IPackageManager} 缓存在 {@code mPM}。
+     * {@code ApplicationPackageManager} 又把 {@code IPackageManager} 缓存在 {@code pm}。
      * 进程早期取过一次 {@code getPackageManager()}（几乎所有 App 在
      * {@code attachBaseContext} 阶段就取过），后面所有调用都会绕开 hook。</p>
      */
@@ -163,7 +163,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             PackageManager packageManager = ContextImpl.mPackageManager.get(systemContext);
             if (packageManager == null) {
                 // 还没创建过：主动触发一次，让它基于我们已替换过的
-                // ActivityThread.sPackageManager 构造，天然就是 hook 后的实例。
+                // ActivityThread.packageManager 构造，天然就是 hook 后的实例。
                 try {
                     systemContext.getClass().getMethod("getPackageManager").invoke(systemContext);
                 } catch (Throwable ignored) {
@@ -331,26 +331,26 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
 
     /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」的接口。 */
     static class ConstantBinderHook extends BinderMethodHook {
-        private final Object mResult;
-        private final boolean mInterceptNull;
+        private final Object result;
+        private final boolean interceptNull;
 
         ConstantBinderHook(Object result) {
             this(result, false);
         }
 
         ConstantBinderHook(Object result, boolean interceptNull) {
-            this.mResult = result;
-            this.mInterceptNull = interceptNull;
+            this.result = result;
+            this.interceptNull = interceptNull;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
-            return mResult;
+            return result;
         }
 
         @Override
         protected boolean returnsNullResult() {
-            return mInterceptNull;
+            return interceptNull;
         }
     }
 
@@ -362,40 +362,40 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
      */
     static class VirtualOnlyHook extends BinderMethodHook {
 
-        private final Object mValue;
-        private final boolean mInterceptNull;
-        private final ThreadLocal<Boolean> mIntercepted = new ThreadLocal<>();
+        private final Object value;
+        private final boolean interceptNull;
+        private final ThreadLocal<Boolean> intercepted = new ThreadLocal<>();
 
         VirtualOnlyHook(Object result) {
             this(result, false);
         }
 
         VirtualOnlyHook(Object result, boolean interceptNull) {
-            this.mValue = result;
-            this.mInterceptNull = interceptNull;
+            this.value = result;
+            this.interceptNull = interceptNull;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
             boolean hit = mentionsVirtualPackage(args);
-            if (mValue != null) {
+            if (value != null) {
                 // 有实际返回值时基类不会去问 returnsNullResult()，别把标记留在
                 // ThreadLocal 里（binder 线程池是复用的，残留会跨请求存活）。
-                mIntercepted.remove();
-                return hit ? mValue : null;
+                intercepted.remove();
+                return hit ? value : null;
             }
-            mIntercepted.set(hit);
+            intercepted.set(hit);
             return null;
         }
 
         @Override
         protected boolean returnsNullResult() {
-            Boolean hit = mIntercepted.get();
-            mIntercepted.remove();
+            Boolean hit = intercepted.get();
+            intercepted.remove();
             // 只有「真的命中虚拟包」并且这个 hook 声明了允许 null 结果时才生效。
-            // 不能直接返回 mInterceptNull：那会让「非虚拟包」的查询也被本地吞成 null，
+            // 不能直接返回 interceptNull：那会让「非虚拟包」的查询也被本地吞成 null，
             // 宿主 / 系统应用的 getSuspendedPackageAppExtras 之类会被一并抹掉。
-            return Boolean.TRUE.equals(hit) && mInterceptNull;
+            return Boolean.TRUE.equals(hit) && interceptNull;
         }
     }
 
@@ -416,12 +416,12 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
          * 再读它。用 {@link ThreadLocal} 是因为 binder 事务在调用线程里同步完成，
          * {@code beforeHook} 与 {@code returnsNullResult()} 一定同线程。</p>
          */
-        private final ThreadLocal<Boolean> mIntercepted = new ThreadLocal<>();
+        private final ThreadLocal<Boolean> intercepted = new ThreadLocal<>();
 
         @Override
         protected Object beforeHook(Object[] args) {
             boolean intercept = mentionsVirtualPackage(args);
-            mIntercepted.set(intercept);
+            intercepted.set(intercept);
             // 命中虚拟包 → 返回 null（配合下面的 returnsNullResult()==true 即「本地成功」）；
             // 否则也返回 null，但那时会真的转发给真实服务。
             return null;
@@ -429,8 +429,8 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
 
         @Override
         protected boolean returnsNullResult() {
-            Boolean intercepted = mIntercepted.get();
-            mIntercepted.remove();
+            Boolean intercepted = this.intercepted.get();
+            this.intercepted.remove();
             return Boolean.TRUE.equals(intercepted);
         }
     }
@@ -552,10 +552,10 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
 
     /** 四种组件级查询（{@code ComponentName} + flags + userId）。 */
     static class ComponentInfoHook extends BinderMethodHook {
-        private final ComponentKind mKind;
+        private final ComponentKind kind;
 
         ComponentInfoHook(ComponentKind kind) {
-            this.mKind = kind;
+            this.kind = kind;
         }
 
         @Override
@@ -572,7 +572,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         private Object query(ComponentName component, long flags) {
             BPackageManager pm = BPackageManager.get();
             int userId = BClient.getUserId();
-            switch (mKind) {
+            switch (kind) {
                 case ACTIVITY:
                     return pm.getActivityInfo(component, flags, userId);
                 case SERVICE:
@@ -740,7 +740,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
                 return null;
             }
             int ownUid = Process.myUid();
-            int vuid = BClient.getVUid();
+            int vuid = BClient.getVuid();
             boolean touched = false;
             String[] names = new String[uids.length];
             for (int i = 0; i < uids.length; i++) {
@@ -826,25 +826,25 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
      * 两者数量对不上会让排序 / 分页逻辑直接错乱。</p>
      */
     static class InstalledListHook extends BinderMethodHook {
-        private final boolean mPackages;
-        private final ThreadLocal<Long> mFlags = new ThreadLocal<>();
+        private final boolean packages;
+        private final ThreadLocal<Long> flags = new ThreadLocal<>();
 
         InstalledListHook(boolean packages) {
-            this.mPackages = packages;
+            this.packages = packages;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
-            mFlags.set(flagsOf(argAt(args, 0)));
+            flags.set(flagsOf(argAt(args, 0)));
             // 必须先拿到真实结果才能合并，这里不截断。
             return null;
         }
 
         @Override
         protected Object afterHook(Object result, Method method) {
-            Long flags = mFlags.get();
-            mFlags.remove();
-            List<?> virtual = mPackages
+            Long flags = this.flags.get();
+            this.flags.remove();
+            List<?> virtual = packages
                     ? virtualPackages(flags != null ? flags : 0L)
                     : virtualApplications(flags != null ? flags : 0L);
             if (virtual.isEmpty()) {
@@ -908,24 +908,24 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
 
     /** {@code queryIntent*}：虚拟包结果 + 真实结果合并。 */
     static class QueryIntentHook extends BinderMethodHook {
-        private final QueryKind mKind;
-        private final ThreadLocal<Object[]> mArgs = new ThreadLocal<>();
+        private final QueryKind kind;
+        private final ThreadLocal<Object[]> args = new ThreadLocal<>();
 
         QueryIntentHook(QueryKind kind) {
-            this.mKind = kind;
+            this.kind = kind;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
-            mArgs.set(args);
+            this.args.set(args);
             // 需要真实结果才能合并，不截断。
             return null;
         }
 
         @Override
         protected Object afterHook(Object result, Method method) {
-            Object[] args = mArgs.get();
-            mArgs.remove();
+            Object[] args = this.args.get();
+            this.args.remove();
             if (args == null) {
                 return result;
             }
@@ -963,7 +963,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
         private List<ResolveInfo> queryVirtual(Intent intent, String resolvedType, long flags) {
             BPackageManager pm = BPackageManager.get();
             int userId = BClient.getUserId();
-            switch (mKind) {
+            switch (kind) {
                 case ACTIVITIES:
                     return pm.queryIntentActivities(intent, flags, resolvedType, userId);
                 case RECEIVERS:
@@ -1023,7 +1023,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             }
             int uid1 = (Integer) args[0];
             int uid2 = (Integer) args[1];
-            if (uid1 == uid2 && uid1 == BClient.getVUid()) {
+            if (uid1 == uid2 && uid1 == BClient.getVuid()) {
                 return PackageManager.SIGNATURE_MATCH;
             }
             return null;
@@ -1042,7 +1042,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             return false;
         }
         int uid = (Integer) args[0];
-        return uid == Process.myUid() || uid == BClient.getVUid();
+        return uid == Process.myUid() || uid == BClient.getVuid();
     }
 
     private static Object argAt(Object[] args, int index) {

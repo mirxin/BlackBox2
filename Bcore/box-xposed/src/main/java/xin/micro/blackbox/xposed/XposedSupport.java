@@ -44,7 +44,7 @@ public final class XposedSupport {
 
     private static final String TAG = "XposedSupport";
 
-    private static volatile XposedConfig sConfig;
+    private static volatile XposedConfig config;
 
     private XposedSupport() {
     }
@@ -53,17 +53,17 @@ public final class XposedSupport {
      * 读取配置（不加载模块）。幂等，重复调用返回缓存实例。
      */
     public static XposedConfig loadConfig() {
-        XposedConfig config = sConfig;
+        XposedConfig config = XposedSupport.config;
         if (config == null) {
             config = XposedConfigParser.load();
-            sConfig = config;
+            XposedSupport.config = config;
         }
         return config;
     }
 
     /** 丢弃缓存的配置，下次 {@link #install} 重新读盘。 */
     public static void invalidateConfig() {
-        sConfig = null;
+        config = null;
     }
 
     /**

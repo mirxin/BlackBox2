@@ -67,14 +67,14 @@ extern "C" {
 #endif
 
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_initPreload(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_client_VMCore_native_1initPreload(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     box::preload::run();
 }
 
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_client_VMCore_native_1initIoRedirect(JNIEnv *env, jclass clazz)
 {
     VMCore.VMCoreClass = (jclass)env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
     box::io::init_file_redirect_hooks();
@@ -83,7 +83,7 @@ Java_xin_micro_blackbox_client_VMCore_initIORedirect(JNIEnv *env, jclass clazz)
 // 覆写 android.os.Build 的静态字段（BRAND / MODEL / DEVICE ...）。
 // 在 guest 进程 Java 侧调用，必须在 ART 已启动后、业务读取 Build 字段之前执行。
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_fakeBuild(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_client_VMCore_native_1fakeBuild(JNIEnv *env, jclass clazz)
 {
     if (!box::hide::apply_fake_build(env))
     {
@@ -99,7 +99,7 @@ Java_xin_micro_blackbox_client_VMCore_fakeBuild(JNIEnv *env, jclass clazz)
 // 宿主包名 / 身份）为止。之后 io 重定向所需的配置就全齐了，不再需要 setUserId /
 // setInternalDirectoryPrefix / setExternalDirectoryPrefix / setHostPackageName。
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setVPID(JNIEnv *env, jclass clazz, jint vpid)
+Java_xin_micro_blackbox_client_VMCore_native_1setVpid(JNIEnv *env, jclass clazz, jint vpid)
 {
     (void) env;
     (void) clazz;
@@ -112,7 +112,7 @@ Java_xin_micro_blackbox_client_VMCore_setVPID(JNIEnv *env, jclass clazz, jint vp
 // 注意：已经装上的 hook 不会被卸载，掩码只影响“之后每次回调是否真的改写”。
 // 因此运行期关闭某一项是安全的，打开某一项则可能要重新初始化才完全生效。
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_client_VMCore_setHideFeatures(JNIEnv *env, jclass clazz, jint features)
+Java_xin_micro_blackbox_client_VMCore_native_1setHideFeatures(JNIEnv *env, jclass clazz, jint features)
 {
     const uint32_t requested = static_cast<uint32_t>(features);
     box::hide::set_hide_features(requested);
@@ -127,7 +127,7 @@ Java_xin_micro_blackbox_client_VMCore_setHideFeatures(JNIEnv *env, jclass clazz,
 }
 
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_client_VMCore_getHideFeatures(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_client_VMCore_native_1getHideFeatures(JNIEnv *env, jclass clazz)
 {
     return static_cast<jint>(box::hide::hide_features());
 }

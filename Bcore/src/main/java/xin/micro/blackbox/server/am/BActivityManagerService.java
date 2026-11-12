@@ -41,10 +41,10 @@ import xin.micro.blackbox.utils.Slog;
  */
 public class BActivityManagerService extends IBActivityManagerService.Stub implements ISystemService {
     public static final String TAG = "BActivityManagerService";
-    private static final BActivityManagerService sService = new BActivityManagerService();
-    private final Map<Integer, UserSpace> mUserSpaceMap = new ConcurrentHashMap<>();
-    private final BPackageManagerService mPms = BPackageManagerService.get();
-    private final BroadcastManager mBroadcastManager;
+    private static final BActivityManagerService service = new BActivityManagerService();
+    private final Map<Integer, UserSpace> userSpaceMap = new ConcurrentHashMap<>();
+    private final BPackageManagerService pms = BPackageManagerService.get();
+    private final BroadcastManager broadcastManager;
 
     @FunctionalInterface
     private interface StackAction {
@@ -67,11 +67,11 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     public static BActivityManagerService get() {
-        return sService;
+        return service;
     }
 
     private BActivityManagerService() {
-        mBroadcastManager = BroadcastManager.startSystem(this, mPms);
+        broadcastManager = BroadcastManager.startSystem(this, pms);
     }
 
     private ProcessRecord findProcessByCallingPid() {
@@ -79,34 +79,34 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     private UserSpace getOrCreateSpaceLocked(int userId) {
-        return mUserSpaceMap.computeIfAbsent(userId, ignored -> new UserSpace());
+        return userSpaceMap.computeIfAbsent(userId, ignored -> new UserSpace());
     }
 
     private void runWithStackLocked(int userId, StackAction action) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            action.run(userSpace.mStack);
+        synchronized (userSpace.stack) {
+            action.run(userSpace.stack);
         }
     }
 
     private <T> T readWithStackLocked(int userId, StackFunction<T> action) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mStack) {
-            return action.run(userSpace.mStack);
+        synchronized (userSpace.stack) {
+            return action.run(userSpace.stack);
         }
     }
 
     private void runWithServiceLocked(int userId, ServiceAction action) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            action.run(userSpace.mActiveServices);
+        synchronized (userSpace.activeServices) {
+            action.run(userSpace.activeServices);
         }
     }
 
     private <T> T readWithServiceLocked(int userId, ServiceFunction<T> action) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mActiveServices) {
-            return action.run(userSpace.mActiveServices);
+        synchronized (userSpace.activeServices) {
+            return action.run(userSpace.activeServices);
         }
     }
 
@@ -139,7 +139,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public Intent sendBroadcast(Intent intent, String resolvedType, int userId) throws RemoteException {
-        List<ResolveInfo> resolves = mPms.queryBroadcastReceivers(intent, GET_META_DATA, resolvedType, userId);
+        List<ResolveInfo> resolves = pms.queryBroadcastReceivers(intent, GET_META_DATA, resolvedType, userId);
 
         for (ResolveInfo resolve : resolves) {
             ProcessRecord processRecord = BProcessManager.get().findProcessRecord(
@@ -218,13 +218,13 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         if (record == null) {
             return;
         }
-        UserSpace userSpace = mUserSpaceMap.get(record.userId);
+        UserSpace userSpace = userSpaceMap.get(record.userId);
         if (userSpace == null) {
             // Nothing was ever launched for this user: no stack, nothing to clean.
             return;
         }
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onProcessDied(record);
+        synchronized (userSpace.stack) {
+            userSpace.stack.onProcessDied(record);
         }
     }
 
@@ -259,7 +259,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 // 一并换成 guest 包名；uid 保持真实的宿主 uid —— 调用方 Binder 拿到的
                 // 就是宿主 uid，只有两者一致 MSF 的来源校验才能通过。
                 runningAppProcessInfo.pkgList = new String[]{processRecord.info.packageName};
-                appProcessInfo.mAppProcessInfoList.add(runningAppProcessInfo);
+                appProcessInfo.appProcessInfoList.add(runningAppProcessInfo);
             }
         }
         return appProcessInfo;
@@ -268,19 +268,19 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public RunningServiceInfo getRunningServices(String callerPackage, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        return userSpace.mActiveServices.getRunningServiceInfo(callerPackage, userId);
+        return userSpace.activeServices.getRunningServiceInfo(callerPackage, userId);
     }
 
     @Override
     public void scheduleBroadcastReceiver(Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {
-        List<ResolveInfo> resolves = mPms.queryBroadcastReceivers(intent, GET_META_DATA, null, userId);
+        List<ResolveInfo> resolves = pms.queryBroadcastReceivers(intent, GET_META_DATA, null, userId);
 
         if (resolves.isEmpty()) {
             pendingResultData.build().finish();
             Slog.d(TAG, "scheduleBroadcastReceiver empty");
             return;
         }
-        mBroadcastManager.sendBroadcast(pendingResultData);
+        broadcastManager.sendBroadcast(pendingResultData);
         for (ResolveInfo resolve : resolves) {
             ProcessRecord processRecord = BProcessManager.get().findProcessRecord(
                     resolve.activityInfo.packageName, 
@@ -302,7 +302,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void finishBroadcast(PendingResultData data) throws RemoteException {
-        mBroadcastManager.finishBroadcast(data);
+        broadcastManager.finishBroadcast(data);
     }
 
     @Override
@@ -339,11 +339,11 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public void getIntentSender(IBinder target, String packageName, int uid, int userId) {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
+        synchronized (userSpace.intentSenderRecords) {
             PendingIntentRecord record = new PendingIntentRecord();
             record.uid = uid;
             record.packageName = packageName;
-            userSpace.mIntentSenderRecords.put(target, record);
+            userSpace.intentSenderRecords.put(target, record);
         }
     }
 
@@ -361,8 +361,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     private PendingIntentRecord findIntentSenderRecord(IBinder target, int userId) {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
-            return userSpace.mIntentSenderRecords.get(target);
+        synchronized (userSpace.intentSenderRecords) {
+            return userSpace.intentSenderRecords.get(target);
         }
     }
 
@@ -437,6 +437,6 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void systemReady() {
-        mBroadcastManager.startup();
+        broadcastManager.startup();
     }
 }

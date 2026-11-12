@@ -18,10 +18,10 @@ public class ListViewModel extends BaseViewModel {
     }
 
     public void previewInstalledList() {
-        launchOnUI(() -> repo.previewInstallList(previewingLiveData, appsLiveData));
+        launchOnUi(() -> repo.previewInstallList(previewingLiveData, appsLiveData));
     }
 
     public void getInstallAppList() {
-        launchOnUI(() -> repo.getInstalledAppList(previewingLiveData, appsLiveData));
+        launchOnUi(() -> repo.getInstalledAppList(previewingLiveData, appsLiveData));
     }
 }

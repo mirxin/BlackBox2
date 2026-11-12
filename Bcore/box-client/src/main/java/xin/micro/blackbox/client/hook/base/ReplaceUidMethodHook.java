@@ -15,19 +15,19 @@ import xin.micro.blackbox.server.user.BUserHandle;
  */
 public class ReplaceUidMethodHook extends StaticMethodHook {
 
-    private final int mIndex;
+    private final int index;
 
     public ReplaceUidMethodHook(String name, int index) {
         super(name);
-        this.mIndex = index;
+        this.index = index;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-        if (args != null && mIndex < args.length && args[mIndex] instanceof Integer) {
-            int uid = (int) args[mIndex];
-            if (uid == BClient.getVUid() || uid == BUserHandle.getAppId(Process.myUid())) {
-                args[mIndex] = Process.myUid();
+        if (args != null && index < args.length && args[index] instanceof Integer) {
+            int uid = (int) args[index];
+            if (uid == BClient.getVuid() || uid == BUserHandle.getAppId(Process.myUid())) {
+                args[index] = Process.myUid();
             }
         }
         return super.hook(who, method, args);

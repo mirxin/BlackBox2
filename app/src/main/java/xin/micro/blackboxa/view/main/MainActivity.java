@@ -36,7 +36,7 @@ import xin.micro.blackboxa.view.xposed.XposedManagerActivity;
 public class MainActivity extends BaseActivity {
     private ActivityMainBinding viewBinding;
     private final List<AppsFragment> fragmentList = new ArrayList<>();
-    private ViewPagerAdapter mViewPagerAdapter;
+    private ViewPagerAdapter viewPagerAdapter;
     private MainViewModel mainViewModel;
 
     private final ActivityResultLauncher<Intent> apkPathResult = registerForActivityResult(
@@ -57,7 +57,7 @@ public class MainActivity extends BaseActivity {
         // 先切到目标页，让 ViewPager2 按需创建/恢复对应 Fragment
         viewBinding.viewPager.setCurrentItem(userId, false);
         // 不直接调用 Fragment 实例方法：它在 ViewPager2 回收或 Activity 重建后可能未 attach，
-        // 通过 Activity 作用域的 ViewModel 把请求交给真正 attach 且 userID 匹配的 Fragment
+        // 通过 Activity 作用域的 ViewModel 把请求交给真正 attach 且 userId 匹配的 Fragment
         mainViewModel.requestInstall(userId, source);
     }
 
@@ -99,9 +99,9 @@ public class MainActivity extends BaseActivity {
         }
         fragmentList.add(new AppsFragment(userList.size()));
 
-        mViewPagerAdapter = new ViewPagerAdapter(this);
-        mViewPagerAdapter.replaceData(fragmentList);
-        viewBinding.viewPager.setAdapter(mViewPagerAdapter);
+        viewPagerAdapter = new ViewPagerAdapter(this);
+        viewPagerAdapter.replaceData(fragmentList);
+        viewBinding.viewPager.setAdapter(viewPagerAdapter);
         viewBinding.dotsIndicator.setViewPager2(viewBinding.viewPager);
     }
 
@@ -121,8 +121,8 @@ public class MainActivity extends BaseActivity {
         } else if (fragmentList.size() > userList.size() + 1) {
             fragmentList.remove(fragmentList.size() - 1);
         }
-        if (mViewPagerAdapter != null) {
-            mViewPagerAdapter.notifyDataSetChanged();
+        if (viewPagerAdapter != null) {
+            viewPagerAdapter.notifyDataSetChanged();
         }
     }
 

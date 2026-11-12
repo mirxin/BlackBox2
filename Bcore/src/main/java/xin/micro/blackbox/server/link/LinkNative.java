@@ -25,8 +25,8 @@ import xin.micro.blackbox.server.*;
  *       读线程上同步调用它们，所以必须快、不能阻塞。</li>
  * </ul>
  *
- * <p>native 方法统一带 {@code n} 前缀：Java 包装方法的签名与 native 方法一致（同名同参
- * 就是重复定义），必须分成两个名字。
+ * <p>native 方法统一带 {@code native_} 前缀：Java 包装方法的签名与 native 方法一致
+ * （同名同参就是重复定义），必须分成两个名字。
  */
 @Keep
 public final class LinkNative {
@@ -64,7 +64,7 @@ public final class LinkNative {
             return false;
         }
         try {
-            return nInstallResolvers();
+            return native_installResolvers();
         } catch (Throwable e) {
             Log.e(TAG, "unable to install the link resolvers", e);
             return false;
@@ -77,7 +77,7 @@ public final class LinkNative {
             return false;
         }
         try {
-            return nStartSocketServer();
+            return native_startSocketServer();
         } catch (Throwable e) {
             Log.e(TAG, "unable to open the link socket channel", e);
             return false;
@@ -90,7 +90,7 @@ public final class LinkNative {
             return 0;
         }
         try {
-            return nClientCount();
+            return native_clientCount();
         } catch (Throwable e) {
             Log.e(TAG, "unable to read the link client count", e);
             return 0;
@@ -106,7 +106,7 @@ public final class LinkNative {
             return Collections.emptyList();
         }
         try {
-            String[] snapshot = nClientSnapshot();
+            String[] snapshot = native_clientSnapshot();
             if (snapshot == null || snapshot.length == 0) {
                 return Collections.emptyList();
             }
@@ -136,7 +136,7 @@ public final class LinkNative {
             return 0;
         }
         try {
-            return nSetLibrarySets(toArrayOrNull(hidden), toArrayOrNull(self),
+            return native_setLibrarySets(toArrayOrNull(hidden), toArrayOrNull(self),
                     toArrayOrNull(shim), toArrayOrNull(directories));
         } catch (Throwable e) {
             Log.e(TAG, "unable to push the framework library sets", e);
@@ -155,7 +155,7 @@ public final class LinkNative {
             return 0;
         }
         try {
-            return nSetHiddenLibraries(libraries == null
+            return native_setHiddenLibraries(libraries == null
                     ? new String[0] : libraries.toArray(new String[0]));
         } catch (Throwable e) {
             Log.e(TAG, "unable to push the hidden library list", e);
@@ -175,7 +175,7 @@ public final class LinkNative {
             return 0;
         }
         try {
-            return nSetRemoteConfig(userId, vpid, packageName, internalPrefix, externalPrefix,
+            return native_setRemoteConfig(userId, vpid, packageName, internalPrefix, externalPrefix,
                     hostPackage);
         } catch (Throwable e) {
             Log.e(TAG, "unable to push the link remote config", e);
@@ -193,7 +193,7 @@ public final class LinkNative {
             return 0;
         }
         try {
-            return nQuit(pid);
+            return native_quit(pid);
         } catch (Throwable e) {
             Log.e(TAG, "unable to send the quit request", e);
             return 0;
@@ -206,7 +206,7 @@ public final class LinkNative {
             return null;
         }
         try {
-            return nInvokeClient(pid, functionId, payload);
+            return native_invokeClient(pid, functionId, payload);
         } catch (Throwable e) {
             Log.e(TAG, "unable to invoke a link function on pid " + pid, e);
             return null;
@@ -224,7 +224,7 @@ public final class LinkNative {
             return;
         }
         try {
-            nShutdown();
+            native_shutdown();
         } catch (Throwable e) {
             Log.w(TAG, "unable to shut down the native link", e);
         }
@@ -293,26 +293,26 @@ public final class LinkNative {
         LinkEncapsulation.onClientGone(pid);
     }
 
-    private static native boolean nInstallResolvers();
+    private static native boolean native_installResolvers();
 
-    private static native boolean nStartSocketServer();
+    private static native boolean native_startSocketServer();
 
-    private static native int nClientCount();
+    private static native int native_clientCount();
 
-    private static native String[] nClientSnapshot();
+    private static native String[] native_clientSnapshot();
 
-    private static native int nSetLibrarySets(String[] hidden, String[] self, String[] shim,
+    private static native int native_setLibrarySets(String[] hidden, String[] self, String[] shim,
                                              String[] directories);
 
-    private static native int nSetHiddenLibraries(String[] libraries);
+    private static native int native_setHiddenLibraries(String[] libraries);
 
-    private static native int nSetRemoteConfig(int userId, int vpid, String packageName,
+    private static native int native_setRemoteConfig(int userId, int vpid, String packageName,
                                                String internalPrefix, String externalPrefix,
                                                String hostPackage);
 
-    private static native int nQuit(int pid);
+    private static native int native_quit(int pid);
 
-    private static native byte[] nInvokeClient(int pid, int functionId, byte[] payload);
+    private static native byte[] native_invokeClient(int pid, int functionId, byte[] payload);
 
-    private static native void nShutdown();
+    private static native void native_shutdown();
 }

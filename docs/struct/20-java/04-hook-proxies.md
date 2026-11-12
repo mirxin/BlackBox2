@@ -130,7 +130,7 @@ AIDL 的 presence int，就会整条静默退化成转发，现象就是「虚�
 |---|---|
 | `hook/provider/FileProvider.java` / `FileProviderHandler.java` | 把访客的 `content://` / `file://` URI 转成宿主可访问的真实路径，配合 `PathRedirect` |
 | `proxies/context/providers/ProviderCallBridge.java:37` | `extends Binder`；**只接管 `IContentProvider.call` 事务**。`FALLBACK_CALL_TRANSACTION = IBinder.FIRST_CALL_TRANSACTION + 20 = 21`（`:46`），优先反射读 `IContentProvider.CALL_TRANSACTION`（实测 21）；`wrap()`、`call` 本地处理后转发 |
-| `proxies/context/providers/SettingsProviderStub.java` | `Settings.Global/System/Secure` 的虚拟读写；`invoke` 的 `asBinder` 分支改成 `ProviderCallBridge.wrap(mBase.asBinder(), this)`（`:342`） |
+| `proxies/context/providers/SettingsProviderStub.java` | `Settings.Global/System/Secure` 的虚拟读写；`invoke` 的 `asBinder` 分支改成 `ProviderCallBridge.wrap(base.asBinder(), this)`（`:342`） |
 | `proxies/context/providers/ContentProviderStub.java` / `VContentProvider.java` | 访客 ContentProvider 的虚拟分发与包装 |
 
 #### `client/utils/MethodParameterUtils.java` —— 参数改写工具
@@ -175,7 +175,7 @@ AIDL 的 presence int，就会整条静默退化成转发，现象就是「虚�
 
 - 新增 `proxies/context/providers/ProviderCallBridge.java:37`，**只接管 `IContentProvider.call` 事务**；
 - 把 settings 的 `call` 引回 `SettingsProviderStub` 的虚拟读写（避免宿主缺 `WRITE_SETTINGS` 权限被拒）；
-- `SettingsProviderStub.invoke` 的 `asBinder` 分支 = `ProviderCallBridge.wrap(mBase.asBinder(), this)`。
+- `SettingsProviderStub.invoke` 的 `asBinder` 分支 = `ProviderCallBridge.wrap(base.asBinder(), this)`。
 
 **Android 16 坑**：framework 已**没有** `android.content.IContentProvider$Stub`（`Class.forName` 抛
 `ClassNotFoundException`）。事务号改读接口自己的 `IContentProvider.CALL_TRANSACTION`（= 21，

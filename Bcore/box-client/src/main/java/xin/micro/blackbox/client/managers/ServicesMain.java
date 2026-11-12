@@ -15,7 +15,7 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
 // client以ipc调用BlackBoxService??
 public class ServicesMain {
     private static ServicesMain instance = new ServicesMain();
-    private static final ThreadLocal<Boolean> sResolvingService = ThreadLocal.withInitial(() -> false);
+    private static final ThreadLocal<Boolean> resolvingService = ThreadLocal.withInitial(() -> false);
 
     private ServicesMain() {
 
@@ -25,18 +25,18 @@ public class ServicesMain {
         return instance;
     }
 
-    private Map<String, IBinder> mServices = new ConcurrentHashMap<>();
+    private Map<String, IBinder> services = new ConcurrentHashMap<>();
 
     // getService 通过ipc跨进程binder
     public IBinder getService(String name) {
-        IBinder binder = mServices.get(name);
+        IBinder binder = services.get(name);
         if (binder != null && binder.isBinderAlive()) {
             return binder;
         }
-        if (Boolean.TRUE.equals(sResolvingService.get())) {
+        if (Boolean.TRUE.equals(resolvingService.get())) {
             return null;
         }
-        sResolvingService.set(true);
+        resolvingService.set(true);
         try {
             Bundle bundle = new Bundle();
             bundle.putString("_VM_|_server_name_", name);
@@ -46,11 +46,11 @@ public class ServicesMain {
             }
             binder = BundleCompat.getBinder(vm, "_VM_|_server_");
             if (binder != null && binder.isBinderAlive()) {
-                mServices.put(name, binder);
+                services.put(name, binder);
             }
             return binder;
         } finally {
-            sResolvingService.set(false);
+            resolvingService.set(false);
         }
     }
 
@@ -64,10 +64,10 @@ public class ServicesMain {
      * 前台/重新启动。</p>
      */
     public void invalidate(String name) {
-        mServices.remove(name);
+        services.remove(name);
     }
 
     public void invalidateAll() {
-        mServices.clear();
+        services.clear();
     }
 }

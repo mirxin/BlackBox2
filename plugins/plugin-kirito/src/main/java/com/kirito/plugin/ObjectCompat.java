@@ -13,17 +13,17 @@ public final class ObjectCompat {
 
     private static final String TAG = "ObjectCompat";
 
-    private static volatile boolean sInstalled;
-    private static final ThreadLocal<Boolean> sInHook = new ThreadLocal<>();
+    private static volatile boolean installed;
+    private static final ThreadLocal<Boolean> inHook = new ThreadLocal<>();
 
     private ObjectCompat() {
     }
 
     public static void install() {
-        if (sInstalled) {
+        if (installed) {
             return;
         }
-        sInstalled = true;
+        installed = true;
 
         hookGetClass();
         hookToString();
@@ -39,10 +39,10 @@ public final class ObjectCompat {
             LSPlantHook.hookMethod(getClassMethod, new HookCallback() {
                 @Override
                 public Object onHooked(HookHandle handle, Object receiver, Object[] args) throws Throwable {
-                    if (Boolean.TRUE.equals(sInHook.get())) {
+                    if (Boolean.TRUE.equals(inHook.get())) {
                         return handle.invokeOriginal(receiver, args);
                     }
-                    sInHook.set(Boolean.TRUE);
+                    inHook.set(Boolean.TRUE);
                     try {
                         Object thisObj = receiver;
                         if (thisObj.getClass() == BinderProxy.class) {
@@ -50,7 +50,7 @@ public final class ObjectCompat {
                         }
                         return handle.invokeOriginal(thisObj, args);
                     } finally {
-                        sInHook.remove();
+                        inHook.remove();
                     }
                 }
             });
@@ -70,10 +70,10 @@ public final class ObjectCompat {
             LSPlantHook.hookMethod(toStringMethod, new HookCallback() {
                 @Override
                 public Object onHooked(HookHandle handle, Object receiver, Object[] args) throws Throwable {
-                    if (Boolean.TRUE.equals(sInHook.get())) {
+                    if (Boolean.TRUE.equals(inHook.get())) {
                         return handle.invokeOriginal(receiver, args);
                     }
-                    sInHook.set(Boolean.TRUE);
+                    inHook.set(Boolean.TRUE);
                     try {
                         Object thisObj = receiver;
                         if (thisObj.getClass() == BinderProxy.class) {
@@ -83,7 +83,7 @@ public final class ObjectCompat {
                         }
                         return handle.invokeOriginal(thisObj, args);
                     } finally {
-                        sInHook.remove();
+                        inHook.remove();
                     }
                 }
             });

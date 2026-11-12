@@ -23,15 +23,15 @@ public class WifiScannerStub extends BinderInvocationStub {
     private static final String SERVICE_NAME = "wifiscanner";
     private static final String DEFAULT_CHANNELS_KEY = "get_available_channels_extra";
 
-    private static final EmptyWifiScannerImpl sEmpty = new EmptyWifiScannerImpl();
+    private static final EmptyWifiScannerImpl empty = new EmptyWifiScannerImpl();
 
     public WifiScannerStub() {
-        super(sEmpty);
+        super(empty);
     }
 
     @Override
     protected Object getWho() {
-        return sEmpty;
+        return empty;
     }
 
     @Override
@@ -43,11 +43,11 @@ public class WifiScannerStub extends BinderInvocationStub {
 
     static class EmptyWifiScannerImpl extends IWifiScanner.Stub {
 
-        private final Handler mHandler = new Handler(Looper.getMainLooper());
+        private final Handler handler = new Handler(Looper.getMainLooper());
 
         @Override
         public Messenger getMessenger() {
-            return new Messenger(mHandler);
+            return new Messenger(handler);
         }
 
         @Override

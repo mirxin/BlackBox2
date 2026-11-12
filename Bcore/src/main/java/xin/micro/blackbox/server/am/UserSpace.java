@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 此处无Bug
  */
 public class UserSpace {
-    public final ActiveServices mActiveServices = new ActiveServices();
-    public final ActivityStack mStack = new ActivityStack();
-    public final Map<IBinder, PendingIntentRecord> mIntentSenderRecords = new ConcurrentHashMap<>();
+    public final ActiveServices activeServices = new ActiveServices();
+    public final ActivityStack stack = new ActivityStack();
+    public final Map<IBinder, PendingIntentRecord> intentSenderRecords = new ConcurrentHashMap<>();
 }

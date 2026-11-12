@@ -48,11 +48,11 @@
 
 ### 策略来源
 
-**只有一个入口**：`set_hide_features(uint32_t)`（JNI `VMCore.setHideFeatures` → link service
+**只有一个入口**：`set_hide_features(uint32_t)`（JNI `VMCore.native_setHideFeatures` → link service
 按 vpid 下发）。`apply_hide_environment()` 只落定编译期默认策略 `kDefaultHideFeatures`，
 不读任何环境变量，也没有名字别名表与 spec 解析器。
 
-**运行期改写**：`VMCore.setHideFeatures(int)` / `getHideFeatures()`。改完会**重跑自检**
+**运行期改写**：`VMCore.native_setHideFeatures(int)` / `native_getHideFeatures()`。改完会**重跑自检**
 （`verify_map_view()`），已装的 hook **不卸载** —— 关掉某项只是让回调不再改写内容。
 `hide_policy.cpp` 的 `g_features{kDefaultHideFeatures}` 是进程内初值。
 
@@ -105,11 +105,11 @@ hook 视图（经本模块 read）           ├─ invariant: hook 视图里每
 - **invariant**：被隐藏的行可以缺席，但**不允许凭空多出一段**（扫描器按伪造区间去读内存会读到从没见过的地址）；
 - **merge 开时跳过**（拓扑本就被有意改写，会误报）；
 - 读不到 maps 返回 `true`；
-- **两个调用点**：`link/link_hidden.cpp` 的 `set_hidden_libraries()` 与 `VMCore.setHideFeatures()`；失败即 `set_map_hider_enabled(false)` + `LOGE` 降级。
+- **两个调用点**：`link/link_hidden.cpp` 的 `set_hidden_libraries()` 与 `VMCore.native_setHideFeatures()`；失败即 `set_map_hider_enabled(false)` + `LOGE` 降级。
 
 ## 其余三个子模块
 
-**`memory_hider`**：遍历 `box::config` 的 hidden 表（短名，运行时由 link service 下发，见 [07-link-channel.md](./07-link-channel.md) 的「框架名单」），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行。
+**`memory_hider`**：遍历 `box::config` 的 hidden 表（短名，运行时由 link service 下发，见 [07-link-channel.md](./07-link-channel.md) 的「框架名单」），`replace_module_mappings()` 换匿名映射。它会**改变段的后备身份**（maps 里路径消失、区间变匿名），对任何按 maps 扫描的工具都是破坏性的，且**默认关闭、实测长期 `replaced 0`** —— 纯风险无收益，只在 `native_setHideFeatures` 显式打开 `kHideMemoryReplace` 时执行。
 
 **`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口 `b` 解目标），隐藏**本库目录**与 `/virtual/cache/`、`/virtual/system/`、`/files/.shim/` 下的模块；框架自己的回调（`dladdr` 落在宿主库目录内）直通；`filtered_callback` 传的 `size` 必须是**复制后**的大小。两个 `force_inline` 点在 `phdr_hider.cpp:210`（`dl_iterate_phdr`）与 `:242-244`（`__loader_dl_iterate_phdr`，`callee="ld-android.so"`）—— 见 [02-hook-backend.md](./02-hook-backend.md)。`kHideModuleDisguise` 关时直接 `bridge->callback` 不碰 `dlpi_name`。`set_extra_disguise_matcher` 供 link 下发额外伪装判定。
 

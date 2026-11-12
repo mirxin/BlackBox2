@@ -381,7 +381,7 @@ public class FileUtils {
      */
     public static class FileLock {
         private static FileLock singleton;
-        private Map<String, FileLockCount> mRefCountMap = new ConcurrentHashMap<String, FileLockCount>();
+        private Map<String, FileLockCount> refCountMap = new ConcurrentHashMap<String, FileLockCount>();
 
         public static FileLock getInstance() {
             if (singleton == null) {
@@ -393,14 +393,14 @@ public class FileUtils {
         private int RefCntInc(String filePath, java.nio.channels.FileLock fileLock, RandomAccessFile randomAccessFile,
                               FileChannel fileChannel) {
             int refCount;
-            if (this.mRefCountMap.containsKey(filePath)) {
-                FileLockCount fileLockCount = this.mRefCountMap.get(filePath);
-                int i = fileLockCount.mRefCount;
-                fileLockCount.mRefCount = i + 1;
+            if (this.refCountMap.containsKey(filePath)) {
+                FileLockCount fileLockCount = this.refCountMap.get(filePath);
+                int i = fileLockCount.refCount;
+                fileLockCount.refCount = i + 1;
                 refCount = i;
             } else {
                 refCount = 1;
-                this.mRefCountMap.put(filePath, new FileLockCount(fileLock, refCount, randomAccessFile, fileChannel));
+                this.refCountMap.put(filePath, new FileLockCount(fileLock, refCount, randomAccessFile, fileChannel));
 
             }
             return refCount;
@@ -408,13 +408,13 @@ public class FileUtils {
 
         private int RefCntDec(String filePath) {
             int refCount = 0;
-            if (this.mRefCountMap.containsKey(filePath)) {
-                FileLockCount fileLockCount = this.mRefCountMap.get(filePath);
-                int i = fileLockCount.mRefCount - 1;
-                fileLockCount.mRefCount = i;
+            if (this.refCountMap.containsKey(filePath)) {
+                FileLockCount fileLockCount = this.refCountMap.get(filePath);
+                int i = fileLockCount.refCount - 1;
+                fileLockCount.refCount = i;
                 refCount = i;
                 if (refCount <= 0) {
-                    this.mRefCountMap.remove(filePath);
+                    this.refCountMap.remove(filePath);
                 }
             }
             return refCount;
@@ -452,10 +452,10 @@ public class FileUtils {
             if (!lockFile.exists()) {
                 return;
             }
-            if (this.mRefCountMap.containsKey(lockFile.getAbsolutePath())) {
-                FileLockCount fileLockCount = this.mRefCountMap.get(lockFile.getAbsolutePath());
+            if (this.refCountMap.containsKey(lockFile.getAbsolutePath())) {
+                FileLockCount fileLockCount = this.refCountMap.get(lockFile.getAbsolutePath());
                 if (fileLockCount != null) {
-                    java.nio.channels.FileLock fileLock = fileLockCount.mFileLock;
+                    java.nio.channels.FileLock fileLock = fileLockCount.fileLock;
                     RandomAccessFile randomAccessFile = fileLockCount.fOs;
                     FileChannel fileChannel = fileLockCount.fChannel;
                     try {
@@ -480,13 +480,13 @@ public class FileUtils {
         private class FileLockCount {
             FileChannel fChannel;
             RandomAccessFile fOs;
-            java.nio.channels.FileLock mFileLock;
-            int mRefCount;
+            java.nio.channels.FileLock fileLock;
+            int refCount;
 
-            FileLockCount(java.nio.channels.FileLock fileLock, int mRefCount, RandomAccessFile fOs,
+            FileLockCount(java.nio.channels.FileLock fileLock, int refCount, RandomAccessFile fOs,
                           FileChannel fChannel) {
-                this.mFileLock = fileLock;
-                this.mRefCount = mRefCount;
+                this.fileLock = fileLock;
+                this.refCount = refCount;
                 this.fOs = fOs;
                 this.fChannel = fChannel;
             }

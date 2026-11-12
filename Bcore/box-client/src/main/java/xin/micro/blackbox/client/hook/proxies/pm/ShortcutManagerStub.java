@@ -125,15 +125,15 @@ public class ShortcutManagerStub extends BinderInvocationStub {
 
     /** 虚拟包 → 返回空 {@code ParceledListSlice}；否则交给真实服务。 */
     static class EmptySliceIfVirtualHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         EmptySliceIfVirtualHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -147,23 +147,23 @@ public class ShortcutManagerStub extends BinderInvocationStub {
 
     /** 虚拟包 → 返回给定值；否则交给真实服务。 */
     static class EmptyIfVirtualHook extends MethodHook {
-        private final String mName;
-        private final Object mResult;
+        private final String name;
+        private final Object result;
 
         EmptyIfVirtualHook(String name, Object result) {
-            this.mName = name;
-            this.mResult = result;
+            this.name = name;
+            this.result = result;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (targetsVirtualPackage(args)) {
-                return mResult;
+                return result;
             }
             return method.invoke(who, args);
         }

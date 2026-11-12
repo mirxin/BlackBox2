@@ -19,18 +19,18 @@ public class AppsViewModel extends BaseViewModel {
     }
 
     public void getInstalledApps(int userId) {
-        launchOnUI(() -> repo.getVmInstallList(userId, appsLiveData));
+        launchOnUi(() -> repo.getVmInstallList(userId, appsLiveData));
     }
 
     public void install(String source, int userId) {
-        launchOnUI(() -> repo.installApk(source, userId, resultLiveData));
+        launchOnUi(() -> repo.installApk(source, userId, resultLiveData));
     }
 
     public void unInstall(String packageName, int userId) {
-        launchOnUI(() -> repo.unInstall(packageName, userId, resultLiveData));
+        launchOnUi(() -> repo.unInstall(packageName, userId, resultLiveData));
     }
 
     public void launchApk(String packageName, int userId) {
-        launchOnUI(() -> repo.launchApk(packageName, userId, launchLiveData));
+        launchOnUi(() -> repo.launchApk(packageName, userId, launchLiveData));
     }
 }

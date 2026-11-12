@@ -16,15 +16,15 @@ public class LockSettingsStub extends BinderInvocationStub {
 
     private static final String SERVICE_NAME = "lock_settings";
 
-    private static final EmptyLockSettings sEmpty = new EmptyLockSettings();
+    private static final EmptyLockSettings empty = new EmptyLockSettings();
 
     public LockSettingsStub() {
-        super(sEmpty);
+        super(empty);
     }
 
     @Override
     protected Object getWho() {
-        return sEmpty;
+        return empty;
     }
 
     @Override

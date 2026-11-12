@@ -8,7 +8,7 @@ import android.os.Build;
 
 public class BuildCompat {
 
-    public static int getPreviewSDKInt() {
+    public static int getPreviewSdkInt() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 return Build.VERSION.PREVIEW_SDK_INT;
@@ -68,7 +68,7 @@ public class BuildCompat {
         return "samsung".equalsIgnoreCase(Build.BRAND) || "samsung".equalsIgnoreCase(Build.MANUFACTURER);
     }
 
-    public static boolean isEMUI() {
+    public static boolean isEmui() {
         if (Build.DISPLAY.toUpperCase().startsWith("EMUI")) {
             return true;
         }
@@ -76,7 +76,7 @@ public class BuildCompat {
         return property != null && property.contains("EmotionUI");
     }
 
-    public static boolean isMIUI() {
+    public static boolean isMiui() {
         return SystemPropertiesCompat.getInt("ro.miui.ui.version.code", 0) > 0;
     }
 
@@ -84,12 +84,12 @@ public class BuildCompat {
         return Build.DISPLAY.toLowerCase().contains("flyme");
     }
 
-    public static boolean isColorOS() {
+    public static boolean isColorOs() {
         return SystemPropertiesCompat.isExist("ro.build.version.opporom")
                 || SystemPropertiesCompat.isExist("ro.rom.different.version");
     }
 
-    public static boolean is360UI() {
+    public static boolean is360Ui() {
         String property = SystemPropertiesCompat.get("ro.build.uiversion");
         return property != null && property.toUpperCase().contains("360UI");
     }
@@ -103,31 +103,31 @@ public class BuildCompat {
     }
 
 
-    private static ROMType sRomType;
+    private static ROMType romType;
 
-    public static ROMType getROMType() {
-        if (sRomType == null) {
-            if (isEMUI()) {
-                sRomType = ROMType.EMUI;
-            } else if (isMIUI()) {
-                sRomType = ROMType.MIUI;
+    public static ROMType getRomType() {
+        if (romType == null) {
+            if (isEmui()) {
+                romType = ROMType.EMUI;
+            } else if (isMiui()) {
+                romType = ROMType.MIUI;
             } else if (isFlyme()) {
-                sRomType = ROMType.FLYME;
-            } else if (isColorOS()) {
-                sRomType = ROMType.COLOR_OS;
-            } else if (is360UI()) {
-                sRomType = ROMType._360;
+                romType = ROMType.FLYME;
+            } else if (isColorOs()) {
+                romType = ROMType.COLOR_OS;
+            } else if (is360Ui()) {
+                romType = ROMType._360;
             } else if (isLetv()) {
-                sRomType = ROMType.LETV;
+                romType = ROMType.LETV;
             } else if (isVivo()) {
-                sRomType = ROMType.VIVO;
+                romType = ROMType.VIVO;
             } else if (isSamsung()) {
-                sRomType = ROMType.SAMSUNG;
+                romType = ROMType.SAMSUNG;
             } else {
-                sRomType = ROMType.OTHER;
+                romType = ROMType.OTHER;
             }
         }
-        return sRomType;
+        return romType;
     }
 
     public enum ROMType {

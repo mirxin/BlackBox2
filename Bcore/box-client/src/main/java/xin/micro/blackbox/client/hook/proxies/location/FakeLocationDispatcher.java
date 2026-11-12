@@ -27,13 +27,13 @@ final class FakeLocationDispatcher {
         return INSTANCE;
     }
 
-    private final List<Object> mTransports = new ArrayList<>();
-    private final List<Object> mStatusTransports = new ArrayList<>();
-    private final List<Object> mNmeaTransports = new ArrayList<>();
-    private final Timer mTimer = new Timer("BB-FakeLocation", true);
-    private boolean mRunning;
+    private final List<Object> transports = new ArrayList<>();
+    private final List<Object> statusTransports = new ArrayList<>();
+    private final List<Object> nmeaTransports = new ArrayList<>();
+    private final Timer timer = new Timer("BB-FakeLocation", true);
+    private boolean running;
 
-    private final TimerTask mTask = new TimerTask() {
+    private final TimerTask task = new TimerTask() {
         @Override
         public void run() {
             dispatch();
@@ -50,15 +50,15 @@ final class FakeLocationDispatcher {
         if (!DeviceConfig.get().hasFakeLocation()) {
             return;
         }
-        synchronized (mTransports) {
-            if (!mTransports.contains(transport)) {
-                mTransports.add(transport);
+        synchronized (transports) {
+            if (!transports.contains(transport)) {
+                transports.add(transport);
             }
         }
         synchronized (this) {
-            if (!mRunning) {
-                mRunning = true;
-                mTimer.scheduleAtFixedRate(mTask, 1000, 1000);
+            if (!running) {
+                running = true;
+                timer.scheduleAtFixedRate(task, 1000, 1000);
             }
         }
     }
@@ -67,25 +67,25 @@ final class FakeLocationDispatcher {
         if (transport == null) {
             return;
         }
-        synchronized (mTransports) {
-            mTransports.remove(transport);
+        synchronized (transports) {
+            transports.remove(transport);
         }
     }
 
     void addStatus(Object transport) {
-        addToList(mStatusTransports, transport);
+        addToList(statusTransports, transport);
     }
 
     void removeStatus(Object transport) {
-        removeFromList(mStatusTransports, transport);
+        removeFromList(statusTransports, transport);
     }
 
     void addNmea(Object transport) {
-        addToList(mNmeaTransports, transport);
+        addToList(nmeaTransports, transport);
     }
 
     void removeNmea(Object transport) {
-        removeFromList(mNmeaTransports, transport);
+        removeFromList(nmeaTransports, transport);
     }
 
     private static void addToList(List<Object> list, Object item) {
@@ -109,14 +109,14 @@ final class FakeLocationDispatcher {
     }
 
     void clear() {
-        synchronized (mTransports) {
-            mTransports.clear();
+        synchronized (transports) {
+            transports.clear();
         }
-        synchronized (mStatusTransports) {
-            mStatusTransports.clear();
+        synchronized (statusTransports) {
+            statusTransports.clear();
         }
-        synchronized (mNmeaTransports) {
-            mNmeaTransports.clear();
+        synchronized (nmeaTransports) {
+            nmeaTransports.clear();
         }
     }
 
@@ -126,11 +126,11 @@ final class FakeLocationDispatcher {
             return;
         }
         List<Object> snapshot;
-        synchronized (mTransports) {
-            if (mTransports.isEmpty()) {
+        synchronized (transports) {
+            if (transports.isEmpty()) {
                 return;
             }
-            snapshot = new ArrayList<>(mTransports);
+            snapshot = new ArrayList<>(transports);
         }
         Location location = LocationManagerStub.createFakeLocation();
         for (Object transport : snapshot) {
@@ -146,15 +146,15 @@ final class FakeLocationDispatcher {
         double latitude = location.getLatitude();
         double longitude = location.getLongitude();
         List<Object> statusTransports;
-        synchronized (mStatusTransports) {
-            statusTransports = new ArrayList<>(mStatusTransports);
+        synchronized (this.statusTransports) {
+            statusTransports = new ArrayList<>(this.statusTransports);
         }
         for (Object transport : statusTransports) {
             FakeGpsStatus.invokeSvStatusChanged(transport, latitude, longitude);
         }
         List<Object> nmeaTransports;
-        synchronized (mNmeaTransports) {
-            nmeaTransports = new ArrayList<>(mNmeaTransports);
+        synchronized (this.nmeaTransports) {
+            nmeaTransports = new ArrayList<>(this.nmeaTransports);
         }
         for (Object transport : nmeaTransports) {
             FakeGpsStatus.invokeNmeaReceived(transport, latitude, longitude);

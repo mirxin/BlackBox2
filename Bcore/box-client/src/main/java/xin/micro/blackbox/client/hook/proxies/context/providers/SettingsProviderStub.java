@@ -28,7 +28,7 @@ import xin.micro.blackbox.utils.Slog;
  */
 public class SettingsProviderStub extends ClassInvocationStub implements VContentProvider {
     private static final String TAG = "SettingsProviderStub";
-    private IInterface mBase;
+    private IInterface base;
 
     // SettingsProvider 的 call 协议常量（对应 android.provider.Settings 中的 CALL_METHOD_*）
     private static final String KEY_VALUE = "value";                       // NameValueTable.VALUE
@@ -42,21 +42,21 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
      * 虚拟应用没有真实的 WRITE_SETTINGS 权限，直接转发给系统 provider 会被以
      * SecurityException 拒绝；这里把写入拦截在容器内部，保证应用自身读写一致。
      */
-    private static final Map<String, String> sVirtualSettings =
+    private static final Map<String, String> virtualSettings =
             Collections.synchronizedMap(new HashMap<String, String>());
 
     private static final Object NOT_HANDLED = new Object();
 
     @Override
     public IInterface wrapper(IInterface contentProviderProxy, String appPkg) {
-        mBase = contentProviderProxy;
+        base = contentProviderProxy;
         injectHook();
         return (IInterface) getProxyInvocation();
     }
 
     @Override
     protected Object getWho() {
-        return mBase;
+        return base;
     }
 
     @Override
@@ -156,7 +156,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         // 写入：保存到虚拟存储并返回成功，不再请求系统 provider
         if (command.startsWith("PUT_")) {
             if (name != null) {
-                sVirtualSettings.put(storeKey(namespace, name, userId),
+                virtualSettings.put(storeKey(namespace, name, userId),
                         extras != null ? extras.getString(KEY_VALUE) : null);
                 invalidateSettingCache(namespace, name);
             }
@@ -166,7 +166,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         // 删除：从虚拟存储移除
         if (command.startsWith("DELETE_")) {
             if (name != null) {
-                sVirtualSettings.remove(storeKey(namespace, name, userId));
+                virtualSettings.remove(storeKey(namespace, name, userId));
                 invalidateSettingCache(namespace, name);
             }
             return new Bundle();
@@ -176,9 +176,9 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         if (command.startsWith("GET_")) {
             if (name != null) {
                 String key = storeKey(namespace, name, userId);
-                if (sVirtualSettings.containsKey(key)) {
+                if (virtualSettings.containsKey(key)) {
                     Bundle result = new Bundle();
-                    result.putString(KEY_VALUE, sVirtualSettings.get(key));
+                    result.putString(KEY_VALUE, virtualSettings.get(key));
                     return result;
                 }
             }
@@ -202,7 +202,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
             if (compositeName == null) {
                 continue;
             }
-            sVirtualSettings.put(storeKey("config", compositeName, userId), entry.getValue());
+            virtualSettings.put(storeKey("config", compositeName, userId), entry.getValue());
             invalidateSettingCache("config", compositeName);
         }
     }
@@ -341,7 +341,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
             // 这个 wrapper 会随 ContentProviderHolder 一起被序列化进访客进程，
             // 只能带一个真正的 Binder 过去；把 call 事务引回本对象，settings 的
             // 虚拟读写才不会因为宿主没有 WRITE_SETTINGS 而失败。
-            IBinder raw = (IBinder) method.invoke(mBase, args);
+            IBinder raw = (IBinder) method.invoke(base, args);
             return ProviderCallBridge.wrap(raw, this);
         }
 
@@ -364,7 +364,7 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
         }
 
         try {
-            return method.invoke(mBase, args);
+            return method.invoke(base, args);
         } catch (Throwable e) {
             Throwable cause = e.getCause();
             if (cause instanceof SecurityException) {

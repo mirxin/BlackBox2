@@ -21,17 +21,17 @@ import xin.micro.blackbox.utils.Slog;
  */
 public class ContentProviderStub extends ClassInvocationStub implements VContentProvider {
     public static final String TAG = "ContentProviderStub";
-    private IInterface mBase;
+    private IInterface base;
 
     public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
-        mBase = contentProviderProxy;
+        base = contentProviderProxy;
         injectHook();
         return (IInterface) getProxyInvocation();
     }
 
     @Override
     protected Object getWho() {
-        return mBase;
+        return base;
     }
 
     @Override
@@ -47,7 +47,7 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) {
-            return method.invoke(mBase, args);
+            return method.invoke(base, args);
         }
         
         if (args != null && args.length > 0) {
@@ -63,7 +63,7 @@ public class ContentProviderStub extends ClassInvocationStub implements VContent
         }
         
         try {
-            return method.invoke(mBase, args);
+            return method.invoke(base, args);
         } catch (Throwable e) {
             Throwable cause = e.getCause();
             if (cause != null) {

@@ -19,9 +19,9 @@ public class VMCore {
             System.loadLibrary("vmcore");
             loaded = true;
             // 先把模块列表跑起来（hide / io / syscall 装 hook）。此时还不知道 vpid，
-            // link 只准备好状态、不注册；随后 setVPID(vpid) 再真正注册并阻塞等
+            // link 只准备好状态、不注册；随后 native_setVpid(vpid) 再真正注册并阻塞等
             // clientconfig，配置到了 io 层按快照自动生效。
-            initPreload();
+            native_initPreload();
             Log.i(TAG, "vmcore library loaded successfully");
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "Failed to load vmcore library", e);
@@ -39,23 +39,23 @@ public class VMCore {
      * 之后 io 重定向所需的配置就已齐全，不再需要 setUserId /
      * setInternalDirectoryPrefix / setExternalDirectoryPrefix / setHostPackageName。</p>
      */
-    public static native void setVPID(int vpid);
+    public static native void native_setVpid(int vpid);
 
     /**
      * 触发 preload 初始化（隐藏 / io / syscall 等模块）。
      * 与访客 vmpreload.so 的构造函数共用同一套模块回调，幂等。
      */
     //private
-    public static native void initPreload();// early
+    public static native void native_initPreload();// early
 
-    public static native void initIORedirect();
+    public static native void native_initIoRedirect();
 
     /**
      * 覆写 {@code android.os.Build} 的静态字段（BRAND / MANUFACTURER / MODEL /
      * PRODUCT / DEVICE / BOARD / HARDWARE），使 guest 进程读到伪造的设备信息。
      * 必须在 ART 已启动后、业务代码读取 Build 字段之前调用。
      */
-    public static native void fakeBuild();
+    public static native void native_fakeBuild();
 
 
     /**
@@ -76,12 +76,12 @@ public class VMCore {
      *   <li>1&lt;&lt;6 fake-build —— 伪造 android.os.Build 静态字段</li>
      * </ul>
      *
-     * <p>调用前建议先 getHideFeatures() 取出当前值再按位修改，否则会整体覆盖。
+     * <p>调用前建议先 native_getHideFeatures() 取出当前值再按位修改，否则会整体覆盖。
      * 已经安装的 hook 不会被卸载；关闭某一项只是让它在之后的回调里不再改写。
      */
-    public static native void setHideFeatures(int features);
+    public static native void native_setHideFeatures(int features);
 
-    public static native int getHideFeatures();
+    public static native int native_getHideFeatures();
 
     /** 库是否已经加载成功（加载失败时广播/自杀入口不可用）。 */
     public static boolean isLoaded() {

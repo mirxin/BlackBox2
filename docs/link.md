@@ -274,11 +274,11 @@ graph TD
     D -->|"找不到"| E["回 kErrPermission"]
 ```
 
-**子进程路径（isChild=1）。** 客户端读到 `BOX_VPID` 就说明自己是被 exec 出来的：那个值是**父进程**的 vpid。它把 `isChild=1` 与父 vpid 一起上报，service 调 `LinkEncapsulation.resolveChild(parentVpid, pid)` → `BProcessManager.createChildProcess(...)` 从**子孙池**（从 `StubManifest.CHILD_VPID_START = 100` 起递增，不占 0..99 的 stub 槽位）里取一个空闲号、登记一条只进 `mPidsSelfLocked` 的子孙记录，再按新 vpid 把完整 clientconfig 回给客户端。子孙记录不进 `mProcessMap` —— 它们与父进程同进程名，进索引会互相覆盖。
+**子进程路径（isChild=1）。** 客户端读到 `BOX_VPID` 就说明自己是被 exec 出来的：那个值是**父进程**的 vpid。它把 `isChild=1` 与父 vpid 一起上报，service 调 `LinkEncapsulation.resolveChild(parentVpid, pid)` → `BProcessManager.createChildProcess(...)` 从**子孙池**（从 `StubManifest.CHILD_VPID_START = 100` 起递增，不占 0..99 的 stub 槽位）里取一个空闲号、登记一条只进 `pidsSelfLocked` 的子孙记录，再按新 vpid 把完整 clientconfig 回给客户端。子孙记录不进 `processMap` —— 它们与父进程同进程名，进索引会互相覆盖。
 
-**零级（主路径，isChild=0）：按 vpid 解析。** ART 进程由 Java 侧 `VMCore.setVPID(vpid)` 告知自己的 vpid，service 用它查 `BProcessManager.findProcessByVpid(vpid)`。
+**零级（主路径，isChild=0）：按 vpid 解析。** ART 进程由 Java 侧 `VMCore.native_setVpid(vpid)` 告知自己的 vpid，service 用它查 `BProcessManager.findProcessByVpid(vpid)`。
 
-**第一级：Java 解析器。** `LinkEncapsulation.resolveClient(pid)` 走 `BProcessManager.get().findProcessByPid(pid)`，查出 `vuid,userId,packageName,processName` 交给 native。虚拟应用的所有进程都在 `mPidsSelfLocked` 里有记录。
+**第一级：Java 解析器。** `LinkEncapsulation.resolveClient(pid)` 走 `BProcessManager.get().findProcessByPid(pid)`，查出 `vuid,userId,packageName,processName` 交给 native。虚拟应用的所有进程都在 `pidsSelfLocked` 里有记录。
 
 **第三级：祖先链继承。** 沿 `/proc/<pid>/stat` 的 ppid 往上找（`Bcore/src/main/jni/link/link_ancestry`，最多 32 层、不含自身），第一个已注册的祖先就是答案。这一级专门服务没有 ART、也不认识环境变量的进程：
 
@@ -541,7 +541,7 @@ box::io::set_host_package_name(...)
 box::io::refresh_redirect_snapshot();              // 让 io 重定向立刻看到新快照
 ```
 
-子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.setVPID(vpid)` 补上同一个入口。
+子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.native_setVpid(vpid)` 补上同一个入口。
 
 ### 互相调用 native 函数
 
@@ -620,17 +620,17 @@ byte[] reply = LinkEncapsulation.invokeClient(pid, 1, new byte[0]);
 | 方法 | native | 说明 |
 | --- | --- | --- |
 | `isLoaded()` | — | 库是否加载成功 |
-| `installResolvers()` | `nInstallResolvers` | 装身份 / 配置解析器，**必须在 `startSocketServer` 之前** |
-| `startSocketServer()` | `nStartSocketServer` | 打开 socket 通道（幂等） |
-| `getClientCount()` | `nClientCount` | 已注册进程数 |
-| `getClientSnapshot()` | `nClientSnapshot` | 每项 `"pid,vpid,parentVpid,vuid,userId,packageName,processName"` |
-| `setHiddenLibraries(List<String>)` | `nSetHiddenLibraries` | 整份替换 |
-| `setRemoteConfig(...)` | `nSetRemoteConfig` | 兜底配置 + 推送 |
-| `quit(int)` | `nQuit` | `<= 0` 广播 |
-| `invokeClient(int,int,byte[])` | `nInvokeClient` | 反向调用 |
-| `release()` | `nShutdown` | 关闭监听并清空注册表 |
+| `installResolvers()` | `native_installResolvers` | 装身份 / 配置解析器，**必须在 `startSocketServer` 之前** |
+| `startSocketServer()` | `native_startSocketServer` | 打开 socket 通道（幂等） |
+| `getClientCount()` | `native_clientCount` | 已注册进程数 |
+| `getClientSnapshot()` | `native_clientSnapshot` | 每项 `"pid,vpid,parentVpid,vuid,userId,packageName,processName"` |
+| `setHiddenLibraries(List<String>)` | `native_setHiddenLibraries` | 整份替换 |
+| `setRemoteConfig(...)` | `native_setRemoteConfig` | 兜底配置 + 推送 |
+| `quit(int)` | `native_quit` | `<= 0` 广播 |
+| `invokeClient(int,int,byte[])` | `native_invokeClient` | 反向调用 |
+| `release()` | `native_shutdown` | 关闭监听并清空注册表 |
 
-native 方法统一带 `n` 前缀：Java 包装方法的签名与 native 方法一致，同名同参就是重复定义。
+native 方法统一带 `native_` 前缀：Java 包装方法的签名与 native 方法一致，同名同参就是重复定义，加前缀才能区分。
 
 两个 `@Keep` 静态回调由 native 在 socket 读线程上**同步**调用，所以必须快、不能阻塞：
 
@@ -688,7 +688,7 @@ graph TD
 ```
 
 - `LinkRepository` 用 `ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle)` + `BundleCompat.getBinder` + `ILinkManager.Stub.asInterface` 拿服务，`volatile` 缓存 + `isBinderAlive()` 校验，所有方法 catch `RemoteException | RuntimeException` 并 `invalidate()` 重取。
-- 每行格式 `pid,vpid,parentVpid,vuid,userId,packageName,processName`，由 `nClientSnapshot` 用 `snprintf` 拼出。`LinkProcess.parse` 用 `split(",", 7)` —— 包名和进程名里不会有逗号，但**进程名可能为空**，所以不能要求切出 7 段以上。
+- 每行格式 `pid,vpid,parentVpid,vuid,userId,packageName,processName`，由 `native_clientSnapshot` 用 `snprintf` 拼出。`LinkProcess.parse` 用 `split(",", 7)` —— 包名和进程名里不会有逗号，但**进程名可能为空**，所以不能要求切出 7 段以上。
 - 列表里会同时出现：虚拟应用主进程、fork 出来的子进程、exec 出来的 `sh` / `logcat` / `grep`。它们走的是**同一条** socket 通道，界面不区分来源。
 
 ## 排查

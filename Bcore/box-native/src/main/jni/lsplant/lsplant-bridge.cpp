@@ -15,13 +15,13 @@
 extern "C" {
 
 JNIEXPORT jobject JNICALL
-Java_xin_micro_blackbox_lsplant_LSPlantHook_nativeHookMethod(JNIEnv *env,
+Java_xin_micro_blackbox_lsplant_LSPlantHook_native_1hookMethod(JNIEnv *env,
                                                              jclass clazz,
                                                              jobject target,
                                                              jobject hooker_object,
                                                              jobject callback_method) {
     if (env == nullptr || target == nullptr || hooker_object == nullptr || callback_method == nullptr) {
-        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "nativeHookMethod: invalid arguments");
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "native_hookMethod: invalid arguments");
         return nullptr;
     }
 
@@ -30,11 +30,11 @@ Java_xin_micro_blackbox_lsplant_LSPlantHook_nativeHookMethod(JNIEnv *env,
 }
 
 JNIEXPORT jboolean JNICALL
-Java_xin_micro_blackbox_lsplant_LSPlantHook_nativeUnhookMethod(JNIEnv *env,
+Java_xin_micro_blackbox_lsplant_LSPlantHook_native_1unhookMethod(JNIEnv *env,
                                                                jclass clazz,
                                                                jobject target) {
     if (env == nullptr || target == nullptr) {
-        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "nativeUnhookMethod: invalid arguments");
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "native_unhookMethod: invalid arguments");
         return false;
     }
 
@@ -43,7 +43,7 @@ Java_xin_micro_blackbox_lsplant_LSPlantHook_nativeUnhookMethod(JNIEnv *env,
 }
 
 JNIEXPORT jboolean JNICALL
-Java_xin_micro_blackbox_lsplant_LSPlantHook_nativeIsHooked(JNIEnv *env,
+Java_xin_micro_blackbox_lsplant_LSPlantHook_native_1isHooked(JNIEnv *env,
                                                            jclass clazz,
                                                            jobject target) {
     if (env == nullptr || target == nullptr) {

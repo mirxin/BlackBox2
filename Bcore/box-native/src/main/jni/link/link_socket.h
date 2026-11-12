@@ -69,7 +69,7 @@ namespace box::link::sock
     // 客户端不再自报包名 / vuid 之类的提示。
     //
     // report_as_child 决定 seed.vpid 的语义：
-    //   * false —— 这是本进程**自己**的 vpid（{@code VMCore.setVPID} 从 clientconfig
+    //   * false —— 这是本进程**自己**的 vpid（{@code VMCore.native_setVpid} 从 clientconfig
     //     拿到的值）。service 按它查 ProcessRecord，回包就是本进程的身份。
     //   * true  —— 这是本进程**父进程**的 vpid（从 BOX_VPID 继承来的，或者 fork 继承
     //     来的）。本进程还没有自己的 vpid，service 会新分配一个、登记子孙记录，并把

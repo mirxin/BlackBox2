@@ -35,7 +35,7 @@ namespace box::link
     // 告诉本进程自己的 vpid，并按需同步注册 + 等待 clientconfig。
     //
     // 这是给 ART 进程用的：zygote fork 出来的进程没有 BOX_VPID，Java 侧在
-    // ClientConfig 到手后调 VMCore.setVPID(vpid) 补上。返回 false 表示注册失败或
+    // ClientConfig 到手后调 VMCore.native_setVpid(vpid) 补上。返回 false 表示注册失败或
     // （wait_for_config 时）等配置超时。
     bool set_vpid(int32_t vpid, bool wait_for_config);
 

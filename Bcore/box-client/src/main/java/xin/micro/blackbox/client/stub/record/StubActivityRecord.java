@@ -14,22 +14,22 @@ import android.content.pm.ActivityInfo;
 public class StubActivityRecord {
     public static final String KEY_ACTIVITY_RECORD_ID = "_VM_|_activity_record_id_v_";
 
-    public int mUserId;
-    public ActivityInfo mActivityInfo;
-    public Intent mTarget;
+    public int userId;
+    public ActivityInfo activityInfo;
+    public Intent target;
     /**
      * Identifier of the server side {@code ActivityRecord}. It is a plain String on purpose: the
      * record Binder is created in the server process, so it is only ever a BinderProxy in the
      * client process and can not be cast back to an ActivityRecord when the client reports the
      * activity as created.
      */
-    public String mActivityRecordId;
+    public String activityRecordId;
 
     public StubActivityRecord(int userId, ActivityInfo activityInfo, Intent target, String activityRecordId) {
-        mUserId = userId;
-        mActivityInfo = activityInfo;
-        mTarget = target;
-        mActivityRecordId = activityRecordId;
+        this.userId = userId;
+        this.activityInfo = activityInfo;
+        this.target = target;
+        this.activityRecordId = activityRecordId;
     }
 
     public static void saveStub(Intent shadow, Intent target, ActivityInfo activityInfo, String activityRecordId, int userId) {

@@ -22,7 +22,6 @@ import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.hook.fixer.ActivityFixer;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
-import xin.micro.blackbox.client.arthook.QQHacker;
 // import xin.micro.blackbox.utils.HackAppUtils;
 
 /**
@@ -52,11 +51,11 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public void injectHook() {
         try {
-            Instrumentation mInstrumentation = getCurrInstrumentation();
-            if (mInstrumentation == this || checkInstrumentation(mInstrumentation))
+            Instrumentation instrumentation = getCurrInstrumentation();
+            if (instrumentation == this || checkInstrumentation(instrumentation))
                 return;
-            base = (Instrumentation) mInstrumentation;
-            root = (Instrumentation) mInstrumentation;
+            base = (Instrumentation) instrumentation;
+            root = (Instrumentation) instrumentation;
             ActivityThread.mInstrumentation.set(BClient.mainThread(), this);
         } catch (Exception e) {
             e.printStackTrace();
@@ -137,7 +136,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
-        // QQHacker.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkActivityCallback();
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
         ActivityInfo info = mirror.android.app.Activity.mActivityInfo.get(activity);

@@ -21,46 +21,46 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 用于管理 Android Service 绑定的记录类
  */
 public class ServiceRecord {
-    private Service mService;
-    private Map<Intent.FilterComparison, BoundInfo> mBounds = new HashMap<>();
+    private Service service;
+    private Map<Intent.FilterComparison, BoundInfo> bounds = new HashMap<>();
     private boolean rebind;
-    private int mStartId;
+    private int startId;
 
     public class BoundInfo {
-        private IBinder mIBinder;
-        private AtomicInteger mBindCount = new AtomicInteger(0);
+        private IBinder iBinder;
+        private AtomicInteger bindCount = new AtomicInteger(0);
 
         public int incrementAndGetBindCount() {
-            return mBindCount.incrementAndGet();
+            return bindCount.incrementAndGet();
         }
 
         public int decrementAndGetBindCount() {
-            return mBindCount.decrementAndGet();
+            return bindCount.decrementAndGet();
         }
 
         public IBinder getIBinder() {
-            return mIBinder;
+            return iBinder;
         }
 
-        public void setIBinder(IBinder IBinder) {
-            mIBinder = IBinder;
+        public void setIBinder(IBinder binder) {
+            iBinder = binder;
         }
     }
 
     public int getStartId() {
-        return mStartId;
+        return startId;
     }
 
     public void setStartId(int startId) {
-        mStartId = startId;
+        this.startId = startId;
     }
 
     public Service getService() {
-        return mService;
+        return service;
     }
 
     public void setService(Service service) {
-        mService = service;
+        this.service = service;
     }
 
     public IBinder getBinder(Intent intent) {
@@ -78,7 +78,7 @@ public class ServiceRecord {
         BoundInfo boundInfo = getOrCreateBoundInfo(intent);
         if (boundInfo == null) {
             boundInfo = new BoundInfo();
-            mBounds.put(filterComparison, boundInfo);
+            bounds.put(filterComparison, boundInfo);
         }
         boundInfo.setIBinder(iBinder);
         try {
@@ -86,7 +86,7 @@ public class ServiceRecord {
                 @Override
                 public void binderDied() {
                     iBinder.unlinkToDeath(this, 0);
-                    mBounds.remove(filterComparison);
+                    bounds.remove(filterComparison);
                 }
             }, 0);
         } catch (RemoteException e) {
@@ -101,12 +101,12 @@ public class ServiceRecord {
 
     public boolean decreaseConnectionCount(Intent intent) {
         Intent.FilterComparison filterComparison = new Intent.FilterComparison(intent);
-        BoundInfo boundInfo = mBounds.get(filterComparison);
+        BoundInfo boundInfo = bounds.get(filterComparison);
         if (boundInfo == null)
             return true;
         int i = boundInfo.decrementAndGetBindCount();
         if (i <= 0) {
-//            mBounds.remove(filterComparison);
+//            bounds.remove(filterComparison);
             return true;
         }
         return false;
@@ -114,10 +114,10 @@ public class ServiceRecord {
 
     public BoundInfo getOrCreateBoundInfo(Intent intent) {
         Intent.FilterComparison filterComparison = new Intent.FilterComparison(intent);
-        BoundInfo boundInfo = mBounds.get(filterComparison);
+        BoundInfo boundInfo = bounds.get(filterComparison);
         if (boundInfo == null) {
             boundInfo = new BoundInfo();
-            mBounds.put(filterComparison, boundInfo);
+            bounds.put(filterComparison, boundInfo);
         }
         return boundInfo;
     }

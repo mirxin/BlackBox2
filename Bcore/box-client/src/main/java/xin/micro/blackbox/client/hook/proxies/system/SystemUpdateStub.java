@@ -16,15 +16,15 @@ public class SystemUpdateStub extends BinderInvocationStub {
 
     private static final String SERVICE_NAME = "system_update";
 
-    private static final EmptySystemUpdateManagerImpl sEmpty = new EmptySystemUpdateManagerImpl();
+    private static final EmptySystemUpdateManagerImpl empty = new EmptySystemUpdateManagerImpl();
 
     public SystemUpdateStub() {
-        super(sEmpty);
+        super(empty);
     }
 
     @Override
     protected Object getWho() {
-        return sEmpty;
+        return empty;
     }
 
     @Override

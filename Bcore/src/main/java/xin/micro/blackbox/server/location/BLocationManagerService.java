@@ -33,10 +33,10 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     public static final String TAG = "BLocationManagerService";
 
-    private static final BLocationManagerService sService = new BLocationManagerService();
+    private static final BLocationManagerService service = new BLocationManagerService();
 
-    private final SparseArray<HashMap<String, BLocationConfig>> mLocationConfigs = new SparseArray<>();
-    private final BLocationConfig mGlobalConfig = new BLocationConfig();
+    private final SparseArray<HashMap<String, BLocationConfig>> locationConfigs = new SparseArray<>();
+    private final BLocationConfig globalConfig = new BLocationConfig();
 
     /**
      * 从一份 {@link BLocationConfig} 里取字段。用自建接口而不是 {@code java.util.function.Function}：
@@ -47,16 +47,16 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     public static BLocationManagerService get() {
-        return sService;
+        return service;
     }
 
     private BLocationConfig getOrCreateConfig(int userId, String pkg) {
         String key = pkg != null ? pkg : "";
-        synchronized (mLocationConfigs) {
-            HashMap<String, BLocationConfig> packages = mLocationConfigs.get(userId);
+        synchronized (locationConfigs) {
+            HashMap<String, BLocationConfig> packages = locationConfigs.get(userId);
             if (packages == null) {
                 packages = new HashMap<>();
-                mLocationConfigs.put(userId, packages);
+                locationConfigs.put(userId, packages);
             }
             BLocationConfig config = packages.get(key);
             if (config == null) {
@@ -77,8 +77,8 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             case BLocationConfig.OWN_MODE:
                 return own.get(config);
             case BLocationConfig.GLOBAL_MODE:
-                synchronized (mGlobalConfig) {
-                    return own.get(mGlobalConfig);
+                synchronized (globalConfig) {
+                    return own.get(globalConfig);
                 }
             case BLocationConfig.CLOSE_MODE:
             default:
@@ -93,7 +93,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setPattern(int userId, String pkg, int pattern) {
-        synchronized (mLocationConfigs) {
+        synchronized (locationConfigs) {
             getOrCreateConfig(userId, pkg).pattern = pattern;
         }
         save();
@@ -101,7 +101,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setLocation(int userId, String pkg, BLocation location) {
-        synchronized (mLocationConfigs) {
+        synchronized (locationConfigs) {
             getOrCreateConfig(userId, pkg).location = location;
         }
         save();
@@ -114,22 +114,22 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setGlobalLocation(BLocation location) {
-        synchronized (mGlobalConfig) {
-            mGlobalConfig.location = location;
+        synchronized (globalConfig) {
+            globalConfig.location = location;
         }
         save();
     }
 
     @Override
     public BLocation getGlobalLocation() {
-        synchronized (mGlobalConfig) {
-            return mGlobalConfig.location;
+        synchronized (globalConfig) {
+            return globalConfig.location;
         }
     }
 
     @Override
     public void setCell(int userId, String pkg, BCell cell) {
-        synchronized (mLocationConfigs) {
+        synchronized (locationConfigs) {
             getOrCreateConfig(userId, pkg).cell = cell;
         }
         save();
@@ -142,7 +142,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setAllCell(int userId, String pkg, List<BCell> cells) {
-        synchronized (mLocationConfigs) {
+        synchronized (locationConfigs) {
             getOrCreateConfig(userId, pkg).allCell = cells;
         }
         save();
@@ -155,7 +155,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setNeighboringCell(int userId, String pkg, List<BCell> cells) {
-        synchronized (mLocationConfigs) {
+        synchronized (locationConfigs) {
             getOrCreateConfig(userId, pkg).neighboringCellInfo = cells;
         }
         save();
@@ -168,32 +168,32 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setGlobalCell(BCell cell) {
-        synchronized (mGlobalConfig) {
-            mGlobalConfig.cell = cell;
+        synchronized (globalConfig) {
+            globalConfig.cell = cell;
         }
         save();
     }
 
     @Override
     public void setGlobalAllCell(List<BCell> cells) {
-        synchronized (mGlobalConfig) {
-            mGlobalConfig.allCell = cells;
+        synchronized (globalConfig) {
+            globalConfig.allCell = cells;
         }
         save();
     }
 
     @Override
     public void setGlobalNeighboringCell(List<BCell> cells) {
-        synchronized (mGlobalConfig) {
-            mGlobalConfig.neighboringCellInfo = cells;
+        synchronized (globalConfig) {
+            globalConfig.neighboringCellInfo = cells;
         }
         save();
     }
 
     @Override
     public List<BCell> getGlobalNeighboringCell() {
-        synchronized (mGlobalConfig) {
-            return mGlobalConfig.neighboringCellInfo;
+        synchronized (globalConfig) {
+            return globalConfig.neighboringCellInfo;
         }
     }
 
@@ -208,8 +208,8 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     // ---------------------------------------------------------------------------------------------
 
     public void save() {
-        synchronized (mGlobalConfig) {
-            synchronized (mLocationConfigs) {
+        synchronized (globalConfig) {
+            synchronized (locationConfigs) {
                 ParcelFileUtils.writeAtomically(
                         BEnvironmentX.PrivateRoot.System.Config.getFakeLocationConf(),
                         this::writeConfig);
@@ -218,11 +218,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     private void writeConfig(android.os.Parcel parcel) {
-        mGlobalConfig.writeToParcel(parcel, 0);
-        parcel.writeInt(mLocationConfigs.size());
-        for (int i = 0; i < mLocationConfigs.size(); i++) {
-            int userId = mLocationConfigs.keyAt(i);
-            HashMap<String, BLocationConfig> packages = mLocationConfigs.valueAt(i);
+        globalConfig.writeToParcel(parcel, 0);
+        parcel.writeInt(locationConfigs.size());
+        for (int i = 0; i < locationConfigs.size(); i++) {
+            int userId = locationConfigs.keyAt(i);
+            HashMap<String, BLocationConfig> packages = locationConfigs.valueAt(i);
             parcel.writeInt(userId);
             parcel.writeInt(packages.size());
             for (Map.Entry<String, BLocationConfig> entry : packages.entrySet()) {
@@ -245,16 +245,16 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     private void readConfig(android.os.Parcel parcel) {
         BLocationConfig global = BLocationConfig.CREATOR.createFromParcel(parcel);
-        synchronized (mGlobalConfig) {
-            mGlobalConfig.pattern = global.pattern;
-            mGlobalConfig.location = global.location;
-            mGlobalConfig.cell = global.cell;
-            mGlobalConfig.allCell = global.allCell;
-            mGlobalConfig.neighboringCellInfo = global.neighboringCellInfo;
+        synchronized (globalConfig) {
+            globalConfig.pattern = global.pattern;
+            globalConfig.location = global.location;
+            globalConfig.cell = global.cell;
+            globalConfig.allCell = global.allCell;
+            globalConfig.neighboringCellInfo = global.neighboringCellInfo;
         }
 
-        synchronized (mLocationConfigs) {
-            mLocationConfigs.clear();
+        synchronized (locationConfigs) {
+            locationConfigs.clear();
             int userCount = parcel.readInt();
             for (int i = 0; i < userCount; i++) {
                 int userId = parcel.readInt();
@@ -264,7 +264,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                     String pkg = parcel.readString();
                     packages.put(pkg, BLocationConfig.CREATOR.createFromParcel(parcel));
                 }
-                mLocationConfigs.put(userId, packages);
+                locationConfigs.put(userId, packages);
             }
         }
     }

@@ -46,11 +46,11 @@
 
 文件：`Bcore/src/main/java/xin/micro/blackbox/server/ServiceManager.java`（`class:26`）
 
-- 单例 `sServiceManager` 双重检查锁（`get():34-46`）。
+- 单例 `serviceManager` 双重检查锁（`get():34-46`）。
 - 构造器 `ServiceManager():52-64` 一次性 `caches.put(...)` **8 个**服务（上表「是」的 8 行），
-  随后 `mCaches = Collections.unmodifiableMap(caches)`（`:63`）——表建好后只读。
+  随后 `caches = Collections.unmodifiableMap(caches)`（`:63`）——表建好后只读。
 - `getService(String name):48` → `get().getServiceInternal(name)`；`getServiceInternal():66-68` 只是
-  `mCaches.get(name)`，**没有任何兜底逻辑**。
+  `caches.get(name)`，**没有任何兜底逻辑**。
 
 **差异说明（按当前源码，不臆测）**
 - `ACCOUNT_MANAGER` 常量存在，`BAccountManagerService`
@@ -92,12 +92,12 @@ client 文件在 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/manag
 | `BNotificationManager` | `IBNotificationManagerService.aidl` | `server/notification/BNotificationManagerService` | `notification_manager` |
 | `BLocationManager` | `IBLocationManagerService.aidl` | `server/location/BLocationManagerService` | `location_manager` |
 | `BAccountManager` | `IBAccountManagerService.aidl` | `server/accounts/BAccountManagerService` | `account_manager`（未注册） |
-| `BLinkManager` | `ILinkManager.aidl` | `server/BLinkManagerService.java:24` | `link_manager` |
+| `BLinkManager` | `ILinkManager.aidl` | `server/link/BLinkManagerService.java:25` | `link_manager` |
 
 `BlackManager`（`client/managers/BlackManager.java:18`）是这些门面的基类：
 `getService():20` → `ServicesMain.getInstance().getService(getServiceName()):25`；`ServicesMain`
 （`client/managers/ServicesMain.java:31`）用 `ProviderCall.callSafely(StubManifest.getBindProvider(),
-"VM", ..., bundle)` 走 `BindProvider` 拿远程 binder，并缓存在 `mServices` 里，收到
+"VM", ..., bundle)` 走 `BindProvider` 拿远程 binder，并缓存在 `services` 里，收到
 `DeadObjectException` 时 `invalidate(name):66` 丢弃重取。
 
 ---
@@ -172,7 +172,7 @@ IBActivityManagerService.startActivity(Intent intent, int userId)     :419
 
 | 符号 | 行 | 职责 |
 |---|---|---|
-| `startProcessIfNeedLocked(String packageName, String processName, int userId, int vpid, int callingUid, int callingPid)` | 65 | 查 `BPackageManagerService.getApplicationInfo` → 复用已有 `ProcessRecord` / 分配 vpid / 登记 `mProcessMap` → `initProcessL(app)` |
+| `startProcessIfNeedLocked(String packageName, String processName, int userId, int vpid, int callingUid, int callingPid)` | 65 | 查 `BPackageManagerService.getApplicationInfo` → 复用已有 `ProcessRecord` / 分配 vpid / 登记 `processMap` → `initProcessL(app)` |
 | `initProcessL(ProcessRecord record)` | 165 | 把 `ClientConfig` 塞进 Bundle，反向 `call` 访客进程的 StubContentProvider |
 | `ProviderCall.callSafely(record.getProviderAuthority(), "_VM_|_init_process_", null, bundle)` | 170 | ★ 这次 `call` 会让系统 fork `:pN` 并触发 `BClient.initProcess`（注释「这个代码会直接触发 vapp 的 attach」） |
 
@@ -207,9 +207,9 @@ acquire provider，顺带把 `:black` 重新算进可感知 oom_adj、解冻 Fre
 
 | 类 | 文件 | 职责 |
 |---|---|---|
-| `BLinkManagerService` | `Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java:24` | `extends ILinkManager.Stub`；把 native 注册表包成 Binder 服务，注册名 `LINK_MANAGER="link_manager"`；`get()` 单例，构造时 `LinkManager.init()`（`:50`） |
+| `BLinkManagerService` | `Bcore/src/main/java/xin/micro/blackbox/server/link/BLinkManagerService.java:25` | `extends ILinkManager.Stub`；把 native 注册表包成 Binder 服务，注册名 `LINK_MANAGER="link_manager"`；`get()` 单例，`systemReady()` 里 `LinkEncapsulation.init()`（`:51`） |
 | `LinkEncapsulation` | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java` | `init()` 建 native socket 监听；`quit/quitAll/invokeClient/getClientSnapshot/setHiddenLibraries` 等 Java 门面；另含 `@Keep` 回调 `resolveClient` / `resolveByVpid` / `resolveChild` / `onClientGone` |
-| `LinkNative` | `Bcore/src/main/java/xin/micro/blackbox/server/LinkNative.java:31` | `libbmlink.so` 的 JNI 门面；`installResolvers()` / `startSocketServer()` / `resolveClient` / `resolveConfig`，native 方法带 `n` 前缀 |
+| `LinkNative` | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkNative.java:31` | `libbmlink.so` 的 JNI 门面；`installResolvers()` / `startSocketServer()` / `resolveClient` / `resolveConfig` / `resolveByVpid` / `resolveChild`，native 方法带 `native_` 前缀 |
 
 注册表本体在 `:black` 的 native（`link_service.cpp`）；app 主进程只能通过
 `ILinkManager` 这个 Binder 服务访问，不能直接加载 `libbmlink.so`。详见
@@ -228,7 +228,7 @@ acquire provider，顺带把 `:black` 重新算进可感知 oom_adj、解冻 Fre
         │ (返回 binder)   │                            │                                │
         │                 │                            ▼                                │
         │                 │   ┌────────────── ServiceManager (单例 :26) ────────────┐ │
-        │                 │   │  mCaches = unmodifiableMap            :63          │ │
+        │                 │   │  caches = unmodifiableMap            :63          │ │
         └─────────────────┼──▶│  ACTIVITY_MANAGER → BActivityManagerService :54   │ │
                           │   │  JOB_MANAGER       → BJobManagerService      :55   │ │
                           │   │  PACKAGE_MANAGER   → BPackageManagerService :56   │ │
@@ -271,7 +271,7 @@ acquire provider，顺带把 `:black` 重新算进可感知 oom_adj、解冻 Fre
 - **服务端必须常驻前台**：`DaemonService` 的存在是为了避免 `:black` 落进 cached bucket 被
   Android 11+ Cached Apps Freezer 冻结；冻结后 guest 的 `bindService/resolveService` 会变成
   `Transaction failed because process frozen → DeadObjectException`。
-- **服务表只读**：`ServiceManager` 构造器填完 8 个就 `unmodifiableMap`，运行期不能往 `mCaches`
+- **服务表只读**：`ServiceManager` 构造器填完 8 个就 `unmodifiableMap`，运行期不能往 `caches`
   追加服务；新增服务要改构造器（`ServiceManager.java:52-64`）。
 - **`ACCOUNT_MANAGER` / `V_SERVICE` 未进表**：按当前源码，`BAccountManager` 按名取服务会拿到
   `null`；`BindProvider` 缺省回退 `V_SERVICE` 也拿不到 binder。不要假设「常量存在 = 服务可用」。

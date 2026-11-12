@@ -53,10 +53,10 @@ public class BLinkManager extends BlackManager<ILinkManager> {
     /** 一行快照的字段数。 */
     public static final int FIELD_COUNT = 7;
 
-    private static final BLinkManager sInstance = new BLinkManager();
+    private static final BLinkManager instance = new BLinkManager();
 
     public static BLinkManager get() {
-        return sInstance;
+        return instance;
     }
 
     private BLinkManager() {

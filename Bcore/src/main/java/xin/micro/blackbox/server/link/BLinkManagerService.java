@@ -35,10 +35,10 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
     public static final int FIELD_PACKAGE_NAME = 5;
     public static final int FIELD_PROCESS_NAME = 6;
 
-    private static final BLinkManagerService sService = new BLinkManagerService();
+    private static final BLinkManagerService service = new BLinkManagerService();
 
     public static BLinkManagerService get() {
-        return sService;
+        return service;
     }
 
     private BLinkManagerService() {
@@ -46,7 +46,7 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
 
     @Override
     public void systemReady() {
-        // socket 监听已经在 LinkManager.init() 里建好了（BlackBoxCore 调用）。
+        // socket 监听已经在 LinkEncapsulation.init() 里建好了（BlackBoxCore 调用）。
         // 这里只需要确保它真的起来了；重复调用是幂等的。
         LinkEncapsulation.init();
     }

@@ -160,28 +160,28 @@ public class LocationManagerStub extends BinderInvocationStub {
 
     /** Ported from VirtualBox {@code MethodProxies.AddGpsStatusListener}/{@code RemoveGpsStatusListener}. */
     static class GnssStatusMethodHook extends MethodHook {
-        private final String mName;
-        private final boolean mAdd;
+        private final String name;
+        private final boolean add;
 
         GnssStatusMethodHook(String name, boolean add) {
-            this.mName = name;
-            this.mAdd = add;
+            this.name = name;
+            this.add = add;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (DeviceConfig.get().hasFakeLocation()) {
-                if (mAdd) {
+                if (add) {
                     FakeLocationDispatcher.get().addStatus(findListenerTransport(args));
                 } else {
                     FakeLocationDispatcher.get().removeStatus(findListenerTransport(args));
                 }
-                return mAdd ? Boolean.TRUE : 0;
+                return add ? Boolean.TRUE : 0;
             }
             MethodParameterUtils.replaceLastAppPkg(args);
             return method.invoke(who, args);
@@ -190,23 +190,23 @@ public class LocationManagerStub extends BinderInvocationStub {
 
     /** Ported from VirtualBox NMEA listener handling. */
     static class NmeaMethodHook extends MethodHook {
-        private final String mName;
-        private final boolean mAdd;
+        private final String name;
+        private final boolean add;
 
         NmeaMethodHook(String name, boolean add) {
-            this.mName = name;
-            this.mAdd = add;
+            this.name = name;
+            this.add = add;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (DeviceConfig.get().hasFakeLocation()) {
-                if (mAdd) {
+                if (add) {
                     FakeLocationDispatcher.get().addNmea(findListenerTransport(args));
                 } else {
                     FakeLocationDispatcher.get().removeNmea(findListenerTransport(args));
@@ -289,17 +289,17 @@ public class LocationManagerStub extends BinderInvocationStub {
 
     /** Ported from VirtualBox {@code FakeReplaceLastPkgMethodProxy}. */
     static class FakeOrForwardMethodHook extends StaticMethodHook {
-        private final Object mDefault;
+        private final Object defaultValue;
 
         FakeOrForwardMethodHook(String name, Object defaultValue) {
             super(name);
-            this.mDefault = defaultValue;
+            this.defaultValue = defaultValue;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (DeviceConfig.get().hasFakeLocation()) {
-                return mDefault;
+                return defaultValue;
             }
             MethodParameterUtils.replaceLastAppPkg(args);
             return super.hook(who, method, args);

@@ -12,15 +12,15 @@ import xin.micro.blackbox.client.hook.MethodHook;
  */
 public class StaticMethodHook extends MethodHook {
 
-    private final String mMethodName;
+    private final String methodName;
 
     public StaticMethodHook(String name) {
-        this.mMethodName = name;
+        this.methodName = name;
     }
 
     @Override
     protected String getMethodName() {
-        return mMethodName;
+        return methodName;
     }
 
     @Override

@@ -76,7 +76,7 @@ public final class LSPlantHook {
         HookCallbackBridge bridge = new HookCallbackBridge(callback, handle);
         try {
             Method callbackMethod = HookCallbackBridge.class.getDeclaredMethod("callback", Object[].class);
-            Object backup = nativeHookMethod(target, bridge, callbackMethod);
+            Object backup = native_hookMethod(target, bridge, callbackMethod);
             if (backup == null) {
                 throw new IllegalStateException("LSPlant hook failed: " + target);
             }
@@ -105,12 +105,12 @@ public final class LSPlantHook {
 
     static boolean isHooked(Member target) {
         checkTarget(target);
-        return nativeIsHooked(target);
+        return native_isHooked(target);
     }
 
     static boolean unhook(Member target) {
         checkTarget(target);
-        return nativeUnhookMethod(target);
+        return native_unhookMethod(target);
     }
 
     private static void checkTarget(Member target) {
@@ -125,11 +125,11 @@ public final class LSPlantHook {
     // 名字里的 Method 是历史遗留：native 入口实际接收的是 Executable（Method 或 Constructor），
     // 由 lsplant 自己校验类型，和 LSPosed 官方 test 里的 Hooker.doHook(Member, Method) 一致。
     @Keep
-    private static native Object nativeHookMethod(Object target, Object hooker, Method callback); // hooker = 上下文对象
+    private static native Object native_hookMethod(Object target, Object hooker, Method callback); // hooker = 上下文对象
 
     @Keep
-    private static native boolean nativeUnhookMethod(Object target);
+    private static native boolean native_unhookMethod(Object target);
 
     @Keep
-    private static native boolean nativeIsHooked(Object target);
+    private static native boolean native_isHooked(Object target);
 }

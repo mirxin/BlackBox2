@@ -30,7 +30,7 @@
 namespace
 {
 
-    constexpr const char *kLinkNativeClass = "xin/micro/blackbox/server/LinkNative";
+    constexpr const char *kLinkNativeClass = "xin/micro/blackbox/server/link/LinkNative";
 
     struct JavaBridge
     {
@@ -449,7 +449,7 @@ extern "C"
 
 // 安装 Java 侧的解析器，之后 pid → 身份 / 身份 → 配置都由 Java 回答。
 JNIEXPORT jboolean JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nInstallResolvers(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1installResolvers(JNIEnv *env, jclass clazz)
 {
     (void) clazz;
     JavaBridge &java = bridge();
@@ -542,7 +542,7 @@ Java_xin_micro_blackbox_server_LinkNative_nInstallResolvers(JNIEnv *env, jclass 
 }
 
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nClientCount(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1clientCount(JNIEnv *env, jclass clazz)
 {
     (void) env;
     (void) clazz;
@@ -551,7 +551,7 @@ Java_xin_micro_blackbox_server_LinkNative_nClientCount(JNIEnv *env, jclass clazz
 
 // 每个元素是 "pid,vpid,parentVpid,vuid,userId,packageName,processName"。
 JNIEXPORT jobjectArray JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1clientSnapshot(JNIEnv *env, jclass clazz)
 {
     (void) clazz;
     const std::vector<box::link::ClientInfo> clients = box::link::service_clients();
@@ -590,7 +590,7 @@ Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass cl
 // 整份框架名单。Java 侧一次给全四份表（隐藏 / 自身 / shim / 自有目录），
 // 传 null 的桶表示「这一桶不下发、保持当前值」，传空数组表示「显式清空」。
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nSetLibrarySets(JNIEnv *env, jclass clazz,
+Java_xin_micro_blackbox_server_link_LinkNative_native_1setLibrarySets(JNIEnv *env, jclass clazz,
                                                           jobjectArray hidden, jobjectArray self,
                                                           jobjectArray shim,
                                                           jobjectArray directories)
@@ -621,7 +621,7 @@ Java_xin_micro_blackbox_server_LinkNative_nSetLibrarySets(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nSetHiddenLibraries(JNIEnv *env, jclass clazz,
+Java_xin_micro_blackbox_server_link_LinkNative_native_1setHiddenLibraries(JNIEnv *env, jclass clazz,
                                                              jobjectArray libraries)
 {
     (void) clazz;
@@ -631,7 +631,7 @@ Java_xin_micro_blackbox_server_LinkNative_nSetHiddenLibraries(JNIEnv *env, jclas
 
 // 兜底配置：当 Java 解析器算不出某个进程的前缀时用它。
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nSetRemoteConfig(JNIEnv *env, jclass clazz, jint userId,
+Java_xin_micro_blackbox_server_link_LinkNative_native_1setRemoteConfig(JNIEnv *env, jclass clazz, jint userId,
                                                           jint vpid, jstring packageName,
                                                           jstring internalPrefix,
                                                           jstring externalPrefix,
@@ -649,7 +649,7 @@ Java_xin_micro_blackbox_server_LinkNative_nSetRemoteConfig(JNIEnv *env, jclass c
 }
 
 JNIEXPORT jint JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nQuit(JNIEnv *env, jclass clazz, jint pid)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1quit(JNIEnv *env, jclass clazz, jint pid)
 {
     (void) env;
     (void) clazz;
@@ -657,7 +657,7 @@ Java_xin_micro_blackbox_server_LinkNative_nQuit(JNIEnv *env, jclass clazz, jint 
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nInvokeClient(JNIEnv *env, jclass clazz, jint pid,
+Java_xin_micro_blackbox_server_link_LinkNative_native_1invokeClient(JNIEnv *env, jclass clazz, jint pid,
                                                        jint functionId, jbyteArray payload)
 {
     (void) clazz;
@@ -671,7 +671,7 @@ Java_xin_micro_blackbox_server_LinkNative_nInvokeClient(JNIEnv *env, jclass claz
 }
 
 JNIEXPORT void JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nShutdown(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1shutdown(JNIEnv *env, jclass clazz)
 {
     (void) env;
     (void) clazz;
@@ -680,7 +680,7 @@ Java_xin_micro_blackbox_server_LinkNative_nShutdown(JNIEnv *env, jclass clazz)
 
 // 打开 socket 通道。只在宿主 :black 进程里调用（见 LinkEncapsulation.init）。
 JNIEXPORT jboolean JNICALL
-Java_xin_micro_blackbox_server_LinkNative_nStartSocketServer(JNIEnv *env, jclass clazz)
+Java_xin_micro_blackbox_server_link_LinkNative_native_1startSocketServer(JNIEnv *env, jclass clazz)
 {
     (void) env;
     (void) clazz;

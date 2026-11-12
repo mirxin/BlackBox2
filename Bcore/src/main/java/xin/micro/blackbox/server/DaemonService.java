@@ -64,7 +64,7 @@ public class DaemonService extends Service {
 
     private static final IBinder KEEP_ALIVE_BINDER = new android.os.Binder();
 
-    private static volatile boolean sKeepAliveBound = false;
+    private static volatile boolean keepAliveBound = false;
 
     private static final ServiceConnection KEEP_ALIVE_CONNECTION = new ServiceConnection() {
         @Override
@@ -74,7 +74,7 @@ public class DaemonService extends Service {
         @Override
         public void onServiceDisconnected(ComponentName name) {
             // 服务端被杀时系统会回调这里，允许下次重新绑定。
-            sKeepAliveBound = false;
+            keepAliveBound = false;
         }
     };
 
@@ -87,14 +87,14 @@ public class DaemonService extends Service {
      * "Transaction failed because process frozen"。</p>
      */
     public static void keepAlive(Context context) {
-        if (context == null || sKeepAliveBound) {
+        if (context == null || keepAliveBound) {
             return;
         }
         try {
             Intent intent = new Intent(context, DaemonService.class);
             boolean bound = context.bindService(intent, KEEP_ALIVE_CONNECTION,
                     Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
-            sKeepAliveBound = bound;
+            keepAliveBound = bound;
         } catch (Throwable e) {
             Log.w(TAG, "keepAlive bind failed", e);
         }

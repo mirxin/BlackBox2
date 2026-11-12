@@ -21,7 +21,7 @@ cp -r plugins/plugin-example plugins/plugin-myplugin
 `projectDir` 指向 `plugins/plugin-myplugin`）。
 
 有 native 代码时还要同步 `native-lib.cpp` 里的 JNI 符号名
-（`Java_<包名下划线化>_Entry_nativeHello`）与 `CMakeLists.txt` 的 `add_library` 名。
+（`Java_<包名下划线化>_Entry_native_1hello`）与 `CMakeLists.txt` 的 `add_library` 名。
 
 ## 构建
 

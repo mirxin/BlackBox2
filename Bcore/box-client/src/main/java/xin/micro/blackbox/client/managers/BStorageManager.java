@@ -17,11 +17,11 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BStorageManager {
-    private static BStorageManager sStorageManager = new BStorageManager();
-    private IBStorageManagerService mService;
+    private static BStorageManager storageManager = new BStorageManager();
+    private IBStorageManagerService service;
 
     public static BStorageManager get() {
-        return sStorageManager;
+        return storageManager;
     }
 
     public StorageVolume[] getVolumeList(int uid, String packageName, int flags, int userId) {
@@ -43,14 +43,14 @@ public class BStorageManager {
     }
 
     private IBStorageManagerService getService() {
-        if (mService != null && mService.asBinder().isBinderAlive()) {
-            return mService;
+        if (service != null && service.asBinder().isBinderAlive()) {
+            return service;
         }
         IBinder binder = ServicesMain.getInstance().getService(ServicesNames.STORAGE_MANAGER);
         if (binder == null) {
             return null;
         }
-        mService = IBStorageManagerService.Stub.asInterface(binder);
-        return mService;
+        service = IBStorageManagerService.Stub.asInterface(binder);
+        return service;
     }
 }

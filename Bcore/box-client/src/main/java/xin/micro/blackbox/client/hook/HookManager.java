@@ -91,12 +91,12 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public class HookManager {
     public static final String TAG = "HookManager";
 
-    private static HookManager sHookManager = new HookManager();
+    private static HookManager hookManager = new HookManager();
 
-    private Map<Class<?>, IInjectHook> mInjectors = new HashMap<>();
+    private Map<Class<?>, IInjectHook> injectors = new HashMap<>();
 
     public static HookManager get() {
-        return sHookManager;
+        return hookManager;
     }
 
     public void init() {
@@ -105,8 +105,8 @@ public class HookManager {
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
             // PackageManagerStub（ClassInvocationStub 版，走 Java Proxy）已停用：它把
-            // java.lang.reflect.Proxy 写进 ActivityThread.sPackageManager，而
-            // ApplicationPackageManager#mPM 会被 JNI 直接调用，CheckJNI 会因 proxy 的
+            // java.lang.reflect.Proxy 写进 ActivityThread.packageManager，而
+            // ApplicationPackageManager#pm 会被 JNI 直接调用，CheckJNI 会因 proxy 的
             // dex cache 错位而 abort（知识库 §3.3）。现在的实现是
             // LitePackageManagerStub：对外暴露 dex 定义的真实
             // IPackageManager$Stub$Proxy，hook 放在 BinderProxy 的 transact 上。
@@ -188,7 +188,7 @@ public class HookManager {
             }
 
             // Huawei-only telephony service
-            if (BuildCompat.isEMUI()) {
+            if (BuildCompat.isEmui()) {
                 addInjector(new HwTelephonyStub());
             }
 
@@ -288,7 +288,7 @@ public class HookManager {
                 addInjector(new SensitiveContentProtectionStub());
             }
             // Xiaomi MIUI/HyperOS vendor security service (skipped when absent).
-            if (BuildCompat.isMIUI()) {
+            if (BuildCompat.isMiui()) {
                 addInjector(new MiuiSecurityStub());
             }
         }
@@ -296,7 +296,7 @@ public class HookManager {
     }
 
     public void checkEnv(Class<?> clazz) {
-        IInjectHook iInjectHook = mInjectors.get(clazz);
+        IInjectHook iInjectHook = injectors.get(clazz);
         if (iInjectHook != null && iInjectHook.isBadEnv()) {
             Log.d(TAG, "checkEnv: " + clazz.getSimpleName() + " is bad env");
             iInjectHook.injectHook();
@@ -304,11 +304,11 @@ public class HookManager {
     }
 
     void addInjector(IInjectHook injectHook) {
-        mInjectors.put(injectHook.getClass(), injectHook);
+        injectors.put(injectHook.getClass(), injectHook);
     }
 
     void injectAll() {
-        for (IInjectHook value : mInjectors.values()) {
+        for (IInjectHook value : injectors.values()) {
             try {
                 // isBadEnv() 只用于打日志：环境不佳时也要注入一次，各 Stub 拿不到服务会在
                 // getWho() 处安全退化（见 ClassInvocationStub#injectHook），不会中断整轮注入。

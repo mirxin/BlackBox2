@@ -87,11 +87,11 @@
   `kMinimalHideFeatures = kHideMapsFilter`；`kHideAllFeatures` = 全部 7 位。
 - 没有名字/别名解析器，也没有 spec 语法：`parse_hide_features` / `hide_feature_name` /
   别名表已随 env 依赖一起删除，只剩 `set_hide_features(uint32_t)` 一个入口（JNI
-  `VMCore.setHideFeatures`）。`hide_features_to_string()` 只用于日志。
+  `VMCore.native_setHideFeatures`）。`hide_features_to_string()` 只用于日志。
 - **`normalize()` 两不变量**（默认值与 JNI 两条设置路径共用出口）：①「没有 `maps-filter`
   就没有 `merge` / `mem-replace`」；②「开 `merge` 必带 `maps-cross-process`」。
-- 运行期入口：`VMCore.setHideFeatures(int)` / `getHideFeatures()`（`vmcore.cpp`）。
-  `VMCore.java` 注释提醒：调用前建议先 `getHideFeatures()` 取出当前值再按位修改，否则会
+- 运行期入口：`VMCore.native_setHideFeatures(int)` / `native_getHideFeatures()`（`vmcore.cpp`）。
+  `VMCore.java` 注释提醒：调用前建议先 `native_getHideFeatures()` 取出当前值再按位修改，否则会
   整体覆盖。**已装 hook 不会卸载**，关掉只是回调里不再改写。
 
 #### 2.2 exec 链继承（io/exec_env.cpp）
@@ -115,7 +115,7 @@
 
 | 开关 | 作用 | 位置 / 注意 |
 |---|---|---|
-| `VMCore.setHideFeatures(int)` / `getHideFeatures()` | 运行期改 hide 策略掩码，改完立刻重跑自检 | `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java:75` / `:77`；已装 hook 不卸载；调用前先 `getHideFeatures()` 再按位改，否则整体覆盖 |
+| `VMCore.native_setHideFeatures(int)` / `native_getHideFeatures()` | 运行期改 hide 策略掩码，改完立刻重跑自检 | `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java:82` / `:84`；已装 hook 不卸载；调用前先 `native_getHideFeatures()` 再按位改，否则整体覆盖 |
 | 插件文件开关 `.disable` | 启用/禁用插件 = 改文件名 `<id>.zip` ↔ `<id>.zip.disable` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/plugins/PluginManager.java:51` `DISABLED_SUFFIX = ".disable"`；无状态文件，状态由文件名推导；`loadPlugins` 只扫 `.zip`，`getInstalledPlugins` 两种后缀都扫，`syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache 并清理残留 = 「禁用后重启虚拟应用即不生效」实现点；禁用前已运行进程不卸载；`importPlugin` 先写 `<id>.zip.importing` 再改名 |
 | `register_builtin_modules()` 里 crc=400 注释行 | 调试「crc 是否崩溃主因」的二分开关 | `preload.cpp` `register_builtin_modules()`；crc 代码仍编译进 `libvmpreload.so` 但不初始化，要启用取消注释该行 |
 | 模块优先级 | link=0 / hide=100 / io=200 / syscall=300 / crc=400（注册被注释，默认不跑） | `preload.cpp` `register_builtin_modules()`；link 排最前，因为其余模块都要在拿到 clientconfig 之后才能按正确的前缀/名单初始化 |
@@ -128,7 +128,7 @@
 - **R8 规则只有两份、release 只有 `app` 开混淆**：给库模块单独加 `minifyEnabled`、另建规则文件、或删 `consumer-rules.pro` 的 native link 段，都会让 `FindClass` / `GetMethodID` 在 release 崩。
 - **`gradle/consumer-rules.pro` 行数**：知识库记 25 行（旧值），当前源码 33 行；别按旧行数去核对文件是否被改过。
 - **`_GNU_SOURCE` / CMake 显式源文件列表 / `pickFirsts.add` / 注入库三处** 都是构建期硬项，详见 [02-hard-rules.md](./02-hard-rules.md) §E。
-- **hide 策略只有 `normalize()` 两不变量**：任何掩码入口（默认值 / `setHideFeatures`）都要过 `normalize()`，「开 merge 不带 cross-process」会被自动纠正。
+- **hide 策略只有 `normalize()` 两不变量**：任何掩码入口（默认值 / `native_setHideFeatures`）都要过 `normalize()`，「开 merge 不带 cross-process」会被自动纠正。
 
 ## 相关文件 / 延伸阅读
 

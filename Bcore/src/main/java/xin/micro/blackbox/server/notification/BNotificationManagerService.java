@@ -41,18 +41,18 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * </ul>
  */
 public class BNotificationManagerService extends IBNotificationManagerService.Stub implements ISystemService {
-    private final static BNotificationManagerService sService = new BNotificationManagerService();
+    private final static BNotificationManagerService service = new BNotificationManagerService();
     public static final String CHANNEL_BLACK = "@black-";
     public static final String GROUP_BLACK = "@black-group-";
 
-    private final Map<String, NotificationRecord> mNotificationRecords = new HashMap<>();
-    private final Set<String> mDisables = new HashSet<>();
+    private final Map<String, NotificationRecord> notificationRecords = new HashMap<>();
+    private final Set<String> disables = new HashSet<>();
 
-    private final NotificationManager mRealNotificationManager =
+    private final NotificationManager realNotificationManager =
             (NotificationManager) ProcessCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
 
     public static BNotificationManagerService get() {
-        return sService;
+        return service;
     }
 
     @Override
@@ -62,8 +62,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     /**
-     * 所有按包/用户分桶的集合共用的 key。原来是 {@code mNotificationRecords} 用 "-"、
-     * {@code mDisables} 用 ":"，同一个包在两处是不同的字符串，排查与清理都很别扭。
+     * 所有按包/用户分桶的集合共用的 key。原来是 {@code notificationRecords} 用 "-"、
+     * {@code disables} 用 ":"，同一个包在两处是不同的字符串，排查与清理都很别扭。
      */
     private static String getPackageUserKey(String packageName, int userId) {
         return packageName + "#" + userId;
@@ -78,19 +78,19 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     private NotificationRecord getNotificationRecord(String packageName, int userId) {
         String key = getPackageUserKey(packageName, userId);
-        synchronized (mNotificationRecords) {
-            NotificationRecord notificationRecord = mNotificationRecords.get(key);
+        synchronized (notificationRecords) {
+            NotificationRecord notificationRecord = notificationRecords.get(key);
             if (notificationRecord == null) {
                 notificationRecord = new NotificationRecord();
-                mNotificationRecords.put(key, notificationRecord);
+                notificationRecords.put(key, notificationRecord);
             }
             return notificationRecord;
         }
     }
 
     private void removeNotificationRecord(String packageName, int userId) {
-        synchronized (mNotificationRecords) {
-            mNotificationRecords.remove(getPackageUserKey(packageName, userId));
+        synchronized (notificationRecords) {
+            notificationRecords.remove(getPackageUserKey(packageName, userId));
         }
     }
 
@@ -101,24 +101,24 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return null;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mNotificationChannels) {
-            return notificationRecord.mNotificationChannels.get(channelId);
+        synchronized (notificationRecord.notificationChannels) {
+            return notificationRecord.notificationChannels.get(channelId);
         }
     }
 
     @Override
     public List<NotificationChannel> getNotificationChannels(String packageName, int userId) throws RemoteException {
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
-        synchronized (notificationRecord.mNotificationChannels) {
-            return new ArrayList<>(notificationRecord.mNotificationChannels.values());
+        synchronized (notificationRecord.notificationChannels) {
+            return new ArrayList<>(notificationRecord.notificationChannels.values());
         }
     }
 
     @Override
     public List<NotificationChannelGroup> getNotificationChannelGroups(String packageName, int userId) throws RemoteException {
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
-        synchronized (notificationRecord.mNotificationChannelGroups) {
-            return new ArrayList<>(notificationRecord.mNotificationChannelGroups.values());
+        synchronized (notificationRecord.notificationChannelGroups) {
+            return new ArrayList<>(notificationRecord.notificationChannelGroups.values());
         }
     }
 
@@ -129,12 +129,12 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return;
         handleNotificationChannel(notificationChannel, userId);
-        mRealNotificationManager.createNotificationChannel(notificationChannel);
+        realNotificationManager.createNotificationChannel(notificationChannel);
 
         resetNotificationChannel(notificationChannel);
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mNotificationChannels) {
-            notificationRecord.mNotificationChannels.put(notificationChannel.getId(), notificationChannel);
+        synchronized (notificationRecord.notificationChannels) {
+            notificationRecord.notificationChannels.put(notificationChannel.getId(), notificationChannel);
         }
     }
 
@@ -145,11 +145,11 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mNotificationChannels) {
-            NotificationChannel remove = notificationRecord.mNotificationChannels.remove(channelId);
+        synchronized (notificationRecord.notificationChannels) {
+            NotificationChannel remove = notificationRecord.notificationChannels.remove(channelId);
             if (remove != null) {
                 String blackChannelId = getBlackChannelId(remove.getId(), userId);
-                mRealNotificationManager.deleteNotificationChannel(blackChannelId);
+                realNotificationManager.deleteNotificationChannel(blackChannelId);
             }
         }
     }
@@ -161,12 +161,12 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return;
         handleNotificationGroup(notificationChannelGroup, userId);
-        mRealNotificationManager.createNotificationChannelGroup(notificationChannelGroup);
+        realNotificationManager.createNotificationChannelGroup(notificationChannelGroup);
 
         resetNotificationGroup(notificationChannelGroup);
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mNotificationChannelGroups) {
-            notificationRecord.mNotificationChannelGroups.put(notificationChannelGroup.getId(), notificationChannelGroup);
+        synchronized (notificationRecord.notificationChannelGroups) {
+            notificationRecord.notificationChannelGroups.put(notificationChannelGroup.getId(), notificationChannelGroup);
         }
     }
 
@@ -177,11 +177,11 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return;
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mNotificationChannelGroups) {
-            NotificationChannelGroup remove = notificationRecord.mNotificationChannelGroups.remove(groupId);
+        synchronized (notificationRecord.notificationChannelGroups) {
+            NotificationChannelGroup remove = notificationRecord.notificationChannelGroups.remove(groupId);
             if (remove != null) {
                 String blackGroupId = getBlackGroupId(remove.getId(), userId);
-                mRealNotificationManager.deleteNotificationChannelGroup(blackGroupId);
+                realNotificationManager.deleteNotificationChannelGroup(blackGroupId);
             }
         }
     }
@@ -208,10 +208,10 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
             }
         }
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mIds) {
-            notificationRecord.mIds.add(notificationId);
+        synchronized (notificationRecord.ids) {
+            notificationRecord.ids.add(notificationId);
         }
-        mRealNotificationManager.notify(notificationId, notification);
+        realNotificationManager.notify(notificationId, notification);
     }
 
     @Override
@@ -220,29 +220,29 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (processByPid == null)
             return;
         int notificationId = getNotificationId(userId, id, processByPid.getPackageName());
-        mRealNotificationManager.cancel(notificationId);
+        realNotificationManager.cancel(notificationId);
 
         NotificationRecord notificationRecord = getNotificationRecord(processByPid.getPackageName(), userId);
-        synchronized (notificationRecord.mIds) {
-            notificationRecord.mIds.remove(notificationId);
+        synchronized (notificationRecord.ids) {
+            notificationRecord.ids.remove(notificationId);
         }
     }
 
     @Override
     public boolean areNotificationsEnabledForPackage(String packageName, int userId) {
-        synchronized (mDisables) {
-            return !mDisables.contains(getPackageUserKey(packageName, userId));
+        synchronized (disables) {
+            return !disables.contains(getPackageUserKey(packageName, userId));
         }
     }
 
     @Override
     public void setNotificationsEnabledForPackage(String packageName, boolean enable, int userId) {
         String key = getPackageUserKey(packageName, userId);
-        synchronized (mDisables) {
+        synchronized (disables) {
             if (enable) {
-                mDisables.remove(key);
+                disables.remove(key);
             } else {
-                mDisables.add(key);
+                disables.add(key);
             }
         }
     }
@@ -251,12 +251,12 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     public void cancelAllNotification(String packageName, int userId) {
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
         List<Integer> ids;
-        synchronized (notificationRecord.mIds) {
-            ids = new ArrayList<>(notificationRecord.mIds);
-            notificationRecord.mIds.clear();
+        synchronized (notificationRecord.ids) {
+            ids = new ArrayList<>(notificationRecord.ids);
+            notificationRecord.ids.clear();
         }
         for (Integer id : ids) {
-            mRealNotificationManager.cancel(id);
+            realNotificationManager.cancel(id);
         }
     }
 
@@ -307,28 +307,28 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         // 先在各自锁内取快照，再锁外调用系统 API —— 原来三个集合都是裸遍历，
         // 与 binder 线程上的 create/delete 并发会抛 ConcurrentModificationException。
         List<NotificationChannelGroup> groups;
-        synchronized (notificationRecord.mNotificationChannelGroups) {
-            groups = new ArrayList<>(notificationRecord.mNotificationChannelGroups.values());
+        synchronized (notificationRecord.notificationChannelGroups) {
+            groups = new ArrayList<>(notificationRecord.notificationChannelGroups.values());
         }
         List<NotificationChannel> channels;
-        synchronized (notificationRecord.mNotificationChannels) {
-            channels = new ArrayList<>(notificationRecord.mNotificationChannels.values());
+        synchronized (notificationRecord.notificationChannels) {
+            channels = new ArrayList<>(notificationRecord.notificationChannels.values());
         }
         List<Integer> ids;
-        synchronized (notificationRecord.mIds) {
-            ids = new ArrayList<>(notificationRecord.mIds);
+        synchronized (notificationRecord.ids) {
+            ids = new ArrayList<>(notificationRecord.ids);
         }
 
         if (BuildCompat.isOreo()) {
             for (NotificationChannelGroup value : groups) {
-                mRealNotificationManager.deleteNotificationChannelGroup(getBlackGroupId(value.getId(), userId));
+                realNotificationManager.deleteNotificationChannelGroup(getBlackGroupId(value.getId(), userId));
             }
             for (NotificationChannel value : channels) {
-                mRealNotificationManager.deleteNotificationChannel(getBlackChannelId(value.getId(), userId));
+                realNotificationManager.deleteNotificationChannel(getBlackChannelId(value.getId(), userId));
             }
         }
         for (Integer id : ids) {
-            mRealNotificationManager.cancel(id);
+            realNotificationManager.cancel(id);
         }
         removeNotificationRecord(packageName, userId);
     }

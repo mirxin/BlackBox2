@@ -31,42 +31,42 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
 /* public */ class Settings {
     public static final String TAG = "Settings";
 
-    final ArrayMap<String, BPackageSettings> mPackages = new ArrayMap<>();
-    private final Map<String, Integer> mAppIds = new HashMap<>();
-    private int mCurrUid = 0;
+    final ArrayMap<String, BPackageSettings> packages = new ArrayMap<>();
+    private final Map<String, Integer> appIds = new HashMap<>();
+    private int currUid = 0;
 
     public Settings() {
-        // loadUidLP() 自己只碰 mCurrUid/mAppIds，由它内部同步；这里不需要再套 mPackages 的锁。
-        loadUidLP();
+        // loadUidLpw() 自己只碰 currUid/appIds，由它内部同步；这里不需要再套 packages 的锁。
+        loadUidLpw();
     }
 
-    BPackageSettings getPackageLPw(String name, PackageParser.Package aPackage) {
+    BPackageSettings getPackageLpw(String name, PackageParser.Package aPackage) {
         BPackageSettings pkgSettings;
         BPackageSettings origSettings = new BPackageSettings();
         origSettings.pkg = new BPackage(aPackage);
-        origSettings.pkg.mExtras = origSettings;
+        origSettings.pkg.extras = origSettings;
         origSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(origSettings.pkg, 0,
                 BPackageUserState.create(), 0);
-        synchronized (mPackages) {
-            pkgSettings = mPackages.get(name);
+        synchronized (packages) {
+            pkgSettings = packages.get(name);
             if (pkgSettings != null) {
                 origSettings.appId = pkgSettings.appId;
                 origSettings.userState = pkgSettings.userState;
             } else {
-                boolean b = registerAppIdLPw(origSettings);
+                boolean b = registerAppIdLpw(origSettings);
                 if (!b) {
-                    throw new RuntimeException("registerAppIdLPw err.");
+                    throw new RuntimeException("registerAppIdLpw err.");
                 }
             }
         }
         return origSettings;
     }
 
-    boolean registerAppIdLPw(BPackageSettings p) {
+    boolean registerAppIdLpw(BPackageSettings p) {
         boolean createdNew = false;
         if (p.appId == 0) {
             // Assign new user ID
-            p.appId = acquireAndRegisterNewAppIdLPw(p);
+            p.appId = acquireAndRegisterNewAppIdLpw(p);
             createdNew = true;
         }
         if (p.appId < 0) {
@@ -76,48 +76,48 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             // throw new PackageManagerException(INSTALL_FAILED_INSUFFICIENT_STORAGE,
             // "Package " + p.name + " could not be assigned a valid UID");
         }
-        saveUidLP();
+        saveUidLpw();
         return createdNew;
     }
 
-    private int acquireAndRegisterNewAppIdLPw(BPackageSettings obj) {
+    private int acquireAndRegisterNewAppIdLpw(BPackageSettings obj) {
         // Let's be stupidly inefficient for now...
-        Integer integer = mAppIds.get(obj.pkg.packageName);
+        Integer integer = appIds.get(obj.pkg.packageName);
         if (integer != null)
             return integer;
 
-        if (mCurrUid >= Process.LAST_APPLICATION_UID) {
+        if (currUid >= Process.LAST_APPLICATION_UID) {
             return -1;
         }
-        mCurrUid++;
-        mAppIds.put(obj.pkg.packageName, mCurrUid);
-        return Process.FIRST_APPLICATION_UID + mCurrUid;
+        currUid++;
+        appIds.put(obj.pkg.packageName, currUid);
+        return Process.FIRST_APPLICATION_UID + currUid;
     }
 
-    private void saveUidLP() {
+    private void saveUidLpw() {
         ParcelFileUtils.writeAtomically(BEnvironmentX.PrivateRoot.System.Config.getUidConf(), parcel -> {
-            parcel.writeInt(mCurrUid);
-            parcel.writeMap(mAppIds);
+            parcel.writeInt(currUid);
+            parcel.writeMap(appIds);
         });
     }
 
-    private void loadUidLP() {
-        // 读不到或读坏时保持初始状态（mCurrUid == 0、空 mAppIds），下次 saveUidLP() 重新生成，
+    private void loadUidLpw() {
+        // 读不到或读坏时保持初始状态（currUid == 0、空 appIds），下次 saveUidLpw() 重新生成，
         // 与旧实现里被注释掉的 e.printStackTrace() 行为一致。
         ParcelFileUtils.read(BEnvironmentX.PrivateRoot.System.Config.getUidConf(), parcel -> {
-            mCurrUid = parcel.readInt();
+            currUid = parcel.readInt();
             HashMap hashMap = parcel.readHashMap(HashMap.class.getClassLoader());
-            synchronized (mAppIds) {
-                mAppIds.clear();
+            synchronized (appIds) {
+                appIds.clear();
                 if (hashMap != null) {
-                    mAppIds.putAll(hashMap);
+                    appIds.putAll(hashMap);
                 }
             }
         });
     }
 
     public void scanPackage() {
-        synchronized (mPackages) {
+        synchronized (packages) {
             File appRootDir = BEnvironmentX.PrivateRoot.Data.App.getDir();
             FileUtils.mkdirs(appRootDir);
             File[] apps = appRootDir.listFiles();
@@ -128,12 +128,12 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
                 if (!app.isDirectory()) {
                     continue;
                 }
-                updatePackageLP(app);
+                updatePackageLpw(app);
             }
         }
     }
 
-    private void updatePackageLP(File app) {
+    private void updatePackageLpw(File app) {
         String packageName = app.getName();
         File packageConf = BEnvironmentX.PrivateRoot.System.Config.getPackageConf(packageName);
         try {
@@ -145,11 +145,11 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             }
             BPackageSettings bPackageSettings = holder[0];
             refreshSystemPackageL(packageName, bPackageSettings);
-            bPackageSettings.pkg.mExtras = bPackageSettings;
+            bPackageSettings.pkg.extras = bPackageSettings;
             bPackageSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(bPackageSettings.pkg, 0,
                     BPackageUserState.create(), 0);
             bPackageSettings.save();
-            mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
+            packages.put(bPackageSettings.pkg.packageName, bPackageSettings);
 
             // Slog.d(TAG, "loaded Package: " + packageName);
 
@@ -157,7 +157,7 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             e.printStackTrace();
             // bad package
             FileUtils.deleteDir(app);
-            mPackages.remove(packageName);
+            packages.remove(packageName);
             BProcessManager.get().killAllByPackageName(packageName);
             BPackageManagerService.get().onPackageUninstalled(packageName, true, BUserHandle.USER_ALL);
             Slog.d(TAG, "bad Package: " + packageName);
@@ -166,7 +166,7 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
     /**
      * 系统预装包在每次启动扫描时校验落地路径与签名信息，必要时重新解析 APK 刷新元数据。
-     * 拆出来只是为了 {@link #updatePackageLP(File)} 里"读出配置 → 刷新 → 落库"三段能一眼看清。
+     * 拆出来只是为了 {@link #updatePackageLpw(File)} 里"读出配置 → 刷新 → 落库"三段能一眼看清。
      */
     private void refreshSystemPackageL(String packageName, BPackageSettings bPackageSettings) {
         if (!bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
@@ -179,7 +179,7 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         } catch (Exception e) {
             // 宿主 PackageManager 查不到这个包：可能已被卸载，或者被 ROM 从包列表里藏掉。
             // 旧代码吞掉异常后立刻取 packageInfo.applicationInfo，必然 NPE；那个 NPE 会被
-            // updatePackageLP 的外层 catch 当成“坏包”，把整份安装记录删掉。宁可这次不刷新
+            // updatePackageLpw 的外层 catch 当成“坏包”，把整份安装记录删掉。宁可这次不刷新
             // 元数据，也不能丢用户的安装记录。
             Slog.w(TAG, "refreshSystemPackageL: cannot resolve " + packageName, e);
             return;
@@ -217,7 +217,7 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         }
         BPackage refreshedPackage = new BPackage(parsedPackage);
         refreshedPackage.baseCodePath = currPackageSourcePath;
-        refreshedPackage.mExtras = bPackageSettings;
+        refreshedPackage.extras = bPackageSettings;
         bPackageSettings.pkg = refreshedPackage;
         // Refresh path-dependent package files when the APK location changes.
         if (sourcePathChanged) {
@@ -231,7 +231,7 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             PackageParser parser = PackageParserCompat.createParser(packageFile);
             PackageParser.Package parsedPackage = PackageParserCompat.parsePackage(parser, packageFile, 0);
             if (parsedPackage != null) {
-                // collectCertificates fills in mSigningDetails/mSignatures. It is best effort:
+                // collectCertificates fills in signingDetails/signatures. It is best effort:
                 // a failure must not drop the whole package, signature lookups fall back to
                 // reading the APK on demand (PackageManagerCompat#resolveSignatures).
                 try {
@@ -251,11 +251,11 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         if (pkg == null) {
             return false;
         }
-        if (pkg.mSigningDetails != null
-                && pkg.mSigningDetails.signatures != null
-                && pkg.mSigningDetails.signatures.length > 0) {
+        if (pkg.signingDetails != null
+                && pkg.signingDetails.signatures != null
+                && pkg.signingDetails.signatures.length > 0) {
             return true;
         }
-        return pkg.mSignatures != null && pkg.mSignatures.length > 0;
+        return pkg.signatures != null && pkg.signatures.length > 0;
     }
 }

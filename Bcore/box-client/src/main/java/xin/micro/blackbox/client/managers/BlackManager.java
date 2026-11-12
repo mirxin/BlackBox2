@@ -13,7 +13,7 @@ import xin.micro.blackbox.utils.Reflector;
 public abstract class BlackManager<Service extends IInterface> {
     public static final String TAG = "BlackManager";
 
-    private Service mService;
+    private Service service;
 
     protected abstract String getServiceName();
 
@@ -26,34 +26,34 @@ public abstract class BlackManager<Service extends IInterface> {
      * 下一次 {@link #getService()} 会重新走 {@link ServicesMain} 解析。</p>
      */
     protected void resetService() {
-        mService = null;
+        service = null;
     }
 
     public Service getService() {
-        if (mService != null && mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive()) {
-            return mService;
+        if (service != null && service.asBinder().pingBinder() && service.asBinder().isBinderAlive()) {
+            return service;
         }
         try {
             IBinder binder = ServicesMain.getInstance().getService(getServiceName());
             if (binder == null) {
                 return null;
             }
-            mService = Reflector.on(getTClass().getName() + "$Stub").method("asInterface", IBinder.class)
+            service = Reflector.on(getTClass().getName() + "$Stub").method("asInterface", IBinder.class)
                     .call(binder);
-            if (mService == null || mService.asBinder() == null) {
+            if (service == null || service.asBinder() == null) {
                 return null;
             }
-            mService.asBinder().linkToDeath(new IBinder.DeathRecipient() {
+            service.asBinder().linkToDeath(new IBinder.DeathRecipient() {
                 @Override
                 public void binderDied() {
-                    if (mService == null || mService.asBinder() == null) {
+                    if (service == null || service.asBinder() == null) {
                         return;
                     }
-                    mService.asBinder().unlinkToDeath(this, 0);
-                    mService = null;
+                    service.asBinder().unlinkToDeath(this, 0);
+                    service = null;
                 }
             }, 0);
-            return mService;
+            return service;
         } catch (Throwable e) {
             e.printStackTrace();
             return null;

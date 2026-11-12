@@ -79,6 +79,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 | 规则 | 原因 | 违反后果 |
 |---|---|---|
 | **必须**用 Java 21（`options.release = 21`，根 `build.gradle:23`）；**禁止**用 `java.util.function.*` / `Stream` / `List.of` | `minSdk 23` 且全项目**未开 core library desugaring**；`AGENTS_MEMORY.md` §2 | 低版本设备 `NoClassDefFoundError` / 编译期不报错但运行崩；需函数式参数时类内自定义 `interface` |
+| **必须**遵守 Java 命名规范：字段/局部变量/参数小驼峰且**无 `m`/`s` 前缀**；连续大写缩写折叠（`getVPid`→`getVpid`、`userID`→`userId`）；**`native` 方法一律 `native_` 前缀**；**禁止**改 `Bcore/android-mirror` 的 `m*` 字段名与真机字段的 dot 访问 | `AGENTS_MEMORY.md` §2 命名规范条：`native` 方法名里的 `_` 在 JNI 符号里编码成 `_1`，且全仓**没有** `RegisterNatives`，只靠 `Java_*` 符号名匹配；mirror 的字段名是 `RefClass`/`RefObject` 的反射目标（`cls.getDeclaredField(field.getName())`），改名即取不到真机成员 | 漏改 C++ 符号 → `UnsatisfiedLinkError`；改 mirror 字段名 → 反射全部失败，hook 静默失效 |
 | **禁止**改 `binst.sh` / `brun.sh` / `crun.sh` 本地脚本 | 属开发者本地工具，默认不要动 | 破坏开发者本地构建/运行流程 |
 | **必须**在新增 native `.cpp` 时同步改 CMake 显式源文件列表（`BOX_HOOK_SOURCES` / `BOX_IO_SOURCES` / `BOX_HIDE_SOURCES` / `BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_LINK_SOURCES` / `BOX_PRELOAD_SOURCES`，`AGENTS_MEMORY.md:481-483`） | CMake 用显式列举，不 glob；`libvmpreload.so` = hook+io+hide+syscall+crc+link+preload 全量 | 链接期 `undefined reference`（新文件根本没编进去） |
 | **必须**把 `_GNU_SOURCE` 写在 `target_compile_definitions`，不能只写进 `prefix.h` | 15 个 TU 自己 `#define _GNU_SOURCE` 带 `#ifndef` 守卫；命令行没有 `-D_GNU_SOURCE` 时宏状态与 PCH 不符 | clang **静默丢弃 PCH**，编译照常成功只是没加速，构建性能白白退化且不易察觉 |
@@ -132,7 +133,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 
 - 改 Hook / Proxy / 写单例或 `queryLocalInterface()` → **§C**（先会背错误串）。
 - 加/改插件 → **§D**（三铁律 + `apiVersion` + 七字段 + `.disable`）。
-- 改 `*.gradle` / CMake / 新增 `.cpp` / 注入库 / 混淆 → **§E**。
+- 改 `*.gradle` / CMake / 新增 `.cpp` / 注入库 / 混淆 → **§E**；改 Java 命名或 `native` 方法名 → **§E**（JNI 符号要同步）。
 - 改 native `hide` / `map_hider` / `link` / `syscall` / `exec` / `preload` → **§F**。
 - 排查崩溃/回归/体积问题 → **§G**。
 - 任何提交 → **§A**（不编译/运行/测试）、**§B**（路径映射双写、lsplant、java space）。

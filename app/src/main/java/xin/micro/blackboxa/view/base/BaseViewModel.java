@@ -3,7 +3,7 @@ package xin.micro.blackboxa.view.base;
 import androidx.lifecycle.ViewModel;
 
 public class BaseViewModel extends ViewModel {
-    protected void launchOnUI(Callback callback) {
+    protected void launchOnUi(Callback callback) {
         new Thread(() -> {
             try {
                 callback.run();

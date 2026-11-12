@@ -38,8 +38,8 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
  * しーＪ
  * 此处无Bug
  *
- * <p>虚拟进程表。{@link #mProcessMap} 与 {@link #mPidsSelfLocked} 是同一次写入维护的两份索引
- * （前者按 vuid 分组的具名进程，后者按创建顺序的平表），**必须共用 {@link #mProcessLock}**：
+ * <p>虚拟进程表。{@link #processMap} 与 {@link #pidsSelfLocked} 是同一次写入维护的两份索引
+ * （前者按 vuid 分组的具名进程，后者按创建顺序的平表），**必须共用 {@link #processLock}**：
  * 历史上两个索引各用一把锁，一次 remove 只拿其中一把，导致两者可以永久不一致（平表里留着
  * 已经被干掉的记录，{@code killAllByPackageName} 又按平表重建映射）。</p>
  *
@@ -48,28 +48,28 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
  * <ul>
  *   <li><b>虚拟应用主进程</b>（{@link ProcessRecord#isGuestRoot()}）：由宿主拉起某个
  *       {@code :pN} stub 进程，vpid 取自 {@code 0 .. StubManifest.FREE_COUNT-1}，同时进
- *       {@link #mProcessMap} 与 {@link #mPidsSelfLocked}。</li>
+ *       {@link #processMap} 与 {@link #pidsSelfLocked}。</li>
  *   <li><b>子孙进程</b>：虚拟应用自己 fork / exec 出来的进程，注册时上报父 vpid，由
  *       {@link #createChildProcess} 从 {@code StubManifest.CHILD_VPID_START} 起分配 vpid。
  *       它们没有 stub 组件，名字也可能与父进程相同，所以**只进
- *       {@link #mPidsSelfLocked}**，绝不进 {@link #mProcessMap}（否则会覆盖掉父进程的
+ *       {@link #pidsSelfLocked}**，绝不进 {@link #processMap}（否则会覆盖掉父进程的
  *       具名记录）。</li>
  * </ul>
  */
 public class BProcessManager {
     public static final String TAG = "BProcessManager";
 
-    private static final BProcessManager sInstance = new BProcessManager();
+    private static final BProcessManager instance = new BProcessManager();
 
     /**
      * vuid -> processName -> record。
      */
-    private final Map<Integer, Map<String, ProcessRecord>> mProcessMap = new HashMap<>();
-    private final List<ProcessRecord> mPidsSelfLocked = new ArrayList<>();
-    private final Object mProcessLock = new Object();
+    private final Map<Integer, Map<String, ProcessRecord>> processMap = new HashMap<>();
+    private final List<ProcessRecord> pidsSelfLocked = new ArrayList<>();
+    private final Object processLock = new Object();
 
     public static BProcessManager get() {
-        return sInstance;
+        return instance;
     }
 
     /**
@@ -86,16 +86,16 @@ public class BProcessManager {
         while (true) {
             ProcessRecord app;
             boolean creator;
-            synchronized (mProcessLock) {
-                Map<String, ProcessRecord> vProcess = mProcessMap.get(vuid);
+            synchronized (processLock) {
+                Map<String, ProcessRecord> vProcess = processMap.get(vuid);
                 if (vProcess == null) {
                     vProcess = new HashMap<>();
-                    mProcessMap.put(vuid, vProcess);
+                    processMap.put(vuid, vProcess);
                 }
 
                 // vpid 明确时也要查已有记录：restartProcess 走的是这条路径（vpid 从 stub
                 // 进程名解析出来），而同一个 :pN 可能已经登记过 —— 不复用就会为同一个槽位
-                // 登记出两条 ProcessRecord，两条都在 mPidsSelfLocked 里，findProcessByVpid
+                // 登记出两条 ProcessRecord，两条都在 pidsSelfLocked 里，findProcessByVpid
                 // 只能命中先来的那条，vpid 的唯一性也就没了。
                 app = vpid < 0 ? vProcess.get(processName) : findByVpidLocked(vpid);
                 if (app != null && !TextUtils.equals(app.processName, processName)) {
@@ -125,7 +125,7 @@ public class BProcessManager {
                         stale.open();
                     } else {
                         if (vpid < 0) {
-                            vpid = getUsingVPidL();
+                            vpid = getUsingVpidL();
                             Slog.d(TAG, "init vUid = " + vuid + ", vPid = " + vpid);
                         }
                         if (vpid < 0) {
@@ -138,10 +138,10 @@ public class BProcessManager {
             }
 
             if (!creator) {
-                // 另一个调用者正在初始化同一个进程：**必须在 mProcessLock 之外等**。
+                // 另一个调用者正在初始化同一个进程：**必须在 processLock 之外等**。
                 // 初始化会同步 bind 访客的 stub provider（initProcessL），而访客的
-                // BClient.initProcess 又会调 VMCore.setVPID → native link 注册 →
-                // :black 的 resolveByVpid → findProcessByVpid，需要的正是 mProcessLock。
+                // BClient.initProcess 又会调 VMCore.native_setVpid → native link 注册 →
+                // :black 的 resolveByVpid → findProcessByVpid，需要的正是 processLock。
                 // 历史实现把 initLock.block() 放在锁内，于是这条链自锁：注册请求等锁，
                 // 持锁者又在等注册回包，直到 native 侧 800ms 超时才放手（日志里的
                 // "link-sock: request 1 to pid X timed out" + "monitor contention ...
@@ -177,14 +177,14 @@ public class BProcessManager {
         }
     }
 
-    /** 登记一条新的虚拟应用主进程记录（调用方须持有 {@link #mProcessLock}）。 */
+    /** 登记一条新的虚拟应用主进程记录（调用方须持有 {@link #processLock}）。 */
     private ProcessRecord newRecordLocked(Map<String, ProcessRecord> vProcess, ApplicationInfo info,
                                           String processName, int vuid, int userId, int vpid,
                                           int callingUid) {
         ProcessRecord app = new ProcessRecord(info, processName, vuid, vpid, callingUid);
         app.userId = userId;
         vProcess.put(processName, app);
-        mPidsSelfLocked.add(app);
+        pidsSelfLocked.add(app);
         return app;
     }
 
@@ -195,8 +195,8 @@ public class BProcessManager {
      * 只有一个父 vpid（它自己还没有身份），由本方法从子进程池里取一个空闲号，登记成一条
      * 子孙记录，再把生成的 clientconfig 回给那台进程。
      *
-     * <p>记录只进 {@link #mPidsSelfLocked}：子孙进程没有 stub 组件，进程名也可能与父进程
-     * 完全相同（{@code sh} 里再 {@code exec} 一个 {@code sh}），进 {@link #mProcessMap}
+     * <p>记录只进 {@link #pidsSelfLocked}：子孙进程没有 stub 组件，进程名也可能与父进程
+     * 完全相同（{@code sh} 里再 {@code exec} 一个 {@code sh}），进 {@link #processMap}
      * 会把父进程的具名记录顶掉。
      *
      * @param parentVpid 父进程的 vpid（native 侧上报，必然属于某个已登记的记录）
@@ -207,7 +207,7 @@ public class BProcessManager {
         if (parentVpid < 0 || pid <= 0) {
             return null;
         }
-        synchronized (mProcessLock) {
+        synchronized (processLock) {
             ProcessRecord parent = findByVpidLocked(parentVpid);
             if (parent == null) {
                 Slog.w(TAG, "no process record for the parent vpid " + parentVpid
@@ -216,24 +216,24 @@ public class BProcessManager {
             }
             // 同一个真实 pid 重新注册（重连 / fork 后换了 vpid）：先摘掉旧的下属记录，
             // 否则同一个进程会在平表里留下两条，子进程池也会被慢慢吃光。
-            for (ProcessRecord existing : new ArrayList<>(mPidsSelfLocked)) {
+            for (ProcessRecord existing : new ArrayList<>(pidsSelfLocked)) {
                 if (!existing.isGuestRoot() && existing.pid == pid) {
                     Slog.d(TAG, "replace the child record of pid " + pid
                             + " (old vpid=" + existing.vpid + ")");
-                    mPidsSelfLocked.remove(existing);
+                    pidsSelfLocked.remove(existing);
                 }
             }
-            int vpid = getUsingChildVPidL();
+            int vpid = getUsingChildVpidL();
             if (vpid < 0) {
                 Slog.w(TAG, "the child vpid pool is exhausted; cannot register pid " + pid);
                 return null;
             }
             ProcessRecord child = new ProcessRecord(parent.info, parent.processName,
-                    parent.vuid, vpid, parent.callingVUid);
+                    parent.vuid, vpid, parent.callingVuid);
             child.userId = parent.userId;
             child.parentVpid = parentVpid;
             child.pid = pid;
-            mPidsSelfLocked.add(child);
+            pidsSelfLocked.add(child);
             Slog.d(TAG, "child process pid " + pid + " registered as vpid " + vpid
                     + " (parent vpid=" + parentVpid + ")");
             return child;
@@ -254,10 +254,10 @@ public class BProcessManager {
             return;
         }
         List<ProcessRecord> dropped = new ArrayList<>();
-        synchronized (mProcessLock) {
-            for (ProcessRecord record : new ArrayList<>(mPidsSelfLocked)) {
+        synchronized (processLock) {
+            for (ProcessRecord record : new ArrayList<>(pidsSelfLocked)) {
                 if (!record.isGuestRoot() && record.pid == pid) {
-                    mPidsSelfLocked.remove(record);
+                    pidsSelfLocked.remove(record);
                     dropped.add(record);
                 }
             }
@@ -269,7 +269,7 @@ public class BProcessManager {
 
     /** 初始化失败时把记录从两张索引里摘掉，并叫醒在 initLock 上等待的并发调用者。 */
     private void rollback(ProcessRecord app) {
-        synchronized (mProcessLock) {
+        synchronized (processLock) {
             removeIndexesLocked(app);
         }
         // 不 open 的话，等在 initLock 上的调用者会永远阻塞（失败路径历史上漏了这一下）。
@@ -279,20 +279,20 @@ public class BProcessManager {
         app.initLock.open();
     }
 
-    /** 从两张索引里摘掉一条记录（调用方须持有 {@link #mProcessLock}）。 */
+    /** 从两张索引里摘掉一条记录（调用方须持有 {@link #processLock}）。 */
     private void removeIndexesLocked(ProcessRecord record) {
-        // 子孙进程不在 mProcessMap 里，而且它的 processName 可能与父进程同名 ——
+        // 子孙进程不在 processMap 里，而且它的 processName 可能与父进程同名 ——
         // 按 processName 去 remove 会把父进程的具名记录一起删掉。
         if (record.isGuestRoot()) {
-            Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
+            Map<String, ProcessRecord> processes = processMap.get(record.vuid);
             if (processes != null) {
                 processes.remove(record.processName);
                 if (processes.isEmpty()) {
-                    mProcessMap.remove(record.vuid);
+                    processMap.remove(record.vuid);
                 }
             }
         }
-        mPidsSelfLocked.remove(record);
+        pidsSelfLocked.remove(record);
     }
 
     /**
@@ -300,9 +300,9 @@ public class BProcessManager {
      *
      * <p>用一张布尔位图替代原来的「对每个槽位线性扫一遍进程表」（O(FREE_COUNT × N)）。</p>
      */
-    private int getUsingVPidL() {
+    private int getUsingVpidL() {
         boolean[] used = new boolean[StubManifest.FREE_COUNT];
-        for (ProcessRecord record : mPidsSelfLocked) {
+        for (ProcessRecord record : pidsSelfLocked) {
             if (record.vpid >= 0 && record.vpid < used.length) {
                 used[record.vpid] = true;
             }
@@ -322,15 +322,15 @@ public class BProcessManager {
      * 与虚拟应用槽位分开之后，无论起多少个 {@code sh} 都不会挤掉下一个虚拟应用的
      * {@code :pN} 槽位。</p>
      */
-    private int getUsingChildVPidL() {
+    private int getUsingChildVpidL() {
         int highest = StubManifest.CHILD_VPID_START - 1;
-        for (ProcessRecord record : mPidsSelfLocked) {
+        for (ProcessRecord record : pidsSelfLocked) {
             if (record.vpid > highest) {
                 highest = record.vpid;
             }
         }
         boolean[] used = new boolean[highest - StubManifest.CHILD_VPID_START + 2];
-        for (ProcessRecord record : mPidsSelfLocked) {
+        for (ProcessRecord record : pidsSelfLocked) {
             int offset = record.vpid - StubManifest.CHILD_VPID_START;
             if (offset >= 0 && offset < used.length) {
                 used[offset] = true;
@@ -351,15 +351,15 @@ public class BProcessManager {
         if (findProcessByPid(callingPid) != null) {
             return;
         }
-        // startProcessIfNeedLocked 自己会加锁，这里不能再套一层 mProcessLock：
+        // startProcessIfNeedLocked 自己会加锁，这里不能再套一层 processLock：
         // 原来的双层 synchronized 是同一把锁，纯属重复加锁，且把 getProcessName 的系统调用
         // 一起关在锁里。
         String stubProcessName = getProcessName(ProcessCore.getInstance().getContext(), callingPid);
-        int vpid = parseVPid(stubProcessName);
+        int vpid = parseVpid(stubProcessName);
         startProcessIfNeedLocked(packageName, processName, userId, vpid, callingUid, callingPid);
     }
 
-    private int parseVPid(String stubProcessName) {
+    private int parseVpid(String stubProcessName) {
         if (stubProcessName == null) {
             return -1;
         }
@@ -431,7 +431,7 @@ public class BProcessManager {
     }
 
     public void onProcessDie(ProcessRecord record) {
-        synchronized (mProcessLock) {
+        synchronized (processLock) {
             removeIndexesLocked(record);
         }
         // kill 走 link socket / signal，放锁外（本方法就在 binder 死亡回调的线程上，
@@ -441,7 +441,7 @@ public class BProcessManager {
 
         // 进程死亡时框架不会给 ActivityStack 发任何 destroy 回调，留下的 ActivityRecord 会一直
         // 被当成"还活着"，下一次点击图标就会命中 "already in front, skip" 而毫无反应。
-        // 注意必须在 mProcessLock 之外调用：ActivityStack 会反过来查询进程存活状态。
+        // 注意必须在 processLock 之外调用：ActivityStack 会反过来查询进程存活状态。
         try {
             BActivityManagerService.get().onProcessDied(record);
         } catch (Throwable e) {
@@ -457,24 +457,24 @@ public class BProcessManager {
         if (record == null) {
             return false;
         }
-        synchronized (mProcessLock) {
-            for (ProcessRecord processRecord : mPidsSelfLocked) {
+        synchronized (processLock) {
+            for (ProcessRecord processRecord : pidsSelfLocked) {
                 if (processRecord == record) {
                     return true;
                 }
             }
         }
         // The list is rebuilt wholesale in a few places (it is cleared and refilled while holding
-        // mPidsSelfLocked), so a missing entry does not prove the process is gone. The kernel is the
+        // pidsSelfLocked), so a missing entry does not prove the process is gone. The kernel is the
         // only authority left: a vanished /proc entry means the pid was reaped.
         return record.pid > 0 && new File("/proc/" + record.pid).exists();
     }
 
     public ProcessRecord findProcessRecord(String packageName, String processName, int userId) {
-        synchronized (mProcessLock) {
+        synchronized (processLock) {
             int appId = BPackageManagerService.get().getAppId(packageName);
             int vuid = BUserHandle.getUid(userId, appId);
-            Map<String, ProcessRecord> processRecordMap = mProcessMap.get(vuid);
+            Map<String, ProcessRecord> processRecordMap = processMap.get(vuid);
             return processRecordMap == null ? null : processRecordMap.get(processName);
         }
     }
@@ -482,8 +482,8 @@ public class BProcessManager {
     public void killAllByPackageName(String packageName) {
         int appId = BPackageManagerService.get().getAppId(packageName);
         List<ProcessRecord> dying = new ArrayList<>();
-        synchronized (mProcessLock) {
-            for (ProcessRecord record : mPidsSelfLocked) {
+        synchronized (processLock) {
+            for (ProcessRecord record : pidsSelfLocked) {
                 if (BUserHandle.getAppId(record.vuid) == appId) {
                     dying.add(record);
                 }
@@ -503,16 +503,16 @@ public class BProcessManager {
     public void killPackageAsUser(String packageName, int userId) {
         int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
         List<ProcessRecord> dying = new ArrayList<>();
-        synchronized (mProcessLock) {
-            mProcessMap.remove(vuid);
-            // 子孙进程不在 mProcessMap 里，但它们的 vuid 与主进程相同，同样要跟着死。
-            // 直接按平表挑选即可：主进程与子孙进程都在 mPidsSelfLocked 里，且不会重复。
-            for (ProcessRecord record : mPidsSelfLocked) {
+        synchronized (processLock) {
+            processMap.remove(vuid);
+            // 子孙进程不在 processMap 里，但它们的 vuid 与主进程相同，同样要跟着死。
+            // 直接按平表挑选即可：主进程与子孙进程都在 pidsSelfLocked 里，且不会重复。
+            for (ProcessRecord record : pidsSelfLocked) {
                 if (record.vuid == vuid) {
                     dying.add(record);
                 }
             }
-            mPidsSelfLocked.removeAll(dying);
+            pidsSelfLocked.removeAll(dying);
         }
         for (ProcessRecord record : dying) {
             record.kill();
@@ -525,8 +525,8 @@ public class BProcessManager {
     }
 
     public ProcessRecord findProcessByPid(int pid) {
-        synchronized (mProcessLock) {
-            for (ProcessRecord processRecord : mPidsSelfLocked) {
+        synchronized (processLock) {
+            for (ProcessRecord processRecord : pidsSelfLocked) {
                 if (processRecord.pid == pid) {
                     return processRecord;
                 }
@@ -540,21 +540,21 @@ public class BProcessManager {
      *
      * <p>vpid 是 native 侧唯一的身份键：注册上来的进程只报一个 vpid（主进程报自己的，
      * 子孙进程报父进程的），所以 service 只要按 vpid 就能查到它属于哪个虚拟应用、该用
-     * 哪套目录前缀。同一时刻 vpid 在 {@link #mPidsSelfLocked} 里唯一（见
-     * {@link #getUsingVPidL()} 与 {@link #getUsingChildVPidL()}）。</p>
+     * 哪套目录前缀。同一时刻 vpid 在 {@link #pidsSelfLocked} 里唯一（见
+     * {@link #getUsingVpidL()} 与 {@link #getUsingChildVpidL()}）。</p>
      */
     public ProcessRecord findProcessByVpid(int vpid) {
         if (vpid < 0) {
             return null;
         }
-        synchronized (mProcessLock) {
+        synchronized (processLock) {
             return findByVpidLocked(vpid);
         }
     }
 
-    /** {@link #findProcessByVpid} 的锁内版本（调用方须持有 {@link #mProcessLock}）。 */
+    /** {@link #findProcessByVpid} 的锁内版本（调用方须持有 {@link #processLock}）。 */
     private ProcessRecord findByVpidLocked(int vpid) {
-        for (ProcessRecord processRecord : mPidsSelfLocked) {
+        for (ProcessRecord processRecord : pidsSelfLocked) {
             if (processRecord.vpid == vpid) {
                 return processRecord;
             }
@@ -594,8 +594,8 @@ public class BProcessManager {
 
     public List<ProcessRecord> getPackageProcessAsUser(String packageName, int userId) {
         int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-        synchronized (mProcessLock) {
-            Map<String, ProcessRecord> process = mProcessMap.get(buid);
+        synchronized (processLock) {
+            Map<String, ProcessRecord> process = processMap.get(buid);
             return process == null ? new ArrayList<ProcessRecord>() : new ArrayList<>(process.values());
         }
     }

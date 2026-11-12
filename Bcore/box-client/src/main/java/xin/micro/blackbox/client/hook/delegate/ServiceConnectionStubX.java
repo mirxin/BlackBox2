@@ -23,7 +23,7 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  *
  * 相比继承 IServiceConnection.Stub 的旧方案：
  * 1. 不依赖任何版本的方法签名，connected 参数用 args[] 自适应；
- * 2. asBinder() 返回 mProxyBinder，可观测系统对 IBinder 的调用，同时透传原 binder 的语义；
+ * 2. asBinder() 返回 proxyBinder，可观测系统对 IBinder 的调用，同时透传原 binder 的语义；
  * 3. queryLocalInterface() 返回 proxy 本身，避免系统走 Stub 的本地分支。
  */
 public final class ServiceConnectionStubX implements InvocationHandler {
@@ -33,24 +33,24 @@ public final class ServiceConnectionStubX implements InvocationHandler {
     /** key = 原始 IServiceConnection.asBinder()，value = 代理对象 */
     private static final Map<IBinder, IServiceConnection> PROXY_CACHE = new WeakHashMap<>();
 
-    private final IServiceConnection mBase;
-    private final IBinder mBaseBinder;
+    private final IServiceConnection base;
+    private final IBinder baseBinder;
 
     /** 对外暴露的代理 Binder：asBinder() 返回它，用于观测系统调用 */
-    private final IBinder mProxyBinder;
+    private final IBinder proxyBinder;
 
     /** 目标 ComponentName，可能为 null（表示不替换） */
-    private volatile ComponentName mTargetComponent;
+    private volatile ComponentName targetComponent;
 
     private ServiceConnectionStubX(IServiceConnection base, ComponentName target) {
-        this.mBase = base;
-        this.mBaseBinder = base.asBinder();
-        this.mTargetComponent = target;
+        this.base = base;
+        this.baseBinder = base.asBinder();
+        this.targetComponent = target;
 
         // 关键：为原始 binder 创建可观测代理
-        this.mProxyBinder = (IBinder) Proxy.newProxyInstance(
-            mBaseBinder.getClass().getClassLoader(),
-            MethodParameterUtils.getAllInterface(mBaseBinder.getClass()), new BinderInvocationHandler(mBaseBinder));
+        this.proxyBinder = (IBinder) Proxy.newProxyInstance(
+            baseBinder.getClass().getClassLoader(),
+            MethodParameterUtils.getAllInterface(baseBinder.getClass()), new BinderInvocationHandler(baseBinder));
     }
 
     // ====================== 对外入口 ======================
@@ -66,7 +66,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
 
         if (Proxy.isProxyClass(base.getClass())
                 && Proxy.getInvocationHandler(base) instanceof ServiceConnectionStubX) {
-            ((ServiceConnectionStubX) Proxy.getInvocationHandler(base)).mTargetComponent = target;
+            ((ServiceConnectionStubX) Proxy.getInvocationHandler(base)).targetComponent = target;
             return base;
         }
 
@@ -75,7 +75,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
             IServiceConnection cached = PROXY_CACHE.get(key);
             if (cached != null) {
                 ServiceConnectionStubX h = (ServiceConnectionStubX) Proxy.getInvocationHandler(cached);
-                h.mTargetComponent = target;
+                h.targetComponent = target;
                 return cached;
             }
         }
@@ -123,8 +123,8 @@ public final class ServiceConnectionStubX implements InvocationHandler {
 
         switch (name) {
             case "asBinder":
-                // Log.i("TTTTZZZZZ","AAAA "+mProxyBinder);
-                return mBaseBinder;                // ★ 返回可观测的代理 binder
+                // Log.i("TTTTZZZZZ","AAAA "+proxyBinder);
+                return baseBinder;                // ★ 返回可观测的代理 binder
             case "queryLocalInterface":
                 return proxy;
             case "equals":
@@ -132,7 +132,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
             case "hashCode":
                 return System.identityHashCode(proxy);
             case "toString":
-                return "ServiceConnectionStubX{" + mBaseBinder + "}";
+                return "ServiceConnectionStubX{" + baseBinder + "}";
             case "connected":
                 return handleConnected(method, args);
             default:
@@ -145,7 +145,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
             return invokeBase(method, null);
         }
         Object[] newArgs = args.clone();
-        ComponentName target = mTargetComponent;
+        ComponentName target = targetComponent;
         if (target != null) {
             for (int i = 0; i < newArgs.length; i++) {
                 if (newArgs[i] instanceof ComponentName) {
@@ -159,7 +159,7 @@ public final class ServiceConnectionStubX implements InvocationHandler {
 
     private Object invokeBase(Method method, Object[] args) throws Throwable {
         try {
-            return method.invoke(mBase, args);
+            return method.invoke(base, args);
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();
             throw (cause != null) ? cause : e;
@@ -173,10 +173,10 @@ public final class ServiceConnectionStubX implements InvocationHandler {
      * 这是观测 asBinder() 返回后被调用什么方法的入口。
      */
     private static final class BinderInvocationHandler implements InvocationHandler {
-        private final IBinder mDelegate;
+        private final IBinder delegate;
 
         BinderInvocationHandler(IBinder delegate) {
-            this.mDelegate = delegate;
+            this.delegate = delegate;
         }
 
         @Override
@@ -190,30 +190,30 @@ public final class ServiceConnectionStubX implements InvocationHandler {
                 // ---- 保持语义正确的方法 ----
                 case "queryLocalInterface":
                     // 系统常借此拿本地接口，返回 null 让其走 transact 或用我们自己的连接
-                    // 如果你希望系统拿到原对象的本地接口，就 return mDelegate.queryLocalInterface((String) args[0]);
+                    // 如果你希望系统拿到原对象的本地接口，就 return delegate.queryLocalInterface((String) args[0]);
                     return null;
 
                 case "getInterfaceDescriptor":
                     // 返回原描述符，避免系统因描述符不对拒绝
                     try {
-                        return mDelegate.getInterfaceDescriptor();
+                        return delegate.getInterfaceDescriptor();
                     } catch (RemoteException e) {
                         return null;
                     }
 
                 case "equals":
-                    return args != null && args.length == 1 && args[0] == mDelegate;
+                    return args != null && args.length == 1 && args[0] == delegate;
 
                 case "hashCode":
-                    return mDelegate.hashCode();   // 用原 binder 的哈希，保持 key 语义
+                    return delegate.hashCode();   // 用原 binder 的哈希，保持 key 语义
 
                 // case "toString":
-                //     return "ProxyBinder(" + mDelegate + ")";
+                //     return "ProxyBinder(" + delegate + ")";
             }
 
             // 其余全部转发：transact / pingBinder / isBinderAlive / linkToDeath / unlinkToDeath ...
             try {
-                return method.invoke(mDelegate, args);
+                return method.invoke(delegate, args);
             } catch (InvocationTargetException e) {
                 Throwable cause = e.getCause();
                 Log.w(TAG, "IBinder." + name + " threw " + cause);

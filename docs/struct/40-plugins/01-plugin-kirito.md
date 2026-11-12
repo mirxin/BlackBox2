@@ -36,12 +36,12 @@
 
 | 文件 | 职责 |
 |---|---|
-| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(File)` 里 `System.load(new File(pluginDir, "lib/arm64-v8a/libkirito.so"))`、调 `nativeHello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释（`Entry.java:15-28`）；`onEvent` 在 `ON_PREPARE_PROXY` 时 `ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1])`（`Entry.java:30-34`） |
+| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(File)` 里 `System.load(new File(pluginDir, "lib/arm64-v8a/libkirito.so"))`、调 `native_hello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释（`Entry.java:15-28`）；`onEvent` 在 `ON_PREPARE_PROXY` 时 `ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1])`（`Entry.java:30-34`） |
 | `java/com/kirito/plugin/ClassNameCompat.java` | **核心**。用 `LSPlantHook.hookMethod` hook `Class.getName` / `getTypeName` / `getCanonicalName` / `getSimpleName` / `toString`（`ClassNameCompat.java:81-85`），把登记过的动态代理类的名字伪装成被替换的真实类名（`PROXY_NAMES` Map + `spoof`，`ClassNameCompat.java:22-23, 112-138`） |
 | `java/com/kirito/plugin/ObjectCompat.java` | 备用（当前未启用）：hook `Object.getClass` / `Object.toString`，遇 `BinderProxy` 返回其 `getBase()` 的真实 Class / toString，用 `ThreadLocal` 防递归（`ObjectCompat.java:32-94`） |
 | `java/com/kirito/plugin/DexKitScanner.java` | DexKit bridge 与查询解析通用工具：`findMethods(Application, FindMethod)` 用访客 `ClassLoader` 把 `MethodData` 解析成反射 `Method`（`DexKitScanner.java:38-68`）；`bridge(...)` 按 APK 路径缓存 `DexKitBridge`（`DexKitScanner.java:79-93`），`release()` 关 bridge（`DexKitScanner.java:71-77`） |
 | `cpp/CMakeLists.txt` | `project(kirito_plugin)`；`get_filename_component(DOBBY_SOURCE_DIR ".../Bcore/box-native/Dobby-latest" ABSOLUTE)` + `add_subdirectory`（`CMakeLists.txt:9-12`）；`add_library(kirito SHARED native-lib.cpp)`、链 `dobby` 与 `log`（`CMakeLists.txt:14-17`） |
-| `cpp/native-lib.cpp` | JNI 入口 `Java_com_kirito_plugin_Entry_nativeHello`（`native-lib.cpp:49-60`）：`install_greeting_hook()` 用 `DobbyHook` 把自身 `plugin_greeting()` 替换为 `hooked_greeting()`，再用 `volatile` 函数指针调用验证 hook 生效；这是**自包含演示**，不是 hook QQ 的函数 |
+| `cpp/native-lib.cpp` | JNI 入口 `Java_com_kirito_plugin_Entry_native_1hello`（`native-lib.cpp:49-60`）：`install_greeting_hook()` 用 `DobbyHook` 把自身 `plugin_greeting()` 替换为 `hooked_greeting()`，再用 `volatile` 函数指针调用验证 hook 生效；这是**自包含演示**，不是 hook QQ 的函数 |
 | `cpp/lib/dobby.h` | Dobby 内联 hook 头文件（自带副本），声明 `DobbyCodePatch`、`dobby_dummy_func_t` 等（`dobby.h:28-31`） |
 | `cpp/lib/DobbyHookHelper.h` / `DobbyHookHelper.cpp` | 带内存页权限管理的 DobbyHook 封装：`MakeMemoryRWX` / `RestoreMemoryRX` / `DobbyHookWithProtect` / `DobbyHookWithProtectAndRestore`（`DobbyHookHelper.cpp:27-145`），用 `mprotect` 把目标页改 RWX 再下 hook |
 | `cpp/lib/symbol_finder.h` / `symbol_finder.cpp` | `SymbolFinder` 类：从 `/proc/self/maps` 找 so 基址、mmap 解析 ELF 节头，用 GNU hash / ELF hash / 线性缓存三种方式 `FindSymbol(symbol_name)` 返回符号偏移（`symbol_finder.cpp:285-322, 191-281`） |
@@ -86,7 +86,7 @@ Class.getName / getTypeName / getCanonicalName / getSimpleName / toString 被 Cl
 ### 3. Dobby inline hook（native）
 
 `native-lib.cpp` 的演示链路：`Entry.onLoad` → `System.load("libkirito.so")` →
-`nativeHello()` → `install_greeting_hook()` → `DobbyHook(plugin_greeting, hooked_greeting, &orig_greeting)`
+`native_hello()` → `install_greeting_hook()` → `DobbyHook(plugin_greeting, hooked_greeting, &orig_greeting)`
 （`native-lib.cpp:27-46`）→ 用 `volatile` 函数指针调 `plugin_greeting` 验证返回
 `"Hello World through Dobby"`（`native-lib.cpp:54-55`）。`cpp/lib/` 下的
 `DobbyHookHelper` / `symbol_finder` / `example.cpp` 提供了「按符号名定位 + 改页权限 + inline hook」
@@ -152,9 +152,9 @@ gradle/plugin-common.gradle:26
 - **`src/main/cpp/CMakeLists.txt` 存在即触发 native 打包**：想做纯 Java 插件就别放这个文件
   （见 [02-plugin-boxdebug.md](./02-plugin-boxdebug.md)）。
 - **改包名要同步四处**：`namespace` / java 包目录 / `boxplugin.json` 的 `mainClass` /
-  JNI 符号 `Java_<pkg>_Entry_nativeHello`（`AGENTS_MEMORY.md` §2.1）。kirito 重构时从占位的
+  JNI 符号 `Java_<pkg>_Entry_native_1hello`（`AGENTS_MEMORY.md` §2.1）。kirito 重构时从占位的
   `com.example.plugin` 改成 `com.kirito.plugin`，JNI 符号随之改为
-  `Java_com_kirito_plugin_Entry_nativeHello`（`native-lib.cpp:50`），库名 `libkirito.so`。
+  `Java_com_kirito_plugin_Entry_native_1hello`（`native-lib.cpp:50`），库名 `libkirito.so`。
 - **三铁律与 API_VERSION=1 硬校验**见 [README.md](./README.md)：`compileOnly` / 不混淆 /
   `id == zip 文件名`；`apiVersion != 1` 直接拒绝加载。
 - **Dobby 改页权限不还原**：`AGENTS_MEMORY.md` §5.5-4.1 记过 `DobbyCodePatch` 把目标页强制改成

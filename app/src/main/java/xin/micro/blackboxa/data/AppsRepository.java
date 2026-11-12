@@ -18,7 +18,7 @@ import xin.micro.blackbox.utils.AbiUtils;
 import xin.micro.blackboxa.bean.AppInfo;
 
 public class AppsRepository {
-    private volatile List<AppInfo> mInstalledList = new ArrayList<>();
+    private volatile List<AppInfo> installedList = new ArrayList<>();
     private volatile boolean isLoading = true;
 
     public void previewInstallList(MutableLiveData<Boolean> previewingLiveData, MutableLiveData<List<AppInfo>> appsLiveData) {
@@ -58,13 +58,13 @@ public class AppsRepository {
 
                 processed++;
                 if (processed % batchSize == 0) {
-                    mInstalledList = new ArrayList<>(installedList);
-                    appsLiveData.postValue(new ArrayList<>(mInstalledList));
+                    installedList = new ArrayList<>(installedList);
+                    appsLiveData.postValue(new ArrayList<>(installedList));
                 }
             }
 
-            mInstalledList = installedList;
-            appsLiveData.postValue(new ArrayList<>(mInstalledList));
+            installedList = installedList;
+            appsLiveData.postValue(new ArrayList<>(installedList));
             isLoading = false;
             previewingLiveData.postValue(false);
         });
@@ -77,7 +77,7 @@ public class AppsRepository {
             return;
         }
         previewingLiveData.postValue(isLoading);
-        appsLiveData.postValue(new ArrayList<>(mInstalledList));
+        appsLiveData.postValue(new ArrayList<>(installedList));
     }
 
     public void getVmInstallList(int userId, MutableLiveData<List<AppInfo>> appsLiveData) {

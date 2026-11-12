@@ -32,18 +32,18 @@ import xin.micro.blackbox.entity.UnbindRecord;
 public class ClientServiceManager {
     public static final String TAG = "ClientServiceManager";
 
-    private static final ClientServiceManager sServiceManager = new ClientServiceManager();
+    private static final ClientServiceManager serviceManager = new ClientServiceManager();
 
-    private final Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
+    private final Map<Intent.FilterComparison, ServiceRecord> service = new HashMap<>();
 
     public static ClientServiceManager get() {
-        return sServiceManager;
+        return serviceManager;
     }
 
     public IBinder onBind(Intent proxyIntent) {
         StubServiceRecord serviceRecord = StubServiceRecord.create(proxyIntent);
-        Intent intent = serviceRecord.mServiceIntent;
-        ServiceInfo serviceInfo = serviceRecord.mServiceInfo;
+        Intent intent = serviceRecord.serviceIntent;
+        ServiceInfo serviceInfo = serviceRecord.serviceInfo;
 
         if (intent == null || serviceInfo == null)
             return null;
@@ -73,17 +73,17 @@ public class ClientServiceManager {
 
     public int onStartCommand(Intent proxyIntent, int flags, int startId) {
         StubServiceRecord stubRecord = StubServiceRecord.create(proxyIntent);
-        if (stubRecord.mServiceIntent == null || stubRecord.mServiceInfo == null) {
+        if (stubRecord.serviceIntent == null || stubRecord.serviceInfo == null) {
             return START_NOT_STICKY;
         }
 
-        Service service = getOrCreateService(stubRecord.mServiceIntent, stubRecord.mServiceInfo);
-        stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
-        ServiceRecord record = findRecord(stubRecord.mServiceIntent);
-        record.setStartId(stubRecord.mStartId);
+        Service service = getOrCreateService(stubRecord.serviceIntent, stubRecord.serviceInfo);
+        stubRecord.serviceIntent.setExtrasClassLoader(service.getClassLoader());
+        ServiceRecord record = findRecord(stubRecord.serviceIntent);
+        record.setStartId(stubRecord.startId);
         try {
-            int i = service.onStartCommand(stubRecord.mServiceIntent, flags, stubRecord.mStartId);
-            BActivityManager.get().onStartCommand(proxyIntent, stubRecord.mUserId);
+            int i = service.onStartCommand(stubRecord.serviceIntent, flags, stubRecord.startId);
+            BActivityManager.get().onStartCommand(proxyIntent, stubRecord.userId);
             return i;
         } catch (Throwable e) {
             e.printStackTrace();
@@ -100,7 +100,7 @@ public class ClientServiceManager {
     }
 
     private void forEachService(ServiceAction action) {
-        for (ServiceRecord record : mService.values()) {
+        for (ServiceRecord record : service.values()) {
             Service service = record.getService();
             if (service == null) {
                 continue;
@@ -120,7 +120,7 @@ public class ClientServiceManager {
                 service.onDestroy();
             }
         });
-        mService.clear();
+        service.clear();
     }
 
     public void onConfigurationChanged(final Configuration newConfig) {
@@ -153,18 +153,18 @@ public class ClientServiceManager {
 
     public boolean onUnbind(Intent proxyIntent) {
         StubServiceRecord stubRecord = StubServiceRecord.create(proxyIntent);
-        if (stubRecord.mServiceIntent == null || stubRecord.mServiceInfo == null) {
+        if (stubRecord.serviceIntent == null || stubRecord.serviceInfo == null) {
             return false;
         }
-        Intent intent = stubRecord.mServiceIntent;
+        Intent intent = stubRecord.serviceIntent;
 
         try {
             UnbindRecord unbindRecord = BActivityManager.get().onServiceUnbind(proxyIntent, BClient.getUserId());
             if (unbindRecord == null)
                 return false;
 
-            Service service = getOrCreateService(stubRecord.mServiceIntent, stubRecord.mServiceInfo);
-            stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
+            Service service = getOrCreateService(stubRecord.serviceIntent, stubRecord.serviceInfo);
+            stubRecord.serviceIntent.setExtrasClassLoader(service.getClassLoader());
 
             ServiceRecord record = findRecord(intent);
 
@@ -174,7 +174,7 @@ public class ClientServiceManager {
                 if (destroy) {
                     service.onDestroy();
                     BActivityManager.get().onServiceDestroy(proxyIntent, BClient.getUserId());
-                    mService.remove(new Intent.FilterComparison(intent));
+                    ClientServiceManager.this.service.remove(new Intent.FilterComparison(intent));
                 }
                 record.setRebind(true);
             }
@@ -212,7 +212,7 @@ public class ClientServiceManager {
     }
 
     private ServiceRecord findRecord(Intent intent) {
-        return mService.get(new Intent.FilterComparison(intent));
+        return service.get(new Intent.FilterComparison(intent));
     }
 
     private Service getOrCreateService(Intent intent, ServiceInfo serviceInfo) {
@@ -223,7 +223,7 @@ public class ClientServiceManager {
         Service service = BClient.getClient().createService(serviceInfo);
         record = new ServiceRecord();
         record.setService(service);
-        mService.put(new Intent.FilterComparison(intent), record);
+        this.service.put(new Intent.FilterComparison(intent), record);
         return service;
     }
 }

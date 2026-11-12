@@ -86,7 +86,7 @@ public class AutofillManagerStub extends BinderInvocationStub {
                 for (int i = 0; i < args.length; i++) {
                     if (args[i] instanceof ComponentName) {
                         args[i] = new ComponentName(ProcessCore.getInstance().getHostPackageName(),
-                                StubManifest.getStubActivity(BClient.getVPid()));
+                                StubManifest.getStubActivity(BClient.getVpid()));
                     }
                 }
             }

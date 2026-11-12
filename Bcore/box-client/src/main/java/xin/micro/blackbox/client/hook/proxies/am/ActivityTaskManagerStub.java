@@ -48,7 +48,7 @@ public class ActivityTaskManagerStub extends ClassInvocationStub {
             Log.w(TAG, "proxyInvocation is not an IInterface, skip service replace");
             return;
         }
-        Map<String, IBinder> services = ServiceManager.sCache.get();
+        Map<String, IBinder> services = ServiceManager.cache.get();
         if (services == null) {
             Log.w(TAG, "ServiceManager.sCache is null, skip service replace");
             return;

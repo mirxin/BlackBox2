@@ -11,7 +11,7 @@ import xin.micro.blackbox.utils.Reflector;
  * QLog 的输出会进入 logcat，并被 {@link Loader#hookLog()} 打上 {@code VA-} 前缀。</p>
  */
 public class QQHacker {
-    public static void enableQQLogOutput(String packageName, ClassLoader classLoader) {
+    public static void enableQqLogOutput(String packageName, ClassLoader classLoader) {
         if ("com.tencent.mobileqq".equals(packageName)) {
             try {
                 Reflector.on("com.tencent.qphone.base.util.QLog", true, classLoader)

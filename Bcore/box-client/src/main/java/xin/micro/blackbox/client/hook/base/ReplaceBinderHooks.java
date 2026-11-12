@@ -59,7 +59,7 @@ public final class ReplaceBinderHooks {
                 return null;
             }
             int uid = (Integer) args[0];
-            if (uid != android.os.Process.myUid() && uid != BClient.getVUid()) {
+            if (uid != android.os.Process.myUid() && uid != BClient.getVuid()) {
                 return null;
             }
             String guestPackage = BClient.getVPackageName();
@@ -79,14 +79,14 @@ public final class ReplaceBinderHooks {
     public static class ReplaceGuestCallingPackage extends BinderMethodHook {
 
         /** 只扫描前 {@code limit} 个参数；{@code limit < 0} 表示全部。 */
-        private final int mLimit;
+        private final int limit;
 
         public ReplaceGuestCallingPackage() {
             this(-1);
         }
 
         public ReplaceGuestCallingPackage(int limit) {
-            this.mLimit = limit;
+            this.limit = limit;
         }
 
         @Override
@@ -99,7 +99,7 @@ public final class ReplaceBinderHooks {
             if (guest == null || host == null || guest.equals(host)) {
                 return null;
             }
-            int count = mLimit < 0 ? args.length : Math.min(mLimit, args.length);
+            int count = limit < 0 ? args.length : Math.min(limit, args.length);
             for (int i = 0; i < count; i++) {
                 if (guest.equals(args[i])) {
                     args[i] = host;
@@ -176,30 +176,30 @@ public final class ReplaceBinderHooks {
 
     /** 固定返回值：只在 {@code BPackageManager} 认为该包「是本环境装着的」时截断。 */
     public static class FixedIfInstalled extends BinderMethodHook {
-        private final Object mResult;
-        private final boolean mInterceptNull;
+        private final Object result;
+        private final boolean interceptNull;
 
         public FixedIfInstalled(Object result) {
             this(result, false);
         }
 
         public FixedIfInstalled(Object result, boolean interceptNull) {
-            this.mResult = result;
-            this.mInterceptNull = interceptNull;
+            this.result = result;
+            this.interceptNull = interceptNull;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
             String pkg = firstString(args);
             if (pkg != null && BPackageManager.get().isInstalled(pkg, BClient.getUserId())) {
-                return mResult;
+                return result;
             }
             return null;
         }
 
         @Override
         protected boolean returnsNullResult() {
-            return mInterceptNull;
+            return interceptNull;
         }
     }
 

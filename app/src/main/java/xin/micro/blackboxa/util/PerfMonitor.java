@@ -58,7 +58,7 @@ public final class PerfMonitor {
             "battery", "charger", "usb", "pa_", "skin", "quiet", "wlan", "modem", "nfc", "flash"
     };
 
-    private static PerfMonitor sInstance;
+    private static PerfMonitor instance;
 
     private final Context appContext;
     private final WindowManager windowManager;
@@ -115,22 +115,22 @@ public final class PerfMonitor {
             Log.w(TAG, "start ignored: no overlay permission");
             return false;
         }
-        if (sInstance == null) {
-            sInstance = new PerfMonitor(app);
+        if (instance == null) {
+            instance = new PerfMonitor(app);
         }
-        return sInstance.attach();
+        return instance.attach();
     }
 
     /** 关闭监测悬浮窗。可以在任意线程调用。 */
     public static synchronized void stop() {
-        if (sInstance != null) {
-            sInstance.detach();
+        if (instance != null) {
+            instance.detach();
         }
     }
 
     /** 当前是否已挂到屏幕上。 */
     public static synchronized boolean isRunning() {
-        return sInstance != null && sInstance.attached;
+        return instance != null && instance.attached;
     }
 
     public static boolean canDrawOverlays(Context context) {

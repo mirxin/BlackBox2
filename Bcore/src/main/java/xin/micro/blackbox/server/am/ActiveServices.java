@@ -36,18 +36,18 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * しーＪ
  * 此处无Bug
  *
- * <p>三个表（{@link #mRunningServiceRecords}、{@link #mRunningTokens}、
- * {@link #mConnectedServices}）互为索引，必须同时维护，因此统一由 {@link #mServiceLock} 保护。
- * 原实现只对 mRunningServiceRecords 加锁，{@code unbindService}、{@code onServiceDestroy}、
+ * <p>三个表（{@link #runningServiceRecords}、{@link #runningTokens}、
+ * {@link #connectedServices}）互为索引，必须同时维护，因此统一由 {@link #serviceLock} 保护。
+ * 原实现只对 runningServiceRecords 加锁，{@code unbindService}、{@code onServiceDestroy}、
  * {@code getRunningServiceInfo} 以及 binder 死亡回调都是裸访问。</p>
  */
 public class ActiveServices {
     public static final String TAG = "ActiveServices";
 
-    private final Object mServiceLock = new Object();
-    private final Map<Intent.FilterComparison, RunningServiceRecord> mRunningServiceRecords = new HashMap<>();
-    private final Map<IBinder, ConnectedServiceRecord> mConnectedServices = new HashMap<>();
-    private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
+    private final Object serviceLock = new Object();
+    private final Map<Intent.FilterComparison, RunningServiceRecord> runningServiceRecords = new HashMap<>();
+    private final Map<IBinder, ConnectedServiceRecord> connectedServices = new HashMap<>();
+    private final Map<IBinder, RunningServiceRecord> runningTokens = new HashMap<>();
 
     public void startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
@@ -58,15 +58,15 @@ public class ActiveServices {
         ProcessRecord processRecord = startProcessIfNeed(serviceInfo, userId);
 
         RunningServiceRecord runningServiceRecord;
-        synchronized (mServiceLock) {
+        synchronized (serviceLock) {
             runningServiceRecord = getOrCreateRunningServiceRecordLocked(intent);
-            runningServiceRecord.mServiceInfo = serviceInfo;
+            runningServiceRecord.serviceInfo = serviceInfo;
             runningServiceRecord.getAndIncrementStartId();
         }
 
         final Intent stubServiceIntent = createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
         // startService() 会走 AMS，回调期间可能重新进入本类（onServiceDestroy 等），
-        // 所以放到工作线程执行，绝不能在持有 mServiceLock 时调用。
+        // 所以放到工作线程执行，绝不能在持有 serviceLock 时调用。
         startServiceAsync(stubServiceIntent);
     }
 
@@ -82,12 +82,12 @@ public class ActiveServices {
 
     public int stopService(Intent intent, String resolvedType, int userId) {
         RunningServiceRecord runningServiceRecord;
-        synchronized (mServiceLock) {
+        synchronized (serviceLock) {
             runningServiceRecord = findRunningServiceRecordLocked(intent);
             if (runningServiceRecord == null) {
                 return 0;
             }
-            if (runningServiceRecord.mBindCount.get() > 0) {
+            if (runningServiceRecord.bindCount.get() > 0) {
                 Log.d(TAG, "There are also connections");
                 return 0;
             }
@@ -110,17 +110,17 @@ public class ActiveServices {
         } catch (RemoteException e) {
             Log.e(TAG, "stop service error", e);
         }
-        runningServiceRecord.mStartId.set(0);
+        runningServiceRecord.startId.set(0);
         return 0;
     }
 
     public void stopServiceToken(ComponentName className, IBinder token, int userId) {
         RunningServiceRecord runningServiceByToken;
-        synchronized (mServiceLock) {
-            runningServiceByToken = mRunningTokens.get(token);
+        synchronized (serviceLock) {
+            runningServiceByToken = runningTokens.get(token);
         }
         if (runningServiceByToken != null) {
-            stopService(runningServiceByToken.mIntent, null, userId);
+            stopService(runningServiceByToken.intent, null, userId);
         }
     }
 
@@ -133,12 +133,12 @@ public class ActiveServices {
         ProcessRecord processRecord = startProcessIfNeed(serviceInfo, userId);
 
         RunningServiceRecord runningServiceRecord;
-        synchronized (mServiceLock) {
+        synchronized (serviceLock) {
             runningServiceRecord = getOrCreateRunningServiceRecordLocked(intent);
-            runningServiceRecord.mServiceInfo = serviceInfo;
+            runningServiceRecord.serviceInfo = serviceInfo;
 
             if (binder != null) {
-                ConnectedServiceRecord connectedService = mConnectedServices.get(binder);
+                ConnectedServiceRecord connectedService = connectedServices.get(binder);
                 if (connectedService == null) {
                     connectedService = new ConnectedServiceRecord();
                     try {
@@ -146,29 +146,29 @@ public class ActiveServices {
                     } catch (RemoteException e) {
                         Log.e(TAG, "linkToDeath error", e);
                     }
-                    connectedService.mIBinder = binder;
-                    connectedService.mIntent = intent;
-                    mConnectedServices.put(binder, connectedService);
+                    connectedService.iBinder = binder;
+                    connectedService.intent = intent;
+                    connectedServices.put(binder, connectedService);
                     // 只有新建立的连接才增加引用计数，重复 bind 同一 binder 不应重复计数。
                     runningServiceRecord.incrementBindCountAndGet();
                 }
-                runningServiceRecord.mConnectedServiceRecord = connectedService;
+                runningServiceRecord.connectedServiceRecord = connectedService;
             }
         }
         return createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
     }
 
     public void unbindService(IBinder binder, int userId) {
-        synchronized (mServiceLock) {
-            ConnectedServiceRecord connectedService = mConnectedServices.remove(binder);
+        synchronized (serviceLock) {
+            ConnectedServiceRecord connectedService = connectedServices.remove(binder);
             if (connectedService == null) {
                 return;
             }
             RunningServiceRecord runningServiceRecord =
-                    findRunningServiceRecordLocked(connectedService.mIntent);
+                    findRunningServiceRecordLocked(connectedService.intent);
             if (runningServiceRecord != null) {
-                runningServiceRecord.mConnectedServiceRecord = null;
-                runningServiceRecord.mBindCount.decrementAndGet();
+                runningServiceRecord.connectedServiceRecord = null;
+                runningServiceRecord.bindCount.decrementAndGet();
             }
         }
     }
@@ -181,13 +181,13 @@ public class ActiveServices {
             return;
         }
         StubServiceRecord stubServiceRecord = StubServiceRecord.create(proxyIntent);
-        if (stubServiceRecord.mServiceIntent != null) {
-            proxyIntent = stubServiceRecord.mServiceIntent;
+        if (stubServiceRecord.serviceIntent != null) {
+            proxyIntent = stubServiceRecord.serviceIntent;
         }
-        synchronized (mServiceLock) {
-            RunningServiceRecord remove = mRunningServiceRecords.remove(new Intent.FilterComparison(proxyIntent));
+        synchronized (serviceLock) {
+            RunningServiceRecord remove = runningServiceRecords.remove(new Intent.FilterComparison(proxyIntent));
             if (remove != null) {
-                mRunningTokens.remove(remove.asBinder());
+                runningTokens.remove(remove.asBinder());
             }
         }
     }
@@ -197,17 +197,17 @@ public class ActiveServices {
             return null;
         }
         StubServiceRecord stubServiceRecord = StubServiceRecord.create(proxyIntent);
-        ComponentName component = stubServiceRecord.mServiceIntent.getComponent();
+        ComponentName component = stubServiceRecord.serviceIntent.getComponent();
 
         UnbindRecord record = new UnbindRecord();
         record.setComponentName(component);
-        synchronized (mServiceLock) {
-            RunningServiceRecord runningServiceRecord = findRunningServiceRecordLocked(stubServiceRecord.mServiceIntent);
+        synchronized (serviceLock) {
+            RunningServiceRecord runningServiceRecord = findRunningServiceRecordLocked(stubServiceRecord.serviceIntent);
             if (runningServiceRecord == null) {
                 return null;
             }
-            record.setBindCount(runningServiceRecord.mBindCount.get());
-            record.setStartId(runningServiceRecord.mStartId.get());
+            record.setBindCount(runningServiceRecord.bindCount.get());
+            record.setStartId(runningServiceRecord.startId.get());
         }
         return record;
     }
@@ -231,7 +231,7 @@ public class ActiveServices {
         ComponentName stubComp = new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubService(processRecord.vpid));
         stub.setComponent(stubComp);
         stub.setAction(UUID.randomUUID().toString());
-        StubServiceRecord.saveStub(stub, targetIntent, serviceInfo, processRecord.userId, runningServiceRecord.mStartId.get());
+        StubServiceRecord.saveStub(stub, targetIntent, serviceInfo, processRecord.userId, runningServiceRecord.startId.get());
         return stub;
     }
 
@@ -239,16 +239,16 @@ public class ActiveServices {
         RunningServiceRecord runningServiceRecord = findRunningServiceRecordLocked(intent);
         if (runningServiceRecord == null) {
             runningServiceRecord = new RunningServiceRecord();
-            runningServiceRecord.mIntent = intent;
-            mRunningServiceRecords.put(new Intent.FilterComparison(intent), runningServiceRecord);
-            mRunningTokens.put(runningServiceRecord.asBinder(), runningServiceRecord);
+            runningServiceRecord.intent = intent;
+            runningServiceRecords.put(new Intent.FilterComparison(intent), runningServiceRecord);
+            runningTokens.put(runningServiceRecord.asBinder(), runningServiceRecord);
         }
         return runningServiceRecord;
     }
 
-    /** 调用方需持有 {@link #mServiceLock}。 */
+    /** 调用方需持有 {@link #serviceLock}。 */
     private RunningServiceRecord findRunningServiceRecordLocked(Intent intent) {
-        return mRunningServiceRecords.get(new Intent.FilterComparison(intent));
+        return runningServiceRecords.get(new Intent.FilterComparison(intent));
     }
 
     public RunningServiceInfo getRunningServiceInfo(String callerPackage, int userId) {
@@ -263,13 +263,13 @@ public class ActiveServices {
         }
 
         List<RunningServiceRecord> records;
-        synchronized (mServiceLock) {
-            records = new ArrayList<>(mRunningServiceRecords.values());
+        synchronized (serviceLock) {
+            records = new ArrayList<>(runningServiceRecords.values());
         }
 
         RunningServiceInfo info = new RunningServiceInfo();
         for (RunningServiceRecord value : records) {
-            ServiceInfo serviceInfo = value.mServiceInfo;
+            ServiceInfo serviceInfo = value.serviceInfo;
             if (serviceInfo == null) {
                 continue;
             }
@@ -286,7 +286,7 @@ public class ActiveServices {
             if (runningServiceInfo != null) {
                 runningServiceInfo.process = processRecord.processName;
                 runningServiceInfo.service = new ComponentName(serviceInfo.packageName, serviceInfo.name);
-                info.mRunningServiceInfoList.add(runningServiceInfo);
+                info.runningServiceInfoList.add(runningServiceInfo);
             }
         }
         return info;
@@ -319,47 +319,47 @@ public class ActiveServices {
     /**
      * 客户端 binder 死亡时清掉连接记录。写成了独立类而不是匿名类：匿名内部类持有 {@code binder}
      * 的隐式引用，原实现在回调里调用 {@code binder.unlinkToDeath(this, 0)} 属于自引用，
-     * 这里显式传参更清楚，也顺手补上了对 {@code mServiceLock} 的加锁。
+     * 这里显式传参更清楚，也顺手补上了对 {@code serviceLock} 的加锁。
      */
     private final class ServiceBinderDeathRecipient implements IBinder.DeathRecipient {
-        private final IBinder mBinder;
+        private final IBinder binder;
 
         ServiceBinderDeathRecipient(IBinder binder) {
-            mBinder = binder;
+            this.binder = binder;
         }
 
         @Override
         public void binderDied() {
             try {
-                mBinder.unlinkToDeath(this, 0);
+                binder.unlinkToDeath(this, 0);
             } catch (Throwable ignored) {
             }
-            synchronized (mServiceLock) {
-                mConnectedServices.remove(mBinder);
+            synchronized (serviceLock) {
+                connectedServices.remove(binder);
             }
         }
     }
 
     public static class RunningServiceRecord extends IEmpty.Stub {
         // onStartCommand startId
-        private final AtomicInteger mStartId = new AtomicInteger(1);
-        private final AtomicInteger mBindCount = new AtomicInteger(0);
+        private final AtomicInteger startId = new AtomicInteger(1);
+        private final AtomicInteger bindCount = new AtomicInteger(0);
         // 正在连接的服务
-        private ConnectedServiceRecord mConnectedServiceRecord;
+        private ConnectedServiceRecord connectedServiceRecord;
 
-        private ServiceInfo mServiceInfo;
-        private Intent mIntent;
+        private ServiceInfo serviceInfo;
+        private Intent intent;
 
         public int getAndIncrementStartId() {
-            return mStartId.getAndIncrement();
+            return startId.getAndIncrement();
         }
 
         public int decrementBindCountAndGet() {
-            return mBindCount.decrementAndGet();
+            return bindCount.decrementAndGet();
         }
 
         public int incrementBindCountAndGet() {
-            return mBindCount.incrementAndGet();
+            return bindCount.incrementAndGet();
         }
 
         @Override
@@ -369,7 +369,7 @@ public class ActiveServices {
     }
 
     public static class ConnectedServiceRecord {
-        private IBinder mIBinder;
-        private Intent mIntent;
+        private IBinder iBinder;
+        private Intent intent;
     }
 }

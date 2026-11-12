@@ -12,17 +12,17 @@ import xin.micro.blackbox.share.process.ProcessCore;
  */
 public class ReplaceSpecPkgMethodHook extends StaticMethodHook {
 
-    private final int mIndex;
+    private final int index;
 
     public ReplaceSpecPkgMethodHook(String name, int index) {
         super(name);
-        this.mIndex = index;
+        this.index = index;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
         if (args != null) {
-            int i = mIndex;
+            int i = index;
             if (i < 0) {
                 i += args.length;
             }

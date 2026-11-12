@@ -136,7 +136,7 @@ public final class BUserHandle implements Parcelable {
      */
     public static final int AID_CACHE_GID_START = 20000;
 
-    final int mHandle;
+    final int handle;
 
     /**
      * Checks to see if the user id is the same for the two uids, i.e., they belong to the same
@@ -369,7 +369,7 @@ public final class BUserHandle implements Parcelable {
      * @hide
      */
     public BUserHandle(int h) {
-        mHandle = h;
+        handle = h;
     }
 
     /**
@@ -378,12 +378,12 @@ public final class BUserHandle implements Parcelable {
      * @hide
      */
     public int getIdentifier() {
-        return mHandle;
+        return handle;
     }
 
     @Override
     public String toString() {
-        return "UserHandle{" + mHandle + "}";
+        return "UserHandle{" + handle + "}";
     }
 
     @Override
@@ -391,7 +391,7 @@ public final class BUserHandle implements Parcelable {
         try {
             if (obj != null) {
                 BUserHandle other = (BUserHandle) obj;
-                return mHandle == other.mHandle;
+                return handle == other.handle;
             }
         } catch (ClassCastException e) {
         }
@@ -400,7 +400,7 @@ public final class BUserHandle implements Parcelable {
 
     @Override
     public int hashCode() {
-        return mHandle;
+        return handle;
     }
 
     public int describeContents() {
@@ -408,7 +408,7 @@ public final class BUserHandle implements Parcelable {
     }
 
     public void writeToParcel(Parcel out, int flags) {
-        out.writeInt(mHandle);
+        out.writeInt(handle);
     }
 
     /**
@@ -464,6 +464,6 @@ public final class BUserHandle implements Parcelable {
      *           positioned at the location in the buffer where it was written.
      */
     public BUserHandle(Parcel in) {
-        mHandle = in.readInt();
+        handle = in.readInt();
     }
 }

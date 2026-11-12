@@ -31,10 +31,10 @@
 | `class BlackBoxCore` | 60 | 门面类，`@SuppressLint("StaticFieldLeak")` 持有 `Context` |
 | `private static BlackBoxCore instance = new BlackBoxCore()` | 63 | 饿汉单例（注释明确「多进程 - 每个线程/进程都会有一个」） |
 | `getInstance()` / `get()` | 71 / 67 | 取单例（`get()` 标注 `@Deprecated`） |
-| `private ProcessType mProcessType` | 127 | 本进程类型，分流依据 |
+| `private ProcessType processType` | 127 | 本进程类型，分流依据 |
 | `doAttachBaseContext(Context)` | 146 | 主初始化，`attachBaseContext` 时调用 |
 | `doCreate()` | 200 | 副初始化，主 Activity `onCreate` 时调用 |
-| `isVirtualProcess()` / `isMainProcess()` / `isServerProcess()` | 282 / 286 / 290 | 对 `mProcessType` 的封装 |
+| `isVirtualProcess()` / `isMainProcess()` / `isServerProcess()` | 282 / 286 / 290 | 对 `processType` 的封装 |
 | `getHostPackageName()` | 296 | 返回 `context.getPackageName()` |
 | `initJarEnv()` | 322 | 从 assets 拷出 `junit.jar` 到 `BEnvironmentX.JUNIT_JAR` 并置只读（Android 14+ 拒绝加载可写 dex） |
 | `initService()` | 309 | 非服务端进程预热 4 个服务 binder（`PRELOAD_SERVICES`:301） |
@@ -54,9 +54,9 @@ doAttachBaseContext(context)                                      :146
 ├─ this.context = context                                         :151
 ├─ String processName = getProcessName(this.context)              :152  (AM.getRunningAppProcesses 比对 pid)
 ├─ ProcessCore.getInstance().init(context)                        :153  解析进程名 → 给 type 赋值
-├─ mProcessType = ProcessCore.getInstance().getProcessType()      :154
+├─ processType = ProcessCore.getInstance().getProcessType()      :154
 │
-├─ if (mProcessType == ProcessType.Main)                          :156-159
+├─ if (processType == ProcessType.Main)                          :156-159
 │     ├─ initJarEnv()                                            :157  释放 assets/junit.jar
 │     └─ PluginManager.syncInstalledPlugins(context)            :158  files/plugins → cache/plugins
 │
@@ -64,12 +64,12 @@ doAttachBaseContext(context)                                      :146
 │     注释 :161-174：拉起 :black 守护服务，避免 Cached Apps Freezer 把服务端冻结
 │     必须放在 HookManager.init() 之前，否则虚拟 AMS 会改写 bindService 使 keep-alive 失效
 │
-├─ if (mProcessType != ProcessType.Server)                        :176-186
+├─ if (processType != ProcessType.Server)                        :176-186
 │     ├─ DaemonService.keepAlive(this.context)                   :179  非服务端：BIND_IMPORTANT 抬 oom_adj
 │     └─ else  (即 Server 分支)                                 :180-186
 │           └─ LinkEncapsulation.init()                              建 native link socket 监听
 │
-└─ if (mProcessType == ProcessType.BAppClient)                    :188-195
+└─ if (processType == ProcessType.BAppClient)                    :188-195
       ├─ ClientMain.getInstance().init()                         :193  native + 插件
       └─ HookManager.get().init()                                :194  装全部系统服务 Hook
 ```
@@ -108,15 +108,15 @@ doCreate()                                                        :200
 ```
 ClientMain.getInstance().init()                                   :20
 ├─ VMCore.load()                                                 :23
-│     System.loadLibrary("vmcore") → initPreload()（native preload 初始化，幂等）
-├─ VMCore.fakeBuild()                                            :24
+│     System.loadLibrary("vmcore") → native_initPreload()（native preload 初始化，幂等）
+├─ VMCore.native_fakeBuild()                                            :24
 │     覆写 android.os.Build 静态字段（BRAND/MODEL/... 反检测）
 └─ PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())   :25
       从 <cache>/plugins/*.zip 解压并加载插件（见 06-plugin-system.md）
 ```
 
 - `VMCore` 在 `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java`（`load():16`、
-  `fakeBuild():45`），是访客侧 JNI 入口（`libvmcore.so`）。
+  `native_fakeBuild():58`），是访客侧 JNI 入口（`libvmcore.so`）。
 - 知识库指出加载时机在 `Loader.hookLog()`（日志 hook 示例，
   `Bcore/box-client/src/main/java/xin/micro/blackbox/client/arthook/Loader.java:24`）**之后**；
   但当前 `ClientMain.init()` 源码里只有上面三行，`Loader.hookLog()` 未在此文件被调用（见文末「疑点」）。
@@ -158,7 +158,7 @@ ClientMain.getInstance().init()                                   :20
 | `installPackageAsUser(String / File / Uri, int)` | 241 / 252 / 257 | `BPackageManager.installPackageAsUser(...)` + `InstallOption.installBySystem()/installByStorage()` |
 | `getInstalledApplications(int, int)` / `getInstalledPackages(int, int)` | 262 / 266 | `BPackageManager` |
 | `getUsers()` / `createUser(int)` / `deleteUser(int)` | 270 / 274 / 278 | `BUserManager` |
-| `isVirtualProcess()` / `isMainProcess()` / `isServerProcess()` | 282 / 286 / 290 | `mProcessType` 判据 |
+| `isVirtualProcess()` / `isMainProcess()` / `isServerProcess()` | 282 / 286 / 290 | `processType` 判据 |
 
 静态门面还有 `getPackageManager():75`、`getHostPkg():79`、`getContext():83`、`mainThread():87`
 （`ActivityThread.currentActivityThread.call()`）以及各 `getBXxxManager()`（`:91-109`）。
@@ -175,7 +175,7 @@ BlackBoxCore.doAttachBaseContext()  ── HiddenApiBypass / ProcessCore.init / 
         │
         ├───────────── Main ─────────────┬────────── Server ──────────┬──────── BAppClient ─────────┐
         │ initJarEnv + syncPlugins       │ LinkEncapsulation.init()   │ ClientMain.init()         │
-        │ DaemonService.start            │ DaemonService.start        │  VMCore.load/fakeBuild    │
+        │ DaemonService.start            │ DaemonService.start        │  VMCore.load/native_fakeBuild    │
         │ keepAlive                      │                            │  loadPlugins              │
         │ initService (doCreate)         │                            │ HookManager.init()        │
         │                               │                            │  → injectAll() 装 Hook    │

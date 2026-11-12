@@ -63,7 +63,7 @@ std::string feature_list(uint32_t features) {
 }  // namespace
 
 void apply_hide_environment() {
-    // 只落定编译期默认策略。运行期改动一律走 set_hide_features（JNI setHideFeatures，
+    // 只落定编译期默认策略。运行期改动一律走 set_hide_features（JNI native_setHideFeatures，
     // 由宿主 link service 按 vpid 下发），exec 链不再传任何策略位。
     const uint32_t features = normalize(kDefaultHideFeatures);
     g_features.store(features, std::memory_order_release);

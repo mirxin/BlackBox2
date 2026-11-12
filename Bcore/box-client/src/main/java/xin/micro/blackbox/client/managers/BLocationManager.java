@@ -25,14 +25,14 @@ import xin.micro.blackbox.share.ServicesNames;
  */
 public class BLocationManager extends BlackManager<IBLocationManagerService> {
 
-    private static final BLocationManager sInstance = new BLocationManager();
+    private static final BLocationManager instance = new BLocationManager();
 
     public static final int CLOSE_MODE = BLocationConfig.CLOSE_MODE;
     public static final int GLOBAL_MODE = BLocationConfig.GLOBAL_MODE;
     public static final int OWN_MODE = BLocationConfig.OWN_MODE;
 
     public static BLocationManager get() {
-        return sInstance;
+        return instance;
     }
 
     @Override

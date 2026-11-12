@@ -487,7 +487,7 @@ namespace box::link
 
     } // namespace
 
-    // 环境变量 / 配置里解析出 vpid。只有 BOX_VPID（或 VMCore.setVPID 提前写入的
+    // 环境变量 / 配置里解析出 vpid。只有 BOX_VPID（或 VMCore.native_setVpid 提前写入的
     // 那个值）算数；解析失败返回 -1。
     static int32_t resolve_vpid()
     {
@@ -501,14 +501,14 @@ namespace box::link
                 return static_cast<int32_t>(parsed);
             }
         }
-        // ART 进程在 VMCore.setVPID 之前还没有 vpid。
+        // ART 进程在 VMCore.native_setVpid 之前还没有 vpid。
         return box::kVpidUnknown;
     }
 
     namespace
     {
         // 把身份/配置写进本进程状态，并确保发送区存在。两条入口（构造函数与
-        // VMCore.setVPID）共用。
+        // VMCore.native_setVpid）共用。
         //
         // vpid 在这里有两种含义，由 is_child 区分（见 link_protocol.h 的 kSockRegister）：
         //   * is_child == false：这是本进程自己的 vpid，parentVpid 记 -1（虚拟应用主进程）。
@@ -546,7 +546,7 @@ namespace box::link
     {
         const int32_t vpid = resolve_vpid();
 
-        // ART 进程（zygote fork）在 VMCore.setVPID 之前没有 vpid：这时只把模块列表
+        // ART 进程（zygote fork）在 VMCore.native_setVpid 之前没有 vpid：这时只把模块列表
         // 跑起来（hide/io/syscall 先装 hook），link 的传输层等 set_vpid 再启动。
         // 真正的注册与 clientconfig 等待由 set_vpid 负责。
         if (vpid < 0)
@@ -596,7 +596,7 @@ namespace box::link
         }
         // 先落 vpid：即使注册失败，exec 子进程时也能把正确的 BOX_VPID 传下去。
         box::io::set_vpid(vpid);
-        // VMCore.setVPID 传进来的是**本进程自己**的 vpid（来自 ClientConfig），
+        // VMCore.native_setVpid 传进来的是**本进程自己**的 vpid（来自 ClientConfig），
         // 所以这里不是子进程上报路径。
         prepare_state(vpid, /*is_child=*/false);
 

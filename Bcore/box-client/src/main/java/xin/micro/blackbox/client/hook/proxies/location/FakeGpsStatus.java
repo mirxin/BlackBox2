@@ -86,12 +86,12 @@ final class FakeGpsStatus {
         String date = new SimpleDateFormat("HHmmss.SS", Locale.US).format(new Date());
         String lat = gpsLat(latitude);
         String lon = gpsLat(longitude);
-        String latNW = latitude >= 0 ? "N" : "S";
-        String lonSE = longitude >= 0 ? "E" : "W";
+        String latNw = latitude >= 0 ? "N" : "S";
+        String lonSe = longitude >= 0 ? "E" : "W";
         String gpgga = checksum(String.format(Locale.US, "$GPGGA,%s,%s,%s,%s,%s,1,%02d,692,.00,M,.00,M,,,",
-                date, lat, latNW, lon, lonSE, SV_COUNT));
+                date, lat, latNw, lon, lonSe, SV_COUNT));
         String gprmc = checksum(String.format(Locale.US, "$GPRMC,%s,A,%s,%s,%s,%s,0,0,260717,,,A,",
-                date, lat, latNW, lon, lonSE));
+                date, lat, latNw, lon, lonSe));
         return new String[]{
                 "$GPGSV,1,1,04,12,05,159,36,15,41,087,15,19,38,262,30,31,56,146,19,*73",
                 gpgga,

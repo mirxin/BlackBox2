@@ -37,7 +37,7 @@ public final class LinkRepository {
      * 缓存的代理。服务端进程被杀后旧代理会变成 DEAD_OBJECT，这里每次拿到都校验一次
      * {@code isBinderAlive()}，失效就重新取。
      */
-    private static volatile ILinkManager sManager;
+    private static volatile ILinkManager manager;
 
     private LinkRepository() {
     }
@@ -49,17 +49,17 @@ public final class LinkRepository {
      * ContentProvider 调用，最坏情况下会重试 5 次。
      */
     public static ILinkManager getManager() {
-        ILinkManager manager = sManager;
+        ILinkManager manager = LinkRepository.manager;
         if (manager != null && manager.asBinder().isBinderAlive()) {
             return manager;
         }
         synchronized (LinkRepository.class) {
-            manager = sManager;
+            manager = LinkRepository.manager;
             if (manager != null && manager.asBinder().isBinderAlive()) {
                 return manager;
             }
             manager = resolve();
-            sManager = manager;
+            LinkRepository.manager = manager;
             return manager;
         }
     }
@@ -91,7 +91,7 @@ public final class LinkRepository {
     /** 丢弃缓存（服务端重启、下拉刷新时用）。 */
     public static void invalidate() {
         synchronized (LinkRepository.class) {
-            sManager = null;
+            manager = null;
         }
     }
 

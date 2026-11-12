@@ -9,7 +9,7 @@ import java.util.List;
 
 /** Created by BlackBox on 2022/2/25. */
 public class RunningAppProcessInfo implements Parcelable {
-  public List<ActivityManager.RunningAppProcessInfo> mAppProcessInfoList;
+  public List<ActivityManager.RunningAppProcessInfo> appProcessInfoList;
 
   @Override
   public int describeContents() {
@@ -18,20 +18,20 @@ public class RunningAppProcessInfo implements Parcelable {
 
   @Override
   public void writeToParcel(Parcel dest, int flags) {
-    dest.writeTypedList(this.mAppProcessInfoList);
+    dest.writeTypedList(this.appProcessInfoList);
   }
 
   public void readFromParcel(Parcel source) {
-    this.mAppProcessInfoList =
+    this.appProcessInfoList =
         source.createTypedArrayList(ActivityManager.RunningAppProcessInfo.CREATOR);
   }
 
   public RunningAppProcessInfo() {
-    mAppProcessInfoList = new ArrayList<>();
+    appProcessInfoList = new ArrayList<>();
   }
 
   protected RunningAppProcessInfo(Parcel in) {
-    this.mAppProcessInfoList =
+    this.appProcessInfoList =
         in.createTypedArrayList(ActivityManager.RunningAppProcessInfo.CREATOR);
   }
 

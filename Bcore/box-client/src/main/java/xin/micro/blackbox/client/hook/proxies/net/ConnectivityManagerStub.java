@@ -36,8 +36,8 @@ public class ConnectivityManagerStub extends BinderInvocationStub {
     protected void inject(Object baseInvocation, Object proxyInvocation) {
         replaceSystemService(Context.CONNECTIVITY_SERVICE);
         // framework / 宿主自身可能在注入之前就 getSystemService(CONNECTIVITY_SERVICE) 了，
-        // 那时 ConnectivityManager 已经把真实 binder 缓存在自己的 mService 字段里，
-        // 之后不会再查 ServiceManager.sCache。这里把实例上缓存的那份也换掉，
+        // 那时 ConnectivityManager 已经把真实 binder 缓存在自己的 service 字段里，
+        // 之后不会再查 ServiceManager.cache。这里把实例上缓存的那份也换掉，
         // 与 WifiManagerStub / AlarmManagerStub 的做法保持一致。
         try {
             android.net.ConnectivityManager connectivityManager = (android.net.ConnectivityManager)

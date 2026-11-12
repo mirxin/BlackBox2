@@ -9,7 +9,7 @@
 
 // ============ 目标函数 ============
 // noinline 只能阻止编译期内联，不能阻止 LTO/链接期优化
-// 真正防止被内联的手段在下面 nativeHello 中通过 volatile 函数指针调用
+// 真正防止被内联的手段在下面 native_hello 中通过 volatile 函数指针调用
 extern "C" __attribute__((noinline, visibility("default")))
 const char *plugin_greeting() {
     return "Hello World from native code";
@@ -47,14 +47,14 @@ static void install_greeting_hook() {
 
 // ============ JNI 入口 ============
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_kirito_plugin_Entry_nativeHello(JNIEnv *env, jclass) {
+Java_com_kirito_plugin_Entry_native_1hello(JNIEnv *env, jclass) {
     install_greeting_hook();
 
     // 正确写法：volatile 修饰的是函数指针变量本身，而不是返回类型
     const char *(*volatile fn)() = plugin_greeting;
     const char *result = fn();
 
-    LOGI("nativeHello result = %s", result);
+    LOGI("native_hello result = %s", result);
 
     return env->NewStringUTF(result);
 }

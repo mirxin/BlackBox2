@@ -34,8 +34,8 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * 此处无Bug
  */
 public class BPackageManager {
-    private static BPackageManager sPackageManager = new BPackageManager();
-    private IBPackageManagerService mService;
+    private static BPackageManager packageManager = new BPackageManager();
+    private IBPackageManagerService service;
 
     /**
      * {@link #isInstalled(String, int)} 的正/负结果缓存。
@@ -43,13 +43,13 @@ public class BPackageManager {
      * <p>拆成两张表而不是 {@code Map<String, Boolean>}：绝大多数查询的答案都是 false，
      * 一张只装 true 的小表 + 一张装 false 的大表，命中判断少一次装箱拆箱。</p>
      */
-    private static final Set<String> sInstalledCache = Collections.newSetFromMap(
+    private static final Set<String> installedCache = Collections.newSetFromMap(
             new ConcurrentHashMap<String, Boolean>());
-    private static final Set<String> sNotInstalledCache = Collections.newSetFromMap(
+    private static final Set<String> notInstalledCache = Collections.newSetFromMap(
             new ConcurrentHashMap<String, Boolean>());
 
     public static BPackageManager get() {
-        return sPackageManager;
+        return packageManager;
     }
 
     public Intent getLaunchIntentForPackage(String packageName, int userId) {
@@ -361,11 +361,11 @@ public class BPackageManager {
         // 服务端被别的进程改动（宿主 UI 里装应用）也会通过下面的「服务端 binder 换代」
         // 检测失效 —— getService() 一旦重连就说明进程重启过，包表可能已经变了。
         String key = packageName + '@' + userId;
-        Set<String> installed = sInstalledCache;
+        Set<String> installed = installedCache;
         if (installed.contains(key)) {
             return true;
         }
-        if (sNotInstalledCache.contains(key)) {
+        if (notInstalledCache.contains(key)) {
             return false;
         }
         boolean result;
@@ -376,9 +376,9 @@ public class BPackageManager {
             return false;
         }
         if (result) {
-            sInstalledCache.add(key);
+            installedCache.add(key);
         } else {
-            sNotInstalledCache.add(key);
+            notInstalledCache.add(key);
         }
         return result;
     }
@@ -390,8 +390,8 @@ public class BPackageManager {
      * 记忆成未安装，表现为装完应用在列表里不出现、重启才正常。</p>
      */
     public static void invalidateInstalledCache() {
-        sInstalledCache.clear();
-        sNotInstalledCache.clear();
+        installedCache.clear();
+        notInstalledCache.clear();
     }
 
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
@@ -559,7 +559,7 @@ public class BPackageManager {
         // isBinderAlive()==true，必须丢掉它，下一次 getService() 才会重新通过
         // BindProvider 取 binder（并顺带把服务端拉回前台/重启）。
         if (e instanceof DeadObjectException) {
-            mService = null;
+            service = null;
             ServicesMain.getInstance().invalidate(ServicesNames.PACKAGE_MANAGER);
             // 服务端重启后包表可能已经变化（用户刚装/卸了应用）：缓存的「装了/没装」结论
             // 必须一起作废，否则新装的应用在列表里永远不出现，直到进程重启。
@@ -569,7 +569,7 @@ public class BPackageManager {
     }
 
     private IBPackageManagerService getService() {
-        IBPackageManagerService service = mService;
+        IBPackageManagerService service = this.service;
         if (service != null && service.asBinder().isBinderAlive()) {
             return service;
         }
@@ -578,7 +578,7 @@ public class BPackageManager {
             return null;
         }
         service = IBPackageManagerService.Stub.asInterface(binder);
-        mService = service;
+        this.service = service;
         // 首次取到 / 重新取到 binder：旧缓存可能来自上一个服务端进程。
         invalidateInstalledCache();
         return service;

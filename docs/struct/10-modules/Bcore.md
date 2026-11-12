@@ -53,7 +53,7 @@
 | `server/user/BUserManagerService.java` | 虚拟用户管理 |
 | `server/accounts/BAccountManagerService.java`、`BAccount.java`、`BUserAccounts.java`、`TokenCache.java`、`RegisteredServicesParser.java` | 账户系统服务端 |
 | `server/location/BLocationManagerService.java`、`server/notification/BNotificationManagerService.java` + `NotificationChannelManager/NotificationRecord`、`server/os/BStorageManagerService.java` | 定位 / 通知 / 存储服务 |
-| `server/BLinkManagerService.java`、`LinkManager.java`、`LinkNative.java`、`GuestExitReport.java` | native link 的 Java 侧：`LinkNative` `System.loadLibrary("bmlink")`，`BLinkManagerService` 实现 AIDL `ILinkManager`（注册名 `ServicesNames.LINK_MANAGER = "link_manager"`） |
+| `server/link/BLinkManagerService.java`、`LinkEncapsulation.java`、`LinkNative.java` | native link 的 Java 侧：`LinkNative` `System.loadLibrary("bmlink")`，`BLinkManagerService` 实现 AIDL `ILinkManager`（注册名 `ServicesNames.LINK_MANAGER = "link_manager"`） |
 | `server/ParcelFileUtils.java`、`server/am/*` 等 | 跨进程 Parcel / fd 工具 |
 
 ### Native（根目录 `Bcore/src/main/jni/`）

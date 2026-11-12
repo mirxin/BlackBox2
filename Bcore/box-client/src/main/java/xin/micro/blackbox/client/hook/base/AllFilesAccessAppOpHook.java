@@ -34,9 +34,9 @@ public class AllFilesAccessAppOpHook extends StaticMethodHook {
     public static final int KIND_FINISH = 2;
     public static final int KIND_NOTE_ALWAYS = 3;
 
-    private final int mOpIndex;
-    private final int mPkgIndex;
-    private final int mKind;
+    private final int opIndex;
+    private final int pkgIndex;
+    private final int kind;
 
     /**
      * @param name     方法名
@@ -47,27 +47,27 @@ public class AllFilesAccessAppOpHook extends StaticMethodHook {
      */
     public AllFilesAccessAppOpHook(String name, int opIndex, int pkgIndex, int kind) {
         super(name);
-        this.mOpIndex = opIndex;
-        this.mPkgIndex = pkgIndex;
-        this.mKind = kind;
+        this.opIndex = opIndex;
+        this.pkgIndex = pkgIndex;
+        this.kind = kind;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-        if (mKind == KIND_NOTE_ALWAYS) {
+        if (kind == KIND_NOTE_ALWAYS) {
             // 代理 op 一律放行（沿用本工程既有策略），但 op 号仍要用真实的那一个：
             // SyncNotedAppOp#getOp() 会出现在 OnOpNotedCallback 里，填错 op 会把
             // 无关的 note 报成「所有文件访问」。
             Object noted = buildAllowedNote(method, args, -1, -1, opCode(args));
             return noted != null ? noted : super.hook(who, method, args);
         }
-        if (AllFilesAccess.isManageExternalStorageOp(args, mOpIndex)) {
-            switch (mKind) {
+        if (AllFilesAccess.isManageExternalStorageOp(args, opIndex)) {
+            switch (kind) {
                 case KIND_CHECK:
                     // checkOperation 系列在所有版本上都返回 int。
                     return AppOpsManager.MODE_ALLOWED;
                 case KIND_NOTE: {
-                    Object noted = buildAllowedNote(method, args, mPkgIndex, mPkgIndex + 1,
+                    Object noted = buildAllowedNote(method, args, pkgIndex, pkgIndex + 1,
                             AllFilesAccess.OP_MANAGE_EXTERNAL_STORAGE);
                     if (noted != null) {
                         return noted;
@@ -84,7 +84,7 @@ public class AllFilesAccessAppOpHook extends StaticMethodHook {
             }
         }
         // 其它 op（或本 op 无法伪造返回值）：沿用原逻辑，把 (uid, package) 换成宿主身份。
-        ReplaceUidAndPackageMethodHook.replaceUidAndPackage(args, mPkgIndex);
+        ReplaceUidAndPackageMethodHook.replaceUidAndPackage(args, pkgIndex);
         return super.hook(who, method, args);
     }
 
@@ -127,12 +127,12 @@ public class AllFilesAccessAppOpHook extends StaticMethodHook {
         return AllFilesAccess.newAllowedSyncNotedAppOp(op, attributionTag, pkg);
     }
 
-    /** 取 {@link #mOpIndex} 指向的 op 号；取不到时返回 -1。 */
+    /** 取 {@link #opIndex} 指向的 op 号；取不到时返回 -1。 */
     private int opCode(Object[] args) {
-        if (args == null || mOpIndex < 0 || mOpIndex >= args.length) {
+        if (args == null || opIndex < 0 || opIndex >= args.length) {
             return -1;
         }
-        Object value = args[mOpIndex];
+        Object value = args[opIndex];
         return value instanceof Integer ? (Integer) value : -1;
     }
 

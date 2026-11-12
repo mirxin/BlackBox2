@@ -12,16 +12,16 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public class ReplaceSequencePkgMethodHook extends StaticMethodHook {
 
-    private final int mSequence;
+    private final int sequence;
 
     public ReplaceSequencePkgMethodHook(String name, int sequence) {
         super(name);
-        this.mSequence = sequence;
+        this.sequence = sequence;
     }
 
     @Override
     protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-        MethodParameterUtils.replaceSequenceAppPkg(args, mSequence);
+        MethodParameterUtils.replaceSequenceAppPkg(args, sequence);
         return super.hook(who, method, args);
     }
 }

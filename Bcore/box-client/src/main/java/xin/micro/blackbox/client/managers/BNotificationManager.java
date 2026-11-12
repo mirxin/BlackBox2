@@ -16,10 +16,10 @@ import xin.micro.blackbox.share.ServicesNames;
  * Created by BlackBox on 2022/3/18.
  */
 public class BNotificationManager extends BlackManager<IBNotificationManagerService> {
-    private static final BNotificationManager sNotificationManager = new BNotificationManager();
+    private static final BNotificationManager notificationManager = new BNotificationManager();
 
     public static BNotificationManager get() {
-        return sNotificationManager;
+        return notificationManager;
     }
 
     @Override

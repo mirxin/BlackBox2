@@ -303,7 +303,7 @@ void flush_pending(MapsStream &stream) {
 
 // 以“逐行原文”的形式交出当前 pending，而不是合并后的形态。
 //
-// 合并被策略关掉（运行期 setHideFeatures / 环境变量变化）而某条流里还压着 pending
+// 合并被策略关掉（运行期 native_setHideFeatures 变化）而某条流里还压着 pending
 // 时必须走这条路：pending.end 已经是末行的结束地址，pending.prefix 却是首行的前缀
 // （起始地址），拼起来正好是内核里不存在的一条区间。退回 pending_raw（参与合并的
 // 每一行原文，按读到的顺序）就不会凭空造区间。

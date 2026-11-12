@@ -26,38 +26,38 @@ import xin.micro.blackbox.utils.Slog;
 public class ComponentResolver {
     public static final String TAG = "ComponentResolver";
 
-    private final Object mLock = new Object();
+    private final Object lock = new Object();
 
     /**
      * All available activities, for your resolving pleasure.
      */
-    private final ActivityIntentResolver mActivities = new ActivityIntentResolver();
+    private final ActivityIntentResolver activities = new ActivityIntentResolver();
 
     /**
      * All available providers, for your resolving pleasure.
      */
-    private final ProviderIntentResolver mProviders = new ProviderIntentResolver();
+    private final ProviderIntentResolver providers = new ProviderIntentResolver();
 
     /**
      * All available receivers, for your resolving pleasure.
      */
-    private final ActivityIntentResolver mReceivers = new ActivityIntentResolver();
+    private final ActivityIntentResolver receivers = new ActivityIntentResolver();
 
     /**
      * All available services, for your resolving pleasure.
      */
-    private final ServiceIntentResolver mServices = new ServiceIntentResolver();
+    private final ServiceIntentResolver services = new ServiceIntentResolver();
     /**
      * Mapping from provider authority [first directory in content URI codePath) to provider.
      */
-    private final ArrayMap<String, BPackage.Provider> mProvidersByAuthority = new ArrayMap<>();
+    private final ArrayMap<String, BPackage.Provider> providersByAuthority = new ArrayMap<>();
 
     public ComponentResolver() {
     }
 
     void addAllComponents(BPackage pkg) {
         final ArrayList<BPackage.ActivityIntentInfo> newIntents = new ArrayList<>();
-        synchronized (mLock) {
+        synchronized (lock) {
             addActivitiesLocked(pkg, newIntents);
             addServicesLocked(pkg);
             addProvidersLocked(pkg);
@@ -66,7 +66,7 @@ public class ComponentResolver {
     }
 
     void removeAllComponents(BPackage pkg) {
-        synchronized (mLock) {
+        synchronized (lock) {
             removeAllComponentsLocked(pkg);
         }
     }
@@ -78,12 +78,12 @@ public class ComponentResolver {
         componentSize = pkg.activities.size();
         for (i = 0; i < componentSize; i++) {
             BPackage.Activity a = pkg.activities.get(i);
-            mActivities.removeActivity(a, "activity");
+            activities.removeActivity(a, "activity");
         }
         componentSize = pkg.providers.size();
         for (i = 0; i < componentSize; i++) {
             BPackage.Provider p = pkg.providers.get(i);
-            mProviders.removeProvider(p);
+            providers.removeProvider(p);
             if (p.info.authority == null) {
                 // Another content provider with this authority existed when this app was
                 // installed, so this authority is null. Ignore it as we don't have to
@@ -92,8 +92,8 @@ public class ComponentResolver {
             }
             String[] names = p.info.authority.split(";");
             for (int j = 0; j < names.length; j++) {
-                if (mProvidersByAuthority.get(names[j]) == p) {
-                    mProvidersByAuthority.remove(names[j]);
+                if (providersByAuthority.get(names[j]) == p) {
+                    providersByAuthority.remove(names[j]);
                 }
             }
         }
@@ -101,13 +101,13 @@ public class ComponentResolver {
         componentSize = pkg.receivers.size();
         for (i = 0; i < componentSize; i++) {
             BPackage.Activity a = pkg.receivers.get(i);
-            mReceivers.removeActivity(a, "receiver");
+            receivers.removeActivity(a, "receiver");
         }
 
         componentSize = pkg.services.size();
         for (i = 0; i < componentSize; i++) {
             BPackage.Service s = pkg.services.get(i);
-            mServices.removeService(s);
+            services.removeService(s);
         }
     }
 
@@ -118,7 +118,7 @@ public class ComponentResolver {
             BPackage.Activity a = pkg.activities.get(i);
             a.info.processName =
                     BPackageManagerService.fixProcessName(pkg.applicationInfo.processName, a.info.processName);
-            mActivities.addActivity(a, "activity", newIntents);
+            activities.addActivity(a, "activity", newIntents);
         }
     }
 
@@ -128,13 +128,13 @@ public class ComponentResolver {
             BPackage.Provider p = pkg.providers.get(i);
             p.info.processName = BPackageManagerService.fixProcessName(pkg.applicationInfo.processName,
                     p.info.processName);
-            mProviders.addProvider(p);
+            providers.addProvider(p);
             if (p.info.authority != null) {
                 String[] names = p.info.authority.split(";");
                 p.info.authority = null;
                 for (String name : names) {
-                    if (!mProvidersByAuthority.containsKey(name)) {
-                        mProvidersByAuthority.put(name, p);
+                    if (!providersByAuthority.containsKey(name)) {
+                        providersByAuthority.put(name, p);
                         if (p.info.authority == null) {
                             p.info.authority = name;
                         } else {
@@ -145,7 +145,7 @@ public class ComponentResolver {
                         Slog.w(TAG, "Skipping provider name " + name
                                 + " (in package " + pkg.applicationInfo.packageName + ")"
                                 + ": name already used by "
-                                + packageNameOf(mProvidersByAuthority.get(name)));
+                                + packageNameOf(providersByAuthority.get(name)));
                     }
                 }
             }
@@ -165,7 +165,7 @@ public class ComponentResolver {
             BPackage.Activity a = pkg.receivers.get(i);
             a.info.processName = BPackageManagerService.fixProcessName(pkg.applicationInfo.processName,
                     a.info.processName);
-            mReceivers.addActivity(a, "receiver", null);
+            receivers.addActivity(a, "receiver", null);
         }
     }
 
@@ -175,7 +175,7 @@ public class ComponentResolver {
             BPackage.Service s = pkg.services.get(i);
             s.info.processName = BPackageManagerService.fixProcessName(pkg.applicationInfo.processName,
                     s.info.processName);
-            mServices.addService(s);
+            services.addService(s);
         }
     }
 
@@ -184,8 +184,8 @@ public class ComponentResolver {
      * Returns the given activity
      */
     BPackage.Activity getActivity(ComponentName component) {
-        synchronized (mLock) {
-            return mActivities.mActivities.get(component);
+        synchronized (lock) {
+            return activities.activities.get(component);
         }
     }
 
@@ -193,8 +193,8 @@ public class ComponentResolver {
      * Returns the given provider
      */
     BPackage.Provider getProvider(ComponentName component) {
-        synchronized (mLock) {
-            return mProviders.mProviders.get(component);
+        synchronized (lock) {
+            return providers.providers.get(component);
         }
     }
 
@@ -202,8 +202,8 @@ public class ComponentResolver {
      * Returns the given receiver
      */
     BPackage.Activity getReceiver(ComponentName component) {
-        synchronized (mLock) {
-            return mReceivers.mActivities.get(component);
+        synchronized (lock) {
+            return receivers.activities.get(component);
         }
     }
 
@@ -211,45 +211,45 @@ public class ComponentResolver {
      * Returns the given service
      */
     BPackage.Service getService(ComponentName component) {
-        synchronized (mLock) {
-            return mServices.mServices.get(component);
+        synchronized (lock) {
+            return services.services.get(component);
         }
     }
 
     List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags, int userId) {
-        synchronized (mLock) {
-            return mActivities.queryIntent(intent, resolvedType, flags, userId);
+        synchronized (lock) {
+            return activities.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
     List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags,
                                       List<BPackage.Activity> activities, int userId) {
-        synchronized (mLock) {
-            return mActivities.queryIntentForPackage(
+        synchronized (lock) {
+            return this.activities.queryIntentForPackage(
                     intent, resolvedType, flags, activities, userId);
         }
     }
 
     List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags, int userId) {
-        synchronized (mLock) {
-            return mProviders.queryIntent(intent, resolvedType, flags, userId);
+        synchronized (lock) {
+            return providers.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
     List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags,
                                      List<BPackage.Provider> providers, int userId) {
-        synchronized (mLock) {
-            return mProviders.queryIntentForPackage(intent, resolvedType, flags, providers, userId);
+        synchronized (lock) {
+            return this.providers.queryIntentForPackage(intent, resolvedType, flags, providers, userId);
         }
     }
 
     List<ProviderInfo> queryProviders(String processName, String metaDataKey, long flags,
                                       int userId) {
         List<ProviderInfo> providerList = new ArrayList<>();
-        synchronized (mLock) {
-            for (int i = mProviders.mProviders.size() - 1; i >= 0; --i) {
-                final BPackage.Provider p = mProviders.mProviders.valueAt(i);
-                final BPackageSettings ps = (BPackageSettings) p.owner.mExtras;
+        synchronized (lock) {
+            for (int i = providers.providers.size() - 1; i >= 0; --i) {
+                final BPackage.Provider p = providers.providers.valueAt(i);
+                final BPackageSettings ps = (BPackageSettings) p.owner.extras;
                 if (ps == null) {
                     continue;
                 }
@@ -278,39 +278,39 @@ public class ComponentResolver {
     }
 
     ProviderInfo queryProvider(String authority, long flags, int userId) {
-        synchronized (mLock) {
-            final BPackage.Provider p = mProvidersByAuthority.get(authority);
+        synchronized (lock) {
+            final BPackage.Provider p = providersByAuthority.get(authority);
             if (p == null) {
                 return null;
             }
-            BPackageSettings ps = p.owner.mExtras;
+            BPackageSettings ps = p.owner.extras;
             return PackageManagerCompat.generateProviderInfo(p, flags, ps.readUserState(userId), userId);
         }
     }
 
     List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags, int userId) {
-        synchronized (mLock) {
-            return mReceivers.queryIntent(intent, resolvedType, flags, userId);
+        synchronized (lock) {
+            return receivers.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
     List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags,
                                      List<BPackage.Activity> receivers, int userId) {
-        synchronized (mLock) {
-            return mReceivers.queryIntentForPackage(intent, resolvedType, flags, receivers, userId);
+        synchronized (lock) {
+            return this.receivers.queryIntentForPackage(intent, resolvedType, flags, receivers, userId);
         }
     }
 
     List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags, int userId) {
-        synchronized (mLock) {
-            return mServices.queryIntent(intent, resolvedType, flags, userId);
+        synchronized (lock) {
+            return services.queryIntent(intent, resolvedType, flags, userId);
         }
     }
 
     List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags,
                                     List<BPackage.Service> services, int userId) {
-        synchronized (mLock) {
-            return mServices.queryIntentForPackage(intent, resolvedType, flags, services, userId);
+        synchronized (lock) {
+            return this.services.queryIntentForPackage(intent, resolvedType, flags, services, userId);
         }
     }
 
@@ -319,12 +319,12 @@ public class ComponentResolver {
 
         @Override
         public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,boolean defaultOnly, int userId) {
-            mFlags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
+            flags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
         List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,int userId) {
-            mFlags = flags;
+            this.flags = flags;
             return super.queryIntent(intent, resolvedType,
                     (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0,
                     userId);
@@ -335,7 +335,7 @@ public class ComponentResolver {
             if (packageServices == null) {
                 return null;
             }
-            mFlags = flags;
+            this.flags = flags;
             final boolean defaultOnly = (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0;
             final int servicesSize = packageServices.size();
             ArrayList<BPackage.ServiceIntentInfo[]> listCut = new ArrayList<>(servicesSize);
@@ -354,7 +354,7 @@ public class ComponentResolver {
         }
 
         void addService(BPackage.Service s) {
-            mServices.put(s.getComponentName(), s);
+            services.put(s.getComponentName(), s);
             final int intentsSize = s.intents.size();
             int j;
             for (j = 0; j < intentsSize; j++) {
@@ -364,7 +364,7 @@ public class ComponentResolver {
         }
 
         void removeService(BPackage.Service s) {
-            mServices.remove(s.getComponentName());
+            services.remove(s.getComponentName());
             final int intentsSize = s.intents.size();
             int j;
             for (j = 0; j < intentsSize; j++) {
@@ -388,19 +388,19 @@ public class ComponentResolver {
         protected ResolveInfo newResult(BPackage.ServiceIntentInfo filter, int match, int userId) {
             final BPackage.ServiceIntentInfo info = (BPackage.ServiceIntentInfo) filter;
             final BPackage.Service service = info.service;
-            BPackageSettings ps = (BPackageSettings) service.owner.mExtras;
+            BPackageSettings ps = (BPackageSettings) service.owner.extras;
             if (ps == null) {
                 return null;
             }
-            ServiceInfo si = PackageManagerCompat.generateServiceInfo(service, mFlags, ps.readUserState(userId), userId);
+            ServiceInfo si = PackageManagerCompat.generateServiceInfo(service, flags, ps.readUserState(userId), userId);
 
             final ResolveInfo res = new ResolveInfo();
             res.serviceInfo = si;
-            if ((mFlags & PackageManager.GET_RESOLVED_FILTER) != 0) {
+            if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) {
                 res.filter = filter.intentFilter;
             }
             res.priority = info.intentFilter.getPriority();
-            res.preferredOrder = service.owner.mPreferredOrder;
+            res.preferredOrder = service.owner.preferredOrder;
             res.match = match;
             res.isDefault = info.hasDefault;
             res.labelRes = info.labelRes;
@@ -410,8 +410,8 @@ public class ComponentResolver {
         }
 
         // Keys are String (activity class name), values are Activity.
-        private final ArrayMap<ComponentName, BPackage.Service> mServices = new ArrayMap<>();
-        private long mFlags;
+        private final ArrayMap<ComponentName, BPackage.Service> services = new ArrayMap<>();
+        private long flags;
     }
 
 
@@ -420,13 +420,13 @@ public class ComponentResolver {
         @Override
         public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,
                                              boolean defaultOnly, int userId) {
-            mFlags = (defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0);
+            flags = (defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0);
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
         List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
                                       int userId) {
-            mFlags = flags;
+            this.flags = flags;
             return super.queryIntent(intent, resolvedType,
                     (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0,
                     userId);
@@ -437,7 +437,7 @@ public class ComponentResolver {
             if (packageActivities == null) {
                 return null;
             }
-            mFlags = flags;
+            this.flags = flags;
             final boolean defaultOnly = (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0;
             final int activitiesSize = packageActivities.size();
             ArrayList<BPackage.ActivityIntentInfo[]> listCut = new ArrayList<>(activitiesSize);
@@ -457,7 +457,7 @@ public class ComponentResolver {
 
         private void addActivity(BPackage.Activity a, String type,
                                  List<BPackage.ActivityIntentInfo> newIntents) {
-            mActivities.put(a.getComponentName(), a);
+            activities.put(a.getComponentName(), a);
             final int intentsSize = a.intents.size();
             for (int j = 0; j < intentsSize; j++) {
                 BPackage.ActivityIntentInfo intent = a.intents.get(j);
@@ -469,7 +469,7 @@ public class ComponentResolver {
         }
 
         private void removeActivity(BPackage.Activity a, String type) {
-            mActivities.remove(a.getComponentName());
+            activities.remove(a.getComponentName());
             final int intentsSize = a.intents.size();
             for (int j = 0; j < intentsSize; j++) {
                 BPackage.ActivityIntentInfo intent = a.intents.get(j);
@@ -491,20 +491,20 @@ public class ComponentResolver {
         @Override
         protected ResolveInfo newResult(BPackage.ActivityIntentInfo info, int match, int userId) {
             final BPackage.Activity activity = info.activity;
-            BPackageSettings ps = (BPackageSettings) activity.owner.mExtras;
+            BPackageSettings ps = (BPackageSettings) activity.owner.extras;
             if (ps == null) {
                 return null;
             }
             ActivityInfo ai =
-                    PackageManagerCompat.generateActivityInfo(activity, mFlags, ps.readUserState(userId), userId);
+                    PackageManagerCompat.generateActivityInfo(activity, flags, ps.readUserState(userId), userId);
 
             final ResolveInfo res = new ResolveInfo();
             res.activityInfo = ai;
-            if ((mFlags & PackageManager.GET_RESOLVED_FILTER) != 0) {
+            if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) {
                 res.filter = info.intentFilter;
             }
             res.priority = info.intentFilter.getPriority();
-            res.preferredOrder = activity.owner.mPreferredOrder;
+            res.preferredOrder = activity.owner.preferredOrder;
             //System.out.println("Result: " + res.activityInfo.className +
             //                   " = " + res.priority);
             res.match = match;
@@ -516,9 +516,9 @@ public class ComponentResolver {
         }
 
         // Keys are String (activity class name), values are Activity.
-        private final ArrayMap<ComponentName, BPackage.Activity> mActivities =
+        private final ArrayMap<ComponentName, BPackage.Activity> activities =
                 new ArrayMap<>();
-        private long mFlags;
+        private long flags;
     }
 
     private static final class ProviderIntentResolver
@@ -526,13 +526,13 @@ public class ComponentResolver {
         @Override
         public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,
                                              boolean defaultOnly, int userId) {
-            mFlags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
+            flags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
         List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,
                                       int userId) {
-            mFlags = flags;
+            this.flags = flags;
             return super.queryIntent(intent, resolvedType,
                     (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0,
                     userId);
@@ -543,7 +543,7 @@ public class ComponentResolver {
             if (packageProviders == null) {
                 return null;
             }
-            mFlags = flags;
+            this.flags = flags;
             final boolean defaultOnly = (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0;
             final int providersSize = packageProviders.size();
             ArrayList<BPackage.ProviderIntentInfo[]> listCut = new ArrayList<>(providersSize);
@@ -562,7 +562,7 @@ public class ComponentResolver {
         }
 
         void addProvider(BPackage.Provider p) {
-            mProviders.put(p.getComponentName(), p);
+            providers.put(p.getComponentName(), p);
             final int intentsSize = p.intents.size();
             int j;
             for (j = 0; j < intentsSize; j++) {
@@ -572,7 +572,7 @@ public class ComponentResolver {
         }
 
         void removeProvider(BPackage.Provider p) {
-            mProviders.remove(p.getComponentName());
+            providers.remove(p.getComponentName());
             final int intentsSize = p.intents.size();
             int j;
             for (j = 0; j < intentsSize; j++) {
@@ -610,19 +610,19 @@ public class ComponentResolver {
         protected ResolveInfo newResult(BPackage.ProviderIntentInfo filter, int match, int userId) {
             final BPackage.ProviderIntentInfo info = filter;
             final BPackage.Provider provider = info.provider;
-            BPackageSettings ps = (BPackageSettings) provider.owner.mExtras;
+            BPackageSettings ps = (BPackageSettings) provider.owner.extras;
             if (ps == null) {
                 return null;
             }
 
-            ProviderInfo pi = PackageManagerCompat.generateProviderInfo(provider, mFlags, ps.readUserState(userId), userId);
+            ProviderInfo pi = PackageManagerCompat.generateProviderInfo(provider, flags, ps.readUserState(userId), userId);
             final ResolveInfo res = new ResolveInfo();
             res.providerInfo = pi;
-            if ((mFlags & PackageManager.GET_RESOLVED_FILTER) != 0) {
+            if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) {
                 res.filter = filter.intentFilter;
             }
             res.priority = info.intentFilter.getPriority();
-            res.preferredOrder = provider.owner.mPreferredOrder;
+            res.preferredOrder = provider.owner.preferredOrder;
             res.match = match;
             res.isDefault = info.hasDefault;
             res.labelRes = info.labelRes;
@@ -631,7 +631,7 @@ public class ComponentResolver {
             return res;
         }
 
-        private final ArrayMap<ComponentName, BPackage.Provider> mProviders = new ArrayMap<>();
-        private long mFlags;
+        private final ArrayMap<ComponentName, BPackage.Provider> providers = new ArrayMap<>();
+        private long flags;
     }
 }

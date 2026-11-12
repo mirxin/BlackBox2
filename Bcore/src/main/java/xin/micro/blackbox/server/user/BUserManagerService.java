@@ -21,19 +21,19 @@ import xin.micro.blackbox.utils.FileUtils;
  * しーＪ
  * 此处无Bug
  *
- * <p>用户表只有一份状态 {@link #mUsers}，因此只保留一把锁 {@link #mUserLock}。原实现里
- * {@code getUserInfo/createUser} 走 {@code mUserLock}，而 {@code exists/getUsers/getAllUsers}
- * 走 {@code synchronized (mUsers)}，{@code createUserLocked} 甚至在不持任何锁的情况下
- * {@code mUsers.put}——这些方法都是跨 Binder 线程调用的，两把锁无法互相排斥。</p>
+ * <p>用户表只有一份状态 {@link #users}，因此只保留一把锁 {@link #userLock}。原实现里
+ * {@code getUserInfo/createUser} 走 {@code userLock}，而 {@code exists/getUsers/getAllUsers}
+ * 走 {@code synchronized (users)}，{@code createUserLocked} 甚至在不持任何锁的情况下
+ * {@code users.put}——这些方法都是跨 Binder 线程调用的，两把锁无法互相排斥。</p>
  */
 public class BUserManagerService extends IBUserManagerService.Stub implements ISystemService {
-    private static final BUserManagerService sService = new BUserManagerService();
+    private static final BUserManagerService service = new BUserManagerService();
 
-    private final Map<Integer, BUserInfo> mUsers = new HashMap<>();
-    private final Object mUserLock = new Object();
+    private final Map<Integer, BUserInfo> users = new HashMap<>();
+    private final Object userLock = new Object();
 
     public static BUserManagerService get() {
-        return sService;
+        return service;
     }
 
     @Override
@@ -43,22 +43,22 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public BUserInfo getUserInfo(int userId) {
-        synchronized (mUserLock) {
-            return mUsers.get(userId);
+        synchronized (userLock) {
+            return users.get(userId);
         }
     }
 
     @Override
     public boolean exists(int userId) {
-        synchronized (mUserLock) {
-            return mUsers.containsKey(userId);
+        synchronized (userLock) {
+            return users.containsKey(userId);
         }
     }
 
     @Override
     public BUserInfo createUser(int userId) throws RemoteException {
-        synchronized (mUserLock) {
-            BUserInfo existing = mUsers.get(userId);
+        synchronized (userLock) {
+            BUserInfo existing = users.get(userId);
             if (existing != null) {
                 return existing;
             }
@@ -68,9 +68,9 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public List<BUserInfo> getUsers() {
-        synchronized (mUserLock) {
+        synchronized (userLock) {
             List<BUserInfo> bUsers = new ArrayList<>();
-            for (BUserInfo value : mUsers.values()) {
+            for (BUserInfo value : users.values()) {
                 if (value.id >= 0) {
                     bUsers.add(value);
                 }
@@ -80,16 +80,16 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     }
 
     public List<BUserInfo> getAllUsers() {
-        synchronized (mUserLock) {
-            return new ArrayList<>(mUsers.values());
+        synchronized (userLock) {
+            return new ArrayList<>(users.values());
         }
     }
 
     @Override
     public void deleteUser(int userId) throws RemoteException {
-        synchronized (mUserLock) {
+        synchronized (userLock) {
             BPackageManagerService.get().deleteUser(userId);
-            mUsers.remove(userId);
+            users.remove(userId);
             saveUserInfoLocked();
         }
         // 目录删除是纯文件操作，不必占着用户表锁。
@@ -100,27 +100,27 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         BUserInfo bUserInfo = new BUserInfo();
         bUserInfo.id = userId;
         bUserInfo.status = BUserStatus.ENABLE;
-        mUsers.put(userId, bUserInfo);
+        users.put(userId, bUserInfo);
         saveUserInfoLocked();
         return bUserInfo;
     }
 
     private void saveUserInfoLocked() {
-        final List<BUserInfo> bUsers = new ArrayList<>(mUsers.values());
+        final List<BUserInfo> bUsers = new ArrayList<>(users.values());
         ParcelFileUtils.writeAtomically(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf(),
                 parcel -> parcel.writeTypedList(bUsers));
     }
 
     private void scanUserL() {
-        synchronized (mUserLock) {
+        synchronized (userLock) {
             ParcelFileUtils.read(BEnvironmentX.PrivateRoot.System.Config.getUserInfoConf(), parcel -> {
                 ArrayList<BUserInfo> loadUsers = parcel.createTypedArrayList(BUserInfo.CREATOR);
                 if (loadUsers == null) {
                     return;
                 }
-                mUsers.clear();
+                users.clear();
                 for (BUserInfo loadUser : loadUsers) {
-                    mUsers.put(loadUser.id, loadUser);
+                    users.put(loadUser.id, loadUser);
                 }
             });
         }

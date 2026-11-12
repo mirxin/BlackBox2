@@ -47,8 +47,8 @@ public final class AllFilesAccess {
     /** {@code android.Manifest.permission.MANAGE_EXTERNAL_STORAGE} 的字面量。 */
     public static final String PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
-    private static Constructor<?> sSyncNotedAppOpCtor;
-    private static boolean sSyncNotedAppOpCtorResolved;
+    private static Constructor<?> syncNotedAppOpCtor;
+    private static boolean syncNotedAppOpCtorResolved;
 
     private AllFilesAccess() {
     }
@@ -138,17 +138,17 @@ public final class AllFilesAccess {
     }
 
     private static Constructor<?> resolveSyncNotedAppOpCtor(Class<?> cls) {
-        if (!sSyncNotedAppOpCtorResolved) {
-            sSyncNotedAppOpCtorResolved = true;
+        if (!syncNotedAppOpCtorResolved) {
+            syncNotedAppOpCtorResolved = true;
             try {
-                sSyncNotedAppOpCtor = cls.getDeclaredConstructor(
+                syncNotedAppOpCtor = cls.getDeclaredConstructor(
                         int.class, int.class, String.class, String.class);
-                sSyncNotedAppOpCtor.setAccessible(true);
+                syncNotedAppOpCtor.setAccessible(true);
             } catch (Throwable t) {
                 Log.d(TAG, "SyncNotedAppOp(int,int,String,String) unavailable: " + t);
             }
         }
-        return sSyncNotedAppOpCtor;
+        return syncNotedAppOpCtor;
     }
 
     private static boolean setField(Class<?> cls, Object target, String name, Object value) {

@@ -193,7 +193,7 @@ void preload_init() {
     // 重定向配置不再从环境变量读取：link 模块（priority=0，排在本模块之前）已经按
     // vpid 从宿主 service 取回 clientconfig，并通过 set_redirect_user_id /
     // set_*_directory_prefix / set_host_package_name 发布到快照里。这里只需要装 hook，
-    // 快照里的值随时可读。宿主进程的配置则由 JNI 入口（VMCore.setVPID → link）写入。
+    // 快照里的值随时可读。宿主进程的配置则由 JNI 入口（VMCore.native_setVpid → link）写入。
     init_file_redirect_hooks();
 }
 

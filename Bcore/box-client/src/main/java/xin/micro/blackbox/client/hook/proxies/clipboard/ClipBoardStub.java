@@ -21,10 +21,10 @@ import xin.micro.blackbox.share.process.ProcessCore;
  */
 public class ClipBoardStub extends BinderInvocationStub {
 
-    private static final IBinder sBinder = ServiceManager.getService.call(Context.CLIPBOARD_SERVICE);
+    private static final IBinder binder = ServiceManager.getService.call(Context.CLIPBOARD_SERVICE);
 
     public ClipBoardStub() {
-        super(sBinder);
+        super(binder);
     }
 
     private static IInterface getInterface() {
@@ -45,8 +45,8 @@ public class ClipBoardStub extends BinderInvocationStub {
     @Override
     protected Object getWho() {
         IInterface iInterface = getInterface();
-        if (iInterface == null && sBinder != null && IClipboard.Stub.asInterface != null) {
-            iInterface = IClipboard.Stub.asInterface.call(sBinder);
+        if (iInterface == null && binder != null && IClipboard.Stub.asInterface != null) {
+            iInterface = IClipboard.Stub.asInterface.call(binder);
         }
         return iInterface;
     }

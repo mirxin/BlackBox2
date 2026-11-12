@@ -30,10 +30,10 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     }
 
     /**
-     * 返回一个真正的 android.os.Binder 外壳，用于放进 {@code ServiceManager.sCache}。
+     * 返回一个真正的 android.os.Binder 外壳，用于放进 {@code ServiceManager.cache}。
      *
      * <p>本类只 implements IBinder，不是 android.os.Binder 子类，没有 native binder
-     * 指针；若把 this 直接放进 sCache，任何一次 Parcel.writeStrongBinder() 都会触发
+     * 指针；若把 this 直接放进 cache，任何一次 Parcel.writeStrongBinder() 都会触发
      * “is not a Binder object / Native binder in markForBinder is null”，binder 会被
      * 序列化成 null。外壳可以安全跨进程传递，方法仍转发给原始 binder 和被 hook 的代理。
      */
@@ -78,7 +78,7 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     @Nullable
     @Override
     public IInterface queryLocalInterface(@NonNull String descriptor) {
-        return (IInterface) getProxyInvocation();//mProxyInvocation 
+        return (IInterface) getProxyInvocation();//proxyInvocation 
     }
 
     @Override
@@ -113,6 +113,6 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     }
 
     protected void replaceSystemService(String name, IBinder binder) {
-        ServiceManager.sCache.get().put(name, binder);
+        ServiceManager.cache.get().put(name, binder);
     }
 }

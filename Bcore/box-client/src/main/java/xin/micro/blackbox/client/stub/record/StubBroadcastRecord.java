@@ -14,14 +14,14 @@ import java.util.ArrayList;
  * 此处无Bug
  */
 public class StubBroadcastRecord {
-    public Intent mIntent;
-    public ArrayList<ActivityInfo> mActivityInfo;
-    public int mUserId;
+    public Intent intent;
+    public ArrayList<ActivityInfo> activityInfo;
+    public int userId;
 
     public StubBroadcastRecord(Intent intent, ArrayList<ActivityInfo> activityInfo, int userId) {
-        mIntent = intent;
-        mActivityInfo = activityInfo;
-        mUserId = userId;
+        this.intent = intent;
+        this.activityInfo = activityInfo;
+        this.userId = userId;
     }
 
     public static void saveStub(Intent shadow, Intent target, ArrayList<ActivityInfo> activityInfo, int userId) {

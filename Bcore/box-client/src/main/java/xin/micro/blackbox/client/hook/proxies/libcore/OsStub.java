@@ -20,15 +20,15 @@ import xin.micro.blackbox.client.hook.MethodHook;
  */
 public class OsStub extends ClassInvocationStub {
     public static final String TAG = "OsStub";
-    private Object mBase;
+    private Object base;
 
     public OsStub() {
-        mBase = Libcore.os.get();
+        base = Libcore.os.get();
     }
 
     @Override
     protected Object getWho() {
-        return mBase;
+        return base;
     }
 
     @Override

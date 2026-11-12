@@ -15,12 +15,12 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 
 public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     private static final Map<IBinder, ServiceConnectionDelegate> m = new HashMap<>();
-    private IServiceConnection mConn;
-    private ComponentName mComponentName;
+    private IServiceConnection conn;
+    private ComponentName componentName;
 
-    private ServiceConnectionDelegate(IServiceConnection mConn, ComponentName targetComponent) {
-        this.mConn = mConn;
-        this.mComponentName = targetComponent;
+    private ServiceConnectionDelegate(IServiceConnection conn, ComponentName targetComponent) {
+        this.conn = conn;
+        this.componentName = targetComponent;
     }
 
     public static ServiceConnectionDelegate getDelegate(IBinder iBinder) {
@@ -59,21 +59,21 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     public void connected(ComponentName name, IBinder service, Object session, boolean dead) throws RemoteException {
         if (BuildCompat.isOreo()) {
             if (IServiceConnectionBaklava.connected != null) {
-                IServiceConnectionBaklava.connected.call(mConn, mComponentName, service, session, dead);
+                IServiceConnectionBaklava.connected.call(conn, componentName, service, session, dead);
             } else {
-                IServiceConnectionO.connected.call(mConn, mComponentName, service, dead);
+                IServiceConnectionO.connected.call(conn, componentName, service, dead);
             }
         } else {
-            mConn.connected(name, service);
+            conn.connected(name, service);
         }
     }
 
     // 旧版本转发逻辑
     public void connected(ComponentName name, IBinder service, boolean dead) throws RemoteException {
         if (BuildCompat.isOreo()) {
-            IServiceConnectionO.connected.call(mConn, mComponentName, service, dead);
+            IServiceConnectionO.connected.call(conn, componentName, service, dead);
         } else {
-            mConn.connected(name, service);
+            conn.connected(name, service);
         }
     }
 }

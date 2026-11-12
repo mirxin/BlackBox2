@@ -63,15 +63,15 @@ public class LocaleManagerStub extends BinderInvocationStub {
 
     static class RewritePackageName extends MethodHook {
 
-        private final String mMethodName;
+        private final String methodName;
 
         RewritePackageName(String methodName) {
-            mMethodName = methodName;
+            this.methodName = methodName;
         }
 
         @Override
         protected String getMethodName() {
-            return mMethodName;
+            return methodName;
         }
 
         @Override

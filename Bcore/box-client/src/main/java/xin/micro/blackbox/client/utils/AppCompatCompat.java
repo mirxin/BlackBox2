@@ -33,8 +33,8 @@ public final class AppCompatCompat {
     /** {@code android.app.PendingIntent.PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED} */
     private static final long PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED = 160794467L;
 
-    private static final Set<Long> sDisabledChanges = Collections.synchronizedSet(new HashSet<>());
-    private static boolean sInstalled;
+    private static final Set<Long> disabledChanges = Collections.synchronizedSet(new HashSet<>());
+    private static boolean installed;
 
     private AppCompatCompat() {
     }
@@ -51,16 +51,16 @@ public final class AppCompatCompat {
         // 只有 targetSdk < S 的应用才需要“回到旧行为”；targetSdk >= S 时应用本应自己传
         // FLAG_IMMUTABLE/FLAG_MUTABLE，framework 的默认判断即正确。
         if (targetSdkVersion < Build.VERSION_CODES.S) {
-            sDisabledChanges.add(PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED);
+            disabledChanges.add(PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED);
         }
-        if (sDisabledChanges.isEmpty()) {
+        if (disabledChanges.isEmpty()) {
             return;
         }
         install();
     }
 
     private static synchronized void install() {
-        if (sInstalled) {
+        if (installed) {
             return;
         }
         try {
@@ -74,7 +74,7 @@ public final class AppCompatCompat {
                         if ("isChangeEnabled".equals(method.getName())
                                 && args != null && args.length == 1
                                 && args[0] instanceof Long
-                                && sDisabledChanges.contains(args[0])) {
+                                && disabledChanges.contains(args[0])) {
                             return false;
                         }
                         try {
@@ -86,8 +86,8 @@ public final class AppCompatCompat {
             Method setter =
                     compatibility.getDeclaredMethod("setBehaviorChangeDelegate", delegateType);
             setter.invoke(null, wrapper);
-            sInstalled = true;
-            Log.i(TAG, "installed behavior-change delegate, disabled=" + sDisabledChanges);
+            installed = true;
+            Log.i(TAG, "installed behavior-change delegate, disabled=" + disabledChanges);
         } catch (Throwable t) {
             // 某些 ROM 可能缺失该隐藏 API；此时退化为 framework 默认行为，不影响其它功能。
             Log.w(TAG, "cannot install behavior-change delegate", t);

@@ -25,7 +25,7 @@ import xin.micro.blackboxa.widget.SearchView;
 
 public class ListActivity extends BaseActivity {
     private ActivityListBinding viewBinding;
-    private ListAdapter mAdapter;
+    private ListAdapter adapter;
     private ListViewModel viewModel;
     private List<AppInfo> appList = new ArrayList<>();
 
@@ -44,11 +44,11 @@ public class ListActivity extends BaseActivity {
 
         initToolbar(viewBinding.toolbarLayout.toolbar, R.string.installed_app, true, null);
 
-        mAdapter = new ListAdapter();
-        viewBinding.recyclerView.setAdapter(mAdapter);
+        adapter = new ListAdapter();
+        viewBinding.recyclerView.setAdapter(adapter);
         viewBinding.recyclerView.setLayoutManager(new LinearLayoutManager(this));
 
-        mAdapter.setOnItemClick((position, binding, data) -> finishWithResult(data.getPackageName()));
+        adapter.setOnItemClick((position, binding, data) -> finishWithResult(data.getPackageName()));
 
         initSearchView();
         initViewModel();
@@ -109,7 +109,7 @@ public class ListActivity extends BaseActivity {
                 newList.add(appInfo);
             }
         }
-        mAdapter.replaceData(newList);
+        adapter.replaceData(newList);
     }
 
     private void finishWithResult(String source) {

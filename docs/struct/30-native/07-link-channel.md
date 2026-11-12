@@ -105,7 +105,7 @@ bool dispatch_handler(int32_t function_id, const uint8_t *data, size_t size,
 
 ## `link_hidden`：隐藏名单下发
 
-`link_hidden.cpp:168-169` 注册两个挂点，`:184` 自检：
+`link_hidden.cpp:78-79` 注册两个挂点，`:96` 自检：
 
 ```cpp
 box::hide::set_maps_line_filter(&maps_line_filter);
@@ -115,7 +115,7 @@ if (!box::hide::verify_map_view()) { /* 降级 */ }
 
 - `set_maps_line_filter` 接 [04-hide.md](./04-hide.md) `map_hider` 的行过滤器（运行期名单，权威来源是宿主 `LinkEncapsulation`，落点 `box::config`）；
 - `set_extra_disguise_matcher` 接 `phdr_hider` 的额外伪装判定；
-- 失败即 `set_map_hider_enabled(false)`（`link_hidden.cpp:184` 调 `verify_map_view()`，见 04 的三份快照）。
+- 失败即 `set_map_hider_enabled(false)`（`link_hidden.cpp:96` 调 `verify_map_view()`，见 04 的三份快照）。
 
 ## 构建分目录（AGENTS_MEMORY §8 变更）
 
@@ -145,9 +145,9 @@ if (!box::hide::verify_map_view()) { /* 降级 */ }
 
 | 侧 | 类 | 职责 |
 |---|---|---|
-| service | `Bcore/src/main/java/xin/micro/blackbox/server/LinkNative.java` | `System.loadLibrary("bmlink")`；native 方法全 `n` 前缀（`nServiceStart` 等）；两个 **`@Keep` 静态回调** `resolveClient(int)` / `resolveConfig(int,int,String)` 供 JNI 反调 |
+| service | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkNative.java` | `System.loadLibrary("bmlink")`；native 方法全 `native_` 前缀（`native_startSocketServer` 等，JNI 符号里 `_` 编码为 `_1`）；三个 **`@Keep` 静态回调** `resolveClient(int)` / `resolveConfig(int,int,String)` / `resolveByVpid(int)` 与 `resolveChild(int,int)` 供 JNI 反调 |
 | service | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java` | `init()` 起 `libbmlink.so` 的 `service_socket_start`、装 resolvers、`resolveClient(pid)` / `resolveChild` |
-| service | `Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java` | AIDL `ILinkManager` 实现，注册名 `ServicesNames.LINK_MANAGER = "link_manager"` |
+| service | `Bcore/src/main/java/xin/micro/blackbox/server/link/BLinkManagerService.java` | AIDL `ILinkManager` 实现，注册名 `ServicesNames.LINK_MANAGER = "link_manager"` |
 | app | `app/src/main/java/xin/micro/blackboxa/view/link/LinkProcessActivity.java` | 主菜单「**已注册进程**」界面 |
 | app | `app/src/main/java/xin/micro/blackboxa/data/LinkRepository.java` | 查看已注册进程、触发远程自杀（`kSockQuit`） |
 

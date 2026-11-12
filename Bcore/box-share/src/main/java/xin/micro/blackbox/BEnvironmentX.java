@@ -11,7 +11,7 @@ import xin.micro.blackbox.utils.FileUtils;
 /**
  * 目录结构树：
  * 
- * virtual/ (sVirtualRoot)
+ * virtual/ (virtualRoot)
  * ├── system/ (System)
  * │ ├── user.conf (UserInfo)
  * │ └── uid.conf (Uid)
@@ -33,7 +33,7 @@ import xin.micro.blackbox.utils.FileUtils;
  * └── {userId}/
  * └── {packageName}/
  * 
- * external_virtual/ (sExternalVirtualRoot)
+ * external_virtual/ (externalVirtualRoot)
  * └── storage/
  *  └── emulated/
  *   └── {userId}/
@@ -46,7 +46,7 @@ import xin.micro.blackbox.utils.FileUtils;
 
 public class BEnvironmentX {
 
-    private static File sVirtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual"); // /virtual
+    private static File virtualRoot = new File(ProcessCore.getInstance().getContext().getCacheDir().getParent(), "virtual"); // /virtual
 
     /**
      * 外置存储上的虚拟树根，形如
@@ -62,14 +62,14 @@ public class BEnvironmentX {
      * 客户端初始化失败。这里退化成内置虚拟树下的 {@code external_virtual}，保证
      * 目录树始终存在，只是不再共享到外置存储。</p>
      */
-    private static File sExternalVirtualRoot = resolveExternalVirtualRoot();
+    private static File externalVirtualRoot = resolveExternalVirtualRoot();
 
     private static File resolveExternalVirtualRoot() {
         File external = ProcessCore.getInstance().getContext().getExternalFilesDir("virtual");
         if (external != null) {
             return external;
         }
-        return new File(sVirtualRoot, "external_virtual");
+        return new File(virtualRoot, "external_virtual");
     }
 
     // 注意：framework 在 Android 12+ 只会把 sharedLibraryFiles 中以 .apk 结尾的路径
@@ -95,8 +95,8 @@ public class BEnvironmentX {
     }
 
     public static void load() {
-        FileUtils.mkdirs(sVirtualRoot);
-        FileUtils.mkdirs(sExternalVirtualRoot);
+        FileUtils.mkdirs(virtualRoot);
+        FileUtils.mkdirs(externalVirtualRoot);
         FileUtils.mkdirs(PrivateRoot.System.getDir());
         FileUtils.mkdirs(PrivateRoot.Cache.getDir());
         FileUtils.mkdirs(SystemLibrary.getDir());
@@ -125,11 +125,11 @@ public class BEnvironmentX {
     }
 
     public static File getVirtualRoot() {
-        return sVirtualRoot;
+        return virtualRoot;
     }
 
     public static File getExternalVirtualRoot() {
-        return sExternalVirtualRoot;
+        return externalVirtualRoot;
     }
     /**
      * /data 下级目录
@@ -137,7 +137,7 @@ public class BEnvironmentX {
     public static class PrivateRoot {
         public static class System {
             public static File getDir() {
-                return new File(sVirtualRoot, "system");// - /virtual/system/
+                return new File(virtualRoot, "system");// - /virtual/system/
             }
             public static class Config {
                 public static File getUserInfoConf() {
@@ -159,13 +159,13 @@ public class BEnvironmentX {
         }
         public static class Cache {
             public static File getDir() {
-                return new File(sVirtualRoot, "cache");// - /virtual/cache/
+                return new File(virtualRoot, "cache");// - /virtual/cache/
             }
         }
         public static class Data {
             public static class App {
                 public static File getDir() {
-                    return new File(sVirtualRoot, "data/app");
+                    return new File(virtualRoot, "data/app");
                 }
                 public static File getPackageDir(String packageName) {
                     return new File(getDir(), packageName);
@@ -183,7 +183,7 @@ public class BEnvironmentX {
             }
             public static class User {
                 public static File getDir(int userId) {
-                    return new File(sVirtualRoot, String.format(Locale.CHINA, "data/user/%d", userId));
+                    return new File(virtualRoot, String.format(Locale.CHINA, "data/user/%d", userId));
                 }
                 public static File getPackageDir(String packageName, int userId) {
                     return new File(getDir(userId), packageName);
@@ -212,7 +212,7 @@ public class BEnvironmentX {
             }
             public static class UserDe {
                 public static File getPackageDir(String packageName, int userId) {
-                    return new File(sVirtualRoot,String.format(Locale.CHINA, "data/user_de/%d/%s", userId, packageName));
+                    return new File(virtualRoot,String.format(Locale.CHINA, "data/user_de/%d/%s", userId, packageName));
                 }
             }
         }
@@ -223,12 +223,12 @@ public class BEnvironmentX {
             public static class Profiles {
                 /** /virtual/data/misc/profiles/cur/&lt;userId&gt;/&lt;packageName&gt;/ */
                 public static File getCurDir(String packageName, int userId) {
-                    return new File(sVirtualRoot, String.format(Locale.CHINA,
+                    return new File(virtualRoot, String.format(Locale.CHINA,
                             "data/misc/profiles/cur/%d/%s", userId, packageName));
                 }
                 /** /virtual/data/misc/profiles/ref/&lt;packageName&gt;/ */
                 public static File getRefDir(String packageName) {
-                    return new File(sVirtualRoot, String.format(Locale.CHINA,
+                    return new File(virtualRoot, String.format(Locale.CHINA,
                             "data/misc/profiles/ref/%s", packageName));
                 }
             }
@@ -241,7 +241,7 @@ public class BEnvironmentX {
     public static class ExternalRoot {
         public static class Storage {
             public static File getEmulatedRoot(int userId) {
-                return new File(sExternalVirtualRoot,
+                return new File(externalVirtualRoot,
                         String.format(Locale.CHINA, "storage/emulated/%d/", userId));
             }
             public static class AndroidData {

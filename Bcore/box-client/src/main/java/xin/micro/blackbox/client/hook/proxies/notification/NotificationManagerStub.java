@@ -291,7 +291,7 @@ public class NotificationManagerStub extends BinderInvocationStub {
         addMethodHook(new FixedResultHook("getHistoricalNotificationsWithAttribution",
                 new android.service.notification.StatusBarNotification[0]));
         // notifyConditions(pkg, provider, conditions)：真实服务第一句就是
-        // mConditionProviders.checkServiceToken(provider)，访客的 provider token 从未被系统绑定，
+        // conditionProviders.checkServiceToken(provider)，访客的 provider token 从未被系统绑定，
         // 换包名之后照样会抛（而且抛的是 IllegalArgumentException/SecurityException 之外的
         // 内部异常）。访客不可能是 condition provider，直接当空操作。
         addMethodHook(new FixedResultHook("notifyConditions", null));
@@ -354,15 +354,15 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Routes enqueue to the server store (ported from VirtualBox's enqueue MethodProxies). */
     static class EnqueueNotificationHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         EnqueueNotificationHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -400,17 +400,17 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Routes channel/group creation to the server store. */
     static class CreateNotificationChannelsHook extends MethodHook {
-        private final String mName;
-        private final Class<?> mItemType;
+        private final String name;
+        private final Class<?> itemType;
 
         CreateNotificationChannelsHook(String name, Class<?> itemType) {
-            this.mName = name;
-            this.mItemType = itemType;
+            this.name = name;
+            this.itemType = itemType;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -420,7 +420,7 @@ public class NotificationManagerStub extends BinderInvocationStub {
                     // 有的接口直接收单个对象（updateNotificationChannelForPackage /
                     // updateNotificationChannelGroupForPackage / createConversationNotificationChannelForPackage），
                     // 有的收集合；两种形态都处理，避免再漏掉一条写入路径。
-                    if (mItemType.isInstance(arg)) {
+                    if (itemType.isInstance(arg)) {
                         store(arg);
                         continue;
                     }
@@ -432,7 +432,7 @@ public class NotificationManagerStub extends BinderInvocationStub {
                         continue;
                     }
                     for (Object item : items) {
-                        if (item != null && mItemType.isInstance(item)) {
+                        if (item != null && itemType.isInstance(item)) {
                             store(item);
                         }
                     }
@@ -523,32 +523,32 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Routes channel/group queries to the server store. */
     static class GetChannelsHook extends MethodHook {
-        private final String mName;
-        private final boolean mByPackage;
+        private final String name;
+        private final boolean byPackage;
 
         GetChannelsHook(String name, boolean byPackage) {
-            this.mName = name;
-            this.mByPackage = byPackage;
+            this.name = name;
+            this.byPackage = byPackage;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         /** Group 查询：{@code getNotificationChannelGroups} / {@code ...WithoutChannels}。 */
         private boolean isGroupQuery() {
-            return mName != null && mName.startsWith("getNotificationChannelGroups");
+            return name != null && name.startsWith("getNotificationChannelGroups");
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (mByPackage) {
+            if (byPackage) {
                 String pkg = resolveGuestPackage(args);
                 List<?> channels;
                 if (isGroupQuery()) {
                     channels = BNotificationManager.get().getNotificationChannelGroups(pkg);
-                    if (mName.endsWith("WithoutChannels")) {
+                    if (name.endsWith("WithoutChannels")) {
                         // 这个方法约定「只回分组头、不回渠道」，客户端随后会把缓存里的渠道按
                         // groupId 挂回来。带渠道返回会让 getGroupsWithChannels 把同一批渠道
                         // 再挂一遍，出现重复条目，所以先把渠道清空。
@@ -614,28 +614,28 @@ public class NotificationManagerStub extends BinderInvocationStub {
      * 与访客的存储本来就不是一回事。这里直接查服务端存储。</p>
      */
     static class ChannelByIdHook extends MethodHook {
-        private final String mName;
-        private final int mIndex;
-        private final boolean mGroup;
+        private final String name;
+        private final int index;
+        private final boolean group;
 
         ChannelByIdHook(String name, int index, boolean group) {
-            this.mName = name;
-            this.mIndex = index;
-            this.mGroup = group;
+            this.name = name;
+            this.index = index;
+            this.group = group;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (args == null || args.length <= mIndex || !(args[mIndex] instanceof String)) {
+            if (args == null || args.length <= index || !(args[index] instanceof String)) {
                 return null;
             }
-            String id = (String) args[mIndex];
-            if (!mGroup) {
+            String id = (String) args[index];
+            if (!group) {
                 return BNotificationManager.get().getNotificationChannel(id);
             }
             List<NotificationChannelGroup> groups =
@@ -658,22 +658,22 @@ public class NotificationManagerStub extends BinderInvocationStub {
      * {@code getBlockedChannelCount}。这里按服务端存储里的实际数量回答，绝不落到真实服务。
      */
     static class CountChannelsHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         CountChannelsHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int count = 0;
-            if ("getNumNotificationChannelsForPackage".equals(mName)
-                    || "onlyHasDefaultChannel".equals(mName)) {
+            if ("getNumNotificationChannelsForPackage".equals(name)
+                    || "onlyHasDefaultChannel".equals(name)) {
                 List<NotificationChannel> channels =
                         BNotificationManager.get().getNotificationChannels(resolveGuestPackage(args));
                 count = channels != null ? channels.size() : 0;
@@ -717,21 +717,21 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Routes channel/group deletion to the server store. */
     static class DeleteChannelHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         DeleteChannelHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String id = lastString(args);
-            if ("deleteNotificationChannelGroup".equals(mName)) {
+            if ("deleteNotificationChannelGroup".equals(name)) {
                 BNotificationManager.get().deleteNotificationChannelGroup(id);
             } else {
                 BNotificationManager.get().deleteNotificationChannel(id);
@@ -742,15 +742,15 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Returns 0 without touching the real notification service. */
     static class BlockedMethodHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         BlockedMethodHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -820,15 +820,15 @@ public class NotificationManagerStub extends BinderInvocationStub {
 
     /** Ported from VirtualBox {@code MethodProxies.SetNotificationsEnabledForPackage}. */
     static class SetNotificationsEnabledForPackageHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         SetNotificationsEnabledForPackageHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -855,15 +855,15 @@ public class NotificationManagerStub extends BinderInvocationStub {
      * 所以换成宿主包名后继续调用即可：查询类接口返回 false 是正确语义，注册类接口会被系统忽略。</p>
      */
     static class ReplaceComponentPkgHook extends MethodHook {
-        private final String mName;
+        private final String name;
 
         ReplaceComponentPkgHook(String name) {
-            this.mName = name;
+            this.name = name;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
@@ -892,22 +892,22 @@ public class NotificationManagerStub extends BinderInvocationStub {
      * 通知策略的应用来说，一次未捕获的 SecurityException 就是进程崩溃），也不会改变任何真实状态。</p>
      */
     static class FixedResultHook extends MethodHook {
-        private final String mName;
-        private final Object mResult;
+        private final String name;
+        private final Object result;
 
         FixedResultHook(String name, Object result) {
-            this.mName = name;
-            this.mResult = result;
+            this.name = name;
+            this.result = result;
         }
 
         @Override
         protected String getMethodName() {
-            return mName;
+            return name;
         }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return mResult;
+            return result;
         }
     }
 }

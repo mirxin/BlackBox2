@@ -14,7 +14,7 @@ public class ProcessCore {
     public static final ProcessCore INSTANCE = new ProcessCore();
     private ProcessType type;
     private Context selfContext;
-    private Thread.UncaughtExceptionHandler mExceptionHandler;
+    private Thread.UncaughtExceptionHandler exceptionHandler;
 
     private ProcessCore() {
 
@@ -79,10 +79,10 @@ public class ProcessCore {
     }
 
     public Thread.UncaughtExceptionHandler getExceptionHandler() {
-        return mExceptionHandler;
+        return exceptionHandler;
     }
 
     public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
-        mExceptionHandler = exceptionHandler;
+        this.exceptionHandler = exceptionHandler;
     }
 }

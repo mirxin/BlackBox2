@@ -15,12 +15,12 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * Created by BlackBox on 2022/3/18.
  */
 public class NotificationChannelManager {
-    private final static NotificationChannelManager sManager = new NotificationChannelManager();
+    private final static NotificationChannelManager manager = new NotificationChannelManager();
 
     public static NotificationChannel APP_CHANNEL;
 
     public static NotificationChannelManager get() {
-        return sManager;
+        return manager;
     }
 
     public NotificationChannelManager() {

@@ -64,8 +64,8 @@ public boolean launchApk(String packageName, int userId) {
 ```java
 public void startActivity(Intent intent, int userId) {
     UserSpace userSpace = getOrCreateSpaceLocked(userId);
-    synchronized (userSpace.mStack) {
-        userSpace.mStack.startActivityLocked(userId, intent, null, null, null, -1, -1, null);
+    synchronized (userSpace.stack) {
+        userSpace.stack.startActivityLocked(userId, intent, null, null, null, -1, -1, null);
     }
 }
 ```

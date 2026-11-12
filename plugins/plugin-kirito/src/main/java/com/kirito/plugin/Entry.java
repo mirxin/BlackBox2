@@ -16,7 +16,7 @@ public final class Entry implements BlackBoxPlugin {
         try {
             File nativeLibrary = new File(pluginDir, "lib/arm64-v8a/libkirito.so");
             System.load(nativeLibrary.getAbsolutePath());
-            Log.i(TAG, "Kirito plugin loaded: " + nativeHello());
+            Log.i(TAG, "Kirito plugin loaded: " + native_hello());
 
             ClassNameCompat.install();
             // ObjectCompat.install();
@@ -46,5 +46,5 @@ public final class Entry implements BlackBoxPlugin {
         }
     }
 
-    private static native String nativeHello();
+    private static native String native_hello();
 }

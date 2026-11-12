@@ -32,9 +32,9 @@ import xin.micro.blackbox.utils.Slog;
  * 本次整理：</p>
  * <ul>
  *     <li>单例字段补 {@code volatile}（原来的双检锁在 JMM 下不成立）并收紧到 private 构造器；</li>
- *     <li>注册广播的系统调用不再持 {@code mReceivers} 锁执行（锁内只做集合更新），
+ *     <li>注册广播的系统调用不再持 {@code receivers} 锁执行（锁内只做集合更新），
  *     避免 system_server 回调卡住所有包的注册；</li>
- *     <li>{@link #finishBroadcast(PendingResultData)} 补上从 {@code mReceiversData} 里移除条目
+ *     <li>{@link #finishBroadcast(PendingResultData)} 补上从 {@code receiversData} 里移除条目
  *     —— 原来只 removeMessages，且取的是 map 里的旧对象，map 只增不减；</li>
  *     <li>SDK 33 的 {@code 2} 魔法数换成 {@link Context#RECEIVER_NOT_EXPORTED}。</li>
  * </ul>
@@ -46,7 +46,7 @@ public class BroadcastManager implements PackageMonitor {
 
   public static final int MSG_TIME_OUT = 1;
 
-  private static volatile BroadcastManager sBroadcastManager;
+  private static volatile BroadcastManager broadcastManager;
 
   public static final String ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED";
   public static final String ACTION_CHECKIN_NOW = "com.google.android.gms.permission.CHECKIN_NOW";
@@ -56,11 +56,11 @@ public class BroadcastManager implements PackageMonitor {
   public static final String ACTION_SIM_STATE_CHANGED = "android.intent.action.SIM_STATE_CHANGED";
   private static final Set<String> SYSTEM_ACTIONS = new HashSet<>();
 
-  private final BActivityManagerService mAms;
-  private final BPackageManagerService mPms;
+  private final BActivityManagerService ams;
+  private final BPackageManagerService pms;
   /** 包名 → 已注册到宿主的接收器。所有读写都要持有它自身的锁。 */
-  private final Map<String, List<BroadcastReceiver>> mReceivers = new HashMap<>();
-  private final Map<String, PendingResultData> mReceiversData = new HashMap<>();
+  private final Map<String, List<BroadcastReceiver>> receivers = new HashMap<>();
+  private final Map<String, PendingResultData> receiversData = new HashMap<>();
 
   static {
     SYSTEM_ACTIONS.add("android.accounts.LOGIN_ACCOUNTS_CHANGED");
@@ -72,7 +72,7 @@ public class BroadcastManager implements PackageMonitor {
     SYSTEM_ACTIONS.add(ACTION_SIM_STATE_CHANGED);
   }
 
-  private final Handler mHandler =
+  private final Handler handler =
       new Handler(Looper.getMainLooper()) {
         @Override
         public void handleMessage(Message msg) {
@@ -89,19 +89,19 @@ public class BroadcastManager implements PackageMonitor {
       };
 
   private BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
-    mAms = ams;
-    mPms = pms;
+    this.ams = ams;
+    this.pms = pms;
   }
 
   public static BroadcastManager startSystem(
       BActivityManagerService ams, BPackageManagerService pms) {
-    BroadcastManager manager = sBroadcastManager;
+    BroadcastManager manager = broadcastManager;
     if (manager == null) {
       synchronized (BroadcastManager.class) {
-        manager = sBroadcastManager;
+        manager = broadcastManager;
         if (manager == null) {
           manager = new BroadcastManager(ams, pms);
-          sBroadcastManager = manager;
+          broadcastManager = manager;
         }
       }
     }
@@ -109,8 +109,8 @@ public class BroadcastManager implements PackageMonitor {
   }
 
   public void startup() {
-    mPms.addPackageMonitor(this);
-    for (BPackageSettings bPackageSetting : mPms.getBPackageSettings()) {
+    pms.addPackageMonitor(this);
+    for (BPackageSettings bPackageSetting : pms.getBPackageSettings()) {
       registerPackage(bPackageSetting.pkg);
     }
   }
@@ -125,7 +125,7 @@ public class BroadcastManager implements PackageMonitor {
 
   /**
    * 注册一个虚拟包声明的全部静态接收器。{@code Context.registerReceiver} 是跨进程调用，
-   * 一律放在 {@code mReceivers} 锁外，避免 system_server 回调时把注册流程整体卡住。
+   * 一律放在 {@code receivers} 锁外，避免 system_server 回调时把注册流程整体卡住。
    */
   private void registerPackage(BPackage bPackage) {
     for (BPackage.Activity receiver : bPackage.receivers) {
@@ -161,34 +161,34 @@ public class BroadcastManager implements PackageMonitor {
   }
 
   private void addReceiver(String packageName, BroadcastReceiver receiver) {
-    synchronized (mReceivers) {
-      List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
+    synchronized (receivers) {
+      List<BroadcastReceiver> broadcastReceivers = receivers.get(packageName);
       if (broadcastReceivers == null) {
         broadcastReceivers = new ArrayList<>();
-        mReceivers.put(packageName, broadcastReceivers);
+        receivers.put(packageName, broadcastReceivers);
       }
       broadcastReceivers.add(receiver);
     }
   }
 
   public void sendBroadcast(PendingResultData pendingResultData) {
-    synchronized (mReceiversData) {
+    synchronized (receiversData) {
       // Slog.d(TAG, "sendBroadcast: " + pendingResultData);
-      mReceiversData.put(pendingResultData.mBToken, pendingResultData);
-      Message obtain = Message.obtain(mHandler, MSG_TIME_OUT, pendingResultData);
-      mHandler.sendMessageDelayed(obtain, TIMEOUT);
+      receiversData.put(pendingResultData.bToken, pendingResultData);
+      Message obtain = Message.obtain(handler, MSG_TIME_OUT, pendingResultData);
+      handler.sendMessageDelayed(obtain, TIMEOUT);
     }
   }
 
   public void finishBroadcast(PendingResultData data) {
     PendingResultData pending;
-    synchronized (mReceiversData) {
+    synchronized (receiversData) {
       // Slog.d(TAG, "finishBroadcast: " + data);
-      pending = mReceiversData.remove(data.mBToken);
+      pending = receiversData.remove(data.bToken);
     }
     if (pending != null) {
       // 漏掉 removeMessages 这条路径时，超时消息会真的触发，把已经 finish 的 receiver 再 finish 一次。
-      mHandler.removeMessages(MSG_TIME_OUT, pending);
+      handler.removeMessages(MSG_TIME_OUT, pending);
     }
   }
 
@@ -198,8 +198,8 @@ public class BroadcastManager implements PackageMonitor {
       return;
     }
     List<BroadcastReceiver> broadcastReceivers;
-    synchronized (mReceivers) {
-      broadcastReceivers = mReceivers.remove(packageName);
+    synchronized (receivers) {
+      broadcastReceivers = receivers.remove(packageName);
     }
     if (broadcastReceivers == null) {
       return;
@@ -216,10 +216,10 @@ public class BroadcastManager implements PackageMonitor {
 
   @Override
   public void onPackageInstalled(String packageName, int userId) {
-    synchronized (mReceivers) {
-      mReceivers.remove(packageName);
+    synchronized (receivers) {
+      receivers.remove(packageName);
     }
-    BPackageSettings bPackageSetting = mPms.getBPackageSetting(packageName);
+    BPackageSettings bPackageSetting = pms.getBPackageSetting(packageName);
     if (bPackageSetting != null) {
       registerPackage(bPackageSetting.pkg);
     }

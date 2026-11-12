@@ -40,7 +40,7 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 // @formatter:off
 public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
-    private static Set<String> sInjected = new HashSet<>();
+    private static Set<String> injected = new HashSet<>();
 
     /**
      * 更新ContentProviderHolder中的ContentProvider实例
@@ -88,13 +88,13 @@ public class ContentProviderDelegate {
         ArrayMap<Object, Object> map = (ArrayMap<Object, Object>) ActivityThread.mProviderMap.get(activityThread);
 
         for (Object value : map.values()) {
-            String[] mNames = ActivityThread.ProviderClientRecordP.mNames.get(value);
-            if (mNames == null || mNames.length <= 0) {
+            String[] names = ActivityThread.ProviderClientRecordP.mNames.get(value);
+            if (names == null || names.length <= 0) {
                 continue;
             }
-            String providerName = mNames[0];
-            if (!sInjected.contains(providerName)) {
-                sInjected.add(providerName);
+            String providerName = names[0];
+            if (!injected.contains(providerName)) {
+                injected.add(providerName);
                 final IInterface iInterface = ActivityThread.ProviderClientRecordP.mProvider.get(value);
                 // 与 update() 保持一致：已经是我们自己的代理就不要再包一层，否则每次
                 // init 都会在 Proxy 外面再套一个 Proxy，调用链越走越长。

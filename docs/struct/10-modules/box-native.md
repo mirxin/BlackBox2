@@ -66,7 +66,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `client/VMCore.java` | `VMCore.load()` / `fakeBuild()` 的 JNI 锚点（`ClientMain.init()` 调用） |
+| `client/VMCore.java` | `VMCore.load()` / `native_fakeBuild()` 的 JNI 锚点（`ClientMain.init()` 调用） |
 | `client/native-README.md` | native 层说明 |
 | `dexkit/DexKitCompat.java` | DexKit 兼容封装（静态 dex 分析/反混淆） |
 | `lsplant/HookCallbackBridge.java`、`HookCallback.java`、`HookHandle.java`、`LSPlantHook.java`、`WARN.md` | LSPlant Java Hook 桥（给插件用；`WARN.md` 记录使用限制） |

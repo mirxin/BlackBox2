@@ -45,16 +45,16 @@ final class ProviderCallBridge extends Binder {
      */
     private static final int FALLBACK_CALL_TRANSACTION = IBinder.FIRST_CALL_TRANSACTION + 20;
 
-    private static Method sCallMethod;
-    private static int sCallCode = -1;
-    private static Constructor<?> sAttributionSourceCtor;
-    private static Object sAttributionSourceStateCreator;
-    private static int sDecodeFailures;
+    private static Method callMethod;
+    private static int cachedCallCode = -1;
+    private static Constructor<?> attributionSourceCtor;
+    private static Object attributionSourceStateCreator;
+    private static int decodeFailures;
 
-    private final IBinder mTarget;
-    private final ClassInvocationStub mStub;
-    private final String mDescriptor;
-    private final int mCallCode;
+    private final IBinder target;
+    private final ClassInvocationStub stub;
+    private final String descriptor;
+    private final int callCode;
 
     static IBinder wrap(IBinder target, ClassInvocationStub stub) {
         if (target == null) {
@@ -69,10 +69,10 @@ final class ProviderCallBridge extends Binder {
     }
 
     private ProviderCallBridge(IBinder target, ClassInvocationStub stub) {
-        mTarget = target;
-        mStub = stub;
-        mDescriptor = INTERFACE_NAME;
-        mCallCode = callTransaction();
+        this.target = target;
+        this.stub = stub;
+        descriptor = INTERFACE_NAME;
+        callCode = callTransaction();
     }
 
     /**
@@ -82,8 +82,8 @@ final class ProviderCallBridge extends Binder {
      * CALL_TRANSACTION 字段（实测值为 21）。
      */
     private static int callTransaction() {
-        if (sCallCode != -1) {
-            return sCallCode;
+        if (cachedCallCode != -1) {
+            return cachedCallCode;
         }
         int code = FALLBACK_CALL_TRANSACTION;
         try {
@@ -98,12 +98,12 @@ final class ProviderCallBridge extends Binder {
                 Log.d(TAG, "CALL_TRANSACTION not reachable, use constant " + code);
             }
         }
-        sCallCode = code;
+        cachedCallCode = code;
         return code;
     }
 
     private static Method callMethod() throws Exception {
-        Method method = sCallMethod;
+        Method method = callMethod;
         if (method == null) {
             Method wireMethod = null;
             Method fallback = null;
@@ -130,14 +130,14 @@ final class ProviderCallBridge extends Binder {
             if (method == null) {
                 throw new NoSuchMethodException(INTERFACE_NAME + ".call");
             }
-            sCallMethod = method;
+            callMethod = method;
         }
         return method;
     }
 
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-        if (code == mCallCode && data != null) {
+        if (code == callCode && data != null) {
             int start = data.dataPosition();
             try {
                 Method method = callMethod();
@@ -148,12 +148,12 @@ final class ProviderCallBridge extends Binder {
                     boolean typedObjectStyle = (variant & 1) != 0;
                     boolean bundleTypedStyle = (variant & 2) != 0;
                     data.setDataPosition(start);
-                    data.enforceInterface(mDescriptor);
+                    data.enforceInterface(descriptor);
                     Object[] args = readArgs(data, method, typedObjectStyle, bundleTypedStyle);
                     if (data.dataPosition() != data.dataSize()) {
                         continue;
                     }
-                    Object result = mStub.invoke(null, method, args);
+                    Object result = stub.invoke(null, method, args);
                     if (reply != null) {
                         reply.writeNoException();
                         writeResult(reply, result, bundleTypedStyle);
@@ -163,8 +163,8 @@ final class ProviderCallBridge extends Binder {
                 Log.w(TAG, "unrecognized call payload, forward to system provider");
             } catch (Throwable t) {
                 Throwable cause = t.getCause() != null ? t.getCause() : t;
-                if (sDecodeFailures < 5) {
-                    sDecodeFailures++;
+                if (decodeFailures < 5) {
+                    decodeFailures++;
                     Log.w(TAG, "decode call failed, forward to system provider: " + cause);
                 }
             }
@@ -173,7 +173,7 @@ final class ProviderCallBridge extends Binder {
         if (data != null) {
             data.setDataPosition(0);
         }
-        return mTarget.transact(code, data, reply, flags);
+        return target.transact(code, data, reply, flags);
     }
 
     private Object[] readArgs(Parcel data, Method method, boolean typedObjectStyle,
@@ -241,15 +241,15 @@ final class ProviderCallBridge extends Binder {
         if (typedObjectStyle && data.readInt() == 0) {
             return null;
         }
-        if (sAttributionSourceCtor == null) {
+        if (attributionSourceCtor == null) {
             Class<?> sourceClass = Class.forName(ATTRIBUTION_SOURCE);
             Class<?> stateClass = Class.forName(ATTRIBUTION_SOURCE + "State");
-            sAttributionSourceCtor = sourceClass.getConstructor(stateClass);
-            sAttributionSourceStateCreator = stateClass.getField("CREATOR").get(null);
+            attributionSourceCtor = sourceClass.getConstructor(stateClass);
+            attributionSourceStateCreator = stateClass.getField("CREATOR").get(null);
         }
         Method createFromParcel = Parcelable.Creator.class.getMethod("createFromParcel", Parcel.class);
-        Object state = createFromParcel.invoke(sAttributionSourceStateCreator, data);
-        return sAttributionSourceCtor.newInstance(state);
+        Object state = createFromParcel.invoke(attributionSourceStateCreator, data);
+        return attributionSourceCtor.newInstance(state);
     }
 
     /**
@@ -271,6 +271,6 @@ final class ProviderCallBridge extends Binder {
 
     @Override
     public String toString() {
-        return "ProviderCallBridge{" + mTarget + "}";
+        return "ProviderCallBridge{" + target + "}";
     }
 }

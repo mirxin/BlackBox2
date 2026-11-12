@@ -64,14 +64,14 @@
 
 ```
 ClientMain.init()
-  1. VMCore.load()                 // 自动调用 initPreload，加载 native 库
-  2. VMCore.fakeBuild()            // 篡改 Build 指纹（设备伪装）
+  1. VMCore.load()                 // 自动调用 native_initPreload，加载 native 库
+  2. VMCore.native_fakeBuild()            // 篡改 Build 指纹（设备伪装）
   3. PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())
                                    // 从缓存目录加载插件 zip
 ```
 
 - `VMCore`（`Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java`）是 native 侧
-  的 JNI 锚点，`load()` / `fakeBuild()` 都走它。
+  的 JNI 锚点，`load()` / `native_fakeBuild()` 都走它。
 - 插件目录来自 `box-share` 的 `BEnvironmentX.PrivateRoot.Cache.getDir()`。
 
 ---

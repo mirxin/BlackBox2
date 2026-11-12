@@ -21,11 +21,11 @@ import xin.micro.blackbox.entity.JobRecord;
  */
 //原位于server目录 后micro迁移（包名与目录已对齐）
 public class ClientJobServiceManager {
-    private static final ClientJobServiceManager sServiceManager = new ClientJobServiceManager();
-    private final Map<Integer, JobRecord> mJobRecords = new HashMap<>();
+    private static final ClientJobServiceManager serviceManager = new ClientJobServiceManager();
+    private final Map<Integer, JobRecord> jobRecords = new HashMap<>();
 
     public static ClientJobServiceManager get() {
-        return sServiceManager;
+        return serviceManager;
     }
 
     private interface JobServiceAction {
@@ -34,8 +34,8 @@ public class ClientJobServiceManager {
 
     /** 把生命周期回调广播给所有已创建的虚拟 JobService，单个失败不影响其它。 */
     private void forEachJobService(JobServiceAction action) {
-        for (JobRecord jobRecord : mJobRecords.values()) {
-            JobService jobService = jobRecord.mJobService;
+        for (JobRecord jobRecord : jobRecords.values()) {
+            JobService jobService = jobRecord.jobService;
             if (jobService == null) {
                 continue;
             }
@@ -67,8 +67,8 @@ public class ClientJobServiceManager {
         }
         boolean b = jobService.onStopJob(params);
         jobService.onDestroy();
-        synchronized (mJobRecords) {
-            mJobRecords.remove(params.getJobId());
+        synchronized (jobRecords) {
+            jobRecords.remove(params.getJobId());
         }
         return b;
     }
@@ -109,10 +109,10 @@ public class ClientJobServiceManager {
     }
 
     JobService getJobService(int jobId) {
-        synchronized (mJobRecords) {
-            JobRecord jobRecord = mJobRecords.get(jobId);
-            if (jobRecord != null && jobRecord.mJobService != null) {
-                return jobRecord.mJobService;
+        synchronized (jobRecords) {
+            JobRecord jobRecord = jobRecords.get(jobId);
+            if (jobRecord != null && jobRecord.jobService != null) {
+                return jobRecord.jobService;
             }
             try {
                 JobRecord record = BJobManager.get().queryJobRecord(BClient.getClientConfig().processName, jobId);
@@ -120,9 +120,9 @@ public class ClientJobServiceManager {
                     // 服务端没有该 job 的记录（已取消/进程重启过），直接放弃，避免 NPE
                     return null;
                 }
-                record.mJobService = BClient.getClient().createJobService(record.mServiceInfo);
-                mJobRecords.put(jobId, record);
-                return record.mJobService;
+                record.jobService = BClient.getClient().createJobService(record.serviceInfo);
+                jobRecords.put(jobId, record);
+                return record.jobService;
             } catch (Throwable t) {
                 t.printStackTrace();
             }

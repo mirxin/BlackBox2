@@ -24,10 +24,10 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * 此处无Bug
  */
 public class BStorageManagerService extends IBStorageManagerService.Stub implements ISystemService {
-    private static final BStorageManagerService sService = new BStorageManagerService();
+    private static final BStorageManagerService service = new BStorageManagerService();
 
     public static BStorageManagerService get() {
-        return sService;
+        return service;
     }
 
     @Override

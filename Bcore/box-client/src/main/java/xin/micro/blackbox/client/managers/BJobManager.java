@@ -20,10 +20,10 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BJobManager extends BlackManager<IBJobManagerService> {
-    private static final BJobManager sJobManager = new BJobManager();
+    private static final BJobManager jobManager = new BJobManager();
 
     public static BJobManager get() {
-        return sJobManager;
+        return jobManager;
     }
 
     @Override

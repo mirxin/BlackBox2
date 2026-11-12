@@ -15,9 +15,9 @@ public class StrictModeCompat {
             return true;
         } catch (Throwable e) {
             try {
-                int sVmPolicyMask = StrictMode.sVmPolicyMask.get();
-                sVmPolicyMask &= ~(DETECT_VM_FILE_URI_EXPOSURE | PENALTY_DEATH_ON_FILE_URI_EXPOSURE);
-                StrictMode.sVmPolicyMask.set(sVmPolicyMask);
+                int vmPolicyMask = StrictMode.sVmPolicyMask.get();
+                vmPolicyMask &= ~(DETECT_VM_FILE_URI_EXPOSURE | PENALTY_DEATH_ON_FILE_URI_EXPOSURE);
+                StrictMode.sVmPolicyMask.set(vmPolicyMask);
                 return true;
             } catch (Throwable e2) {
                 e2.printStackTrace();

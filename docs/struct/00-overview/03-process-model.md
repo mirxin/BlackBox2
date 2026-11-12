@@ -62,7 +62,7 @@ BlackBox 是一个**多进程**框架：宿主主进程负责 UI，`:black` 服�
 
 `BlackBoxCore` 自己也包了同名便捷方法：`isVirtualProcess()` / `isMainProcess()` / `isServerProcess()`
 （`Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java:282-292`），判断依据是字段
-`private ProcessType mProcessType;`（`:127`），由 `doAttachBaseContext()` 赋值。
+`private ProcessType processType;`（`:127`），由 `doAttachBaseContext()` 赋值。
 `public String getHostPackageName()`（`BlackBoxCore.java:296`）与 `public static String getHostPkg()`（`:79`）
 取宿主包名。
 
@@ -80,9 +80,9 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
 ├─ 2. :151      this.context = context
 │    :152      String processName = getProcessName(this.context)
 ├─ 3. :153      ProcessCore.getInstance().init(context)            // 判进程类型
-├─ 4. :154      mProcessType = ProcessCore.getInstance().getProcessType()
+├─ 4. :154      processType = ProcessCore.getInstance().getProcessType()
 │
-├─ 5. :156-159  if (mProcessType == Main):
+├─ 5. :156-159  if (processType == Main):
 │              initJarEnv()                                       // :157 释放 assets/junit.jar
 │              PluginManager.syncInstalledPlugins(context)         // :158 同步已装插件
 │
@@ -95,14 +95,14 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
 │              的 bindService() 会被 ActivityManagerStub 改写成「绑定虚拟服务」，
 │              这里的 keep-alive 绑定就会失效。
 │
-├─ 7. :176-186  if (mProcessType != Server):
+├─ 7. :176-186  if (processType != Server):
 │                 DaemonService.keepAlive(context)                 // :179 BIND_IMPORTANT，
 │                                                                //   把 :black oom_adj 抬到 PERCEPTIBLE
 │               else:
 │                 LinkEncapsulation.init()                        // 服务进程唯一持有
 │                                                                //   native link 注册表，尽早建监听
 │
-└─ 8. :188-195  if (mProcessType == BAppClient):
+└─ 8. :188-195  if (processType == BAppClient):
                    ClientMain.getInstance().init()                 // :193
                    HookManager.get().init()                        // :194 安装系统服务 Hook
 ```
@@ -122,7 +122,7 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
 - `!isServerProcess()` → `initService()`（`:212`），按 `PRELOAD_SERVICES` 逐个预热
   binder 连接（ACTIVITY / PACKAGE / STORAGE / JOB，`BlackBoxCore.java:301-319`）。
 
-进程类型分支还有 `getProcessType()` 返回值的使用：`mProcessType` 一旦在 `:154` 定下，
+进程类型分支还有 `getProcessType()` 返回值的使用：`processType` 一旦在 `:154` 定下，
 `doAttachBaseContext()` 后续的 `Main` / `Server` / `BAppClient` 三支就决定了本进程装什么、
 不装什么——服务端不装访客 Hook，访客进程不建 link 监听，主进程不跑访客侧注入。
 
@@ -152,7 +152,7 @@ Zygote
   │ fork
   ├─► 宿主主进程 (Main)
   │     Application.attachBaseContext → BlackBoxCore.doAttachBaseContext()
-  │       [隐藏API豁免 → ProcessCore.init → mProcessType=Main]
+  │       [隐藏API豁免 → ProcessCore.init → processType=Main]
   │       [Main: initJarEnv + syncInstalledPlugins]
   │       [all: DaemonService.start] [!=Server: keepAlive]
   │     MainActivity.onCreate → doCreate() → initService()

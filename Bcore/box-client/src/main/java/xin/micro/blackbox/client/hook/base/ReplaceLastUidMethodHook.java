@@ -24,7 +24,7 @@ public class ReplaceLastUidMethodHook extends StaticMethodHook {
             for (int i = args.length - 1; i >= 0; i--) {
                 if (args[i] instanceof Integer) {
                     int uid = (int) args[i];
-                    if (uid == BClient.getVUid() || uid == BUserHandle.getAppId(Process.myUid())) {
+                    if (uid == BClient.getVuid() || uid == BUserHandle.getAppId(Process.myUid())) {
                         args[i] = Process.myUid();
                     }
                     break;

@@ -26,10 +26,10 @@ import xin.micro.blackbox.utils.Slog;
 public class BPackageInstallerService extends IBPackageInstallerService.Stub implements ISystemService {
     public static final String TAG = "BPackageInstallerService";
 
-    private static final BPackageInstallerService sService = new BPackageInstallerService();
+    private static final BPackageInstallerService service = new BPackageInstallerService();
 
     public static BPackageInstallerService get() {
-        return sService;
+        return service;
     }
 
     @Override

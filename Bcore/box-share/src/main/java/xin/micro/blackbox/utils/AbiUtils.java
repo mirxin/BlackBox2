@@ -18,14 +18,14 @@ import java.util.zip.ZipFile;
  * 此处无Bug
  */
 public class AbiUtils {
-    private Set<String> mLibs = new HashSet<>();
-    private static Map<File, AbiUtils> sAbiUtilsMap = new HashMap<>();
+    private Set<String> libs = new HashSet<>();
+    private static Map<File, AbiUtils> abiUtilsMap = new HashMap<>();
 
     public static boolean isSupport(File apkFile) {
-        AbiUtils abiUtils = sAbiUtilsMap.get(apkFile);
+        AbiUtils abiUtils = abiUtilsMap.get(apkFile);
         if (abiUtils == null) {
             abiUtils = new AbiUtils(apkFile);
-            sAbiUtilsMap.put(apkFile, abiUtils);
+            abiUtilsMap.put(apkFile, abiUtils);
         }
         if (abiUtils.isEmptyAib()) {
             return true;
@@ -47,11 +47,11 @@ public class AbiUtils {
                 ZipEntry zipEntry = entries.nextElement();
                 String name = zipEntry.getName();
                 if (name.startsWith("lib/arm64-v8a")) {
-                    mLibs.add("arm64-v8a");
+                    libs.add("arm64-v8a");
                 } else if (name.startsWith("lib/armeabi")) {
-                    mLibs.add("armeabi");
+                    libs.add("armeabi");
                 } else if (name.startsWith("lib/armeabi-v7a")) {
-                    mLibs.add("armeabi-v7a");
+                    libs.add("armeabi-v7a");
                 }
             }
         } catch (Exception e) {
@@ -62,14 +62,14 @@ public class AbiUtils {
     }
 
     public boolean is64Bit() {
-        return mLibs.contains("arm64-v8a");
+        return libs.contains("arm64-v8a");
     }
 
     public boolean is32Bit() {
-        return mLibs.contains("armeabi") || mLibs.contains("armeabi-v7a");
+        return libs.contains("armeabi") || libs.contains("armeabi-v7a");
     }
 
     public boolean isEmptyAib() {
-        return mLibs.isEmpty();
+        return libs.isEmpty();
     }
 }

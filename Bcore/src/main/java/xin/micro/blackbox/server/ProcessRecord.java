@@ -31,7 +31,7 @@ import xin.micro.blackbox.server.link.LinkNative;
  * <p>这里刻意没有 {@code uid}：虚拟进程的真身就是以宿主 uid 运行的，进程侧要真实 uid 直接
  * 取 {@code Process.myUid()}，服务侧要知道宿主 appId 用
  * {@code BUserHandle.getAppId(info.uid)} 现算。以前那个与 {@link #vuid} 恒等的 {@code uid}
- * 字段、以及重复保存宿主 appId 的 {@code baseVUid} 字段都已删除。
+ * 字段、以及重复保存宿主 appId 的 {@code baseVuid} 字段都已删除。
  */
 public class ProcessRecord extends Binder implements Parcelable {
     public final ApplicationInfo info;
@@ -42,7 +42,7 @@ public class ProcessRecord extends Binder implements Parcelable {
     public int vuid;
     public int vpid;
     public int parentVpid = -1;
-    public int callingVUid;
+    public int callingVuid;
     public int userId;
 
     public ConditionVariable initLock = new ConditionVariable();
@@ -55,17 +55,17 @@ public class ProcessRecord extends Binder implements Parcelable {
      */
     public volatile boolean initializing;
 
-    public ProcessRecord(ApplicationInfo info, String processName, int vuid, int vpid, int callingVUid) {
+    public ProcessRecord(ApplicationInfo info, String processName, int vuid, int vpid, int callingVuid) {
         this.info = info;
         this.vuid = vuid;
         this.vpid = vpid;
         this.userId = 0;
-        this.callingVUid = callingVUid;
+        this.callingVuid = callingVuid;
         this.processName = processName;
     }
 
-    public int getCallingVUid() {
-        return callingVUid;
+    public int getCallingVuid() {
+        return callingVuid;
     }
 
     /** 这条记录是不是宿主直接拉起的虚拟应用主进程（而不是它派生出来的子孙进程）。 */
@@ -141,7 +141,7 @@ public class ProcessRecord extends Binder implements Parcelable {
         dest.writeInt(this.vuid);
         dest.writeInt(this.vpid);
         dest.writeInt(this.parentVpid);
-        dest.writeInt(this.callingVUid);
+        dest.writeInt(this.callingVuid);
         dest.writeInt(this.userId);
     }
 
@@ -152,7 +152,7 @@ public class ProcessRecord extends Binder implements Parcelable {
         this.vuid = in.readInt();
         this.vpid = in.readInt();
         this.parentVpid = in.readInt();
-        this.callingVUid = in.readInt();
+        this.callingVuid = in.readInt();
         this.userId = in.readInt();
     }
 
