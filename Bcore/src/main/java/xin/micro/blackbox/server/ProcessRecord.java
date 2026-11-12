@@ -16,18 +16,34 @@ import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.server.link.LinkNative;
 
+/**
+ * 一条虚拟进程记录。字段只有四个身份值：
+ *
+ * <ul>
+ *   <li>{@link #vuid}：虚拟 uid（{@code userId * 100000 + 访客 appId}），本表的第一个索引键；</li>
+ *   <li>{@link #vpid}：虚拟进程号。虚拟应用本身占 {@code 0 .. StubManifest.FREE_COUNT-1}
+ *       的 stub 槽位；它 fork / exec 出来的子孙进程从
+ *       {@code StubManifest.CHILD_VPID_START} 起分配；</li>
+ *   <li>{@link #parentVpid}：父进程的 vpid，虚拟应用本身为 -1；</li>
+ *   <li>{@link #userId}：Android 用户 id。</li>
+ * </ul>
+ *
+ * <p>这里刻意没有 {@code uid}：虚拟进程的真身就是以宿主 uid 运行的，进程侧要真实 uid 直接
+ * 取 {@code Process.myUid()}，服务侧要知道宿主 appId 用
+ * {@code BUserHandle.getAppId(info.uid)} 现算。以前那个与 {@link #vuid} 恒等的 {@code uid}
+ * 字段、以及重复保存宿主 appId 的 {@code baseVUid} 字段都已删除。
+ */
 public class ProcessRecord extends Binder implements Parcelable {
     public final ApplicationInfo info;
     final public String processName;
     public IBClient client;
     public IInterface appThread;
     public int pid;
-    public int uid;
     public int vuid;
     public int vpid;
+    public int parentVpid = -1;
     public int callingVUid;
     public int userId;
-    public int baseVUid;
 
     public ConditionVariable initLock = new ConditionVariable();
     /**
@@ -52,6 +68,11 @@ public class ProcessRecord extends Binder implements Parcelable {
         return callingVUid;
     }
 
+    /** 这条记录是不是宿主直接拉起的虚拟应用主进程（而不是它派生出来的子孙进程）。 */
+    public boolean isGuestRoot() {
+        return parentVpid < 0;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o)
@@ -62,15 +83,14 @@ public class ProcessRecord extends Binder implements Parcelable {
         return pid == that.pid &&
                 vuid == that.vuid &&
                 vpid == that.vpid &&
-                uid == that.uid &&
+                parentVpid == that.parentVpid &&
                 userId == that.userId &&
-                baseVUid == that.baseVUid &&
                 TextUtils.equals(processName, that.processName);
     }
 
     @Override
     public int hashCode() {
-        return Arrays.hashCode(new Object[] { processName, pid, vuid, vpid, uid, pid, userId });
+        return Arrays.hashCode(new Object[] { processName, pid, vuid, vpid, parentVpid, userId });
     }
 
     public String getProviderAuthority() {
@@ -82,11 +102,9 @@ public class ProcessRecord extends Binder implements Parcelable {
         config.packageName = info.packageName;
         config.processName = processName;
         config.vpid = vpid;
+        config.parentVpid = parentVpid;
         config.vuid = vuid;
-        config.uid = uid;
         config.userId = userId;
-        config.token = this;
-        config.baseVUid = baseVUid;
         return config;
     }
 
@@ -122,10 +140,9 @@ public class ProcessRecord extends Binder implements Parcelable {
         dest.writeInt(this.pid);
         dest.writeInt(this.vuid);
         dest.writeInt(this.vpid);
-        dest.writeInt(this.uid);
+        dest.writeInt(this.parentVpid);
         dest.writeInt(this.callingVUid);
         dest.writeInt(this.userId);
-        dest.writeInt(this.baseVUid);
     }
 
     protected ProcessRecord(Parcel in) {
@@ -134,10 +151,9 @@ public class ProcessRecord extends Binder implements Parcelable {
         this.pid = in.readInt();
         this.vuid = in.readInt();
         this.vpid = in.readInt();
-        this.uid = in.readInt();
+        this.parentVpid = in.readInt();
         this.callingVUid = in.readInt();
         this.userId = in.readInt();
-        this.baseVUid = in.readInt();
     }
 
     public static final Creator<ProcessRecord> CREATOR = new Creator<ProcessRecord>() {

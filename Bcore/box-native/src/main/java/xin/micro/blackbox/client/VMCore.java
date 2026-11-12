@@ -62,8 +62,8 @@ public class VMCore {
      * hide 模块的策略位掩码，见 native 侧的 hide/hide_policy.h。
      *
      * <p>默认值只做“不改变内存可见性”的伪装（maps 行过滤 / 模块改名 / 属性与 Build
-     * 伪造），不含相邻 VMA 合并、内存映射替换、整条删除探针模块 —— 那三项会改写
-     * 扫描器（GameGuardian 等）看到的映射拓扑，导致其读不到进程内存。
+     * 伪造），不含相邻 VMA 合并与内存映射替换 —— 那两项会改写扫描器
+     * （GameGuardian 等）看到的映射拓扑，导致其读不到进程内存。
      *
      * <p>位定义：
      * <ul>
@@ -71,10 +71,9 @@ public class VMCore {
      *   <li>1&lt;&lt;1 maps-merge —— 合并相邻 VMA（改写拓扑，已知会破坏扫描）</li>
      *   <li>1&lt;&lt;2 maps-cross-process —— 连别的进程的 maps 也改写</li>
      *   <li>1&lt;&lt;3 mem-replace —— 把模块映射换成匿名页（破坏性最强）</li>
-     *   <li>1&lt;&lt;4 probe-module —— dl_iterate_phdr 里整条跳过 libvat_native.so</li>
-     *   <li>1&lt;&lt;5 module-disguise —— 把注入库的 dlpi_name 换成 /apex 路径</li>
-     *   <li>1&lt;&lt;6 fake-prop —— 伪造 __system_property_*</li>
-     *   <li>1&lt;&lt;7 fake-build —— 伪造 android.os.Build 静态字段</li>
+     *   <li>1&lt;&lt;4 module-disguise —— 把注入库的 dlpi_name 换成 /apex 路径</li>
+     *   <li>1&lt;&lt;5 fake-prop —— 伪造 __system_property_*</li>
+     *   <li>1&lt;&lt;6 fake-build —— 伪造 android.os.Build 静态字段</li>
      * </ul>
      *
      * <p>调用前建议先 getHideFeatures() 取出当前值再按位修改，否则会整体覆盖。

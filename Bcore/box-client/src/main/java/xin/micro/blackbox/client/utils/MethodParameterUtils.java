@@ -65,7 +65,7 @@ public class MethodParameterUtils {
         int index = ArrayUtils.indexOfLast(args, Integer.class);
         if (index != -1) {
             int uid = (int) args[index];
-            if (uid == BClient.getUid()) {
+            if (uid == BClient.getVUid()) {
                 args[index] = Process.myUid();
             }
         }

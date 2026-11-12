@@ -28,7 +28,7 @@ import xin.micro.blackbox.share.ServicesNames;
  * {@code null}，不抛异常，调用方不需要额外判断平台。</p>
  *
  * <p>注意：{@link #getClients()} 返回的每一行格式为
- * {@code "pid,vpid,vuid,uid,userId,packageName,processName"}，字段位置见
+ * {@code "pid,vpid,parentVpid,vuid,userId,packageName,processName"}，字段位置见
  * {@link #FIELD_PID} 等常量；需要结构化数据时用 {@link #getClientList()}。</p>
  */
 public class BLinkManager extends BlackManager<ILinkManager> {
@@ -44,8 +44,8 @@ public class BLinkManager extends BlackManager<ILinkManager> {
      */
     public static final int FIELD_PID = 0;
     public static final int FIELD_VPID = 1;
-    public static final int FIELD_VUID = 2;
-    public static final int FIELD_UID = 3;
+    public static final int FIELD_PARENT_VPID = 2;
+    public static final int FIELD_VUID = 3;
     public static final int FIELD_USER_ID = 4;
     public static final int FIELD_PACKAGE_NAME = 5;
     public static final int FIELD_PROCESS_NAME = 6;
@@ -176,10 +176,10 @@ public class BLinkManager extends BlackManager<ILinkManager> {
      *
      * <p>列表项 {@code libfoo.so} / {@code libfoo} / {@code foo} 等价。传空数组表示清空
      * 名单；需要保留内置名单时请显式把它一起传进来（服务端默认见
-     * {@code LinkManager.getDefaultHiddenLibraries()}）。</p>
+     * {@code LinkEncapsulation.getDefaultHiddenLibraries()}）。</p>
      *
-     * <p>只换「隐藏」那一份表，框架的自身库 / shim 解包表 / 自有目录 / 探针模块
-     * 仍然沿用 {@code LinkManager.pushLibrarySets()} 下发的那一份。</p>
+     * <p>只换「隐藏」那一份表，框架的自身库 / shim 解包表 / 自有目录
+     * 仍然沿用 {@code LinkEncapsulation.pushLibrarySets()} 下发的那一份。</p>
      *
      * @return 成功推送的进程数；{@code null} 视为非法参数，直接返回 0（不清空名单）
      */
@@ -274,8 +274,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
 
         public final int pid;
         public final int vpid;
+        /** 父进程的 vpid；-1 表示这是虚拟应用的主进程。 */
+        public final int parentVpid;
         public final int vuid;
-        public final int uid;
         public final int userId;
         /** 可能是空串：exec 出来的 native 子进程只有祖先链归属，未必知道包名。 */
         @NonNull
@@ -284,12 +285,12 @@ public class BLinkManager extends BlackManager<ILinkManager> {
         @NonNull
         public final String processName;
 
-        private Client(int pid, int vpid, int vuid, int uid, int userId,
+        private Client(int pid, int vpid, int parentVpid, int vuid, int userId,
                        @NonNull String packageName, @NonNull String processName) {
             this.pid = pid;
             this.vpid = vpid;
+            this.parentVpid = parentVpid;
             this.vuid = vuid;
-            this.uid = uid;
             this.userId = userId;
             this.packageName = packageName;
             this.processName = processName;
@@ -311,14 +312,14 @@ public class BLinkManager extends BlackManager<ILinkManager> {
             }
             int pid;
             int vpid;
+            int parentVpid;
             int vuid;
-            int uid;
             int userId;
             try {
                 pid = Integer.parseInt(parts[FIELD_PID].trim());
                 vpid = Integer.parseInt(parts[FIELD_VPID].trim());
+                parentVpid = Integer.parseInt(parts[FIELD_PARENT_VPID].trim());
                 vuid = Integer.parseInt(parts[FIELD_VUID].trim());
-                uid = Integer.parseInt(parts[FIELD_UID].trim());
                 userId = Integer.parseInt(parts[FIELD_USER_ID].trim());
             } catch (NumberFormatException e) {
                 return null;
@@ -326,7 +327,7 @@ public class BLinkManager extends BlackManager<ILinkManager> {
             if (pid <= 0) {
                 return null;
             }
-            return new Client(pid, vpid, vuid, uid, userId,
+            return new Client(pid, vpid, parentVpid, vuid, userId,
                     parts[FIELD_PACKAGE_NAME], parts[FIELD_PROCESS_NAME]);
         }
 
@@ -351,7 +352,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
             }
             append(builder, "pid", pid);
             append(builder, "vpid", vpid);
-            append(builder, "uid", uid);
+            if (parentVpid >= 0) {
+                append(builder, "parent", parentVpid);
+            }
             append(builder, "vuid", vuid);
             append(builder, "user", userId);
             return builder.toString();

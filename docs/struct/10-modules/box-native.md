@@ -52,7 +52,7 @@
 |---|---|
 | `CMakeLists.txt` | `project("vm-core")`、`CMAKE_CXX_STANDARD 20`，显式列举全部源文件（见下「硬约束」） |
 | `preload.cpp/.h`、`prefix.h`、`prefix_vmcore.h`、`log.h` | 通用 preload 入口：模块通过 `box::preload::register_module` 注册初始化回调；PCH 头 |
-| `config/framework_config.{h,cpp}` | **框架自有 native 制品名单的唯一存放点**（hidden / self / shim / owned directories / probes 五份定长快照）：宿主 `LinkManager` 下发时整份替换，编译期兜底表只在 service 未连上时生效；查询无锁无分配，被 hide / io / hook / syscall 共用 |
+| `config/framework_config.{h,cpp}` | **框架自有 native 制品名单的唯一存放点**（hidden / self / shim / owned directories 四份定长快照）：宿主 `LinkEncapsulation` 下发时整份替换，编译期兜底表只在 service 未连上时生效；查询无锁无分配，被 hide / io / hook / syscall 共用 |
 | `hook/`（`hook_backend.*`、`hook_config.h`、`hook_slot.h`、`hook_once.h`、`dobby/`、`shadowhook/`、`bytehook/`、`libc/`、`self_libraries.h`、`README.md`、`docs.md`） | Hook 机制层：三后端（Dobby inline / ShadowHook inline / ByteHook PLT-GOT）+ 符号解析 + trampoline 发布 + 一次门闩；只提供机制不绑定业务符号 |
 | `io/`（`redirect.cpp/.h`、`redirect_map.cpp`、`io_state.cpp`、`path_util.cpp`、`open_filter.cpp`、`view_filter.cpp`、`exec_env.cpp`、`exec_shim.cpp`、`hooks_*.cpp` 等） | **IO 路径重定向**：与 `box-share/PathRedirect.java` 一一对应；exec 环境注入、路径映射、各类 syscall hook |
 | `hide/`（`hide_policy.cpp`（总开关）、`map_hider.cpp`、`memory_hider.cpp`、`phdr_hider.cpp`、`fake_prop.cpp`、`fake_build.cpp`、`hide_init.cpp`） | 反检测：`/proc/self/maps` 过滤、注入库内存映射替换、属性/Build 伪装 |

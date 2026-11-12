@@ -192,9 +192,6 @@ namespace
         return true;
     }
 
-    // dump 能力已在清理 env 依赖时移除：它是纯调试打印（BOX_VM_SYSCALL_DUMP=1），
-    // 默认关闭，无运行期收益。
-
 } // namespace
 
 extern "C" bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first, size_t end,

@@ -42,6 +42,19 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
  * （前者按 vuid 分组的具名进程，后者按创建顺序的平表），**必须共用 {@link #mProcessLock}**：
  * 历史上两个索引各用一把锁，一次 remove 只拿其中一把，导致两者可以永久不一致（平表里留着
  * 已经被干掉的记录，{@code killAllByPackageName} 又按平表重建映射）。</p>
+ *
+ * <h3>两类进程</h3>
+ *
+ * <ul>
+ *   <li><b>虚拟应用主进程</b>（{@link ProcessRecord#isGuestRoot()}）：由宿主拉起某个
+ *       {@code :pN} stub 进程，vpid 取自 {@code 0 .. StubManifest.FREE_COUNT-1}，同时进
+ *       {@link #mProcessMap} 与 {@link #mPidsSelfLocked}。</li>
+ *   <li><b>子孙进程</b>：虚拟应用自己 fork / exec 出来的进程，注册时上报父 vpid，由
+ *       {@link #createChildProcess} 从 {@code StubManifest.CHILD_VPID_START} 起分配 vpid。
+ *       它们没有 stub 组件，名字也可能与父进程相同，所以**只进
+ *       {@link #mPidsSelfLocked}**，绝不进 {@link #mProcessMap}（否则会覆盖掉父进程的
+ *       具名记录）。</li>
+ * </ul>
  */
 public class BProcessManager {
     public static final String TAG = "BProcessManager";
@@ -60,7 +73,7 @@ public class BProcessManager {
     }
 
     /**
-     * 为一个还没起来的虚拟进程分配 vpid 并落地到进程表，返回的 record 已经带有真实的 pid。
+     * 为一个还没起来的虚拟应用主进程分配 vpid 并落地到进程表，返回的 record 已经带有真实的 pid。
      *
      * @param vpid 已知的 vpid（从 stub 进程名解析出来），传 -1 表示由本方法分配空闲槽位
      */
@@ -147,7 +160,7 @@ public class BProcessManager {
             //
             // 必须兜住异常：ProviderCall 只吞 IllegalAccessException，binder 层还可能抛
             // RuntimeException / SecurityException。异常直接冒出去的话 initializing 会
-            // 永远停在 true，等在 initLock 上的调用者就再也没人唤醒（历史实现里这也是
+            // 永远停在 true，等在 initLock 上的调用者就再也没人被唤醒（历史实现里这也是
             // 一个"点了没反应"的来源）。
             boolean initialized;
             try {
@@ -164,31 +177,100 @@ public class BProcessManager {
         }
     }
 
-    /** 登记一条新记录（调用方须持有 {@link #mProcessLock}）。 */
+    /** 登记一条新的虚拟应用主进程记录（调用方须持有 {@link #mProcessLock}）。 */
     private ProcessRecord newRecordLocked(Map<String, ProcessRecord> vProcess, ApplicationInfo info,
                                           String processName, int vuid, int userId, int vpid,
                                           int callingUid) {
-        ProcessRecord app = new ProcessRecord(info, processName, 0, vpid, callingUid);
-        app.uid = vuid;
-        app.vuid = vuid;
+        ProcessRecord app = new ProcessRecord(info, processName, vuid, vpid, callingUid);
         app.userId = userId;
-        app.baseVUid = BUserHandle.getAppId(info.uid);
         vProcess.put(processName, app);
         mPidsSelfLocked.add(app);
         return app;
     }
 
+    /**
+     * 为一个从虚拟应用派生出来的进程（{@code fork} / {@code exec}）分配 vpid 并登记。
+     *
+     * <p>这是「自 vmpreload 来的进程会提供父 vpid」那一侧的服务端实现：native 侧注册时
+     * 只有一个父 vpid（它自己还没有身份），由本方法从子进程池里取一个空闲号，登记成一条
+     * 子孙记录，再把生成的 clientconfig 回给那台进程。
+     *
+     * <p>记录只进 {@link #mPidsSelfLocked}：子孙进程没有 stub 组件，进程名也可能与父进程
+     * 完全相同（{@code sh} 里再 {@code exec} 一个 {@code sh}），进 {@link #mProcessMap}
+     * 会把父进程的具名记录顶掉。
+     *
+     * @param parentVpid 父进程的 vpid（native 侧上报，必然属于某个已登记的记录）
+     * @param pid        子进程的真实 pid（来自 SO_PEERCRED，内核可信）
+     * @return 新建的记录；父 vpid 查不到或池子已满时返回 null
+     */
+    public ProcessRecord createChildProcess(int parentVpid, int pid) {
+        if (parentVpid < 0 || pid <= 0) {
+            return null;
+        }
+        synchronized (mProcessLock) {
+            ProcessRecord parent = findByVpidLocked(parentVpid);
+            if (parent == null) {
+                Slog.w(TAG, "no process record for the parent vpid " + parentVpid
+                        + "; cannot register pid " + pid);
+                return null;
+            }
+            // 同一个真实 pid 重新注册（重连 / fork 后换了 vpid）：先摘掉旧的下属记录，
+            // 否则同一个进程会在平表里留下两条，子进程池也会被慢慢吃光。
+            for (ProcessRecord existing : new ArrayList<>(mPidsSelfLocked)) {
+                if (!existing.isGuestRoot() && existing.pid == pid) {
+                    Slog.d(TAG, "replace the child record of pid " + pid
+                            + " (old vpid=" + existing.vpid + ")");
+                    mPidsSelfLocked.remove(existing);
+                }
+            }
+            int vpid = getUsingChildVPidL();
+            if (vpid < 0) {
+                Slog.w(TAG, "the child vpid pool is exhausted; cannot register pid " + pid);
+                return null;
+            }
+            ProcessRecord child = new ProcessRecord(parent.info, parent.processName,
+                    parent.vuid, vpid, parent.callingVUid);
+            child.userId = parent.userId;
+            child.parentVpid = parentVpid;
+            child.pid = pid;
+            mPidsSelfLocked.add(child);
+            Slog.d(TAG, "child process pid " + pid + " registered as vpid " + vpid
+                    + " (parent vpid=" + parentVpid + ")");
+            return child;
+        }
+    }
+
+    /**
+     * link 侧报告某个 pid 的注册已经断开。
+     *
+     * <p>子孙进程没有 binder 记录，{@code linkToDeath} 那条路（{@link #onProcessDie}）走不到
+     * 它们身上，只能靠 link 的连接关闭事件来回收；否则子进程池会被每一条 {@code sh} 永久
+     * 吃掉一格。虚拟应用主进程不在这里处理：它们的生命周期由 binder 死亡回调负责
+     * （{@link #onProcessDie}），提前摘掉会让下一次 {@code startProcessIfNeedLocked}
+     * 把一个还活着的 stub 进程再拉起一遍。
+     */
+    public void onLinkClientGone(int pid) {
+        if (pid <= 0) {
+            return;
+        }
+        List<ProcessRecord> dropped = new ArrayList<>();
+        synchronized (mProcessLock) {
+            for (ProcessRecord record : new ArrayList<>(mPidsSelfLocked)) {
+                if (!record.isGuestRoot() && record.pid == pid) {
+                    mPidsSelfLocked.remove(record);
+                    dropped.add(record);
+                }
+            }
+        }
+        if (!dropped.isEmpty()) {
+            Slog.d(TAG, "reclaimed " + dropped.size() + " child record(s) of pid " + pid);
+        }
+    }
+
     /** 初始化失败时把记录从两张索引里摘掉，并叫醒在 initLock 上等待的并发调用者。 */
     private void rollback(ProcessRecord app) {
         synchronized (mProcessLock) {
-            Map<String, ProcessRecord> processes = mProcessMap.get(app.vuid);
-            if (processes != null) {
-                processes.remove(app.processName);
-                if (processes.isEmpty()) {
-                    mProcessMap.remove(app.vuid);
-                }
-            }
-            mPidsSelfLocked.remove(app);
+            removeIndexesLocked(app);
         }
         // 不 open 的话，等在 initLock 上的调用者会永远阻塞（失败路径历史上漏了这一下）。
         // initializing 必须先落回 false 再 open：等待方醒来后靠它判断这是"失败"而不是
@@ -197,8 +279,24 @@ public class BProcessManager {
         app.initLock.open();
     }
 
+    /** 从两张索引里摘掉一条记录（调用方须持有 {@link #mProcessLock}）。 */
+    private void removeIndexesLocked(ProcessRecord record) {
+        // 子孙进程不在 mProcessMap 里，而且它的 processName 可能与父进程同名 ——
+        // 按 processName 去 remove 会把父进程的具名记录一起删掉。
+        if (record.isGuestRoot()) {
+            Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
+            if (processes != null) {
+                processes.remove(record.processName);
+                if (processes.isEmpty()) {
+                    mProcessMap.remove(record.vuid);
+                }
+            }
+        }
+        mPidsSelfLocked.remove(record);
+    }
+
     /**
-     * 找一个未被占用的 vpid 槽位（{@code 0 .. StubManifest.FREE_COUNT-1}）。
+     * 找一个未被占用的虚拟应用 vpid 槽位（{@code 0 .. StubManifest.FREE_COUNT-1}）。
      *
      * <p>用一张布尔位图替代原来的「对每个槽位线性扫一遍进程表」（O(FREE_COUNT × N)）。</p>
      */
@@ -215,6 +313,36 @@ public class BProcessManager {
             }
         }
         return -1;
+    }
+
+    /**
+     * 从子孙进程池（{@code StubManifest.CHILD_VPID_START} 起）取一个空闲 vpid。
+     *
+     * <p>池子没有上限常量：位图按「当前最大已用号 + 1」增长，实际只受进程表本身约束。
+     * 与虚拟应用槽位分开之后，无论起多少个 {@code sh} 都不会挤掉下一个虚拟应用的
+     * {@code :pN} 槽位。</p>
+     */
+    private int getUsingChildVPidL() {
+        int highest = StubManifest.CHILD_VPID_START - 1;
+        for (ProcessRecord record : mPidsSelfLocked) {
+            if (record.vpid > highest) {
+                highest = record.vpid;
+            }
+        }
+        boolean[] used = new boolean[highest - StubManifest.CHILD_VPID_START + 2];
+        for (ProcessRecord record : mPidsSelfLocked) {
+            int offset = record.vpid - StubManifest.CHILD_VPID_START;
+            if (offset >= 0 && offset < used.length) {
+                used[offset] = true;
+            }
+        }
+        for (int i = 0; i < used.length; i++) {
+            if (!used[i]) {
+                return StubManifest.CHILD_VPID_START + i;
+            }
+        }
+        // 走不到：数组长度是「最高已用号 + 1」，最后一位必然空着。
+        return StubManifest.CHILD_VPID_START + used.length;
     }
 
     public void restartProcess(String packageName, String processName, int userId) {
@@ -304,14 +432,7 @@ public class BProcessManager {
 
     public void onProcessDie(ProcessRecord record) {
         synchronized (mProcessLock) {
-            Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
-            if (processes != null) {
-                processes.remove(record.processName);
-                if (processes.isEmpty()) {
-                    mProcessMap.remove(record.vuid);
-                }
-            }
-            mPidsSelfLocked.remove(record);
+            removeIndexesLocked(record);
         }
         // kill 走 link socket / signal，放锁外（本方法就在 binder 死亡回调的线程上，
         // 持锁做 IO 会把整张进程表一起拖住）。
@@ -368,14 +489,7 @@ public class BProcessManager {
                 }
             }
             for (ProcessRecord record : dying) {
-                Map<String, ProcessRecord> processes = mProcessMap.get(record.vuid);
-                if (processes != null) {
-                    processes.remove(record.processName);
-                    if (processes.isEmpty()) {
-                        mProcessMap.remove(record.vuid);
-                    }
-                }
-                mPidsSelfLocked.remove(record);
+                removeIndexesLocked(record);
             }
         }
         // kill 走 link socket 请求（每次最多等 200ms）或 Process.killProcess，一律放锁外：
@@ -388,13 +502,16 @@ public class BProcessManager {
 
     public void killPackageAsUser(String packageName, int userId) {
         int vuid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
-        List<ProcessRecord> dying;
+        List<ProcessRecord> dying = new ArrayList<>();
         synchronized (mProcessLock) {
-            Map<String, ProcessRecord> processes = mProcessMap.remove(vuid);
-            if (processes == null) {
-                return;
+            mProcessMap.remove(vuid);
+            // 子孙进程不在 mProcessMap 里，但它们的 vuid 与主进程相同，同样要跟着死。
+            // 直接按平表挑选即可：主进程与子孙进程都在 mPidsSelfLocked 里，且不会重复。
+            for (ProcessRecord record : mPidsSelfLocked) {
+                if (record.vuid == vuid) {
+                    dying.add(record);
+                }
             }
-            dying = new ArrayList<>(processes.values());
             mPidsSelfLocked.removeAll(dying);
         }
         for (ProcessRecord record : dying) {
@@ -419,12 +536,12 @@ public class BProcessManager {
     }
 
     /**
-     * 按 vpid（虚拟进程槽位号）查进程记录。
+     * 按 vpid（虚拟进程号）查进程记录。
      *
-     * <p>vpid 是 native 侧唯一的身份键：被 exec 的子孙进程没有自己的进程记录，但它们
-     * 继承同一个 vpid，所以 service 只要按 vpid 就能查到它属于哪个虚拟应用、该用哪套
-     * 目录前缀。同一时刻 vpid 在 {@link #mPidsSelfLocked} 里唯一（见
-     * {@link #getUsingVPidL()}）。</p>
+     * <p>vpid 是 native 侧唯一的身份键：注册上来的进程只报一个 vpid（主进程报自己的，
+     * 子孙进程报父进程的），所以 service 只要按 vpid 就能查到它属于哪个虚拟应用、该用
+     * 哪套目录前缀。同一时刻 vpid 在 {@link #mPidsSelfLocked} 里唯一（见
+     * {@link #getUsingVPidL()} 与 {@link #getUsingChildVPidL()}）。</p>
      */
     public ProcessRecord findProcessByVpid(int vpid) {
         if (vpid < 0) {

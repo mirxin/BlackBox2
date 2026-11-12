@@ -204,6 +204,14 @@ target_compile_definitions(vmcore    PRIVATE _GNU_SOURCE)
 
 - 进程：宿主主进程 + `宿主包名:p0`、`:p1`…（`ProcessType.BAppClient`，访客运行处）+ `:black`（服务端）。
 - `ProcessCore.getInstance().isVirtualProcess()` 判是否访客进程；`getHostPackageName()` 取宿主包名。
+- **进程身份只有四个值**（`ProcessRecord` / `ClientConfig`）：`vpid`（虚拟进程号）、`parentVpid`（父进程的
+  vpid，虚拟应用主进程为 `-1`）、`vuid`（`userId * 100000 + 访客 appId`）、`userId`。**没有 `uid`**：
+  虚拟进程真身就是以宿主 uid 运行的，要真实 uid 取 `Process.myUid()`、要宿主 appId 用
+  `BUserHandle.getAppId(info.uid)` 现算。也没有 `baseVUid` 与 `ClientConfig.token`（都删了）。
+- **vpid 分两个池**：虚拟应用主进程占 `0 .. StubManifest.FREE_COUNT-1` 的 stub 槽位（同时进
+  `mProcessMap`，可按 vuid+进程名查）；它 fork / exec 出来的子孙进程从 `StubManifest.CHILD_VPID_START`（100）
+  起分配，**只进 `mPidsSelfLocked`**（同名不进 `mProcessMap`，否则会顶掉父记录），由
+  `BProcessManager.createChildProcess(parentVpid, pid)` 登记、`onLinkClientGone(pid)` 回收。
 - Hook 入口：`BlackBoxCore.java:181` 的 `BAppClient` 分支 → `:187` `HookManager.get().init()`
   → `HookManager.java:272` `injectAll()`（定义在 `:287`）。`HookManager.init()`（`:99`）自身也用
   `isVirtualProcess()` 再包一层，两处都是同一判据。
@@ -622,19 +630,20 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 
 ### 4.1 preload 框架（`preload.cpp`）
 
-- `register_builtin_modules()`(:70) 注册 **3 个模块**（另有 `link`=500，见 §4.7），**priority 决定顺序**：
-  `hide`=100、`io`=200、`syscall`=300、`link`=500。
+- `register_builtin_modules()` 注册 **4 个模块**，**priority 决定顺序**：
+  `link`=0、`hide`=100、`io`=200、`syscall`=300。
   （`hide` 那行原来的 `//会有严重问题` 已删：那个注释说的是**旧版 hide 无条件改写内存视图**
-  —— 相邻 VMA 合并 + 内存段换匿名页 + 整条删模块，见 §4.4 的重构。）
-  `link` 排在最后是因为要接管 `hide` 的 maps 行过滤器（以及 phdr 的额外伪装判定），
-  必须等 `hide` 把 hook 装好。
+  —— 相邻 VMA 合并 + 内存段换匿名页，见 §4.4 的重构。）
+  `link` 排最前是因为 hide / io / syscall 都必须在拿到 clientconfig（目录前缀、隐藏名单）
+  之后才能正确初始化；link 下发隐藏名单时只往 hide 的原子槽里写函数指针，
+  hide 无论何时装 read hook 都认这份。
   `crc`=400 那行在 `:78` **被注释掉了**（`6f692e0` 起）：crc 代码仍编译进
   `libvmpreload.so`（CMake 的 `BOX_CRC_SOURCES` 7 个 .cpp 一个没少），但**不初始化**。
   → 要重新启用 crc，取消注释那一行即可；调试「crc 是否是崩溃主因」也用这一行做二分。
 - `run()`(:92)：`InstallOnce` 语义的 `has_run()`(:60) 保护 → 按 priority 稳定排序 → 逐个调用。
-- 入口 `vm_preload_init()`(:160) 是 `__attribute__((constructor))`，**只由 `BOX_VPID`（唯一引导变量）门控**
-  （`is_enabled()`(:146) 只读这一个变量）。⚠️ `preload.h:32` 的注释仍说「同时兼容旧的
-  `BOX_IO_GUEST=1`」，但 `is_enabled()` **已经不读它了** —— 这是过期注释，别照它排查。
+- 入口 `vm_preload_init()` 是 `__attribute__((constructor))`，**只由 `BOX_VPID`（唯一引导变量）门控**
+  （`is_enabled()` 只读这一个变量，`strtol >= 0` 即启用）。全仓 `getenv` 只剩两处：
+  `preload.cpp` 与 `link/link_client.cpp`，读的都是同一个 `box::kVpidEnvName`。
 - ⚠️ 代码注释里关于「终止接收者 quit 必须无条件安装」「fatal 模块」的描述是**历史遗留**，
   与实际不符（`fatal/` 目录和 quit 已在 `0.7.66` / `0.7.80-W` 删除）。
 - registry / mutex 放在堆上且**永不析构**：本库被 LD_PRELOAD 进访客进程后，`__cxa_finalize`
@@ -736,10 +745,10 @@ exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢�
 linker 的 soinfo 布局扫描，拿不到就 `init-errno 12` 整条初始化失败、PLT 腿全灭 ——
 详见 §5.5-16。）
 
-**新增任何注入库时只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java`
-的五份名单 —— `HIDDEN_LIBRARIES`（短名）/ `SELF_LIBRARIES`（so 全名）/ `SHIM_LIBRARIES`
-（so 全名，exec 解包到 `/files/.shim/`）/ `OWNED_DIRECTORIES`（目录子串）/
-`PROBE_MODULES`（模块 basename）。它们在子进程注册时随回包下发，native 侧统一落在
+**新增任何注入库时只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java`
+的四份名单 —— `HIDDEN_LIBRARIES`（短名）/ `SELF_LIBRARIES`（so 全名）/ `SHIM_LIBRARIES`
+（so 全名，exec 解包到 `/files/.shim/`）/ `OWNED_DIRECTORIES`（目录子串）。
+它们在子进程注册时随回包下发，native 侧统一落在
 `config/framework_config.{h,cpp}` 的不可变快照里（见 §4.7 的「框架名单」）。
 `libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客
 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
@@ -855,7 +864,7 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
 | 文件 | 责任 |
 |---|---|
 | `io_hook.h` | 公共入口 `init_file_redirect_hooks()` / `preload_init()` |
-| `io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` + `preload_init()` 读 `BOX_IO_*` 环境变量 |
+| `io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` + `preload_init()`（不读任何环境变量，配置由 link 提前写进快照） |
 | `io_types.h` / `io_state.{h,cpp}` / `io_hooks.h` | 函数 typedef / 100 个 `HookSlot<T> g_xxx` / `hooked_*` 声明 |
 | `hook_call.h` | `pick_original(slot...)` 取第一个已发布 trampoline；`dispatch(original, fallback, args...)` 统一「有 trampoline 走 trampoline，否则裸 syscall」 |
 | `redirect.h` + `redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、thread_local `PathArena`（8 槽 × PATH_MAX）、`apply_redirect{,_into,_buf}` / `redirect_at_path{,_buf}` / `reverse_redirect_into` / `is_virtual_path` |
@@ -863,7 +872,7 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
 | `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
 | `open_filter.{h,cpp}` | crc 模块用的 open 专属路径替换钩子（只被 open 家族的 7 个入口调用） |
 | `view_filter.{h,cpp}` | crc 用的 fd/路径身份修正（见 §4.6）；唯一注册者是 crc，crc 已注册 → 四个过滤器生效 |
-| `path_trace.{h,cpp}` | 诊断用映射轨迹：由代码调用 `set_path_trace_enabled(true)` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞（环境变量 `BOX_IO_PATH_TRACE` 已移除） |
+| `path_trace.{h,cpp}` | 诊断用映射轨迹：由代码调用 `set_path_trace_enabled(true)` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞 |
 | `syscall_util.{h,cpp}` | ~55 个 `sys_*` 裸 syscall 兜底 |
 | `exec_util.{h,cpp}` | shebang / ELF 魔数 / `DT_RUNPATH` 探测 |
 | `exec_shim.{h,cpp}` | `resolve_guest_shim`：定位或从 APK 解包 `libvmpreload.so`，产出 `ShimPaths{library,directory}` |
@@ -914,9 +923,9 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
   （`exec_env.cpp`，约 60KB）**全部放 `.bss`**。不要再往栈上加 `PATH_MAX` 数组。
 - 三件内核/链接器提前消费、必须在这里处理的事：shebang 解释器路径、ELF `DT_RUNPATH`→`LD_LIBRARY_PATH`、
   SELinux（用 `linker64 PROGRAM ARGS` 代跑，`kSystemLinkerPath = "/system/bin/linker64"`）。
-- 下发环境变量：**只剩一个 `BOX_VPID=<n>`**（链接注入机制 `LD_PRELOAD`/`LD_LIBRARY_PATH` 仍在）。原 `BOX_VM_PRELOAD` / `BOX_IO_*` / `BOX_HIDE_FEATURES` / `BOX_LINK_*` 全部移除（vpid 由 `RedirectSnapshot.vpid` 提供；clientconfig 由 service 按 vpid 下发）+
-  `LD_LIBRARY_PATH`/`LD_PRELOAD`，共 10 项（`kInjectedEnvEntries`）；旧的
-  `BOX_IO_*`/`BOX_VM_*`/`BOX_HIDE_*` 会被丢弃（bionic `getenv` 取第一个匹配项，不丢旧值会盖住
+- 下发环境变量：**只剩一个 `BOX_VPID=<n>`**（值取自 `RedirectSnapshot.vpid`，即父进程的
+  vpid；链接注入机制 `LD_LIBRARY_PATH`/`LD_PRELOAD` 仍在），`kInjectedEnvEntries = 4`。
+  调用方 envp 里旧的 `BOX_VPID` 会被丢弃（bionic `getenv` 取第一个匹配项，不丢旧值会盖住
   新值）。`build_exec_env` 返回 nullptr 表示溢出/不可用，调用方沿用原 envp 并记一条
   `env-overflow` 轨迹。
 - 失败轨迹：`<internal_prefix>/exec_trace.log`，限 200 行（`kTraceLineLimit`），只用 `write(2)`。
@@ -928,37 +937,30 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
 的扫描器（GameGuardian 扫 A 内存、Frida 枚举模块、Unity 的 allocator 自检）看到**自相矛盾**
 的地址空间。历史上 `preload.cpp` 里那行 `//会有严重问题` 说的就是这个。
 
-- **策略层 `hide_policy.{h,cpp}`（所有 hide 行为的唯一开关）**：8 个位，`uint32_t` 掩码。
+- **策略层 `hide_policy.{h,cpp}`（所有 hide 行为的唯一开关）**：7 个位，`uint32_t` 掩码。
   | 位 | 名称 | 默认 | 作用 |
   |---|---|---|---|
   | `1u<<0` | `kHideMapsFilter` | **开** | maps 行过滤（隐藏 lib 名单，link 下发） |
   | `1u<<1` | `kHideMapsMerge` | **关** | 相邻 VMA 合并（改写分区拓扑） |
   | `1u<<2` | `kHideMapsCrossProcess` | **关** | 对 `/proc/<pid>/maps`（非 self）也过滤 |
   | `1u<<3` | `kHideMemoryReplace` | **关** | 内存段换匿名页（`mremap` 覆盖活映射） |
-  | `1u<<4` | `kHideProbeModule` | **关** | 整条删 `libvat_native.so` 记录 |
-  | `1u<<5` | `kHideModuleDisguise` | **开** | `dl_iterate_phdr` 把路径改成 `/apex/...` |
-  | `1u<<6` | `kHideFakeProp` | **开** | 6 个 `__system_property_*` 伪造 |
-  | `1u<<7` | `kHideFakeBuild` | **开** | JNI 覆写 `android.os.Build.*` |
+  | `1u<<4` | `kHideModuleDisguise` | **开** | `dl_iterate_phdr` 把路径改成 `/apex/...` |
+  | `1u<<5` | `kHideFakeProp` | **开** | 6 个 `__system_property_*` 伪造 |
+  | `1u<<6` | `kHideFakeBuild` | **开** | JNI 覆写 `android.os.Build.*` |
 
-  - `kHideAllFeatures`（全 8 位）= 旧行为；`kMinimalHideFeatures = kHideMapsFilter`；
+  - `kHideAllFeatures`（全 7 位）；`kMinimalHideFeatures = kHideMapsFilter`；
     `kDefaultHideFeatures = MapsFilter|ModuleDisguise|FakeProp|FakeBuild`（**不含 cross-process**：
     读别人进程 maps 的基本只有内存扫描器，动它等于直接动手打 GameGuardian 的要害）。
   - `normalize()` 强制两条不变量：**没有 maps-filter 就没有 merge/mem-replace**（过滤器都没了就
     谈不上“隐藏后修复视图”）；**开 merge 必带 cross-process**（合并本来就是给跨进程扫描器看的）。
-  - 名字/别名：`maps-filter`(maps,mapfilter,filter,hiddenlibs)、`maps-merge`(merge,coalesce)、
-    `maps-cross-process`(crossproc,cross)、`mem-replace`(mem,memory,anon,memreplace)、`probe-module`(probe,vat)、
-    `module-disguise`(disguise,phdr,name)、`fake-prop`(prop,property)、`fake-build`(build)；
-    另有 `all`/`full`、`none`/`off`/`0`、`default`、`minimal` 四个集合名与十进制/`0x` 掩码。
-  - 环境变量（**已移除**）：历史上 `BOX_HIDE_PROFILE=minimal|default|full`、`BOX_HIDE_FEATURES=<spec>`（替换）、
-    `BOX_HIDE_OFF=<spec>`、`BOX_HIDE_ON=<spec>` 四个按序叠加；spec 用 `,`/空格/`+`/`|`/`;`
-    切分，`-x`/`--x` 表示关。这些 env 现已移除，`apply_hide_environment()` 只落定默认策略，
-    运行期改动走 `setHideFeatures`（`apply_spec` 等解析逻辑保留供程序化 spec 复用）。
+  - **只有一个入口**：`set_hide_features(uint32_t)`（JNI `VMCore.setHideFeatures` → link service
+    按 vpid 下发）。`apply_hide_environment()` 只落定编译期默认策略，不读任何环境变量；
+    名字/别名表、spec 解析器、`parse_hide_features` / `hide_feature_name` 已随 env 依赖一起删除。
+    `hide_features_to_string()` 只用于日志。
   - 运行期入口：`VMCore.setHideFeatures(int)` / `VMCore.getHideFeatures()`（JNI →
     `set_hide_features`，改完立刻重跑自检）。已经装上的 hook **不会卸载**，关掉只是让回调里
     不再改写。
-  - 策略下发（**已改**）：历史上是 `io/exec_env.cpp` 往访客 envp 里塞 `BOX_HIDE_FEATURES=<十进制掩码>`
-    （`kInjectedEnvEntries = 10`，缓冲 `EnvScratch::box_hide_entry[64]`）。现改为只下发 `BOX_VPID`，
-    hide 策略由 link service 按 vpid 下发，不再经 `BOX_HIDE_*`。
+  - 策略下发：由 link service 按 vpid 下发，exec 链上不再有任何 hide 相关变量。
 
 - `map_hider`：hook libc `read`（+ `close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps`、
   `/proc/self/task/<tid>/maps`、`/proc/<pid>/maps` 的**读取结果**做行过滤 / 相邻 VMA 合并。
@@ -1014,15 +1016,13 @@ task 丢掉（一个 GOT 都不改），所以后端在「有候选调用者但 
   框架自己的回调（`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so。
   `filtered_callback` 传给回调的 `size` 必须是**复制后的大小**（对方头文件更新会导致回调读越界）。
   - `kHideModuleDisguise` 关 → 直接 `bridge->callback(info, size, data)` 不碰 `dlpi_name`。
-  - `kHideProbeModule` 关（默认）→ 不再整条删 `libvat_native.so`。整条删是“对任何枚举模块的工具
-    都直接删数据”，代价远大于收益。
 - `fake_prop` / `fake_build`：hook 属性读取入口 + JNI `SetStaticObjectField` 覆写
   `android.os.Build.BRAND/MODEL/DEVICE`（JNI 写 final 字段合法）。`hooked_find` 会把**自己造出的**
   `prop_info*` 交给调用方，所以只有 `read_callback` 已接管时才这么做；直接读结构体字段的调用方
   会看到伪造结构里的内容（类型混淆面）。两项分别由 `kHideFakeProp` / `kHideFakeBuild` 门控。
 - 初始化顺序（`hide_init.cpp::preload_init`）：`apply_hide_environment()` → map hider（仅当
   `MapsFilter|MapsMerge`）→ fake_prop（`kHideFakeProp`）→ `own_library_dir()` → phdr hider（仅当
-  `ModuleDisguise|ProbeModule`）→ memory hider（`kHideMemoryReplace`，否则直接 return）。
+  `ModuleDisguise`）→ memory hider（`kHideMemoryReplace`，否则直接 return）。
   每一步都打 `LOGI` 说明"做了什么 / 被策略跳过"，方便对日志二分。
 
 ### 4.5 `syscall/`（应用 SO 里的 `svc #0` 观察点）
@@ -1047,7 +1047,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `register_svc_observer()`(:891)、`is_syscall_intercepted`(:882)。
   **为什么不是全量**：全量插桩会改写应用 so 里每一个 svc 站点的字节，Mod / 加固壳按
   AOB 特征扫描（`expected 1 match, found 0`）就会失败 → 后续 patch 落错位置 → 数秒后 SIGSEGV
-  （`0.8.4-W` 实测定位，详见 §5.5-4.3）。历史上 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复全量（该 A/B 开关已在精简 env 时移除，现为固定「按消费者插桩」）。
+  （`0.8.4-W` 实测定位，详见 §5.5-4.3）。全量插桩的 A/B 开关已随之删除，现为固定「按消费者插桩」。
 - 就绪判据必须是 `is_library_linked()`（`syscall_scan.cpp:673`，一次 `dl_iterate_phdr`，返回即加载结束），
   不能用「maps 里出现执行段就 patch」：「等 linker 可见」这条假设已被真机推翻过一次，
   但**直接按 maps 可执行段 patch 更糟**（会把还在自解密/校验的库改坏）。
@@ -1061,7 +1061,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 - 排除目录由 `is_framework_owned_directory()`（`syscall_scan.cpp:119`）按**目录**判定：
   `/virtual/cache/`（插件 kirito / boxdebug 的解包目录）、`/virtual/system/`、`/files/.shim/`。
   按目录而不是文件名（插件名由用户自定，可能与访客 so 重名）。
-  ⚠️ 曾为对抗某个检测器给 `/virtual/cache/` 开过 `BOX_VM_SCAN_GUEST_LIBS` 例外，**已按要求整段撤销**：
+  ⚠️ 曾为对抗某个检测器给 `/virtual/cache/` 开过例外，**已按要求整段撤销**：
   框架目录不扫描是既定行为。副作用：检测 so 若落在框架虚拟化目录里就不会被插桩。
 - 观察者表 `kMaxSvcObservers = 16`（`syscall_hook.h:39`，注释「open 日志 3 + crc 7 + 余量」）；
   位图 `kSyscallMaskBits = 512`（`:40`）。表满时 `register_svc_observer` 返回 false 并 LOGW。
@@ -1070,14 +1070,13 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
   `git show d89ec25:.../syscall_hook.cpp`（`0.7.95` 之前带诊断日志）。
 - **代价**：被插桩的 svc 站点每次多一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询。
   当前默认配置下消费者很少（open 日志已移除，只有 crc 这 8 个观察者），实际开销接近零；
-  只有显式打开 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK`（运行期 `set_all_executive_mem_syscall_hook(true)`）才需要怀疑这里。
+  只有运行期调 `set_all_executive_mem_syscall_hook(true)` 打开之后才需要怀疑这里。
 - `mprotect` 的 **libc inline hook 默认不装**（`hooks/mprotect.cpp`，`:153` 注释、
   `:158` 的 `force_inline=true` 安装点、`on_mprotect_syscall`）。要装必须
-  运行期调 `box_vm_set_all_executive_mem_syscall_hook(true)`（环境变量 `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` 已移除），
-  由 `set_exec_mem_hook_installer` 回调补装。
+  运行期调 `box_vm_set_all_executive_mem_syscall_hook(true)`，由 `set_exec_mem_hook_installer` 回调补装。
   **不要改回无条件安装**：`DobbyHook(mprotect)` 在一次运行里能成功、下一次就以地址 0 调 mprotect
   崩在 `DobbyCodePatch+208`；而默认配置下这个 hook **没有任何消费者**（收益为 0）。
-- `hooks/open.cpp`：**已移除**（`syscall/hooks/open.cpp` 现仅保留空壳 `install_open_log()`）。历史上它登记 `__NR_openat`/`__NR_openat2` 的 svc 观察者并打印 `open: openat at 0x...`，上限由 `BOX_VM_LOG_OPEN` 控制。因它会为打印给应用 SO 的 openat 站点插桩（破坏完整性校验 / AOB 扫描），已在精简 env 时整体移除。
+- `hooks/open.cpp`：**已移除**（`syscall/hooks/open.cpp` 现仅保留空壳 `install_open_log()`）。它曾经登记 `__NR_openat`/`__NR_openat2` 的 svc 观察者并打印 `open: openat at 0x...`。因它会为打印给应用 SO 的 openat 站点插桩（破坏完整性校验 / AOB 扫描），已整体移除。
   只在**调用前**打印，拿不到返回值，最终失败的打开也会打一行。
   不要改成 hook libc `open`：会影响 bionic 的命名空间解析，且与 io 的重定向打架。
 
@@ -1097,8 +1096,8 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 > 设某段可执行内存真实字节为 P（被 Dobby 打过补丁），磁盘上是 D。旧实现把
 > `/proc/self/mem` 的读数换成 D、镜像文件填成 P，检测方分别走两条通道各读一次就得到
 > D ≠ P——不需要任何额外信息就拿到了「内存与磁盘不一致」的结论，比不伪装还糟。
-> 而内存侧**根本挡不住**：检测方可以直接解引用 `region.start` 算 CRC
-> （`libvat_native.so` 的 `crc32Of` 就是这样），没有 syscall 可拦。所以内存事实只能承认是 P，
+> 而内存侧**根本挡不住**：检测方可以直接解引用 `region.start` 算 CRC，没有 syscall 可拦。
+> 所以内存事实只能承认是 P，
 > 唯一自洽的策略是让**磁盘侧也输出 P**。
 >
 > | 情况 | 磁盘侧 | 内存侧 |
@@ -1199,7 +1198,7 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 - **`sanitize_memory` 读失败不再清零**（原来 `memset(out,0,...)`）。清零是自证：真实进程里
   这段内存不可能整片是 0。保留原字节最坏只是这次没伪装成功。
 - **加载时同步插桩（本版新增，`on_library_loaded`）**：这是整套机制的关键一环，改之前必须先读懂。
-  检测方（`libvat_native.so`）的套路是：在自己的 constructor / JNI_OnLoad 里 mmap 一页匿名内存、
+  检测方的套路是：在自己的 constructor / JNI_OnLoad 里 mmap 一页匿名内存、
   写入 `orr x8,xzr,x6; svc #0; ret`、mprotect 成 r-x，然后**几十毫秒内**就通过函数指针发
   `openat2` 读 libc.so。它建跳板到首次调用之间只隔几十条指令，crc 原来的两条异步路径都抓不到：
   ① `stub_watchdog_main` 轮询 maps（改前最早 50ms 一轮）；② 框架的 `scan_after_load`（要等
@@ -1238,11 +1237,11 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 | 控制面 | AF_UNIX `SOCK_SEQPACKET` **抽象命名空间**，地址 `\0blackbox.link.<uid>` | 地址只由 `getuid()` 推导，**不需要任何环境变量**；`SOCK_CLOEXEC`，exec 出去的子孙不会继承 |
 | 数据面 | 每端一块共享内存环 + `SCM_RIGHTS` 传 fd（`link_shm.cpp`） | 载荷超过 `kInlineLimit=1024` 才走它；建不起来只是退回内联，不失败 |
 
-- **为什么不能有 binder**：native 侧要当服务端，第一个 `AIBinder*` 只能来自 `AIBinder_fromJavaBinder`（要 ART）或 servicemanager 注册（要 `servicemanager:service_manager add` 权限，应用域没有）；binder 句柄不能经 `SCM_RIGHTS` 传递；fork 继承的 `/dev/binder` 因 `binder_proc` 是 per-open 的也不可复用。而 `vmpreload` 会被加载进 vapp 的**所有**子进程，绝大多数没有 ART（`ProcessBuilder` 起的 `ls -la /` 就是）→ 只有 socket 能做到全覆盖。这也是「削弱对 `BOX_IO_*` 环境变量传参的依赖」的落点。
-- **身份与配置由宿主解析**：服务端用 `SO_PEERCRED` 拿到内核可信的 pid，回问 Java 侧注册的 `ClientResolver`（`LinkManager.resolveClient(pid)` → `BProcessManager.findProcessByPid`），拿不到再沿 `/proc/<pid>/stat` 的 ppid 链找已注册的虚拟进程祖先（`link_ancestry`）；`RemoteConfig` 由 `ConfigResolver`（`LinkManager.resolveConfig` → `BEnvironmentX` + `ProcessCore`）当场算。客户端**不需要**任何 Java 侧代码，也不需要环境变量。
+- **为什么不能有 binder**：native 侧要当服务端，第一个 `AIBinder*` 只能来自 `AIBinder_fromJavaBinder`（要 ART）或 servicemanager 注册（要 `servicemanager:service_manager add` 权限，应用域没有）；binder 句柄不能经 `SCM_RIGHTS` 传递；fork 继承的 `/dev/binder` 因 `binder_proc` 是 per-open 的也不可复用。而 `vmpreload` 会被加载进 vapp 的**所有**子进程，绝大多数没有 ART（`ProcessBuilder` 起的 `ls -la /` 就是）→ 只有 socket 能做到全覆盖。这也是「配置不再沿 exec 链用环境变量传递」的落点。
+- **身份与配置由宿主解析**：服务端用 `SO_PEERCRED` 拿到内核可信的 pid，回问 Java 侧注册的 `VpidResolver`（`LinkEncapsulation.resolveByVpid`）/ `ChildResolver`（`LinkEncapsulation.resolveChild`）/ `ClientResolver`（`LinkEncapsulation.resolveClient(pid)` → `BProcessManager.findProcessByPid`），拿不到再沿 `/proc/<pid>/stat` 的 ppid 链找已注册的虚拟进程祖先（`link_ancestry`）；`RemoteConfig` 由 `ConfigResolver`（`LinkEncapsulation.resolveConfig` → `BEnvironmentX` + `ProcessCore`）当场算。客户端**不需要**任何 Java 侧代码，也不需要环境变量。
 - 事务码（`link_protocol.h`，`enum SockCode : uint32_t`）：`kSockRegister=1`（客户端注册，回包顺带带 `RemoteConfig` 与隐藏名单）/ `kSockInvoke=4`（双向调对方函数）/ `kSockQuit=5`（服务端下发的自杀）/ `kSockSetHiddenLibraries=6` / `kSockSetClientConfig=7` / `kSockAttachRegion=8`（`SCM_RIGHTS` 传共享内存 fd）；`kSockReply=0` 是回复专用码。方向由发起方决定，不是「客户端码 / 服务端码」。注册即隐含「keep alive」——**没有 unregister / pull-config 这类码**：连接断了就等于注销，配置总在注册回包里给全。
 - `link_registry`：`register_handler(functionId, Handler)` / `dispatch_handler` 是「互相调用对方 native 函数」的函数表，`Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`。**dispatch 时不持锁调 handler**（handler 内部再注册会自锁）。载荷超过 `kMaxPayload=64KB` 时回 `kErrTooLarge` 并回空数组，**不截断**。
-- **框架名单（`box::config`，本轮新增的单一来源）**：`config/framework_config.{h,cpp}` 持有五份表 —— `hidden`（短名）/ `self`（so 全名）/ `shim`（so 全名）/ `directories`（目录子串）/ `probes`（模块 basename）。**权威来源是 Java 侧 `LinkManager`**，注册回包（`kProtocolVersion=3`：`i32 hasSets` + `LibrarySets`）与 `kSockSetLibrarySets` 下发，native 侧只保留一份「service 还没连上」的编译期兜底表 `kBootstrap*`。查询接口 `is_self_library` / `is_hidden_library` / `is_owned_directory` / `is_probe_module` / `is_shim_library` + 五个 `*_count()`/`*_at()` 遍历，**全部无锁、无分配**（定长快照 + 一次 acquire 读；旧快照永不释放，vfork 子进程可能还在读）。发布 `publish(LibrarySets)` 是「整份填好再换指针」，`has_*` 标志区分「这一桶不动」与「显式清空」；`set_publish_listener` 给 PLT 后端补 `bytehook_add_ignore`。改了名单却漏了标志 → 一次「只下发隐藏名单」会把 self/shim 表清空，PLT 腿立刻给自己打补丁。
+- **框架名单（`box::config`）**：`config/framework_config.{h,cpp}` 持有四份表 —— `hidden`（短名）/ `self`（so 全名）/ `shim`（so 全名）/ `directories`（目录子串）。**权威来源是 Java 侧 `LinkEncapsulation`**，注册回包（`kProtocolVersion=4`：`i32 hasSets` + `LibrarySets`）与 `kSockSetLibrarySets` 下发，native 侧只保留一份「service 还没连上」的编译期兜底表 `kBootstrap*`。查询接口 `is_self_library` / `is_hidden_library` / `is_owned_directory` / `is_shim_library` + 四个 `*_count()`/`*_at()` 遍历，**全部无锁、无分配**（定长快照 + 一次 acquire 读；旧快照永不释放，vfork 子进程可能还在读）。发布 `publish(LibrarySets)` 是「整份填好再换指针」，`has_*` 标志区分「这一桶不动」与「显式清空」；`set_publish_listener` 给 PLT 后端补 `bytehook_add_ignore`。改了名单却漏了标志 → 一次「只下发隐藏名单」会把 self/shim 表清空，PLT 腿立刻给自己打补丁。
 - `link_hidden`：把下发内容发布进 `box::config`，再接管 `hide/map_hider.h` 的 `set_maps_line_filter` + `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在 socket **注册回包里就地带回并立刻应用**，不等后续推送。
 - `link_shm`：每端一块 256KB 的环形区（`kRegionCapacity=256*1024`，头 4KB，记录 = `u32 length` + 数据，可跨环尾两段拷）。同步用 `__atomic_*` 的 acquire/release，**不用 `PTHREAD_PROCESS_SHARED` 互斥量**（单生产者单消费者不需要锁，bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_create=279, MFD_CLOEXEC)`（`memfd_create` 的 libc 包装是 API 30 才有，minSdk 23 只能走 syscall），失败退回 `/dev/ashmem`。
 - 构建（按工作范围分目录，**service 侧不放在 box-native**）：`libvmpreload.so` 编 `Bcore/box-native/src/main/jni/link/` 下的 `link_registry/link_hidden/link_client/link_socket/link_shm`（`BOX_LINK_SOURCES`，`preload.cpp` 里 `register_module("link", &box::link::preload_init, 0)` —— link 是必须组件，排最前并阻塞等 clientconfig）；`Bcore/src/main/jni/link/` 下的 `link_service.*`（注册表/下发/反向调用）与 `link_ancestry.*`（祖先链归属，唯一调用方是 `link_service.cpp` 的 `resolve_client`）**只**编进宿主 `libbmlink.so`（`Bcore/src/main/jni/`，`Bcore/build.gradle` 新增了 `externalNativeBuild`），该库再从 box-native 取两端共用的 `link_registry/link_socket/link_shm`。`bmlink` 的 `target_include_directories` 挂三个根：本模块 `jni/`（`link/link_service.h`）、`box-native/.../jni/link/`（共用头裸名互引）、`box-native/.../jni/`（`log.h`）。`bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程时符号串味。
@@ -1254,29 +1253,26 @@ syscall 层看到/改写进程行为。流程图见 `syscall/logic.md`。
 - Java 入口：service 侧 `xin.micro.blackbox.server.LinkNative`（`System.loadLibrary("bmlink")`，native 方法全 `n` 前缀；两个 `@Keep` 静态回调 `resolveClient(int)` / `resolveConfig(int,int,String)` 供 JNI 反调）+ `LinkManager` + `BLinkManagerService`（AIDL `ILinkManager`，注册名 `ServicesNames.LINK_MANAGER = "link_manager"`，`BindProvider` 的 `VM` 方法可取到）。app 侧 `LinkProcessActivity`（主菜单「已注册进程」）通过 `LinkRepository` 查看/远程自杀。**访客侧没有任何 Java 代码**。
 - 完整文档见 `docs/link.md`（架构图、协议表、身份解析三级、SPSC 环布局、生命周期、排查表、已知限制）。改 link 之前先读它。
 
-### 4.8 环境变量总表
+### 4.8 环境变量
 
-（grep 全仓 `getenv("BOX_` 得到的完整清单，共 22 个。`BOX_IO_GUEST` 只剩注释、代码已不读。）
+**全仓 `getenv` 只剩两处**：`preload.cpp` 的 `is_enabled()` 与 `link/link_client.cpp` 的
+`resolve_vpid()`，读的都是同一个 `box::kVpidEnvName`（`vm_vpid.h` 的 `BOX_VPID`）。
+`crc/crc_snapshot.cpp` 里那几个 `TMPDIR` / `HOME` 是标准临时目录探测，与框架配置无关。
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
-| `BOX_VPID` | **唯一的引导变量**：exec 时下发为 `int`，既是 preload 总开关又是 link 注册的 vpid 键 | 未设 |
-| ~~`BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK`~~ | **已移除**：mprotect→+X 监听改由运行期 `set_all_executive_mem_syscall_hook(true)`（JNI）打开 | — |
-| ~~`BOX_VM_SYSCALL_INSTRUMENT_ALL`~~ | **已移除**：全量插桩 A/B 开关（纯诊断，默认关） | — |
-| ~~`BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES`~~ | **已移除**：`-1` 站点跳过 A/B 开关 | — |
-| ~~`BOX_VM_SYSCALL_DUMP`~~ | **已移除**：`BinarySyscallFinder` 的 `SVC DUMP` 打印 | — |
-| ~~`BOX_VM_LOG_OPEN`~~ | **已移除**：open 文件打印上限（会为打印而给 openat 插桩，破坏应用完整性校验） | — |
-| ~~`BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE`~~ | **已移除**：重定向配置改由 link 按 vpid 下发 clientconfig（`VMCore.setVPID` 后由 native 应用） | — |
-| ~~`BOX_IO_PATH_TRACE`~~ | **已移除**：io 映射轨迹改由代码调用 `set_path_trace_enabled(true)` 开启 | — |
-| ~~`BOX_IO_HOOKS_OFF`~~ | **已移除**：符号跳过开关（二分定位用） | — |
-| ~~`BOX_CRC_DISABLE`~~ | **已移除**：crc 未注册，本就无意义 | — |
-| ~~`BOX_CRC_MODULES`~~ | **已移除**：目标模块固定为 `libc.so,libart.so` | — |
-| ~~`BOX_CRC_FILE_REDIRECT`~~ | **已移除**：磁盘侧重定向默认开启 | — |
-| ~~`BOX_HOOK_DEBUG`~~ | **已移除**：PLT 腿 debug 日志恒关 | — |
-| ~~`BOX_LINK_HIDDEN`~~ / ~~`BOX_LINK_IDENTITY`~~ | **已移除**：隐藏名单随注册回包下发；身份由 service 按 vpid 解析，客户端不再自报 | — |
-| ~~`BOX_HIDE_PROFILE`~~ / ~~`BOX_HIDE_FEATURES`~~ / ~~`BOX_HIDE_OFF`~~ / ~~`BOX_HIDE_ON`~~ | **已移除**：hide 策略改由 JNI `setHideFeatures` + link service 按 vpid 下发，`apply_hide_environment()` 只落定默认策略 | — |
+| `BOX_VPID` | **唯一的引导变量**：exec 时下发的是**父进程**的 vpid，既是 preload 总开关又是 link 注册的 `isChild` 键 —— service 收到后分配一个属于子进程自己的 vpid 并回下 clientconfig | 未设 = 非虚拟进程 |
 
----
+**已彻底删除、源码里连过滤逻辑都不再有的历史变量**（不要再加回来，任何新配置都应当走
+clientconfig）：`BOX_VM_PRELOAD` / `BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK` /
+`BOX_VM_SYSCALL_INSTRUMENT_ALL` / `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES` /
+`BOX_VM_SYSCALL_DUMP` / `BOX_VM_LOG_OPEN` / `BOX_IO_INTERNAL_PREFIX` /
+`BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE` / `BOX_IO_PATH_TRACE` /
+`BOX_IO_HOOKS_OFF` / `BOX_IO_GUEST` / `BOX_HIDE_PROFILE` / `BOX_HIDE_FEATURES` /
+`BOX_HIDE_OFF` / `BOX_HIDE_ON` / `BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY` / `BOX_CRC_*` /
+`BOX_HOOK_DEBUG`。
+
+注意 `BOX_*_SOURCES`（CMake 变量）与 `BOX_*_H`（include guard）不是环境变量。
 
 ## 5. 已知风险 / TODO
 
@@ -1321,7 +1317,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ②插件目录误扫描（已由 `is_framework_owned_directory` 修掉刷屏）。
 已确认的确定性缺陷（都已修）：Dobby 并发补丁未串行化、maps 走 stdio 踩 hide 的 fd 记账表。
 剩余嫌疑：`libc mprotect` 被 Dobby inline hook（默认已关闭）；-1 站点的补丁。
-排查手段：历史上 `BOX_VM_SYSCALL_SKIP_UNKNOWN_SITES=1` 做 A/B（该 env 已移除，现为固定「按消费者插桩」）；取 tombstone 的 `/proc/self/maps`，
+排查手段：取 tombstone 的 `/proc/self/maps`，
 与 `libanort.so` 的 ELF 段表对照，确认 `0x7623xxxxxx` 那段匿名 r-xp 是不是它的自解密区。
 **根治需要 stop-the-world 或 seccomp 级协调**，不在当前范围。
 
@@ -1354,7 +1350,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    StubActivity/Service/ContentProvider 跳转、mirror 层取隐藏 API、app 自定义 View 在 layout 里 inflate。
 2. `io` hook 表从 79 扩到 **100** 条后未经真机回归；重点看 `mount/chroot/quota`、mktemp 家族、
    `scandir` 自实现、`statvfs` 字段转换。
-3. `crc` 与检测方（`libvat_native.so`）是持续对抗：最近一次实测报了 13 项「可执行段被改写」。
+3. `crc` 与检测方是持续对抗：最近一次实测报了 13 项「可执行段被改写」。
    注意检测方的段级比对是 `crc32Of(region.start)` **直接解引用自身地址空间**，不经任何 syscall ——
    内存侧 hook 天生无效，唯一出路是让**磁盘侧**读到与活内存一致的字节（镜像 / 跳板改写）。
    **0.8.10 已按这个结论重构**（见 §4.6 开头）：内存侧不再改写、磁盘侧为主，并把 fd / 路径身份
@@ -1406,7 +1402,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
    大面积插桩）；无消费者时四处整条链路短路：`preload_init`、`scan_after_load`、
    `on_dlopen_enter`、`on_android_dlopen_ext_enter`（最后两个尤其重要 —— dlopen 的**返回点**
    本身就落在应用 SO 的调用方里，照样会改写字节）。
-   历史上 `BOX_VM_SYSCALL_INSTRUMENT_ALL=1` 恢复旧的全量插桩行为（该 A/B 开关已在精简 env 时移除；现为固定「按消费者插桩」）。
+   历史上曾用 A/B 开关恢复全量插桩行为（已移除；现为固定「按消费者插桩」）。
    仍需注意：`hide/map_hider.cpp` 的锁序反转会让 ART 的 uffd 操作超时
    （日志 `userfaultfd: MOVE ioctl seems unsupported: Connection timed out`），之后 uffd 托管页
    被访问即 SIGBUS —— 这是**独立的第二诱因**，当前实现已做无锁分类 + 锁外 read，但任何新增的
@@ -1504,7 +1500,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 15. **`BProcessManager.startProcessIfNeedLocked` 的锁范围是冷启动关键路径（已修）**。
     历史写法把 `initLock.block()` 与 `initProcessL()` **都放在 `mProcessLock` 里**，而
     `initProcessL` 同步 bind 访客的 `_VM_|_init_process_`，访客侧 `BClient.initProcess` 又会调
-    `VMCore.setVPID` → native link 注册 → `:black` 的 `LinkManager.resolveByVpid` →
+    `VMCore.setVPID` → native link 注册 → `:black` 的 `LinkEncapsulation.resolveByVpid` →
     `findProcessByVpid`，**要的正是同一把 `mProcessLock`** → 自锁。表现是访客启动凭空多 3 秒，
     日志三行完全对齐：`link-sock: request 1 to pid N timed out`（800ms 读不到注册回包）→
     `link: clientconfig not received within 3000 ms` → `Long monitor contention ... 
@@ -1540,7 +1536,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
        加载扫描确定），拿不到就整条失败。该库由 ShadowHook AAR 附带（1112 字节空壳，**不能删**），
        但访客进程的搜索路径只有 `LD_LIBRARY_PATH`(=shim 目录)+系统目录，原来
        `io/exec_shim.cpp` 的 `kShimLibraries[]` **漏了它** → 访客/`LD_PRELOAD` 场景必然失败。
-       已补进 `kShimLibraries[]`、`kHiddenLibraries[]`、`LinkManager.DEFAULT_HIDDEN_LIBRARIES`；
+       已补进 `SHIM_LIBRARIES`、`HIDDEN_LIBRARIES`；
        并在 `shadowhook_prepare()` 里先「按名 dlopen，失败则按 `dladdr(自己)` 的目录拼绝对路径
        dlopen」预加载一次（句柄故意不 dlclose），让库内那次按名查找必定命中（bionic 按名查找会先
        在已加载库的 soname 里匹配）。
@@ -1620,7 +1616,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 - `FileNotFoundException: /system/build.prop EACCES`、`ClassNotFoundException: com.huawei.android.launcher`
   （厂商适配探测）
 - `JSONException: End of input…` / `Value {} of type JSONObject cannot be converted…`（访客 App 自身容错）
-- `io preload: installing path hooks in pid …`（功能输出；历史上的 `open: openat …` 由 `BOX_VM_LOG_OPEN` 限流，该能力已移除）
+- `io preload: installing path hooks in pid …`（功能输出；历史上的 `open: openat …` 打印能力已移除）
 
 ---
 
@@ -1678,6 +1674,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.5-W | 待提交 | **feat/refactor: Process 管理升级 —— ClientConfig 精简 + 父 vpid 分发 + 移除 probe/vat_native 对抗 + 清理 BOX_*_ 环境变量**。需求（四条）：① `ClientConfig` 概念混乱（vuid/vpid/userid 混用），要评估 `baseVUid`；② 增加父 vpid，虚拟应用本身无父 vpid 时为 -1；③ 来自 vmpreload 的进程会上报父 vpid，服务端要为它分配 vpid 并生成 clientconfig；④ 移除对 `libvat_native.so` 的针对性检测对抗（检测方 so 现在随机名/多个/可能寄存匿名可执行内存，已无必要）；⑤ 移除全仓 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量相关内容（含文档）。**① ClientConfig / ProcessRecord 精简**：`entity/ClientConfig.java` 只剩 6 个字段 `packageName / processName / vpid / parentVpid(-1) / vuid / userId`。删 `uid`（与 `vuid` 恒等：服务端历史上 `app.uid = vuid`，且虚拟进程真身以宿主 uid 运行）、删 `baseVUid`（= `BUserHandle.getAppId(info.uid)`，客户端用 `BUserHandle.getAppId(Process.myUid())` 就能算出来，只有两个老的 ReplaceUid hook 用过它）、删 `token`（死的 `IBinder`，客户端一次都没读过）。`ProcessRecord` 同步删 `uid`/`baseVUid`，加 `public int parentVpid = -1;` 与 `isGuestRoot()`。`BClient` 删 `getUid()`/`getBaseVUid()`、加 `getParentVPid()`；`LitePackageManagerStub`/`ReplaceBinderHooks`/`MethodParameterUtils`/`ReplaceUidMethodHook`/`ReplaceLastUidMethodHook` 里成对的 `uid == getVuid() || uid == getUid()` 白名单合并为一项，宿主 appId 改用 `BUserHandle.getAppId(Process.myUid())`。**② 父 vpid + 子孙进程分配**：`StubManifest` 加 `CHILD_VPID_START = FREE_COUNT`（100），子孙进程单开一个池子、不再占 0..99 的 stub 槽位。`BProcessManager` 新增 `createChildProcess(parentVpid, pid)`（查父记录 → 摘同 pid 旧子孙 → `getUsingChildVPidL()` 分配 → 只进 `mPidsSelfLocked`，**不进 `mProcessMap`**，否则同名会顶掉父记录）、`onLinkClientGone(pid)`（回收子孙记录，主进程交给 binder 死亡回调）、`getUsingChildVPidL()`、`removeIndexesLocked()`；`killPackageAsUser` 改为按 vuid 遍历平表（含子孙）。**③ link 协议 v3 → v4**：`kSockRegister` in 增加 `i32 isChild`（0 = 报自己的 vpid，1 = 报**父进程**的 vpid，service 现分配）；`ClientInfo` 去掉 `uid`/`baseVUid`、加 `parentVpid`（默认 `kRootParentVpid = -1`）；`LibrarySets` 去掉 probes 桶。客户端 `link_client.cpp` 的 `prepare_state(vpid, is_child)`、`preload_init()` 读到 `BOX_VPID` 即 `is_child=true / report_as_child=true`、`set_vpid()` 则是 `false`；`link_socket.cpp` 的 `client_start(seed, report_as_child, ...)`、fork 子进程重置状态时 `report_as_child = true`（继承来的是父的 vpid）、注册成功后用回包里的 `identity.vpid/parentVpid` 覆写 seed。服务端 `link_service.{h,cpp}` 新增 `ChildResolver`（`bool(*)(int32_t parent_vpid, int32_t pid, ClientInfo*, RemoteConfig*)`）与 `ClientGone` 回调；`handle_register` 去掉 `peer_uid` 参数（内核 `getuid()` 就是宿主 uid，无用），`isChild != 0` 直接走 ChildResolver，三级解析出 `vpid < 0 && parentVpid >= 0` 时也走子进程分配；`on_peer_gone` 回调 Java。JNI `bmlink.cpp` 新增 `java_resolve_child` / `java_client_gone`、抽出 `parse_identity_array`（统一 9 段 `{vpid,parentVpid,vuid,userId,packageName,processName,internalPrefix,externalPrefix,hostPackage}`），`resolveClient` 5 段 → 4 段，快照格式改 `pid,vpid,parentVpid,vuid,userId,packageName,processName`（Java 侧 `BLinkManagerService.FIELD_*` / `BLinkManager.Client` / `LinkProcess` 同步）。`LinkEncapsulation` 新增 `@Keep resolveChild(int,int)` 与 `onClientGone(int)`。`gradle/consumer-rules.pro` 里 link 段的类名同步到 `server.link.*`。**④ 移除 probe/vat_native 对抗**：删 `LibrarySets.has_probes/probes`、`kBootstrapProbeModules`、`is_probe_module`/`probe_count`/`probe_at`、`link_protocol.h` 的 `kLibrarySetProbes`、`nSetLibrarySets` 的第 5 个参数、`LinkEncapsulation.PROBE_MODULES`；`hide/hide_policy.h` 的 8 位掩码收回 7 位（删 `kHideProbeModule`，`kHideModuleDisguise` 由 `1<<5` 提到 `1<<4`），`hide_policy.cpp` 整文件重写为只保留 `set_hide_features` 一个入口（删掉名字别名表、spec 解析器、`parse_hide_features`、`hide_feature_name` —— 它们全仓已无调用者）；`phdr_hider.cpp` 删 `is_probe_module()` 与 `filtered_callback` 的整条跳过分支；`hide_init.cpp` 的 phdr hider 安装条件只判 `kHideModuleDisguise`。crc 侧只把注释里绑定的 `libvat_native.so` 名字泛化成「检测方的 CRC 自检」（`instrument_probe_modules` / `on_probe_svc_site` 是泛指检测方模块的命名，保留）。**⑤ 清理 BOX_*_ 环境变量**：全仓 `getenv` 只剩 `preload.cpp::is_enabled()` 与 `link/link_client.cpp::resolve_vpid()` 两处，读的都是 `box::kVpidEnvName`。`io/exec_env.cpp` 删掉 `name_has_prefix()` 与 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 前缀过滤（只留丢弃旧 `BOX_VPID` 的一支），下发项只剩 `BOX_VPID` + `LD_LIBRARY_PATH`/`LD_PRELOAD`（`kInjectedEnvEntries = 4`）。`vm_vpid.h` 头注释重写（exec 出去的子进程只知道父 vpid）。其余 `io/io_hook.h`、`io/hooks_exec.cpp`、`syscall/logic.md`、`syscall/BinarySyscallFinder.cpp`、`vmcore.cpp` 的过期注释一并清掉。文档 `docs/link.md`、`docs/struct/{00-overview,10-modules,20-java,30-native,50-guides,90-reference}/**` 全面同步（协议表 / ClientInfo / 身份解析图 / 四份名单 / hide 位表 / env 总表 / 类名 `LinkManager` → `LinkEncapsulation`），并删除已落地的设计稿 `docs/new-native.md`。**未改**：CMake 变量 `BOX_*_SOURCES` 与头文件 include guard `BOX_*_H` 不是环境变量；`Bcore/bin/` 是被忽略的旧源码副本；`crc` 的 `instrument_probe_modules` 等泛化命名。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.9.4-W | 待提交 | **fix/feat: `proxies/pm` 维护 —— 修「pm 拿不到虚拟空间内已安装应用」+ 补 stub + 热路径优化**。**① 根因（最关键）**：`BinderInvocationStubX` 的参数解码没跳 AIDL `writeTypedObject` 的 presence int，`ComponentName`/`Intent` 类参数整体错位 4 字节 → 末尾校验失败 → `getActivityInfo`/`getServiceInfo`/`getReceiverInfo`/`getProviderInfo` 全部静默退化成转发 → 真实 PMS 不认识虚拟包 → 访客查不到自己的组件与应用。**改**：新增 `hook/AidlParcelCodec`（按方法声明类型编解码 + Parcelable-presence / Bundle-typed 两种变体自协商，命中后缓存在方法级 `MethodInfo`；泛型 `List` 按元素类型选 `writeStringList`/`writeTypedList`/`writeList`；`void` 不写任何东西）；`BinderMethodHook` 增 `returnsNullResult()` 区分「不拦截」与「拦截并返回 null」；`BinderInvocationStubX` 重写（code→名字、名字→`Method`、hook 表全部预计算进 `ConcurrentHashMap`；去掉每事务 `Log.d` 与 `getMethods()` 全类扫描；解析改用 `appendFrom` 副本，不再污染调用方 Parcel；非 `transact` 的 IBinder 方法转发给 `baseBinder` 而不是 `IInterface`；hook 抛异常时 `writeException`）。**② `LitePackageManagerStub` 重写**：`getNameForUid`（声明 `String`）与 `getPackagesForUid`（`String[]`）拆开——共用会让前者被写成 `[Ljava.lang.String;@...`；`getInstalledPackages`/`getInstalledApplications`/`getAllPackages` 改为「虚拟 + 真实」合并去重（原来只返回虚拟列表，宿主与系统应用被整体抹掉，而 `queryIntentActivities` 又走合并，两者数量自相矛盾）；补 `getPackageInfoVersioned`（Android 14+ `getPackageInfo` 的真实入口）、`getAllPackages`、`getPackagesForUid`、`getNameForUid`、`getNamesForUids`、`getComponentEnabledSetting`/`getApplicationEnabledSetting`（虚拟包恒 `ENABLED`，`DEFAULT` 会被启动器判成已停用）、`getInstallSourceInfo`、`getTargetSdkVersion`、`getPackagesHoldingPermissions`、`queryIntentServices`/`queryIntentContentProviders`、`isPackageStoppedForUser`/`isPackageQuarantinedForUser`/`isPackageSuspendedForUser`、`checkSignatures`/`checkUidSignatures`、`canForwardTo`、`isPackageAvailable`；`setPackageStoppedState`/`revokeRuntimePermission`/`setApplicationEnabledSetting` 改用 `NoOpForVirtualHook`（这三个的第一个参数是「作用在谁身上」，改成宿主包名会停用/吊销宿主自己）；`getSharedLibraries`/`getDeclaredSharedLibraries` 用 `VirtualOnlyHook`（原来全局空切片会抹掉宿主与系统应用的共享库）；`getFlagsForUid`/`getPrivateFlagsForUid`/`isUidPrivileged` 不 hook（入参是 uid、访客与宿主同 uid）。**③ 热路径**：`BPackageManager.isInstalled()`（`MethodParameterUtils.replaceFirstAppPkg` 对每个 String 参数都要问一次，`queryIntentActivities` 一次十几个参数、每秒几十次）加进程内正/负结果缓存 `sInstalledCache`/`sNotInstalledCache` + `invalidateInstalledCache()`，在 `installPackageAsUser`/`uninstallPackage*`/`crash(DeadObjectException)`/`getService()` 重连时失效；新增 `queryIntentServices(Intent,long,String,int)`（服务端 AIDL 只有 long 版且没有 resolvedType 参数）。**④ 新 stub**：`pm/LauncherAppsStub` 从「零 hook」补到 `getLauncherActivities`/`resolveLauncherActivityInternal`/`resolveActivity`(≤11)/`isPackageEnabled`/`isActivityEnabled`/`getApplicationInfo`/`shouldHideFromSuggestions`（`v.getLauncherActivities` 的元素类型在 S 前后不同：≤11 是 `ResolveInfo`、12+ 是 @hide 的 `LauncherActivityInfoInternal`，后者逐版本试构造签名；同时删掉 `invoke()` 里统一调用的 `replaceFirstAppPkg`，它改坏了目标包名）；`pm/ShortcutManagerStub` 改为「虚拟包给空/合理值、写接口假装成功但**不**改包名」（原来 `replaceAllAppPkg` 会把宿主自己的动态快捷方式污染，`createShortcutResultIntent` 还返回裸 `Intent` 让调用方 NPE）；新增 `app/RoleManagerStub`（默认浏览器/短信/桌面，`isRoleHeld` 原本恒 false 或 `SecurityException`）、`wallpaper/WallpaperManagerStub`（Android 14+ `isWallpaperSupported`/`isSetWallpaperAllowed` 恒 false → 「设为壁纸」永久禁用）、`vibrator/VibratorManagerStub`（S 起 `VibratorService` 被 `VibratorManagerService` 取代，`HookManager` 只对 `<S` 注册旧 stub，S+ 完全没人接管振动 → appops 按 (uid,opPkg) 对不上，静音振动或抛 `SecurityException`）；新增 mirror `android/os/IVibratorManagerService`。**⑤ 清理**：`pm/PackageManagerStub`（358 行死代码，reflect.Proxy 版，与 live 版会互相覆盖）改为 `@Deprecated` 空壳且不再 `implements IInjectHook`；`HookManager` 删掉的重复 `addInjector(new JobServiceStub())`；`LocationManagerStub` 删掉覆盖 `NmeaMethodHook` 的 `FakeOrForwardMethodHook` 注册（`FakeLocationDispatcher` 因此永远收不到 `addNmea`）；`ISmsStub` 删 13 个死注册的 `*ForSubscriber`。按 AGENTS.md 未编译/未运行/未测试（本地用 `javac -cp` 做过类型检查）。详见 §5.5-17..21 |
 | 0.9.3-W2 | 待提交 | **feat: 框架自有 so 名单收敛到 link service 统一下发（消除四处硬编码）**。需求：「当前很多 hide 的 so 都硬编码，配置在 Link Service 中统一下发」。原先同一批库名散落在四处：`hook/self_libraries.h` 的 `kSelfLibraries`（8 项 so 全名）、`hide/hide_init.cpp` 的 `kHiddenLibraries`（8 项短名）、`io/exec_shim.cpp` 的 `kShimLibraries`（6 项 so 全名）、Java 侧 `LinkManager.DEFAULT_HIDDEN_LIBRARIES`（9 项短名，多一个 `bmlink`）；另有三份重复的「框架自有目录」（`/virtual/cache/` `/virtual/system/` `/files/.shim/`）与一个写死的 `libvat_native.so`。漏改任一处 → PLT 后端给自己打 GOT 补丁 / syscall 把注入库当访客 so 插桩 / maps 里留下注入痕迹。**改**：① 新增 `box-native/src/main/jni/config/framework_config.{h,cpp}`（`BOX_CONFIG_SOURCES`，**只编进 vmpreload**，vmcore 经 DT_NEEDED 取符号，避免同进程两份全局快照）—— 五份表的定长不可变快照（`kMaxLibraries=64` / `kMaxDirectories=16`），查询 `is_self_library` / `is_hidden_library` / `is_owned_directory` / `is_probe_module` / `is_shim_library` + `*_count()` / `*_at()`，无锁无分配；`publish(LibrarySets)` 整份发布，`has_*` 标志区分「不动」与「清空」，`set_publish_listener` 供 PLT 后端补 ignore；编译期兜底表 `kBootstrap*` 只在 service 未下发时生效。② `hook/self_libraries.h` 瘦身为转发到 `box::config::is_self_library`。③ `hide/hide_init.cpp`、`io/exec_shim.cpp`、`hide/phdr_hider.cpp`（`is_probe_module` / `needs_disguise` 的自有目录判定）、`syscall/syscall_scan.cpp`（`is_framework_owned_directory`）、`hook/bytehook/bytehook_backend.cpp`（`caller_is_guest_so` 的自有目录 + `bytehook_add_ignore` 改为遍历 self 表）全部改为查 `box::config`。④ `link/link_hidden.cpp` 重写：只发布 + 接线两个 hide 挂点，删掉自己的 `g_entries[64]` 名字表（原 `matches_name`/`normalize` 移进 `box::config`），新增 `set_library_sets`。⑤ 协议：`kProtocolVersion` 2→3；注册回包 `i32 hasHidden` 改为 `i32 hasSets` + `LibrarySets`；新增 `kSockSetLibrarySets=9`；`link_wire.h` 增 `library_sets()` 编解码（**先写 presence 掩码 `kLibrarySet*`，只写置位的桶** —— 否则一次「只下发隐藏名单」会把对端的 self/shim 表清空）；`Registered` 回调签名改为收 `LibrarySets`；`link_socket.cpp` 的 `client_register` 同步。⑥ service 侧：`State.hidden_libraries/has_hidden_libraries` 换成 `box::config::LibrarySets library_sets`，新增 `service_set_library_sets` + `push_library_sets_to`（`kSockSetLibrarySets`）+ `merge_library_sets`；`service_set_hidden_libraries` 保留（只换 hidden 一桶）。⑦ `bmlink.cpp` 新增 JNI `nSetLibrarySets(hidden, self, shim, directories, probes)`（**null 桶 = 不下发，空数组 = 显式清空**）。⑧ Java：`LinkNative.setLibrarySets(...)` + `toArrayOrNull`；`LinkManager` 把 `DEFAULT_HIDDEN_LIBRARIES` 换成 `HIDDEN_LIBRARIES`/`SELF_LIBRARIES`/`SHIM_LIBRARIES`/`OWNED_DIRECTORIES`/`PROBE_MODULES` 五份只读表 + `pushLibrarySets()`（`init()` 里调用）+ `getDefaultHiddenLibraries()`；`setHiddenLibraries` 语义不变（只换 hidden 桶）。⑨ 文档：`docs/link.md`（协议表 / 版本 / 新增「框架名单」节）、`docs/struct/30-native/{02-hook-backend,03-io-redirect,04-hide,07-link-channel}.md`、`docs/struct/50-guides/02-hard-rules.md` 与本节 §4.2 / §4.7 同步。**未改**：`kShimLibraryName`（`libvmpreload.so` 是 shim 自身的名字常量，不是可配置清单）、`shadowhook_backend.cpp` 的 `kProbeLibraryName`（ShadowHook 自己的探测库）、`Bcore/bin/`（Pine 的 ART 模块清单，与本框架无关）。按 AGENTS.md 未编译/未运行/未测试。 |
 | 0.9.3-W | 待提交 | **feat: `box-client` 新增 `client/managers/BLinkManager`** —— 需求：`managers` 里补 link 门面。此前 `ILinkManager` 只有 app 侧 `LinkRepository` 一份手写 `ProviderCall` 调用，宿主/访客进程内要用就得复制一遍。**改**：① 新增 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/managers/BLinkManager.java`，`extends BlackManager<ILinkManager>`，注册名 `ServicesNames.LINK_MANAGER`；方法 `isReady()` / `getClients()`（`String[]`，空数组而非 null）/ `getClientCount()` / `getClientList()`（结构化，返回内部 `Client` 视图，字段常量 `FIELD_PID..FIELD_PROCESS_NAME` 与服务端 `BLinkManagerService.FIELD_*` 及 native 拼串顺序一致 —— **不直接 import 服务端常量，依赖方向是 Bcore→box-client，改一边要同步另一边**）/ `quit(pid)`（pid≤0 直接返回 0，广播走 `quitAll()`，与服务端 `quit(0)` 刻意不广播的语义对齐）/ `quitAll()` / `setHiddenLibraries(String...)` 与 `setHiddenLibraries(List)`（整份替换语义，沿用服务端）/ `invokeClient(pid, functionId, payload)` / `invalidate()`。② 所有 binder 调用同时 catch `RemoteException` 与 `RuntimeException`，异常时 `invalidate()`（`resetService()` + `ServicesMain.invalidate(LINK_MANAGER)`）—— 冻结（`Transaction failed because process frozen`）时 binder 仍 `isBinderAlive()==true`，只靠基类校验识别不出来。③ `BlackManager` 补 `protected void resetService()`（原先 `mService` 是 private 且无清理入口，子类无法丢弃缓存代理）。④ 文档：`docs/link.md`（客户端门面 + 相关文件）、`docs/struct/10-modules/box-client.md`、`docs/struct/20-java/02-server.md` 的 managers↔services 表把「（link 专用）」改成 `BLinkManager`。按 AGENTS.md 未编译/未运行/未测试。 |
@@ -1738,8 +1735,8 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 - **行号整体漂移（旧版 brief/KB 数字勿直接引用）**：`PluginManager.java` 现 561 行 — `API_VERSION=1`:39、`DISABLED_SUFFIX`:51、`importPlugin`:138、`syncInstalledPlugins`:185、`loadPlugins`:231、`dispatchEvent`:292、`readDescriptor`:377、`apiVersion!=API_VERSION`:390、`requireString(json,"mainClass")`:398、`isValidId`:506（正则 `[A-Za-z][A-Za-z0-9_.-]*`）；`HookManager.java` `injectAll()` 定义 :287、调用 :272；`ActivityManagerStub.createProxyInvocation`:95（非 :94）；`BinderInvocationStubX.getMarshallingBinder`:452（非 :422）。
 - **ClientMain.init() 只有 3 行**（`Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java:20`）：`VMCore.load()` / `VMCore.fakeBuild()` / `PluginManager.loadPlugins(...)`；全仓 `Loader.hookLog()` 只有定义（`arthook/Loader.java:24`）无调用点，§3.6 的「在 Loader.hookLog() 之后」是旧版。
 - **实数订正**：`box-share/src/main/aidl/` 是 **26** 个 `.aidl`（+1 个 `readme.md` 才 27 个文件）；`hook/proxies/` 一级目录 **49** 个（非 50）；`ServiceManager.java:52-64` 只 put **8** 个服务（ACTIVITY/JOB/PACKAGE/STORAGE/USER/LOCATION/NOTIFICATION/LINK），`ServicesNames` 有 10 个常量但 `V_SERVICE` / `ACCOUNT_MANAGER` 未进表（`getService("v_service")` 返回 null；`BindProvider.java:49` 的缺省回退在 BindProvider 而非 ServiceManager 内，且拿不到 binder）；`proxies/` 漏列 `server/location/IBLocationManagerService.aidl`（LOCATION_MANAGER 是已注册服务）；`FixedResultHook` 是 `NotificationManagerStub.java` 内 ~:894 的静态内嵌子类、不是 `base/` 独立文件。
-- **BlackBoxCore 初始化顺序**（`Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java:146-215`，旧 brief/§3.1 的「Main 分支内 DaemonService.start / :181 / :187」全错）：`doAttachBaseContext` → `:149` HiddenApiBypass → `:153` ProcessCore.init → `:154` getProcessType → `:156-159` Main 分支 `initJarEnv`+`syncInstalledPlugins` → **`:175` DaemonService.start 对所有进程**（注释 :161-174：避开 Android 11+ Cached Apps Freezer「Transaction failed because process frozen」，且必须早于 HookManager.init，否则虚拟 AMS 改写 bindService 致保活失败）→ `:179` 非 Server 走 `DaemonService.keepAlive` / `:185` Server 走 `LinkManager.init` → `:193-194` BAppClient 分支 `ClientMain.init`+`HookManager.init`。`doCreate():200` 三分支：虚拟进程 `ContentProviderDelegate.init`、主进程 `DaemonService.start`、非 Server `initService`。
+- **BlackBoxCore 初始化顺序**（`Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java:146-215`，旧 brief/§3.1 的「Main 分支内 DaemonService.start / :181 / :187」全错）：`doAttachBaseContext` → `:149` HiddenApiBypass → `:153` ProcessCore.init → `:154` getProcessType → `:156-159` Main 分支 `initJarEnv`+`syncInstalledPlugins` → **`:175` DaemonService.start 对所有进程**（注释 :161-174：避开 Android 11+ Cached Apps Freezer「Transaction failed because process frozen」，且必须早于 HookManager.init，否则虚拟 AMS 改写 bindService 致保活失败）→ `:179` 非 Server 走 `DaemonService.keepAlive` / `:185` Server 走 `LinkEncapsulation.init` → `:193-194` BAppClient 分支 `ClientMain.init`+`HookManager.init`。`doCreate():200` 三分支：虚拟进程 `ContentProviderDelegate.init`、主进程 `DaemonService.start`、非 Server `initService`。
 - **插件目录与元数据**：`boxplugin.json` 真实在 `plugins/plugin-xxx/src/main/plugin/boxplugin.json`（非模块根 `plugin/`）；三者 `versionCode`：example=1、kirito=2、boxdebug=2；example 的 `name="Example"`、`description="插件模板：加载自带 native 库并打印全部 PluginEvent，复制本目录即可开新插件"`，`doc/plugin_ai.md` 里「示例插件/打印 Hello World 并加载 so」是早期示例值。`plugins/plugin-boxdebug/.../core/HookRecord.java:102-105` 自身栈帧过滤有 **4 个**前缀（`com.boxdebug.` / `xin.micro.blackbox.lsplant.` / `java.lang.Thread` / `java.lang.reflect.`），改包名要同步此处。example 与 kirito 都有 `src/main/cpp/CMakeLists.txt`（含 native 插件、zip 带 `lib/arm64-v8a/*.so`），example 的 `Entry.onLoad` 用 `System.load(绝对路径)` 非 `loadLibrary`；kirito 的 `TencentCompat` 类源码树中不存在、`native-lib.cpp` 只 Dobby hook 自身 `plugin_greeting()` 作演示。
 - **HEAD 是 `6014a55 0.8.21 BPackageManager`**（非 `cad1ab5 0.8.11`）；工作区另有 0.8.21+ 未提交改动（hide 策略层、`Bcore/src/main/jni/link/` service 侧、docs/ 等）均属当前源码。提到「知识库条目过时」时写明是**知识库落后于源码**，不是「工作区改动待落地」。
 - `.gitignore`（根与 `Bcore/.gitignore`）首行 `@@ -0,0 +1,84 @@` 是 patch 残留别删；`Bcore/bin/` 是被忽略的旧源码副本（grep 噪声）。
-- **别混淆两处「`BOX_HIDE_` 前缀」**（写 `BOX_*` 文档时最容易搞错的一处）：历史上 `hide/hide_policy.cpp` 的 `apply_hide_environment()` 读四个 hide 变量用的是**完整变量名的 `getenv`**；`io/exec_env.cpp` 的 `name_has_prefix(entry, name_length, "BOX_HIDE_")`（连同 `BOX_IO_`/`BOX_VM_`）是**丢弃调用方 envp 里的旧值**用的过滤，防止 bionic `getenv` 取到第一个匹配项把新下发的 `BOX_HIDE_FEATURES` 盖住。**当前（0.8.21+ 精简 env 之后）**：`BOX_HIDE_*` 四个变量与 `apply_hide_environment()` 的 env 读取均已移除，`apply_hide_environment()` 只落定默认策略；`io/exec_env.cpp` 的 `BOX_HIDE_`/`BOX_IO_`/`BOX_VM_` 前缀过滤仍保留以防旧值残留，但 `BOX_HIDE_*` 不再被注入下发。`grep 'BOX_HIDE_'` 命中的前缀片段不是环境变量本身。
+- **`BOX_*` 只剩 `BOX_VPID`**：全仓 `getenv` 只有 `preload.cpp` 与 `link/link_client.cpp` 两处，读的都是 `box::kVpidEnvName`；`io/exec_env.cpp` 只丢弃调用方 envp 里的 `BOX_VPID`（`entry_name_is`），`name_has_prefix` 连同 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 前缀过滤已一并删除。`grep 'BOX_IO_'` 现在只会命中 CMake 变量与 include guard。

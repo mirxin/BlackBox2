@@ -10,7 +10,7 @@
 //   - hide/            dl_iterate_phdr 过滤（phdr_hider.cpp）。
 //
 // 名单本身**不再硬编码在这里**：权威来源是宿主 Link Service 的
-// `LinkManager.HIDDEN_LIBRARIES` 一族，注册时随回包下发，落在
+// `LinkEncapsulation.HIDDEN_LIBRARIES` 一族，注册时随回包下发，落在
 // config/framework_config 的运行期快照里；service 未下发时用那里的编译期兜底表。
 // 见 config/framework_config.h 与 docs/link.md。
 namespace box::hook {

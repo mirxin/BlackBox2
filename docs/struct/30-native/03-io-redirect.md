@@ -13,17 +13,17 @@
 | 位置 | 符号 | 职责 |
 |---|---|---|
 | `io/io_install.cpp:25` | `const HookSpec kPathHooks[]` | **100 条** `make_hook_spec(...)`，每条给出 symbol / replacement / `HookSlot` / `force_inline` |
-| `io/io_install.cpp` | `install_all_hooks()` | `libc::Installer installer("libc.so")` → `installer.install(kPathHooks, std::size(kPathHooks))`（符号跳过开关 `BOX_IO_HOOKS_OFF` 已在精简 env 时移除，全量安装） |
+| `io/io_install.cpp` | `install_all_hooks()` | `libc::Installer installer("libc.so")` → `installer.install(kPathHooks, std::size(kPathHooks))`（全量安装，无符号跳过开关） |
 | `io/io_install.cpp:221` | `init_file_redirect_hooks()` | `InstallOnce` 幂等保护；先 `prepare_exec_hook()` 备好 exec 所需常量，再 `install_all_hooks()`，最后 `finish()` |
-| `io/io_install.cpp` | `preload_init()` | 读 `BOX_IO_INTERNAL_PREFIX` / `BOX_IO_EXTERNAL_PREFIX` / `BOX_IO_USER_ID` / `BOX_IO_HOST_PACKAGE` 写入配置（由宿主 JNI / exec 下发）；再调 `init_file_redirect_hooks()`。`BOX_IO_PATH_TRACE` 轨迹开关已移除，改由代码调用 `set_path_trace_enabled(true)` 开启 |
+| `io/io_install.cpp` | `preload_init()` | 只调 `init_file_redirect_hooks()`。重定向配置不读任何环境变量：link 模块（priority=0，排在 io 之前）已按 vpid 从宿主 service 取回 clientconfig 并发布到快照里；宿主进程的配置由 JNI 入口写入 |
 
-> 装表交给 `hook/libc/libc_hook.{h,cpp}` 的 `Installer`（`dlopen("libc.so")` + `dlsym`）。`preload_init()` 的注释点明了两平面差异：**访客进程**配置走环境变量下发，**宿主进程**没有这些变量，配置由 JNI `set*` 接口另行写入。
+> 装表交给 `hook/libc/libc_hook.{h,cpp}` 的 `Installer`（`dlopen("libc.so")` + `dlsym`）。**访客进程**的配置来自 link service 按 vpid 下发的 clientconfig，**宿主进程**的配置由 JNI `set*` 接口写入 —— 两条路都落到同一个重定向快照里。
 
 ## 文件 / 子目录 → 职责
 
 | 文件 | 职责 |
 |---|---|
-| `io/io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` 调用 + 读 `BOX_IO_*` 配置 + `InstallOnce` 幂等入口 |
+| `io/io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` 调用 + `InstallOnce` 幂等入口 |
 | `io/io_types.h`、`io/io_state.{h,cpp}`、`io/io_hooks.h` | 类型定义、配置状态（internal/external prefix、user_id、host_package）、**100 个 `HookSlot<T> g_xxx`** 与 `hooked_*` 声明 |
 | `io/hook_call.h` | `pick_original(...)`（按多个别名槽取第一个已发布的 trampoline）/ `dispatch(original, fallback, ...)`（**有 trampoline 走它，否则退回裸 syscall**） |
 | `io/redirect.h` + `io/redirect.cpp` | 配置与快照发布（`redirect_snapshot()` / `refresh_redirect_snapshot()`）、`thread_local PathArena{char slots[8][PATH_MAX]}`、`apply_redirect` 三兄弟 / `redirect_at_path` / `reverse_redirect_into` / `is_virtual_path` |
@@ -147,20 +147,16 @@ hooked_execve(path, argv, envp)
 
 > 这些约束与 [01-overview.md](./01-overview.md) 的栈预算是同一条：栈上残留已清零，大缓冲全走 `.bss` / `thread_local`。
 
-### env 下发链（10 项）
+### env 下发链
 
-`io/exec_env.cpp` 的 `build_exec_env(const ExecEnvRequest &)`（`:317`）构造新进程环境：
+`io/exec_env.cpp` 的 `build_exec_env(const ExecEnvRequest &)` 构造新进程环境：
 
 | 项 | 值 |
 |---|---|
-| `BOX_VM_PRELOAD` | `1`（`exec_env.cpp` `push_env("BOX_VM_PRELOAD=1")`，新进程 constructor 由此被门控） |
-| `BOX_VPID` | `<n>`（唯一引导变量，子进程凭它向 link service 取回 clientconfig） |
-| 至多 6 个 `BOX_*` | 内部/外部前缀、user id、host package、link identity 等 |
-| `LD_LIBRARY_PATH` / `LD_PRELOAD` | `:519` / `:529`，指向解包出来的 shim 目录 |
+| `BOX_VPID` | `<父进程的 vpid>`（唯一引导变量；子进程凭它上报父 vpid，由 service 分配自己的 vpid 并回下 clientconfig） |
+| `LD_LIBRARY_PATH` / `LD_PRELOAD` | 指向解包出来的 shim 目录 |
 
-`kInjectedEnvEntries = 10`（`exec_env.cpp:28`）。**旧的 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*` 全部丢弃**（`envp` 过滤掉这些前缀，`:448` 注释「旧值会盖住新值」），由本函数统一重建 —— 这样 exec 链上策略不会被访客自带的旧值污染。`EnvScratch::box_hide_entry[64]` 存放掩码字符串；容量检查 `env_count + kInjectedEnvEntries > kEnvCapacity` 时 `build_exec_env` 返回 `nullptr`，调用方沿用原 `envp` 并记一条 env-overflow 轨迹。
-
-> `docs/new-native.md` 的规划是「`exec_env.cpp` 构造 `LD_PRELOAD` 不再传一堆环境变量、只传一个 `vpid`，由 service 发放 clientconfig」。当前源码仍是 10 项 env，规划见 [07-link-channel.md](./07-link-channel.md)。
+`kInjectedEnvEntries = 4`（留余量）。**调用方 envp 里旧的 `BOX_VPID` 会被丢弃**（`entry_name_is` 过滤，注释「旧值会盖住新值」）。容量检查 `env_count + kInjectedEnvEntries > kEnvCapacity` 时 `build_exec_env` 返回 `nullptr`，调用方沿用原 `envp` 并记一条 env-overflow 轨迹。
 
 ## 硬约束 / 陷阱（速查）
 
@@ -178,6 +174,6 @@ hooked_execve(path, argv, envp)
 
 - [../20-java/07-share-layer.md](../20-java/07-share-layer.md) — Java 侧 `PathRedirect.java` 所在的 share 层
 - [../50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) — 两份真源、DEVELOPER.md 硬规则汇总
-- [../50-guides/03-config-and-env.md](../50-guides/03-config-and-env.md) — `BOX_IO_*` 环境变量总表
+- [../50-guides/03-config-and-env.md](../50-guides/03-config-and-env.md) — `BOX_VPID` 与 exec 链继承
 - [./07-link-channel.md](./07-link-channel.md) — link 通道的 env 下发规划与「无 java space」根因
 - [../../AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) — §4.3 io 全量清单、§5.4 栈预算、§8 变更

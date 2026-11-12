@@ -10,7 +10,7 @@ import java.lang.String;
 // BindProvider 拿到句柄远程查询 / 下发。
 //
 // 每个 String 的格式见 BLinkManagerService.FIELD_*：
-//   "pid,vpid,vuid,uid,userId,packageName,processName"
+//   "pid,vpid,parentVpid,vuid,userId,packageName,processName"
 interface ILinkManager {
     /** 已注册的子进程快照。link 不可用时返回空数组。 */
     String[] getClients();

@@ -254,7 +254,7 @@ namespace box::link
                            const box::config::LibrarySets &sets)
         {
             // 服务端名单是权威值：先应用它（maps 立刻按它过滤），再应用配置。
-            // 一次发布五份表：隐藏 / 自身 / shim / 自有目录 / 探针模块。
+            // 一次发布四份表：隐藏 / 自身 / shim / 自有目录。
             if (!sets.empty())
             {
                 const size_t applied = set_library_sets(sets);
@@ -264,11 +264,10 @@ namespace box::link
             State &current = state();
             {
                 std::lock_guard<std::mutex> lock(current.mutex);
-                // service 按 vpid 解析出来的完整身份（vpid / vuid / userId / baseVUid /
-                // packageName / processName）。pid/uid 仍以本进程的为准。
+                // service 按 vpid 解析出来的完整身份（vpid / parentVpid / vuid /
+                // userId / packageName / processName）。pid 仍以本进程的为准。
                 current.info = info;
                 current.info.pid = static_cast<int32_t>(getpid());
-                current.info.uid = static_cast<int32_t>(getuid());
                 if (info.packageName[0] == '\0' && config.packageName[0] != '\0')
                 {
                     copy_truncated(current.info.packageName, sizeof(current.info.packageName),
@@ -510,12 +509,17 @@ namespace box::link
     {
         // 把身份/配置写进本进程状态，并确保发送区存在。两条入口（构造函数与
         // VMCore.setVPID）共用。
-        void prepare_state(int32_t vpid)
+        //
+        // vpid 在这里有两种含义，由 is_child 区分（见 link_protocol.h 的 kSockRegister）：
+        //   * is_child == false：这是本进程自己的 vpid，parentVpid 记 -1（虚拟应用主进程）。
+        //   * is_child == true ：这是父进程的 vpid，本进程的 vpid 由 service 分配，
+        //     要等注册回包才知道。
+        void prepare_state(int32_t vpid, bool is_child)
         {
             ClientInfo seed{};
             seed.pid = static_cast<int32_t>(getpid());
-            seed.uid = static_cast<int32_t>(getuid());
             seed.vpid = vpid;
+            seed.parentVpid = is_child ? vpid : kRootParentVpid;
 
             State &current = state();
             std::lock_guard<std::mutex> lock(current.mutex);
@@ -526,6 +530,15 @@ namespace box::link
             {
                 current.outbox = shm::create();
             }
+        }
+
+        // 注册回包里解析出来的本进程 vpid；还没拿到就当 fallback 用。
+        // 子孙进程的 vpid 由 service 现分配，和 BOX_VPID 里那个（父进程的）不是一个值。
+        int32_t own_vpid_or(int32_t fallback)
+        {
+            State &current = state();
+            std::lock_guard<std::mutex> lock(current.mutex);
+            return current.info.vpid >= 0 ? current.info.vpid : fallback;
         }
     } // namespace
 
@@ -538,16 +551,18 @@ namespace box::link
         // 真正的注册与 clientconfig 等待由 set_vpid 负责。
         if (vpid < 0)
         {
-            prepare_state(box::kVpidUnknown);
+            prepare_state(box::kVpidUnknown, /*is_child=*/false);
             return;
         }
 
-        prepare_state(vpid);
+        // preload 构造函数能读到 BOX_VPID，说明本进程是被 exec 出来的子孙进程：
+        // 那个值是**父进程**的 vpid，我们自己还没有，由 service 分配。
+        prepare_state(vpid, /*is_child=*/true);
         ClientInfo seed{};
         seed.pid = static_cast<int32_t>(getpid());
-        seed.uid = static_cast<int32_t>(getuid());
         seed.vpid = vpid;
-        if (!sock::client_start(seed, &dispatch, &on_registered))
+        seed.parentVpid = vpid;
+        if (!sock::client_start(seed, /*report_as_child=*/true, &dispatch, &on_registered))
         {
             LOGW("link: unable to start the socket transport");
             return;
@@ -557,8 +572,12 @@ namespace box::link
         // 这里阻塞返回，hide/io/syscall 才会接着安装）。
         if (sock::client_wait_for_first_config(kBootstrapWaitMs))
         {
-            box::io::set_vpid(vpid);
-            LOGI("link: clientconfig received (vpid=%d); continuing preload", vpid);
+            // 自己的 vpid 可能不是 BOX_VPID 里那个（子孙进程由 service 现分配），
+            // 所以落给 io 的一定是回包里解析出来的值。
+            const int32_t own_vpid = own_vpid_or(vpid);
+            box::io::set_vpid(own_vpid);
+            LOGI("link: clientconfig received (vpid=%d, parent=%d); continuing preload",
+                 own_vpid, vpid);
         }
         else
         {
@@ -577,13 +596,15 @@ namespace box::link
         }
         // 先落 vpid：即使注册失败，exec 子进程时也能把正确的 BOX_VPID 传下去。
         box::io::set_vpid(vpid);
-        prepare_state(vpid);
+        // VMCore.setVPID 传进来的是**本进程自己**的 vpid（来自 ClientConfig），
+        // 所以这里不是子进程上报路径。
+        prepare_state(vpid, /*is_child=*/false);
 
         ClientInfo seed{};
         seed.pid = static_cast<int32_t>(getpid());
-        seed.uid = static_cast<int32_t>(getuid());
         seed.vpid = vpid;
-        if (!sock::client_start(seed, &dispatch, &on_registered))
+        seed.parentVpid = kRootParentVpid;
+        if (!sock::client_start(seed, /*report_as_child=*/false, &dispatch, &on_registered))
         {
             return false;
         }

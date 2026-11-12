@@ -5,6 +5,7 @@ import android.os.Process;
 import java.lang.reflect.Method;
 
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.server.user.BUserHandle;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.base.ReplaceLastUidMethodProxy}.
@@ -23,7 +24,7 @@ public class ReplaceLastUidMethodHook extends StaticMethodHook {
             for (int i = args.length - 1; i >= 0; i--) {
                 if (args[i] instanceof Integer) {
                     int uid = (int) args[i];
-                    if (uid == BClient.getVUid() || uid == BClient.getBaseVUid()) {
+                    if (uid == BClient.getVUid() || uid == BUserHandle.getAppId(Process.myUid())) {
                         args[i] = Process.myUid();
                     }
                     break;

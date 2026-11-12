@@ -98,7 +98,8 @@ public final class LinkNative {
     }
 
     /**
-     * 已注册进程的快照，每项 {@code "pid,vpid,vuid,uid,userId,packageName,processName"}。
+     * 已注册进程的快照，每项
+     * {@code "pid,vpid,parentVpid,vuid,userId,packageName,processName"}。
      */
     public static List<String> getClientSnapshot() {
         if (!LOADED) {
@@ -119,7 +120,7 @@ public final class LinkNative {
     }
 
     /**
-     * 下发**整份框架名单**（隐藏 / 自身 / shim / 自有目录 / 探针模块五份表）。
+     * 下发**整份框架名单**（隐藏 / 自身 / shim / 自有目录四份表）。
      *
      * <p>这是「不再各处硬编码 so 名单」的落点：native 侧 hide / io / hook / syscall 的
      * 判断全部只查这一份（见 {@code config/framework_config.h}），注册上来的每个进程
@@ -130,15 +131,13 @@ public final class LinkNative {
      * @return 成功推送的进程数
      */
     public static int setLibrarySets(List<String> hidden, List<String> self,
-                                     List<String> shim, List<String> directories,
-                                     List<String> probes) {
+                                     List<String> shim, List<String> directories) {
         if (!LOADED) {
             return 0;
         }
         try {
             return nSetLibrarySets(toArrayOrNull(hidden), toArrayOrNull(self),
-                    toArrayOrNull(shim), toArrayOrNull(directories),
-                    toArrayOrNull(probes));
+                    toArrayOrNull(shim), toArrayOrNull(directories));
         } catch (Throwable e) {
             Log.e(TAG, "unable to push the framework library sets", e);
             return 0;
@@ -238,8 +237,8 @@ public final class LinkNative {
     /**
      * pid → 虚拟应用身份。native 侧用它把注册上来的进程归属到具体的虚拟应用。
      *
-     * @return {@code "vuid,userId,baseVUid,packageName,processName"}，不属于任何虚拟
-     * 应用时返回 {@code null}（native 会再沿 ppid 链找已注册的祖先）
+     * @return {@code "vuid,userId,packageName,processName"}，不属于任何虚拟应用时
+     * 返回 {@code null}（native 会再沿 ppid 链找已注册的祖先）
      */
     @Keep
     public static String resolveClient(int pid) {
@@ -260,12 +259,38 @@ public final class LinkNative {
      * vpid → 完整 clientconfig。native 侧在注册时按这个 vpid 一次性取回身份与运行期
      * 配置，塞进注册回包下发给子进程（子进程因此不再需要一堆配置环境变量）。
      *
-     * @return {@code {vuid, userId, baseVUid, packageName, processName, internalPrefix,
-     *         externalPrefix, hostPackage}}，vpid 不在注册表里时返回 {@code null}
+     * @return {@code {vpid, parentVpid, vuid, userId, packageName, processName,
+     *         internalPrefix, externalPrefix, hostPackage}}，vpid 不在注册表里时返回
+     *         {@code null}
      */
     @Keep
     public static String[] resolveByVpid(int vpid) {
         return LinkEncapsulation.resolveByVpid(vpid);
+    }
+
+    /**
+     * 子孙进程登记：客户端上报的是**父进程**的 vpid（{@code exec} 继承来的
+     * {@code BOX_VPID}，或 {@code fork} 继承来的父身份），它自己还没有 vpid。
+     *
+     * <p>实现方从子进程池里取一个空闲号、登记一条子孙记录，然后按新 vpid 返回完整
+     * clientconfig —— 形态与 {@link #resolveByVpid(int)} 完全一致。
+     *
+     * @return 同 {@link #resolveByVpid(int)}；父 vpid 查不到或池子已满时返回 {@code null}
+     */
+    @Keep
+    public static String[] resolveChild(int parentVpid, int pid) {
+        return LinkEncapsulation.resolveChild(parentVpid, pid);
+    }
+
+    /**
+     * link 会话断开：这个 pid 不再有 native 连接。
+     *
+     * <p>子孙进程没有 binder 记录，{@code linkToDeath} 那条路走不到它们身上，只能靠
+     * 这里回收，否则子进程池会被每一条 {@code sh} 永久吃掉一格。
+     */
+    @Keep
+    public static void onClientGone(int pid) {
+        LinkEncapsulation.onClientGone(pid);
     }
 
     private static native boolean nInstallResolvers();
@@ -277,7 +302,7 @@ public final class LinkNative {
     private static native String[] nClientSnapshot();
 
     private static native int nSetLibrarySets(String[] hidden, String[] self, String[] shim,
-                                             String[] directories, String[] probes);
+                                             String[] directories);
 
     private static native int nSetHiddenLibraries(String[] libraries);
 

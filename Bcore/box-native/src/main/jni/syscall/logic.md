@@ -14,8 +14,7 @@ raw syscall 层看到（甚至改写）进程行为。
 
 ```mermaid
 flowchart TD
-    A[preload_init] --> B[读 BOX_VM_ALL_EXEC_MEM_SYSCALL_HOOK]
-    B --> C[install_raw_syscall_hook]
+    A[preload_init] --> B[install_raw_syscall_hook]
     C --> D[hooks::install_hooks<br/>登记 mprotect、按需装 libc hook、注册 open 观察者]
     D --> D2[登记扫描回调 g_visitor]
     D2 --> E[挂起加载事件 SuspendGuard]

@@ -9,7 +9,7 @@
 | [01-overview.md](./01-overview.md) | Native 总览与 `preload.cpp` 入口：两平面分工、按 priority 注册、env 下发链、栈预算 | 第一次读 native 层的人；要搞清「为什么有些进程没有 java space」的人 |
 | [02-hook-backend.md](./02-hook-backend.md) | `hook/` 机制层：`HookSlot` / `InstallOnce` / 后端分发器 / 三个后端 / `HookInstall` 与 `InlineOutcome` | 要装新 hook、改 HookSpec 表、排查「装不上 / 无限递归」的人 |
 | [03-io-redirect.md](./03-io-redirect.md) | `io/` 路径重定向：100 条 libc 符号表、映射规则两份真源、`execve` 注入链 | 改路径映射、加 hook 符号、排查 `execve`/vfork/栈溢出的人 |
-| [04-hide.md](./04-hide.md) | `hide/` 反检测视图层：`hide_policy` 8 位掩码、`map_hider` / `phdr_hider` / `memory_hider` / `fake_*` | 配置隐藏策略、理解「只改视图不碰真实内存」原则的人 |
+| [04-hide.md](./04-hide.md) | `hide/` 反检测视图层：`hide_policy` 7 位掩码、`map_hider` / `phdr_hider` / `memory_hider` / `fake_*` | 配置隐藏策略、理解「只改视图不碰真实内存」原则的人 |
 | [05-syscall.md](./05-syscall.md) | `syscall/` 应用 SO 里的 `svc #0` 观察点：按消费者插桩、四道校验、加载时同步插桩 | 排查 AOB 扫描失败 / SIGSEGV、新增 svc 观察者的人 |
 | [06-crc.md](./06-crc.md) | `crc/` 对抗 libc/art 完整性校验：磁盘侧为主、四通道、三缓冲镜像、8 个 svc 观察者 | 理解完整性检测对抗、判断 crc 是否该启用的人 |
 | [07-link-channel.md](./07-link-channel.md) | `link/` native↔native 注册与互调（无 binder）：AF_UNIX 控制面 + 共享内存数据面 + 身份解析 | 改 link 协议、排查注册不上 / 800ms 超时 / fork 子进程漏注册的人 |
@@ -88,6 +88,5 @@ libbmlink.so      宿主 :black link 服务端（Java System.loadLibrary("bmlink
 
 - [10-modules/box-native.md](../10-modules/box-native.md) — 模块视角的构建与依赖
 - [../../link.md](../../link.md) — Native link 完整版（架构图、协议表、身份解析三级、SPSC 环、生命周期、排查表）
-- [../../new-native.md](../../new-native.md) — 把 link 提升为必须组件、exec 只传一个 vpid 的构想
 - [../20-java/](../20-java/) — Java 层（Hook 系统服务、server、share 层）文档
 - [../50-guides/](../50-guides/) — 硬规则、配置与环境变量

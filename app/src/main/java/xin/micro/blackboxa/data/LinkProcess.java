@@ -7,7 +7,7 @@ import androidx.annotation.Nullable;
  * 一个已注册到 native link 的进程。
  *
  * <p>字段与 native 侧 {@code link_service.cpp} 拼串的顺序严格一致：
- * {@code "pid,vpid,vuid,uid,userId,packageName,processName"}。所有被
+ * {@code "pid,vpid,parentVpid,vuid,userId,packageName,processName"}。所有被
  * {@code libvmpreload.so} 注入的进程（有 ART 的访客进程、exec 出来的 {@code sh}、
  * fork 出来的子进程）都走同一条 socket 通道注册上来，因此这里不区分来源。
  */
@@ -15,20 +15,21 @@ public final class LinkProcess {
 
     public final int pid;
     public final int vpid;
+    /** 父进程的 vpid；-1 表示这是虚拟应用的主进程。 */
+    public final int parentVpid;
     public final int vuid;
-    public final int uid;
     public final int userId;
     /** 可能是空串：exec 出来的 native 子进程只有祖先链归属，未必知道包名。 */
     public final String packageName;
     /** 可能是空串，同上。 */
     public final String processName;
 
-    private LinkProcess(int pid, int vpid, int vuid, int uid, int userId, String packageName,
-                        String processName) {
+    private LinkProcess(int pid, int vpid, int parentVpid, int vuid, int userId,
+                        String packageName, String processName) {
         this.pid = pid;
         this.vpid = vpid;
+        this.parentVpid = parentVpid;
         this.vuid = vuid;
-        this.uid = uid;
         this.userId = userId;
         this.packageName = packageName;
         this.processName = processName;
@@ -51,14 +52,14 @@ public final class LinkProcess {
         }
         int pid;
         int vpid;
+        int parentVpid;
         int vuid;
-        int uid;
         int userId;
         try {
             pid = Integer.parseInt(parts[0].trim());
             vpid = Integer.parseInt(parts[1].trim());
-            vuid = Integer.parseInt(parts[2].trim());
-            uid = Integer.parseInt(parts[3].trim());
+            parentVpid = Integer.parseInt(parts[2].trim());
+            vuid = Integer.parseInt(parts[3].trim());
             userId = Integer.parseInt(parts[4].trim());
         } catch (NumberFormatException e) {
             return null;
@@ -66,7 +67,7 @@ public final class LinkProcess {
         if (pid <= 0) {
             return null;
         }
-        return new LinkProcess(pid, vpid, vuid, uid, userId, parts[5], parts[6]);
+        return new LinkProcess(pid, vpid, parentVpid, vuid, userId, parts[5], parts[6]);
     }
 
     /** 列表主标题：优先进程名，其次包名，最后退回 pid。 */
@@ -90,7 +91,9 @@ public final class LinkProcess {
         }
         append(builder, "pid", pid);
         append(builder, "vpid", vpid);
-        append(builder, "uid", uid);
+        if (parentVpid >= 0) {
+            append(builder, "parent", parentVpid);
+        }
         append(builder, "vuid", vuid);
         append(builder, "user", userId);
         return builder.toString();

@@ -7,8 +7,8 @@
 //     链找已注册的虚拟进程祖先 —— 后者覆盖了 `ls` / `sh` / fork 出来的子进程。
 //   * 每个客户端一份运行时配置：装了 ConfigResolver 就按身份现算（不同虚拟应用
 //     的目录前缀不同），否则用 service_set_remote_config 的兜底值。
-//   * 注册回包里直接带上当前生效的配置与框架名单（隐藏 / 自身 / shim / 自有目录 /
-//     探针模块），省一次往返。**绝不能**在注册
+//   * 注册回包里直接带上当前生效的配置与框架名单（隐藏 / 自身 / shim / 自有目录），
+//     省一次往返。**绝不能**在注册
 //     的处理函数里再用同一连接发同步请求 —— 那个函数正跑在这条连接的读线程上，
 //     回包永远没人读，必然等满超时。
 
@@ -70,6 +70,8 @@ namespace box::link
             ClientResolver client_resolver = nullptr;
             ConfigResolver config_resolver = nullptr;
             VpidResolver vpid_resolver = nullptr;
+            ChildResolver child_resolver = nullptr;
+            ClientGone client_gone = nullptr;
         };
 
         // 容器 heap-new 且不析构：本库在宿主进程里只活一份，进程退出由内核回收。
@@ -156,11 +158,6 @@ namespace box::link
                 target->has_directories = true;
                 target->directories = incoming.directories;
             }
-            if (incoming.has_probes)
-            {
-                target->has_probes = true;
-                target->probes = incoming.probes;
-            }
         }
 
         // 给一个身份算运行时配置：优先解析器，其次兜底值。
@@ -188,12 +185,10 @@ namespace box::link
         }
 
         // pid → 身份。返回 false 表示这个 pid 不属于任何虚拟应用。
-        bool resolve_client(int32_t pid, int32_t peer_uid, const ClientInfo *reported,
-                            ClientInfo *out)
+        bool resolve_client(int32_t pid, const ClientInfo *reported, ClientInfo *out)
         {
             ClientInfo info{};
             info.pid = pid;
-            info.uid = peer_uid;
 
             ClientResolver resolver = nullptr;
             {
@@ -205,22 +200,20 @@ namespace box::link
                 ClientInfo from_resolver{};
                 if (resolver(pid, &from_resolver))
                 {
-                    // pid/uid 以内核给的为准，其余字段用解析器的（它可能比 pid
-                    // 更早记录下这个进程的身份）。
+                    // pid 以内核给的为准，其余字段用解析器的（它可能比 pid 更早
+                    // 记录下这个进程的身份）。
                     from_resolver.pid = pid;
-                    from_resolver.uid = peer_uid;
                     *out = from_resolver;
                     return true;
                 }
             }
 
             // 客户端自报：ART 进程在 Java 起来之后知道自己是谁（ClientConfig），
-            // 由它自己上报比沿父链猜更准。pid/uid 仍然以内核为准。
+            // 由它自己上报比沿父链猜更准。pid 仍然以内核为准。
             if (reported != nullptr && reported->processName[0] != '\0')
             {
                 ClientInfo from_client = *reported;
                 from_client.pid = pid;
-                from_client.uid = peer_uid;
                 *out = from_client;
                 return true;
             }
@@ -240,9 +233,10 @@ namespace box::link
                     }
                     ClientInfo inherited = client.info;
                     // pid 与进程名必须换成自己的：它不是为了继承身份，而是为了
-                    // 继承"属于哪个虚拟应用"。
+                    // 继承"属于哪个虚拟应用"。祖先的 vpid 就是这个进程的 parentVpid。
                     inherited.pid = pid;
-                    inherited.uid = peer_uid;
+                    inherited.parentVpid = client.info.vpid;
+                    inherited.vpid = kRootParentVpid;
                     inherited.processName[0] = '\0';
                     *out = inherited;
                     return true;
@@ -509,13 +503,14 @@ namespace box::link
 
         // 注册请求的处理。**运行在对方连接的读线程上**，因此这里只能发回包，
         // 不能再用这条连接发任何同步请求。
-        bool handle_register(int32_t peer_pid, int32_t peer_uid, const uint8_t *body, size_t size,
+        bool handle_register(int32_t peer_pid, const uint8_t *body, size_t size,
                              std::vector<uint8_t> *reply)
         {
             wire::Reader reader(body, size);
             int32_t version = 0;
             int32_t vpid = -1;
-            if (!reader.i32(&version) || !reader.i32(&vpid))
+            int32_t is_child = 0;
+            if (!reader.i32(&version) || !reader.i32(&vpid) || !reader.i32(&is_child))
             {
                 return false;
             }
@@ -531,33 +526,85 @@ namespace box::link
 
             ClientInfo info{};
             RemoteConfig config{};
-            // 首选按 vpid 一次性拿全（Java 解析器里查 BProcessManager）。解析器必须
-            // 在锁外调用 —— 它会回调 Java，持锁必然自锁。
-            bool resolved = resolve_client_by_vpid(vpid, &info, &config);
-            if (!resolved)
+            if (is_child != 0)
             {
-                // 回退：按 pid 的三级解析 + 兜底配置（兼容 vpid 未知 / 解析器未装）。
-                if (!resolve_client(peer_pid, peer_uid, nullptr, &info))
+                // 客户端报的是**父进程**的 vpid：它自己还没有 vpid。由 Java 侧从子
+                // 进程池里分配一个、登记一条子孙记录，并把生成的 clientconfig 回给
+                // 它 —— 这就是「自 vmpreload 来的进程提供父 vpid」那一侧的落点。
+                ChildResolver resolver = nullptr;
                 {
-                    // 认不出：可能是宿主自己的辅助进程，也可能是 vpid 还没被告诉的
-                    // 访客进程。客户端会放慢重试。
+                    std::lock_guard<std::mutex> lock(state().mutex);
+                    resolver = state().child_resolver;
+                }
+                if (resolver == nullptr || vpid < 0)
+                {
                     wire::Writer writer;
                     writer.i32(kErrPermission);
                     *reply = std::move(writer.data());
                     return true;
                 }
-                config = config_for(info);
+                // 解析器必须锁外调用：它会回调 Java（BProcessManager.createChildProcess）。
+                if (!resolver(vpid, peer_pid, &info, &config))
+                {
+                    wire::Writer writer;
+                    writer.i32(kErrPermission);
+                    *reply = std::move(writer.data());
+                    return true;
+                }
+            }
+            else
+            {
+                // 首选按 vpid 一次性拿全（Java 解析器里查 BProcessManager）。解析器
+                // 必须锁外调用 —— 它会回调 Java，持锁必然自锁。
+                bool resolved = resolve_client_by_vpid(vpid, &info, &config);
+                if (!resolved)
+                {
+                    // 回退：按 pid 的三级解析 + 兜底配置（兼容 vpid 未知 / 解析器未装）。
+                    if (!resolve_client(peer_pid, nullptr, &info))
+                    {
+                        // 认不出：可能是宿主自己的辅助进程，也可能是 vpid 还没被告诉的
+                        // 访客进程。客户端会放慢重试。
+                        wire::Writer writer;
+                        writer.i32(kErrPermission);
+                        *reply = std::move(writer.data());
+                        return true;
+                    }
+                    config = config_for(info);
+                }
+                if (info.vpid < 0 && info.parentVpid >= 0)
+                {
+                    // 三级解析的最后一级（沿 ppid 链找到已注册的祖先）只能给出「属于
+                    // 哪个虚拟应用」，给不出本进程自己的 vpid。这种情况同样要走子
+                    // 进程分配：报的是祖先的 vpid，拿回来的是自己的。
+                    ChildResolver resolver = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(state().mutex);
+                        resolver = state().child_resolver;
+                    }
+                    if (resolver != nullptr)
+                    {
+                        ClientInfo child{};
+                        RemoteConfig child_config{};
+                        if (resolver(info.parentVpid, peer_pid, &child, &child_config))
+                        {
+                            info = child;
+                            config = child_config;
+                        }
+                    }
+                }
+                else if (vpid >= 0)
+                {
+                    // 客户报的就是自己的 vpid。parentVpid 交给解析器定：虚拟应用主进程
+                    // 是 -1（ClientInfo 的默认值），子孙进程重新注册时则由 Java 侧那条
+                    // 记录给出真实父 vpid —— 这里不能一律写 -1，否则会把它抹掉。
+                    info.vpid = vpid;
+                    config.vpid = vpid;
+                }
             }
 
-            // pid/uid 始终以内核 SO_PEERCRED 为准；vpid 用请求里那个（回退路径下
-            // resolve_client 不填它，config_for 也可能给 0）。
+            // pid 始终以内核 SO_PEERCRED 为准（子孙进程那条路上 info.vpid/parentVpid
+            // 都是 Java 侧刚分配的结果，绝不能覆盖）。
             info.pid = peer_pid;
-            info.uid = peer_uid;
-            if (vpid >= 0)
-            {
-                info.vpid = vpid;
-                config.vpid = vpid;
-            }
 
             box::config::LibrarySets sets;
             bool reject_full = false;
@@ -593,10 +640,9 @@ namespace box::link
                 writer.library_sets(sets);
             }
             *reply = std::move(writer.data());
-            LOGI("link: pid=%d registered (%s, vpid=%d)",
-                 peer_pid,
-                 info.processName[0] != '\0' ? info.processName : "inherited",
-                 info.vpid);
+            LOGI("link: pid=%d registered (%s, vpid=%d, parent=%d)", peer_pid,
+                 info.processName[0] != '\0' ? info.processName : "inherited", info.vpid,
+                 info.parentVpid);
             return true;
         }
 
@@ -743,13 +789,12 @@ namespace box::link
         bool dispatch(int32_t peer_pid, uint32_t code, const uint8_t *body, size_t size, int fd,
                       std::vector<uint8_t> *reply)
         {
-            // socket 层在 accept 时用 SO_PEERCRED 校验过 peer_uid == 本进程 uid，
-            // 不同 uid 的连接根本进不来 —— 所以这里用 getuid() 就是对方的 uid。
-            const int32_t peer_uid = static_cast<int32_t>(getuid());
             switch (code)
             {
                 case kSockRegister:
-                    return handle_register(peer_pid, peer_uid, body, size, reply);
+                    // 身份里的 uid 不再参与协议：虚拟进程真身一律以宿主 uid 运行，
+                    // socket 层 accept 时已用 SO_PEERCRED 校验过同 uid。
+                    return handle_register(peer_pid, body, size, reply);
                 case kSockAttachRegion:
                     return handle_attach_region(peer_pid, fd, reply);
                 case kSockInvoke:
@@ -787,6 +832,20 @@ namespace box::link
             {
                 release_regions(client);
             }
+            if (removed.empty())
+            {
+                return;
+            }
+            ClientGone gone = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                gone = s.client_gone;
+            }
+            if (gone != nullptr)
+            {
+                // 锁外回调：Java 侧要拿 BProcessManager 的锁回收子孙记录。
+                gone(pid);
+            }
         }
 
     } // namespace
@@ -804,6 +863,20 @@ namespace box::link
         State &s = state();
         std::lock_guard<std::mutex> lock(s.mutex);
         s.vpid_resolver = vpid_resolver;
+    }
+
+    void service_set_child_resolver(ChildResolver child_resolver)
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.child_resolver = child_resolver;
+    }
+
+    void service_set_client_gone(ClientGone client_gone)
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.client_gone = client_gone;
     }
 
     bool service_socket_start(uint32_t uid)

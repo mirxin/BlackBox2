@@ -37,23 +37,6 @@ std::atomic<ExtraDisguiseMatcher> g_extra_matcher{nullptr};
 std::string g_own_directory;
 void *g_own_base = nullptr;
 
-// 检测方自己的模块：整条记录直接跳过。
-//
-// 检测方会在自己的 constructor 里用 dl_iterate_phdr 按 basename 找到自己，然后
-// 对 PF_X 段做一次 CRC 基线；如果它的模块被 syscall 模块插桩过，基线就会和之后
-// 的重算值不一致。把这条记录藏掉，它的基线采样根本不会发生（采样数为 0 时
-// 自检直接返回），同时它也不会把自己的 so 列进“非系统模块”。
-//
-// 名单来自 config/framework_config（宿主可下发，未下发时是编译期兜底表，默认
-// libvat_native.so）。只按 basename 过滤：其它访客 so 仍然保留记录（否则
-// libc++_shared 这类库的 unwind 表会从 dl_iterate_phdr 里消失，C++ 异常展开可能失败）。
-bool is_probe_module(const char *path) {
-    if (path == nullptr || path[0] != '/') {
-        return false;
-    }
-    return box::config::is_probe_module(path);
-}
-
 // 需要在外部枚举者眼里“改个名字”的模块。
 bool needs_disguise(const char *path) {
     if (path == nullptr || path[0] != '/') {
@@ -134,11 +117,6 @@ int filtered_callback(struct dl_phdr_info *info, size_t size, void *data) {
     auto *bridge = static_cast<Bridge *>(data);
     if (info == nullptr) {
         return bridge->callback(info, size, bridge->data);
-    }
-    // 整条记录删除是最激进的一招：任何枚举模块的工具都会“缺一块”，而不是看到
-    // 一个换了名字的模块。默认关闭，只在显式打开 kHideProbeModule 时生效。
-    if (hide_feature_enabled(kHideProbeModule) && is_probe_module(info->dlpi_name)) {
-        return 0;
     }
     if (!hide_feature_enabled(kHideModuleDisguise)) {
         return bridge->callback(info, size, bridge->data);

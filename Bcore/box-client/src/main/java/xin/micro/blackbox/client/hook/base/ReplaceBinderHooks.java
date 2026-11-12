@@ -59,8 +59,7 @@ public final class ReplaceBinderHooks {
                 return null;
             }
             int uid = (Integer) args[0];
-            if (uid != android.os.Process.myUid() && uid != BClient.getVUid()
-                    && uid != BClient.getUid()) {
+            if (uid != android.os.Process.myUid() && uid != BClient.getVUid()) {
                 return null;
             }
             String guestPackage = BClient.getVPackageName();

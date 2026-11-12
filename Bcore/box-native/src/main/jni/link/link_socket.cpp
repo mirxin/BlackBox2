@@ -541,6 +541,11 @@ namespace box::link::sock
             // 种子合并进来，并以新 vpid 重新注册。
             ClientInfo seed;
 
+            // 注册时上报的 vpid 是「父进程的 vpid」还是「本进程自己的 vpid」。
+            // 见 link_protocol.h 的 kSockRegister：isChild == 1 时 service 会为这个
+            // 进程新分配一个 vpid 并登记子孙记录，回包里的 vpid 才是它自己的。
+            bool report_as_child = false;
+
             Dispatch dispatch = nullptr;
             Registered on_registered = nullptr;
             bool running = false;
@@ -609,6 +614,9 @@ namespace box::link::sock
                 // 父进程的身份里带着父进程的 pid；子进程必须换成自己的，否则
                 // 服务端会把它当成父进程的重复注册。
                 fresh->seed.pid = pid;
+                // fork 出来的子进程没有自己的 vpid：它继承来的那个是**父进程**的，
+                // 必须让 service 为它新分配一个（见 link_protocol.h 的 isChild）。
+                fresh->report_as_child = true;
                 fresh->dispatch = old->dispatch;
                 fresh->on_registered = old->on_registered;
                 fresh->running = old->running;
@@ -727,15 +735,18 @@ namespace box::link::sock
 
         // 连接后立刻注册，顺便把 service 按 vpid 发放的 clientconfig 拿回来。
         //
-        // 只上报 vpid：service 用它查出 ProcessRecord，回包带上完整身份（ClientInfo）
-        // 与运行期配置（RemoteConfig）。没有 vpid 的进程（宿主辅助进程）会被拒绝。
-        RegisterResult client_register(Connection &conn, const ClientInfo &seed,
+        // 只上报 (vpid, isChild)：service 用它查出 ProcessRecord，回包带上完整身份
+        // （ClientInfo）与运行期配置（RemoteConfig）。isChild == 1 表示上报的是**父**
+        // 进程的 vpid，service 会为本进程分配一个新的 vpid 并在回包里带回来。
+        // 两个字段都无效的进程（宿主辅助进程）会被拒绝。
+        RegisterResult client_register(Connection &conn, const ClientInfo &seed, bool report_as_child,
                                        ClientInfo *identity, RemoteConfig *config,
                                        box::config::LibrarySets *sets)
         {
             wire::Writer writer;
             writer.i32(kProtocolVersion);
             writer.i32(seed.vpid);
+            writer.i32(report_as_child ? 1 : 0);
 
             std::vector<uint8_t> reply;
             if (!request(conn, kSockRegister, writer.data(), &reply, 800))
@@ -761,7 +772,7 @@ namespace box::link::sock
             }
 
             // 回包：ClientInfo（解析好的身份）+ hasSets + RemoteConfig（clientconfig）
-            // + [框架名单五份表]。服务端在注册回包里一次给全，省掉额外的拉取往返。
+            // + [框架名单四份表]。服务端在注册回包里一次给全，省掉额外的拉取往返。
             ClientInfo loaded_info{};
             int32_t has_sets = 0;
             RemoteConfig loaded_config{};
@@ -846,9 +857,11 @@ namespace box::link::sock
                 }
 
                 ClientInfo seed;
+                bool report_as_child = false;
                 {
                     std::lock_guard<std::mutex> lock(state->mutex);
                     seed = state->seed;
+                    report_as_child = state->report_as_child;
                 }
 
                 // 读线程必须在注册**之前**起来：client_register 是一次同步请求，
@@ -866,7 +879,7 @@ namespace box::link::sock
                 RemoteConfig config{};
                 box::config::LibrarySets sets;
                 const RegisterResult registered =
-                        client_register(*conn, seed, &identity, &config, &sets);
+                        client_register(*conn, seed, report_as_child, &identity, &config, &sets);
                 if (registered != RegisterResult::kOk)
                 {
                     // 被拒或网络/协议失败：一律放慢重试，不永久放弃。
@@ -896,6 +909,11 @@ namespace box::link::sock
                     std::lock_guard<std::mutex> lock(state->mutex);
                     state->connected = true;
                     state->connection = conn;
+                    // 回包里的 vpid 已经是本进程自己的了（子孙进程的 vpid 由 service
+                    // 在这一轮注册里新分配），之后的重连都按「自己的 vpid」上报。
+                    state->report_as_child = false;
+                    state->seed.vpid = identity.vpid;
+                    state->seed.parentVpid = identity.parentVpid;
                 }
                 conn = nullptr;
                 state->cv.notify_all();
@@ -1197,21 +1215,23 @@ namespace box::link::sock
     {
 
         // 字段级合并：新值"有效"才覆盖旧值。身份信息是分几次告知的（preload 阶段
-        // 只知道 pid/uid，Java 起来之后才知道 vpid），直接赋值会把先前填好的字段冲成空。
+        // 只知道 pid，Java 起来之后才知道 vpid），直接赋值会把先前填好的字段冲成空。
         void merge_identity(ClientInfo &destination, const ClientInfo &source)
         {
             if (source.pid > 0)
             {
                 destination.pid = source.pid;
             }
-            if (source.uid > 0)
-            {
-                destination.uid = source.uid;
-            }
             // vpid 允许是 0（第一个虚拟进程槽位），只有 -1（未知）才不覆盖。
             if (source.vpid >= 0)
             {
                 destination.vpid = source.vpid;
+            }
+            // parentVpid 同理：-1 是「虚拟应用主进程」这个有意义的取值，所以只在
+            // 来源明确给出一个非 -1 的父 vpid 时才覆盖。
+            if (source.parentVpid >= 0)
+            {
+                destination.parentVpid = source.parentVpid;
             }
             if (source.vuid > 0)
             {
@@ -1220,10 +1240,6 @@ namespace box::link::sock
             if (source.userId != 0)
             {
                 destination.userId = source.userId;
-            }
-            if (source.baseVUid > 0)
-            {
-                destination.baseVUid = source.baseVUid;
             }
             if (source.packageName[0] != '\0')
             {
@@ -1300,7 +1316,8 @@ namespace box::link::sock
 
     } // namespace
 
-    bool client_start(const ClientInfo &seed, Dispatch dispatch, Registered on_registered)
+    bool client_start(const ClientInfo &seed, bool report_as_child, Dispatch dispatch,
+                      Registered on_registered)
     {
         ensure_atfork_registered();
         // client_state() 会先检查 pid：fork 出来的子进程在这里换成一份干净状态，
@@ -1318,6 +1335,7 @@ namespace box::link::sock
             }
             state.dispatch = dispatch;
             state.on_registered = on_registered;
+            state.report_as_child = report_as_child;
             state.running = true;
             if (state.thread_started)
             {

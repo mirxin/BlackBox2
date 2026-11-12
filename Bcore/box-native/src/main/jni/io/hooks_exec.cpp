@@ -277,7 +277,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_argv = g_argv.final_argv;
     }
 
-    // 3. 环境变量：注入 shim 与 BOX_IO_*。
+    // 3. 环境变量：注入 shim 与 BOX_VPID。
     //
     // 触发条件有两条，缺一不可：
     //   a) 要执行的东西在访客路径下（program_is_guest / interpreter_is_guest）：

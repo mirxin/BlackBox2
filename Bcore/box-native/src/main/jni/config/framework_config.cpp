@@ -28,9 +28,6 @@ struct Snapshot {
 
     size_t directory_count = 0;
     char directories[kMaxDirectories][kMaxDirectoryLength] = {};
-
-    size_t probe_count = 0;
-    char probes[kMaxLibraries][kMaxLibraryName] = {};
 };
 
 std::mutex &publish_mutex() {
@@ -152,13 +149,6 @@ void fill_bootstrap(Snapshot *snapshot) {
         copy_text(snapshot->directories[snapshot->directory_count], kMaxDirectoryLength, name);
         ++snapshot->directory_count;
     }
-    for (const char *name : kBootstrapProbeModules) {
-        if (snapshot->probe_count >= kMaxLibraries) {
-            break;
-        }
-        copy_text(snapshot->probes[snapshot->probe_count], kMaxLibraryName, name);
-        ++snapshot->probe_count;
-    }
 }
 
 // 编译期兜底表落成一份快照。函数内静态：C++11 起初始化线程安全，且这里只有数组
@@ -234,18 +224,6 @@ void fill_from_sets(Snapshot *snapshot, const LibrarySets &sets) {
             ++snapshot->directory_count;
         }
     }
-    if (sets.has_probes) {
-        snapshot->probe_count = 0;
-        for (const std::string &name : sets.probes) {
-            if (snapshot->probe_count >= kMaxLibraries) {
-                LOGW("config: the probe module list is truncated at %zu entries", kMaxLibraries);
-                break;
-            }
-            const char *base_name = basename_of(name.c_str());
-            copy_text(snapshot->probes[snapshot->probe_count], kMaxLibraryName, base_name);
-            ++snapshot->probe_count;
-        }
-    }
 }
 
 size_t commit(const LibrarySets &sets) {
@@ -267,9 +245,8 @@ size_t commit(const LibrarySets &sets) {
         // 监听者在锁外调用：它可能反过来查询本模块。
         listener = listener_slot().load(std::memory_order_acquire);
     }
-    LOGI("config: published %zu hidden / %zu self / %zu shim / %zu owned / %zu probe entries",
-         hidden_count, self_library_count(), shim_library_count(),
-         directory_count(), probe_count());
+    LOGI("config: published %zu hidden / %zu self / %zu shim / %zu owned entries", hidden_count,
+         self_library_count(), shim_library_count(), directory_count());
     if (listener != nullptr) {
         listener();
     }
@@ -343,20 +320,6 @@ bool is_owned_directory(const char *path) noexcept {
     return false;
 }
 
-bool is_probe_module(const char *basename) noexcept {
-    if (basename == nullptr || basename[0] == '\0') {
-        return false;
-    }
-    const Snapshot *snapshot = current();
-    const char *name = basename_of(basename);
-    for (size_t i = 0; i < snapshot->probe_count; ++i) {
-        if (strcmp(name, snapshot->probes[i]) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool is_shim_library(const char *basename) noexcept {
     if (basename == nullptr || basename[0] == '\0') {
         return false;
@@ -396,15 +359,6 @@ size_t directory_count() noexcept {
 const char *directory_at(size_t index) noexcept {
     const Snapshot *snapshot = current();
     return index < snapshot->directory_count ? snapshot->directories[index] : nullptr;
-}
-
-size_t probe_count() noexcept {
-    return current()->probe_count;
-}
-
-const char *probe_at(size_t index) noexcept {
-    const Snapshot *snapshot = current();
-    return index < snapshot->probe_count ? snapshot->probes[index] : nullptr;
 }
 
 size_t shim_library_count() noexcept {

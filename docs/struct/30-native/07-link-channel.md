@@ -31,7 +31,7 @@ link 要做的是「宿主 `:black` 服务端 ↔ 访客原生进程」的 nativ
 ```
  访客进程 (libvmpreload.so, 无 Java space)          宿主 :black (libbmlink.so + Java)
  ┌──────────────────────────────────────┐          ┌──────────────────────────────────┐
- │ preload::run()                        │          │ LinkManager.init()               │
+ │ preload::run()                        │          │ LinkEncapsulation.init()         │
  │   └ link priority=500 preload_init() │          │   └ LinkNative.nServiceStart()   │
  │       ├ client_start(seed)           │          │       ├ service_socket_start()   │
  │       ├ start_reader()  ← 先启动     │  AF_UNIX │       ├ accept_loop()           │
@@ -59,7 +59,9 @@ link 要做的是「宿主 `:black` 服务端 ↔ 访客原生进程」的 nativ
         ▼
 服务端 SO_PEERCRED → pid           (link_socket.cpp:996)
         │
-        ├─ ClientResolver: LinkManager.resolveClient(pid) → BProcessManager.findProcessByPid
+        ├─ VpidResolver: LinkEncapsulation.resolveByVpid(vpid) → findProcessByVpid
+        ├─ ChildResolver: LinkEncapsulation.resolveChild(parentVpid, pid)
+        ├─ ClientResolver: LinkEncapsulation.resolveClient(pid) → findProcessByPid
         └─ 拿不到 → 沿 /proc/<pid>/stat 的 ppid 链找祖先 (Bcore/src/main/jni/link/link_ancestry.cpp)
         │
         ▼
@@ -77,7 +79,7 @@ RemoteConfig 由 ConfigResolver **当场算**（不是客户端发来的）
 | `4` | `kSockInvoke` | 调用 `link_registry` 里注册的 native 函数 |
 | `5` | `kSockQuit` | 服务端下发「自杀」（`link_client.cpp:101` `kill(getpid(), SIGKILL)`） |
 | `6` | `kSockSetHiddenLibraries` | 下发需隐藏的 so 列表（只换 hidden 一桶） |
-| `9` | `kSockSetLibrarySets` | 下发整份框架名单（hidden / self / shim / directories / probes） |
+| `9` | `kSockSetLibrarySets` | 下发整份框架名单（hidden / self / shim / directories） |
 | `7` | `kSockSetClientConfig` | 运行期配置 |
 | `8` | `kSockAttachRegion` | 附加共享内存区 |
 
@@ -111,7 +113,7 @@ box::hide::set_extra_disguise_matcher(&extra_disguise_matcher);
 if (!box::hide::verify_map_view()) { /* 降级 */ }
 ```
 
-- `set_maps_line_filter` 接 [04-hide.md](./04-hide.md) `map_hider` 的行过滤器（运行期名单，权威来源是宿主 `LinkManager`，落点 `box::config`）；
+- `set_maps_line_filter` 接 [04-hide.md](./04-hide.md) `map_hider` 的行过滤器（运行期名单，权威来源是宿主 `LinkEncapsulation`，落点 `box::config`）；
 - `set_extra_disguise_matcher` 接 `phdr_hider` 的额外伪装判定；
 - 失败即 `set_map_hider_enabled(false)`（`link_hidden.cpp:184` 调 `verify_map_view()`，见 04 的三份快照）。
 
@@ -144,18 +146,10 @@ if (!box::hide::verify_map_view()) { /* 降级 */ }
 | 侧 | 类 | 职责 |
 |---|---|---|
 | service | `Bcore/src/main/java/xin/micro/blackbox/server/LinkNative.java` | `System.loadLibrary("bmlink")`；native 方法全 `n` 前缀（`nServiceStart` 等）；两个 **`@Keep` 静态回调** `resolveClient(int)` / `resolveConfig(int,int,String)` 供 JNI 反调 |
-| service | `Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java` | `init()` 起 `libbmlink.so` 的 `service_socket_start`、装 resolvers、`resolveClient(pid)` |
+| service | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java` | `init()` 起 `libbmlink.so` 的 `service_socket_start`、装 resolvers、`resolveClient(pid)` / `resolveChild` |
 | service | `Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java` | AIDL `ILinkManager` 实现，注册名 `ServicesNames.LINK_MANAGER = "link_manager"` |
 | app | `app/src/main/java/xin/micro/blackboxa/view/link/LinkProcessActivity.java` | 主菜单「**已注册进程**」界面 |
 | app | `app/src/main/java/xin/micro/blackboxa/data/LinkRepository.java` | 查看已注册进程、触发远程自杀（`kSockQuit`） |
-
-## `docs/new-native.md` 的规划补充
-
-[../../new-native.md](../../new-native.md)（6 行）提出的下一步：
-
-> 将 link 在 native 中**提升为必须组件、优先加载**；`Bcore/box-native/src/main/jni/io/exec_env.cpp` 构造 `LD_PRELOAD` **不再传一堆环境变量，只传一个 `vpid`**；**PRELOAD 正式开始时直接向 service 注册并传递 `vpid`，由 service 根据 vpid 发放 clientconfig**；等到获取到 clientconfig 后再继续 PRELOAD。
-
-当前源码（[03-io-redirect.md](./03-io-redirect.md)）仍是 `kInjectedEnvEntries = 10` 的 env 下发；这是规划方向，写文档时以源码为准、把规划标成规划。
 
 ## 硬约束 / 陷阱（速查）
 
@@ -170,7 +164,6 @@ if (!box::hide::verify_map_view()) { /* 降级 */ }
 ## 延伸阅读
 
 - [../../link.md](../../link.md) — **完整版**：消息帧格式、线程模型、死锁规避、身份解析、fd 传递、生命周期、接入示例、排查
-- [../../new-native.md](../../new-native.md) — link 提升为必须组件 / 只传 vpid 的规划
 - [../20-java/02-server.md](../20-java/02-server.md) — 宿主 `:black` 服务层、`BLinkManagerService`
 - [./04-hide.md](./04-hide.md) — `set_maps_line_filter` / `verify_map_view` / `set_extra_disguise_matcher`
 - [./03-io-redirect.md](./03-io-redirect.md) — `exec_env` 的 env 下发与 `inject_guest`

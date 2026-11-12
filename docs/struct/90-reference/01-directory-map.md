@@ -69,7 +69,6 @@ BlackBox-Main/                         # 仓库根
 │
 ├── docs/                              # 面向使用者的完整设计文档（复数目录）
 │   ├── link.md                        # Native link service 完整设计（架构/协议/身份/共享内存/排查）
-│   ├── new-native.md                  # link 提升为必须组件、exec_env 用 vpid 注册的设计备忘
 │   └── struct/                        # 【本套】按架构分层的文档（见下方展开）
 │       ├── README.md                  # 全局导航 hub（父 agent 写好）
 │       ├── 00-overview/               # 全局概览：定位/分层/进程模型/构建与依赖

@@ -75,10 +75,6 @@ public final class LinkEncapsulation {
     private static final List<String> OWNED_DIRECTORIES = Collections.unmodifiableList(Arrays.asList(
             "/virtual/cache/", "/virtual/system/", "/files/.shim/"));
 
-    // 检测方自己的模块（basename）：开启 kHideProbeModule 时整条从 dl_iterate_phdr 删掉。
-    private static final List<String> PROBE_MODULES = Collections.unmodifiableList(Arrays.asList(
-            "libvat_native.so"));
-
     private static volatile boolean initialized = false;
 
     private LinkEncapsulation() {
@@ -138,7 +134,7 @@ public final class LinkEncapsulation {
      */
     public static int pushLibrarySets() {
         return LinkNative.setLibrarySets(HIDDEN_LIBRARIES, SELF_LIBRARIES, SHIM_LIBRARIES,
-                OWNED_DIRECTORIES, PROBE_MODULES);
+                OWNED_DIRECTORIES);
     }
 
     /** 当前生效的隐藏名单（只读）。native 侧下发失败时可据此诊断。 */
@@ -171,7 +167,10 @@ public final class LinkEncapsulation {
         return LinkNative.getClientCount();
     }
 
-    /** 已注册进程的快照（{@code "pid,vpid,vuid,uid,userId,packageName,processName"}）。 */
+    /**
+     * 已注册进程的快照
+     * （{@code "pid,vpid,parentVpid,vuid,userId,packageName,processName"}）。
+     */
     public static List<String> getClientSnapshot() {
         return LinkNative.getClientSnapshot();
     }
@@ -255,7 +254,7 @@ public final class LinkEncapsulation {
      * native 侧会退回到「客户端自报」再退回到「沿 ppid 链找已注册的祖先」—— 后者
      * 覆盖了 exec 出来的 {@code ls} / {@code sh} 与 fork 出来的子进程。
      *
-     * @return {@code "vuid,userId,baseVUid,packageName,processName"} 或 null
+     * @return {@code "vuid,userId,packageName,processName"} 或 null
      */
     @Keep
     public static String resolveClient(int pid) {
@@ -272,9 +271,9 @@ public final class LinkEncapsulation {
         if (record == null || record.info == null) {
             return null;
         }
-        // 逗号分隔的五段，native 侧手工切（这几个字段不会带逗号）。
-        return record.vuid + "," + record.userId + "," + record.baseVUid + ","
-                + safe(record.info.packageName) + "," + safe(record.processName);
+        // 逗号分隔的四段，native 侧手工切（这几个字段不会带逗号）。
+        return record.vuid + "," + record.userId + "," + safe(record.info.packageName) + ","
+                + safe(record.processName);
     }
 
     /**
@@ -313,11 +312,11 @@ public final class LinkEncapsulation {
      * vpid → 完整 clientconfig（身份 + 运行期配置）。
      *
      * <p>这是新注册协议的主路径：native 子进程只上报一个 vpid，这里按 vpid 查出
-     * {@link ProcessRecord}，把 identity 与目录前缀一次打包发回去，子进程因此不必再靠
-     * 一堆 `BOX_IO_*` 环境变量拿配置。</p>
+     * {@link ProcessRecord}，把 identity 与目录前缀一次打包发回去。</p>
      *
-     * @return {@code {vuid, userId, baseVUid, packageName, processName, internalPrefix,
-     *         externalPrefix, hostPackage}}；vpid 不在进程表里时返回 {@code null}
+     * @return {@code {vpid, parentVpid, vuid, userId, packageName, processName,
+     *         internalPrefix, externalPrefix, hostPackage}}；vpid 不在进程表里时返回
+     *         {@code null}
      */
     @Keep
     public static String[] resolveByVpid(int vpid) {
@@ -342,9 +341,10 @@ public final class LinkEncapsulation {
                 return null;
             }
             return new String[]{
+                    String.valueOf(record.vpid),
+                    String.valueOf(record.parentVpid),
                     String.valueOf(record.vuid),
                     String.valueOf(record.userId),
-                    String.valueOf(record.baseVUid),
                     safe(record.info.packageName),
                     safe(record.processName),
                     internal.getAbsolutePath(),
@@ -354,6 +354,47 @@ public final class LinkEncapsulation {
         } catch (Throwable e) {
             Log.w(TAG, "unable to compute the link config for vpid " + vpid, e);
             return null;
+        }
+    }
+
+    /**
+     * 子孙进程登记：native 侧注册时只报了**父进程**的 vpid。
+     *
+     * <p>这是「自 vmpreload 来的进程会提供父 vpid」那份契约的服务端实现：由
+     * {@link BProcessManager#createChildProcess(int, int)} 从子进程池里取一个空闲号、
+     * 登记一条子孙记录，再按新 vpid 返回完整 clientconfig。
+     *
+     * <p>与 {@link #resolveByVpid(int)} 的返回形态完全一致，因为两个回调在 native 侧
+     * 共用一个解析器。
+     *
+     * @param parentVpid 父进程的 vpid（客户端上报）
+     * @param pid        子进程的真实 pid（SO_PEERCRED，内核可信）
+     * @return 同 {@link #resolveByVpid(int)}；父 vpid 查不到或池子已满时返回 {@code null}
+     */
+    @Keep
+    public static String[] resolveChild(int parentVpid, int pid) {
+        final ProcessRecord record;
+        try {
+            record = BProcessManager.get().createChildProcess(parentVpid, pid);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to register the child pid " + pid + " of vpid " + parentVpid, e);
+            return null;
+        }
+        if (record == null) {
+            return null;
+        }
+        return resolveByVpid(record.vpid);
+    }
+
+    /**
+     * link 会话断开：回收这个 pid 的子孙记录（虚拟应用主进程由 binder 死亡回调负责）。
+     */
+    @Keep
+    public static void onClientGone(int pid) {
+        try {
+            BProcessManager.get().onLinkClientGone(pid);
+        } catch (Throwable e) {
+            Log.w(TAG, "unable to reclaim the child records of pid " + pid, e);
         }
     }
 

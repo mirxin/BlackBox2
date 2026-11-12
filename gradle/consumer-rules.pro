@@ -58,10 +58,10 @@
 -keep class xin.micro.blackbox.entity.** { *; }
 
 # native link：JNI 按类名/方法名/签名查找，R8 改名后 FindClass / GetMethodID 都会失败。
--keep class xin.micro.blackbox.server.LinkNative { *; }
--keep class xin.micro.blackbox.server.LinkManager { *; }
--keep class xin.micro.blackbox.server.BLinkManagerService { *; }
--keep class xin.micro.blackbox.server.ILinkManager { *; }
--keep class xin.micro.blackbox.server.ILinkManager$Stub { *; }
--keep class xin.micro.blackbox.server.ILinkManager$Stub$Proxy { *; }
+-keep class xin.micro.blackbox.server.link.LinkNative { *; }
+-keep class xin.micro.blackbox.server.link.LinkEncapsulation { *; }
+-keep class xin.micro.blackbox.server.link.BLinkManagerService { *; }
+-keep class xin.micro.blackbox.server.link.ILinkManager { *; }
+-keep class xin.micro.blackbox.server.link.ILinkManager$Stub { *; }
+-keep class xin.micro.blackbox.server.link.ILinkManager$Stub$Proxy { *; }
 

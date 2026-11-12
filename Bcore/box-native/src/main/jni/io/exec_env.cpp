@@ -58,11 +58,6 @@ bool entry_name_is(const char *entry, size_t name_length, const char *name) {
     return name_length == length && memcmp(entry, name, length) == 0;
 }
 
-bool name_has_prefix(const char *entry, size_t name_length, const char *prefix) {
-    const size_t length = strlen(prefix);
-    return name_length >= length && memcmp(entry, prefix, length) == 0;
-}
-
 bool is_blank(char value) {
     return value == ':' || value == ' ' || value == '\t' || value == '\n' ||
            value == '\r';
@@ -424,15 +419,10 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         const size_t name_length =
                 equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
 
-        // 这些变量由本模块统一下发，丢掉调用方的旧值。
-        //
-        // 尤其是 BOX_IO_ / BOX_VM_ / BOX_HIDE_ / BOX_VPID：bionic 的 getenv 取的是
-        // 第一个匹配项，调用方若还带着上一代流程遗留的旧值，会把我们新写的盖住。
+        // BOX_VPID 由本模块统一下发，丢掉调用方的旧值：bionic 的 getenv 取的是
+        // 第一个匹配项，调用方若还带着上一代流程遗留的值，会把我们新写的盖住。
         if (request.inject_guest && equals != nullptr &&
-            (name_has_prefix(entry, name_length, "BOX_IO_") ||
-             name_has_prefix(entry, name_length, "BOX_VM_") ||
-             name_has_prefix(entry, name_length, "BOX_HIDE_") ||
-             entry_name_is(entry, name_length, box::kVpidEnvName))) {
+            entry_name_is(entry, name_length, box::kVpidEnvName)) {
             continue;
         }
         if (equals != nullptr && has_ld_library_path &&

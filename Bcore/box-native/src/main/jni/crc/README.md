@@ -26,7 +26,7 @@
 的结论，比完全不做伪装还糟。
 
 更关键的是**内存侧挡不住**：检测方可以直接解引用自己地址空间里的
-`region.start` 算 CRC（`libvat_native.so` 的 `crc32Of` 就是这么做的），没有
+`region.start` 算 CRC（检测方的 CRC 自检就是这么做的），没有
 任何 syscall 可以拦。所以“内存里有什么”只能承认，事实只能是 P。
 
 既然如此，唯一自洽的策略是让**磁盘侧也输出 P**。于是：
@@ -253,14 +253,10 @@ maps inode”的自洽校验通过。
 
 `hide/phdr_hider.cpp` hook `dl_iterate_phdr`（libc 的入口常常只是一条
 `b __loader_dl_iterate_phdr`，装不下补丁时会直接 hook linker 实现，或从那条
-`b` 解出目标地址）。对**外部回调**（`dladdr` 不在本库目录内）分两种处理：
-
-* `libvat_native.so`：整条记录跳过。检测方在 constructor 里用
-  `dl_iterate_phdr` 按这个 basename 找到自己，再对 PF_X 段做代码 CRC 基线；
-  记录被藏掉后它一次也采样不到，自检直接返回，同时也不会出现在“非系统模块”里。
-* 框架自己的模块（本库所在目录、`/virtual/cache/`、`/virtual/system/`、
-  `/files/.shim/`，以及按 basename 认出的 `libvmcore` / `libvmpreload` /
-  `libdobby` / `liblsplant` / `liblzma`）：只把 `dlpi_name` 换成
+`b` 解出目标地址）。对**外部回调**（`dladdr` 不在本库目录内）只处理框架自己的
+模块（本库所在目录、`/virtual/cache/`、`/virtual/system/`、`/files/.shim/`，以及
+按 basename 认出的 `libvmcore` / `libvmpreload` / `libdobby` / `liblsplant` /
+`liblzma`）：只把 `dlpi_name` 换成
   `/apex/com.android.runtime/lib64/<name>`，`dlpi_addr` / `dlpi_phdr` 原样透传。
   检测方只看路径前缀，unwinder 仍然拿得到这条记录的映射信息。
 
@@ -403,7 +399,7 @@ crc: mirroring /data/app/.../libmod.so (3 PT_LOAD range(s), 3 module(s) total)
 如果命中日志一条都没有，先看 syscall 扫描这一侧：
 
 ```text
-syscall hook: android_dlopen_ext(.../libvat_native.so): caller 0x... perm=r-xp path=<anonymous>
+syscall hook: android_dlopen_ext(.../libapp.so): caller 0x... perm=r-xp path=<anonymous>
 syscall hook: instrumented loader return site 0x...
 ```
 

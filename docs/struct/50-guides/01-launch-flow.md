@@ -139,7 +139,7 @@ initProcessL 返回后，startActivityProcess 才用 targetApp.vpid 拼 stub Int
   4. `:165` `PathRedirect.configure(...)`；
   5. `:174-175` `BEnvironmentX.createSystemDirs`；
   6. `:176` `PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_INIT, clientConfig)`。
-- `ClientConfig` 字段（`ProcessRecord.getClientConfig()`，`ProcessRecord.java:71`）：`packageName` / `processName` / `vpid` / `vuid` / `uid` / `userId` / `token`（=`ProcessRecord` Binder）/ `baseVUid`。
+- `ClientConfig` 字段（`ProcessRecord.getClientConfig()`，`ProcessRecord.java:100`）：`packageName` / `processName` / `vpid` / `vuid` / `userId` / `parentVpid`。没有 `uid`（与 `vuid` 恒等）、没有 `baseVUid`（客户端能自算）、没有 `token`（死字段）。
 - **两次初始化要分清**：
   - 进程 AttachBaseContext 阶段：`BlackBoxCore.doAttachBaseContext(Context)`（`BlackBoxCore.java:146`）→ `ProcessCore.instance.init(context)` 判 `ProcessType.BAppClient` → `ClientMain.getInstance().init()`（`BlackBoxCore.java:193`）与 `HookManager.get().init()`（`:194`）。`ClientMain.init()`（`ClientMain.java:20`）当前只做 `VMCore.load()`（`:23`）、`VMCore.fakeBuild()`（`:24`）、`PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())`（`:25`）；`HookManager.init()` 安装 `ActivityManagerStub` 等 framework Hook。
   - 进程初始化阶段：上面 `:black` 的 `_VM_|_init_process_` 才真正填 `BClient.clientConfig` 并派发 `ON_CLIENT_INIT`。
@@ -172,7 +172,7 @@ initProcessL 返回后，startActivityProcess 才用 targetApp.vpid 拼 stub Int
 | `Bcore/src/main/java/xin/micro/blackbox/server/am/BActivityManagerService.java` | `startActivity(Intent,int)` `:419`、`restartProcess(...)` `:414`、`initProcess(AIDL)` `:405` | :black 侧 AMS 服务入口 |
 | `Bcore/src/main/java/xin/micro/blackbox/server/am/ActivityStack.java` | `startActivityLocked(...)` `:180`、`startActivityProcess(...)` `:401`、`getStartStubActivityIntentInner(...)` `:533` | 解析 ActivityInfo、管 task、拼 Stub 影子 Intent |
 | `Bcore/src/main/java/xin/micro/blackbox/server/BProcessManager.java` | `startProcessIfNeedLocked(...)` `:65`、`initProcessL(ProcessRecord)` `:165`、`attachClientL(...)` `:179`、`restartProcess(...)` `:136` | 进程创建闸门；`_VM_\|_init_process_` 发起方 |
-| `Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java` | `getProviderAuthority()` `:67`、`getClientConfig()` `:71` | Stub provider authority 与 ClientConfig 来源 |
+| `Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java` | `getProviderAuthority()` `:96`、`getClientConfig()` `:100` | Stub provider authority 与 ClientConfig 来源 |
 | `Bcore/box-share/.../utils/provider/ProviderCall.java` | `callSafely(...)` `:22`、`call(...,retryCount)` `:31` | 默认 5 次重试的 provider `call()` |
 | `Bcore/box-client/.../client/stub/StubContentProvider.java` | `call(...)` `:32`（`:37` 唯一调 `initProcess`、`:40` 回传 binder） | **BClient.initProcess 全局唯一调用点** |
 | `Bcore/box-client/.../client/StubManifest.java` | `getStubAuthorities(int)` `:31`、`getStubActivity(int)` `:35` | 生成 Stub authority / StubActivity 类名 |

@@ -32,7 +32,7 @@ link 是一套**纯 native、零 Java 依赖**的进程互联通道。它解决�
 
 1. **子进程 → 服务进程**：注册自己，拿回运行期配置（`ClientConfig` 的等价物）与隐藏 so 名单；反向调用服务进程注册的函数。
 2. **服务进程 → 子进程**：随时下发自杀请求、替换隐藏 so 名单、热更新配置；调用子进程注册的函数。
-3. **零配置环境变量**：地址只由 `getuid()` 推导。被 exec 的进程只带一个 `BOX_VPID`（十进制 vpid）；目录前缀 / user id / 宿主包名 / 身份全部由 service 按 vpid 下发（clientconfig）。原来的 `BOX_IO_*` / `BOX_HIDE_*` / `BOX_VM_PRELOAD` / `BOX_LINK_*` 一律不再下发。
+3. **只带一个整数**：地址只由 `getuid()` 推导。被 exec 的进程环境里只有 `BOX_VPID`（**父进程**的 vpid）；目录前缀 / user id / 宿主包名 / 身份全部由 service 按 vpid 下发（clientconfig）。
 
 ## 设计取舍：为什么不是 binder
 
@@ -66,7 +66,7 @@ graph TD
     end
 
     subgraph host[":black 服务进程"]
-        S1["LinkManager.init()<br/>Java"]
+        S1["LinkEncapsulation.init()<br/>Java"]
         S1 --> S2["libbmlink.so<br/>service_socket_start"]
         S2 --> S3[accept_loop]
         S3 --> S4[每连接一个 read_loop]
@@ -194,7 +194,7 @@ body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节
 
 | 码 | 值 | 方向 | in | out |
 | --- | --- | --- | --- | --- |
-| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 version, i32 vpid` | `i32 result, ClientInfo, i32 hasSets, RemoteConfig, [LibrarySets]` |
+| `kSockRegister` | 1 | 客户端 → 服务端 | `i32 version, i32 vpid, i32 isChild` | `i32 result, ClientInfo, i32 hasSets, RemoteConfig, [LibrarySets]` |
 | `kSockInvoke` | 4 | 双向 | `i32 functionId, i32 useRegion, [i32 length \| byte[] payload]` | `i32 status, i32 replyRegion, [i32 length \| byte[] reply]` |
 | `kSockQuit` | 5 | 服务端 → 客户端 | 空 | `i32 result` |
 | `kSockSetHiddenLibraries` | 6 | 服务端 → 客户端 | `string[] libraries` | `i32 result, i32 appliedCount` |
@@ -229,7 +229,11 @@ body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节
 ```cpp
 struct ClientInfo        // "我是谁"
 {
-    int32_t pid, uid, vpid, vuid, userId, baseVUid;
+    int32_t pid;             // SO_PEERCRED
+    int32_t vpid;            // 本进程的 vpid（子进程由 service 现分配）
+    int32_t parentVpid;      // 父进程 vpid；kRootParentVpid(-1) = 虚拟应用主进程
+    int32_t vuid;
+    int32_t userId;
     char packageName[256];
     char processName[128];
 };
@@ -246,24 +250,35 @@ struct RemoteConfig      // "我该按什么参数工作"
 
 注意 `RemoteConfig` **没有** `processName`：配置是"这个虚拟应用该怎么工作"，进程名属于身份。
 
+`ClientInfo` 里**没有** `uid`/`baseVUid`：虚拟进程真身就以宿主 uid 运行，`uid` 与 `vuid` 恒等、
+`baseVUid` 等于 `BUserHandle.getAppId(Process.myUid())`，两者都能在客户端直接算出来，
+放在线格式里只会让"哪个 uid 才是真的"这件事继续含糊。`parentVpid` 是唯一无法自算的一项
+（子进程不知道 service 给它分了哪个号），所以必须由回包下发。
+
 ## 身份解析
 
 服务端拿到一个 pid（`SO_PEERCRED`，内核可信）后，按**三级**顺序解析它属于哪个虚拟应用（`link_service.cpp:118` 的 `resolve_client`，文件在 `Bcore/src/main/jni/link/`）：
 
 ```mermaid
 graph TD
-    A["pid（SO_PEERCRED）"] --> B{"Java 解析器<br/>LinkManager.resolveClient"}
+    A["pid（SO_PEERCRED）+ isChild"] --> Z{"isChild?"}
+    Z -->|"1"| ZR["ChildResolver<br/>LinkEncapsulation.resolveChild"]
+    ZR -->|"分配新 vpid"| OK0[ClientInfo.parentVpid = 上报的 vpid]
+    ZR -->|"null"| E0["回 kErrPermission"]
+    Z -->|"0"| B{"VpidResolver<br/>LinkEncapsulation.resolveByVpid"}
     B -->|"命中 BProcessManager"| OK1[ClientInfo]
-    B -->|"null"| C{"客户端自报的身份<br/>processName 非空?"}
-    C -->|是| OK2["采信，pid/uid 仍以内核为准"]
-    C -->|否| D{"沿 ppid 链向上找<br/>已注册的祖先"}
-    D -->|找到| OK3["继承 packageName/vuid/userId<br/>pid 换成自己<br/>processName 清空"]
-    D -->|找不到| E["回 kErrPermission"]
+    B -->|"null"| C{"Java 解析器<br/>resolveClient(pid)"}
+    C -->|"命中"| OK2["采信，pid 仍以内核为准"]
+    C -->|"null"| D{"沿 ppid 链向上找<br/>已注册的祖先"}
+    D -->|"找到"| OK3["继承 vuid/userId/packageName<br/>parentVpid = 祖先 vpid<br/>processName 清空"]
+    D -->|"找不到"| E["回 kErrPermission"]
 ```
 
-**第一级：Java 解析器。** `LinkManager.resolveClient(pid)` 走 `BProcessManager.get().findProcessByPid(pid)`，查出 `vuid,userId,baseVUid,packageName,processName` 交给 native。这是最权威的一级 —— 虚拟应用的所有进程都在 `mPidsSelfLocked` 里有记录。
+**子进程路径（isChild=1）。** 客户端读到 `BOX_VPID` 就说明自己是被 exec 出来的：那个值是**父进程**的 vpid。它把 `isChild=1` 与父 vpid 一起上报，service 调 `LinkEncapsulation.resolveChild(parentVpid, pid)` → `BProcessManager.createChildProcess(...)` 从**子孙池**（从 `StubManifest.CHILD_VPID_START = 100` 起递增，不占 0..99 的 stub 槽位）里取一个空闲号、登记一条只进 `mPidsSelfLocked` 的子孙记录，再按新 vpid 把完整 clientconfig 回给客户端。子孙记录不进 `mProcessMap` —— 它们与父进程同进程名，进索引会互相覆盖。
 
-**零级（主路径）：按 vpid 解析。** 注册请求只带 vpid，service 直接用它查 `BProcessManager.findProcessByVpid(vpid)`，把身份与配置一次回给客户端。vpid 由 exec 链继承（`BOX_VPID`），所以 `ls` / `sh` 这些没有 ART 的子孙进程天然带对了身份，不需要自报，也不需要沿父链猜。
+**零级（主路径，isChild=0）：按 vpid 解析。** ART 进程由 Java 侧 `VMCore.setVPID(vpid)` 告知自己的 vpid，service 用它查 `BProcessManager.findProcessByVpid(vpid)`。
+
+**第一级：Java 解析器。** `LinkEncapsulation.resolveClient(pid)` 走 `BProcessManager.get().findProcessByPid(pid)`，查出 `vuid,userId,packageName,processName` 交给 native。虚拟应用的所有进程都在 `mPidsSelfLocked` 里有记录。
 
 **第三级：祖先链继承。** 沿 `/proc/<pid>/stat` 的 ppid 往上找（`Bcore/src/main/jni/link/link_ancestry`，最多 32 层、不含自身），第一个已注册的祖先就是答案。这一级专门服务没有 ART、也不认识环境变量的进程：
 
@@ -332,7 +347,7 @@ register_module("link", &box::link::preload_init, 0);
 `preload_init()`（`link_client.cpp:548`）的步骤：
 
 1. 读 `BOX_VPID`（唯一的引导变量）；没有它就不是被 exec 注入的虚拟进程，只回填状态、不注册。
-2. 组装 `seed`：`pid = getpid()`、`uid = getuid()`、`vpid = BOX_VPID`（身份与配置由 service 按 vpid 下发，客户端不再自报）。
+2. 组装 `seed`：`pid = getpid()`、`vpid = BOX_VPID`、`parentVpid = BOX_VPID`（读到的永远是父进程的号），并以 `report_as_child = true` 注册 —— service 会分配一个新 vpid 回填。
 3. 锁内 `info = seed`，`outbox == nullptr` 时 `shm::create()`。
 4. `sock::client_start(seed, &dispatch, &on_registered)` —— 起后台线程，失败只 `LOGW`（link 不可用不影响进程正常运行）。
 
@@ -394,13 +409,13 @@ request.inject_guest = program_is_guest || interpreter_is_guest || virtual_proce
 ### 服务端启动顺序
 
 ```java
-// Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java
+// Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java
 public static void init() {
     if (!ProcessCore.getInstance().isServerProcess()) return;  // 只有 :black 有注册表
     if (!LinkNative.isLoaded()) { /* libbmlink 不可用，整条功能关闭 */ return; }
 
-    LinkNative.installResolvers();          // 必须先装：第一个注册上来的进程就用到
-    LinkManager.pushLibrarySets();          // 五份表一次下发（隐藏 / 自身 / shim / 目录 / 探针）
+    LinkNative.installResolvers();            // 必须先装：第一个注册上来的进程就用到
+    LinkEncapsulation.pushLibrarySets();      // 四份表一次下发（隐藏 / 自身 / shim / 目录）
     if (!LinkNative.startSocketServer()) return;
     pushDefaultConfig();                    // 兜底配置 + 运行期改配置的入口
     initialized = true;
@@ -409,7 +424,7 @@ public static void init() {
 
 调用点在 `BlackBoxCore` 里，位于 `DaemonService.start` 之后、`BAppClient` 的 `ClientMain.init()` 之前；`BLinkManagerService.systemReady()` 还会再调一次（幂等）。
 
-名单不再有第二份：`LinkManager` 的 `HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` / `PROBE_MODULES` 就是**唯一权威**，native 侧的 `config/framework_config` 只有一份「service 还没连上时」的编译期兜底表（见 [框架名单](#框架名单隐藏--自身--shim--自有目录--探针模块)）。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
+名单不再有第二份：`LinkEncapsulation` 的 `HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` 就是**唯一权威**，native 侧的 `config/framework_config` 只有一份「service 还没连上时」的编译期兜底表（见 [框架名单](#框架名单隐藏--自身--shim--自有目录)）。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
 
 ### 连接断开
 
@@ -427,7 +442,7 @@ public static void init() {
 
 ```java
 LinkNative.quit(pid)      // 单个；pid <= 0 广播
-LinkManager.quitAll()
+LinkEncapsulation.quitAll()
 ```
 
 native 侧 `service_quit`（`link_service.cpp:807`，文件在 `Bcore/src/main/jni/link/`）：锁内按 `pid <= 0 ? 全部 : 该 pid` 挑出目标快照 → 锁外逐个 `sock::server_request(pid, kSockQuit, {}, &reply, 200)`。
@@ -454,18 +469,17 @@ if (LinkNative.isLoaded() && LinkNative.quit(pid) > 0) {
 Process.killProcess(pid);   // 没有注册记录时才直杀
 ```
 
-### 框架名单（隐藏 / 自身 / shim / 自有目录 / 探针模块）
+### 框架名单（隐藏 / 自身 / shim / 自有目录）
 
 名单以前散落在四处硬编码（`hook/self_libraries.h` 的 `kSelfLibraries`、`hide/hide_init.cpp`
 的 `kHiddenLibraries`、`io/exec_shim.cpp` 的 `kShimLibraries`、Java 侧
-`LinkManager.DEFAULT_HIDDEN_LIBRARIES`），另有三份重复的「框架自有目录」与一个写死的
-`libvat_native.so`。任何一处漏改都会造成两类事故：漏在 self 名单里 → PLT 后端给自己打
-GOT 补丁 / syscall 把注入库当访客 so 插桩；漏在 hidden 名单里 → maps 与
-`dl_iterate_phdr` 里留下注入痕迹。
+`LinkEncapsulation.DEFAULT_HIDDEN_LIBRARIES`），另有三份重复的「框架自有目录」。任何一处漏改都会
+造成两类事故：漏在 self 名单里 → PLT 后端给自己打 GOT 补丁 / syscall 把注入库当访客 so 插桩；
+漏在 hidden 名单里 → maps 与 `dl_iterate_phdr` 里留下注入痕迹。
 
-现在**权威名单只有一份**：Java 侧 `LinkManager`（`HIDDEN_LIBRARIES` /
-`SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` / `PROBE_MODULES`），在子进程
-注册时随回包下发，native 侧落在 `config/framework_config.{h,cpp}` 的不可变快照里。
+现在**权威名单只有一份**：Java 侧 `LinkEncapsulation`（`HIDDEN_LIBRARIES` /
+`SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES`），在子进程注册时随回包下发，
+native 侧落在 `config/framework_config.{h,cpp}` 的不可变快照里。
 
 | 表 | 内容 | 谁在用 |
 |---|---|---|
@@ -473,17 +487,16 @@ GOT 补丁 / syscall 把注入库当访客 so 插桩；漏在 hidden 名单里 �
 | self | so 全名 | PLT 后端的 `bytehook_add_ignore`、`syscall_scan` 的访客 so 判定 |
 | shim | so 全名 | `io/exec_shim` 的 APK 解包表（访客进程 `LD_PRELOAD` 依赖它） |
 | directories | 目录前缀子串 | `syscall_scan` / `bytehook_backend` / `phdr_hider` 的「框架自有目录」判定 |
-| probes | 模块 basename | `phdr_hider` 在 `kHideProbeModule` 打开时整条删除 |
 
 ```java
-LinkManager.pushLibrarySets()                     // 五份表一次下发（init 里自动调）
-LinkManager.setHiddenLibraries(List<String>)      // 只换 hidden 一桶，整份替换
-LinkNative.setLibrarySets(hidden, self, shim, directories, probes)  // null 桶 = 不下发
+LinkEncapsulation.pushLibrarySets()               // 四份表一次下发（init 里自动调）
+LinkEncapsulation.setHiddenLibraries(List<String>)// 只换 hidden 一桶，整份替换
+LinkNative.setLibrarySets(hidden, self, shim, directories)  // null 桶 = 不下发
 ```
 
 三处生效：
 
-1. **注册回包里直接带**：新注册的进程第一次就拿到当前五份表，不需要额外一次往返
+1. **注册回包里直接带**：新注册的进程第一次就拿到当前四份表，不需要额外一次往返
    （回包字段是 `i32 hasSets` + `LibrarySets`，见下）；
 2. **`service_set_library_sets`**（`kSockSetLibrarySets`）/ `service_set_hidden_libraries`
    （`kSockSetHiddenLibraries`）：记住并广播给所有已注册进程；
@@ -492,7 +505,7 @@ LinkNative.setLibrarySets(hidden, self, shim, directories, probes)  // null 桶 
    - `box::hide::set_extra_disguise_matcher(&extra_disguise_matcher)`：`dl_iterate_phdr` 的**枚举视图**。
 
 线上格式：`i32 presence 掩码` + 只对置位的桶写一份 `string[]`（`kLibrarySetHidden` /
-`kLibrarySetSelf` / `kLibrarySetShim` / `kLibrarySetDirectories` / `kLibrarySetProbes`）。
+`kLibrarySetSelf` / `kLibrarySetShim` / `kLibrarySetDirectories`）。
 **没有标志 = 这一桶保持对端当前值**，有标志且为空 = 显式清空 —— 两者必须能区分，否则
 一次「只下发隐藏名单」会把对端的 self/shim 表清空。
 
@@ -510,7 +523,7 @@ hide 模块没装成行过滤器时（`has_map_read_hook()` 为 false），名�
 ### 运行时配置
 
 ```java
-LinkManager.setRemoteConfig(userId, vpid, packageName,
+LinkEncapsulation.setRemoteConfig(userId, vpid, packageName,
                             internalPrefix, externalPrefix, hostPackage)
 ```
 
@@ -528,7 +541,7 @@ box::io::set_host_package_name(...)
 box::io::refresh_redirect_snapshot();              // 让 io 重定向立刻看到新快照
 ```
 
-这一步就是"只传一个 vpid"的落点：以前虚拟应用要靠 `BOX_IO_INTERNAL_PREFIX` 等一堆环境变量告诉子进程该往哪写；现在子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.setVPID(vpid)` 补上同一个入口。
+子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.setVPID(vpid)` 补上同一个入口。
 
 ### 互相调用 native 函数
 
@@ -591,7 +604,7 @@ box::preload::register_module("myfeature", [] {
 服务进程侧调用它：
 
 ```java
-byte[] reply = LinkManager.invokeClient(pid, 1, new byte[0]);
+byte[] reply = LinkEncapsulation.invokeClient(pid, 1, new byte[0]);
 ```
 
 反向（子进程调服务进程）则把 `register_handler` 放在 `libbmlink.so` 里、用 `client_invoke_service` 发起。
@@ -610,7 +623,7 @@ byte[] reply = LinkManager.invokeClient(pid, 1, new byte[0]);
 | `installResolvers()` | `nInstallResolvers` | 装身份 / 配置解析器，**必须在 `startSocketServer` 之前** |
 | `startSocketServer()` | `nStartSocketServer` | 打开 socket 通道（幂等） |
 | `getClientCount()` | `nClientCount` | 已注册进程数 |
-| `getClientSnapshot()` | `nClientSnapshot` | 每项 `"pid,vpid,vuid,uid,userId,packageName,processName"` |
+| `getClientSnapshot()` | `nClientSnapshot` | 每项 `"pid,vpid,parentVpid,vuid,userId,packageName,processName"` |
 | `setHiddenLibraries(List<String>)` | `nSetHiddenLibraries` | 整份替换 |
 | `setRemoteConfig(...)` | `nSetRemoteConfig` | 兜底配置 + 推送 |
 | `quit(int)` | `nQuit` | `<= 0` 广播 |
@@ -627,21 +640,21 @@ native 方法统一带 `n` 前缀：Java 包装方法的签名与 native 方法�
                                                                           // (IILjava/lang/String;)[Ljava/lang/String;
 ```
 
-`resolveClient` 返回 `"vuid,userId,baseVUid,packageName,processName"`（5 段），不属于任何虚拟应用返回 `null`。
+`resolveClient` 返回 `"vuid,userId,packageName,processName"`（4 段），不属于任何虚拟应用返回 `null`。`resolveByVpid` / `resolveChild` 返回 `{vpid, parentVpid, vuid, userId, packageName, processName, internalPrefix, externalPrefix, hostPackage}`（9 段）。
 `resolveConfig` 返回 `{internalPrefix, externalPrefix, hostPackage}`（3 段），算不出来返回 `null`。
 
 JNI 侧注意：`GetStaticMethodID` 失败**必须 `ExceptionClear`**，否则残留的 `NoSuchMethodError` 会污染后续所有 JNI 调用（`bmlink.cpp` 的 `clear_exception`）。
 
-### `LinkManager`
+### `LinkEncapsulation`
 
-服务端的业务门面（`xin.micro.blackbox.server.LinkManager`）：`init()` / `isReady()` / `getClientCount()` / `getClientSnapshot()` / `setHiddenLibraries(...)` / `setRemoteConfig(...)` / `quit(pid)` / `quitAll()` / `invokeClient(...)` / `release()`。
+服务端的业务门面（`xin.micro.blackbox.server.link.LinkEncapsulation`）：`init()` / `isReady()` / `getClientCount()` / `getClientSnapshot()` / `setHiddenLibraries(...)` / `setRemoteConfig(...)` / `quit(pid)` / `quitAll()` / `invokeClient(...)` / `release()`；另有三个 `@Keep` 回调 `resolveClient(int)` / `resolveByVpid(int)` / `resolveChild(int,int)` 与一个 `onClientGone(int)`。
 
 `init()` 幂等且只对 `:black` 生效 —— **注册表只属于服务进程**。其它进程调用它直接返回。
 
 ### `ILinkManager`（跨进程 AIDL）
 
 ```aidl
-// Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/ILinkManager.aidl
+// Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/link/ILinkManager.aidl
 String[] getClients();
 int getClientCount();
 int quit(int pid);
@@ -675,7 +688,7 @@ graph TD
 ```
 
 - `LinkRepository` 用 `ProviderCall.callSafely(StubManifest.getBindProvider(), "VM", null, bundle)` + `BundleCompat.getBinder` + `ILinkManager.Stub.asInterface` 拿服务，`volatile` 缓存 + `isBinderAlive()` 校验，所有方法 catch `RemoteException | RuntimeException` 并 `invalidate()` 重取。
-- 每行格式 `pid,vpid,vuid,uid,userId,packageName,processName`，由 `nClientSnapshot` 用 `snprintf` 拼出。`LinkProcess.parse` 用 `split(",", 7)` —— 包名和进程名里不会有逗号，但**进程名可能为空**，所以不能要求切出 7 段以上。
+- 每行格式 `pid,vpid,parentVpid,vuid,userId,packageName,processName`，由 `nClientSnapshot` 用 `snprintf` 拼出。`LinkProcess.parse` 用 `split(",", 7)` —— 包名和进程名里不会有逗号，但**进程名可能为空**，所以不能要求切出 7 段以上。
 - 列表里会同时出现：虚拟应用主进程、fork 出来的子进程、exec 出来的 `sh` / `logcat` / `grep`。它们走的是**同一条** socket 通道，界面不区分来源。
 
 ## 排查
@@ -684,7 +697,7 @@ graph TD
 | --- | --- | --- |
 | `link-sock: request 1 to pid X timed out`（每 800ms 刷） | 注册回包没人读 | `start_reader` 是否排在 `client_register` 之前 |
 | `link-sock: rejected a connection from uid %d` | 不同 uid 的连接被拒 | 是否跨了用户 / 双开应用 |
-| `link-sock: pid %d was rejected with a known identity; giving up` | 服务端认不出这个 pid | `LinkManager.resolveClient` 是否能在 `BProcessManager` 里查到 |
+| `link-sock: pid %d was rejected with a known identity; giving up` | 服务端认不出这个 pid | `LinkEncapsulation.resolveClient` 是否能在 `BProcessManager` 里查到 |
 | `link: pid=%d registered (%s)` | 注册成功 | — |
 | `link: the registry is full (512 clients); rejecting pid=%d` | 超过 `kMaxRegisteredClients` | 是否有进程泄漏 |
 | `link: unable to push the hidden list to pid=%d` | 下发隐藏名单失败 | 进程可能正好在退出 |
@@ -697,7 +710,7 @@ graph TD
 ## 已知限制
 
 - **同 uid 才能互通**：抽象地址只由 uid 推导，跨 uid 的进程（不同用户、工作资料）连不到一起。这是有意的 —— 它同时充当了访问控制。
-- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 3）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`；v3 的回包把「隐藏名单」升级成五份表的 `LibrarySets`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
+- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 4）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`；v3 的回包把「隐藏名单」升级成 `LibrarySets`；v4 精简 `ClientInfo`（去掉 `uid`/`baseVUid`、加 `parentVpid`）并在注册请求里加 `isChild`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
 - **`kMaxRegisteredClients = 512`**：超过就拒绝新注册。正常使用远达不到。
 - **单条载荷上限 64KB**：单次函数调用的参数与返回值都受此限制。需要更大就自己分片。
 - **共享内存 256KB / 方向**：环满时 `write_record` 返回 false，调用方退回内联；不会阻塞等待。
@@ -709,8 +722,8 @@ graph TD
 - native 源码（service 侧专属）：`Bcore/src/main/jni/link/`（`link_service.*` / `link_ancestry.*`）
 - 客户端入口：`Bcore/box-native/src/main/jni/preload.cpp`、`io/hooks_exec.cpp`
 - 服务端 JNI：`Bcore/src/main/jni/bmlink.cpp`、`Bcore/src/main/jni/CMakeLists.txt`
-- Java：`Bcore/src/main/java/xin/micro/blackbox/server/{LinkNative,LinkManager,BLinkManagerService}.java`
-- AIDL：`Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/ILinkManager.aidl`
+- Java：`Bcore/src/main/java/xin/micro/blackbox/server/link/{LinkNative,LinkEncapsulation,BLinkManagerService}.java`
+- AIDL：`Bcore/box-share/src/main/aidl/xin/micro/blackbox/server/link/ILinkManager.aidl`
 - 客户端门面：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/managers/BLinkManager.java`（`extends BlackManager<ILinkManager>`，`getClients()` / `getClientCount()` / `getClientList()` / `quit(pid)` / `quitAll()` / `setHiddenLibraries(...)` / `invokeClient(...)`，另带 `Client` 解析视图）
 - app：`app/src/main/java/xin/micro/blackboxa/data/{LinkRepository,LinkProcess}.java`、`view/link/`
 - 混淆规则：`gradle/consumer-rules.pro`（6 条 `-keep`，JNI 按名字查找，R8 改名会直接断）

@@ -172,9 +172,9 @@ ActivityManagerStub$GetContentProvider.hook                box-client/.../hook/p
 ## 4. `ClientConfig` 内容与投递
 
 ```
-ProcessRecord.getClientConfig()                              Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java:72
- → packageName / processName / vpid / vuid / uid / userId / token(=ProcessRecord, Binder) / baseVUid
-ProcessRecord.getProviderAuthority()                          ProcessRecord.java:68
+ProcessRecord.getClientConfig()                              Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java:100
+ → packageName / processName / vpid / vuid / userId / parentVpid
+ProcessRecord.getProviderAuthority()                          ProcessRecord.java:96
  → StubManifest.getStubAuthorities(vpid)                      box-client/.../client/StubManifest.java:31
  → "<Host>.stub_content_provider_<vpid>"
 ```

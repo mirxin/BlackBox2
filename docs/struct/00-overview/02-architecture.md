@@ -87,7 +87,7 @@ BlackBox 的架构可以横切为「Gradle 模块依赖」与「运行平面」�
 | 平面 | 进入方式 | 负责什么 | 代表代码 |
 |---|---|---|---|
 | **Java Hook 平面** | 访客进程由 zygote fork，加载宿主 dex | Hook 系统服务、替换 `Instrumentation` / `ClassLoader` / `IBinder`、虚拟 AMS/PMS、插件 ABI、Stub 注入 | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/HookManager.java` 的 `injectAll()`；`Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` |
-| **Native 注入平面** | `LD_PRELOAD` / `DT_NEEDED` 注入访客**原生**进程 | libc 路径重定向、maps/phdr 反检测、`svc #0` 观察点、CRC 对抗、native↔native link 通道 | `Bcore/box-native/src/main/jni/preload.cpp` 的 `vm_preload_init()`（constructor，`BOX_VM_PRELOAD=1` 门控）；`Bcore/box-native/src/main/jni/io/redirect.cpp` |
+| **Native 注入平面** | `LD_PRELOAD` / `DT_NEEDED` 注入访客**原生**进程 | libc 路径重定向、maps/phdr 反检测、`svc #0` 观察点、CRC 对抗、native↔native link 通道 | `Bcore/box-native/src/main/jni/preload.cpp` 的 `vm_preload_init()`（constructor，`BOX_VPID` 门控）；`Bcore/box-native/src/main/jni/io/redirect.cpp` |
 
 两者互补：Java 平面只在有 ART 的 Android 应用进程里生效；Native 平面覆盖**访客应用及其所有 exec/fork
 出去的原生子进程**（其中很多没有 Java space，见 [03-process-model.md](./03-process-model.md)）。

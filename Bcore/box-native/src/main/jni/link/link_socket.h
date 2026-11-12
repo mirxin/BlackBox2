@@ -51,7 +51,7 @@ namespace box::link::sock
     using PeerGone = void (*)(int32_t peer_pid);
 
     // 注册成功后的回调：service 按 vpid 下发的完整身份 + 运行期配置 + 框架自有 native
-    // 制品名单（隐藏 / 自身 / shim / 自有目录 / 探针模块）。本进程从 preload 起就要按
+    // 制品名单（隐藏 / 自身 / shim / 自有目录）。本进程从 preload 起就要按
     // 它过滤 /proc/self/maps，所以由实现方应用，socket 层不关心这些模块的存在。
     // 在后台线程里执行，实现必须无锁、不做阻塞调用。可为 nullptr。
     using Registered = void (*)(const ClientInfo &info, const RemoteConfig &config,
@@ -65,9 +65,17 @@ namespace box::link::sock
     // 直到进程消失，或者服务端明确回答"这个 vpid 不属于任何虚拟应用"。
     // 返回 false 只表示线程没起来。重复调用是幂等的。
     //
-    // seed 里只需要 vpid（pid/uid 由实现补齐）。身份与配置全部由 service 按 vpid
-    // 下发，客户端不再自报包名 / vuid 之类的提示。
-    bool client_start(const ClientInfo &seed, Dispatch dispatch, Registered on_registered);
+    // seed 里只需要 vpid（pid 由实现补齐）。身份与配置全部由 service 按 vpid 下发，
+    // 客户端不再自报包名 / vuid 之类的提示。
+    //
+    // report_as_child 决定 seed.vpid 的语义：
+    //   * false —— 这是本进程**自己**的 vpid（{@code VMCore.setVPID} 从 clientconfig
+    //     拿到的值）。service 按它查 ProcessRecord，回包就是本进程的身份。
+    //   * true  —— 这是本进程**父进程**的 vpid（从 BOX_VPID 继承来的，或者 fork 继承
+    //     来的）。本进程还没有自己的 vpid，service 会新分配一个、登记子孙记录，并把
+    //     分配结果放在回包里。注册成功后标志自动落回 false。
+    bool client_start(const ClientInfo &seed, bool report_as_child, Dispatch dispatch,
+                      Registered on_registered);
 
     // 阻塞等待首次 clientconfig 下发（on_registered 已经执行完毕）。
     //

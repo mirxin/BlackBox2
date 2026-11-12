@@ -151,11 +151,11 @@ constexpr bool entry_may_be_rewritten(InlineOutcome o) { return o != kFailed; }
 
 因此 `app/build.gradle` 的 `packagingOptions.jniLibs` 里必须 `pickFirsts.add('**/libbytehook.so')` 与 `pickFirsts.add('**/libshadowhook.so')`（和 `libc++_shared.so` 一样用 `.add()`，AGP 9 的 `pickFirsts` 是只读 Set 无 setter）。**不要**改用 `packaging { excludes }` 删 `jni/` 那份：prefab 副本在 `library_jni` 里、由 CMake 运行时依赖决定是否入包，exclude 掉 AAR 的 `jni/` 在未开 prefab 的变体里会把 so 彻底弄丢。ShadowHook AAR 还额外带一个 `libshadowhook_nothing.so` 空壳（prefab 里没有对应项，不冲突）——**它绝不能删**：libshadowhook 在 `sh_linker_init()` 末尾按名 `dlopen("libshadowhook_nothing.so")`，用这次加载触发 linker 的 `soinfo` 布局扫描；拿不到就整条初始化以 `init-errno 12`（`INIT_LINKER`）失败，PLT 腿（ByteHook 1.1.x 的 dl-init 监视也建在这上面）整体不可用。`libbytehook.so` 的 `DT_NEEDED` 含 `libshadowhook.so`，两个必须落在同一目录，否则访客 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
 
-**新增任何注入库时必须一起改三处**：
+**新增任何注入库时只需改一处**：
 
-**只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java` 里的
-`HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` /
-`PROBE_MODULES` —— 注册时随回包下发，native 侧落在 `config/framework_config` 的
+**只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java` 里的
+`HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES`
+—— 注册时随回包下发，native 侧落在 `config/framework_config` 的
 不可变快照里（编译期兜底表 `kBootstrap*` 只在 service 还没连上时生效，不必同步维护）。
 
 ## 三个后端的模式选择

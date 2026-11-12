@@ -67,7 +67,7 @@ doAttachBaseContext(context)                                      :146
 ├─ if (mProcessType != ProcessType.Server)                        :176-186
 │     ├─ DaemonService.keepAlive(this.context)                   :179  非服务端：BIND_IMPORTANT 抬 oom_adj
 │     └─ else  (即 Server 分支)                                 :180-186
-│           └─ LinkManager.init()                               :185  建 native link socket 监听
+│           └─ LinkEncapsulation.init()                              建 native link socket 监听
 │
 └─ if (mProcessType == ProcessType.BAppClient)                    :188-195
       ├─ ClientMain.getInstance().init()                         :193  native + 插件
@@ -76,7 +76,7 @@ doAttachBaseContext(context)                                      :146
 
 **分流要点**
 - `DaemonService.start()` 在**所有进程**调用（不是只在 Main 分支），这是 `:black` 被顺带创建的兜底。
-- `LinkManager.init()` 只在 `Server` 分支：`:black` 是唯一持有 native link 注册表的地方。
+- `LinkEncapsulation.init()` 只在 `Server` 分支：`:black` 是唯一持有 native link 注册表的地方。
 - `ClientMain.init()` + `HookManager.init()` 只在 `BAppClient` 分支；`HookManager.init():99` 内部又
   用 `ProcessCore.getInstance().isVirtualProcess()` 包了一层，两处是同一判据。
 - 守护/保活必须在 `HookManager.init()` **之前**：一旦虚拟 AMS 装上，访客进程里的 `bindService()`
@@ -174,7 +174,7 @@ ClientMain.getInstance().init()                                   :20
 BlackBoxCore.doAttachBaseContext()  ── HiddenApiBypass / ProcessCore.init / getProcessType
         │
         ├───────────── Main ─────────────┬────────── Server ──────────┬──────── BAppClient ─────────┐
-        │ initJarEnv + syncPlugins       │ LinkManager.init()         │ ClientMain.init()         │
+        │ initJarEnv + syncPlugins       │ LinkEncapsulation.init()   │ ClientMain.init()         │
         │ DaemonService.start            │ DaemonService.start        │  VMCore.load/fakeBuild    │
         │ keepAlive                      │                            │  loadPlugins              │
         │ initService (doCreate)         │                            │ HookManager.init()        │

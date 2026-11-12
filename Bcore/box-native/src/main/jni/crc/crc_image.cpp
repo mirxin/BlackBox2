@@ -1041,8 +1041,8 @@ void sanitize_memory(uintptr_t address, void *buffer, size_t length) {
             //
             // 此时内存侧**必须**保持原样，不能再换成磁盘字节——两个方向必须讲
             // 同一个故事：
-            //   - 检测方若直接解引用自己地址空间里的 region.start（libvat_native
-            //     的 crc32Of 就是这么做的），它看到的就是活内存 P；
+            //   - 检测方若直接解引用自己地址空间里的 region.start，它看到的就是
+            //     活内存 P；
             //   - 它若再 open 磁盘上的 libc.so 算一次 CRC，拿到的是镜像里的 P。
             // 两次一致，“可执行段被改写”不成立。
             //

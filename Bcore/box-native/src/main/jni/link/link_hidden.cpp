@@ -109,7 +109,7 @@ namespace box::link
     size_t set_hidden_libraries(const std::vector<std::string> &libraries)
     {
         // 整份替换：把它作为「隐藏」桶的完整内容发布出去。其余桶（自身库 / shim 表 /
-        // 自有目录 / 探针模块）由 service 的完整下发负责，这里不动。
+        // 自有目录）由 service 的完整下发负责，这里不动。
         box::config::publish_hidden(libraries);
         return apply_published();
     }

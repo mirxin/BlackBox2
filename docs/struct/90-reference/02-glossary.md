@@ -46,7 +46,7 @@
 
 | 术语 | 英文 / 别名 | 含义 | 首次出现 / 相关文件 |
 |---|---|---|---|
-| `LD_PRELOAD` | 动态链接器预加载 | native 注入方式：`libvmpreload.so` 经 `LD_PRELOAD` 进访客原生进程及其 exec 子孙；`vm_preload_init()` 是 `constructor`，只由 `BOX_VM_PRELOAD=1` 门控 | `Bcore/box-native/src/main/jni/preload.cpp`；`Bcore/box-native/src/main/jni/io/exec_env.cpp`；`AGENTS_MEMORY.md` §4.1 |
+| `LD_PRELOAD` | 动态链接器预加载 | native 注入方式：`libvmpreload.so` 经 `LD_PRELOAD` 进访客原生进程及其 exec 子孙；`vm_preload_init()` 是 `constructor`，只由 `BOX_VPID` 门控 | `Bcore/box-native/src/main/jni/preload.cpp`；`Bcore/box-native/src/main/jni/io/exec_env.cpp`；`AGENTS_MEMORY.md` §4.1 |
 | `libvmpreload.so` / `libvmcore.so` / `libbmlink.so` | 三个 .so | `libvmpreload.so` = hook+io+hide+syscall+crc+link+preload 全量（进访客进程）；`libvmcore.so` = 仅 `vmcore.cpp`（JNI 入口）+ lsplant，靠 `DT_NEEDED` 依赖 vmpreload；`libbmlink.so` = 宿主 `:black` 侧的 native link 服务端（`Bcore/src/main/jni/`） | `Bcore/box-native/src/main/jni/CMakeLists.txt`（`add_library(vmpreload …)` / `add_library(vmcore …)`）；`Bcore/src/main/jni/CMakeLists.txt`（`add_library(bmlink …)`）；`docs/link.md` |
 | `DT_NEEDED` | ELF 依赖项 | `libvmcore.so` 通过 `DT_NEEDED` 依赖 `libvmpreload.so`，因此 `System.loadLibrary("vmcore")` 时 preload 库随之进入 vapp 进程（zygote fork 出的进程环境里本没有 `LD_PRELOAD`） | `Bcore/box-native/src/main/jni/CMakeLists.txt`；`AGENTS_MEMORY.md` §4.7 / §4.8 |
 | PLT hook / inline hook | `ByteHook`(PLT/GOT) / `Dobby`、`ShadowHook`(inline) | 两种 hook 后端：PLT 改 GOT 槽（不改代码字节，拦不住库内直调/dlsym 指针）；inline 改函数入口字节。`hook_config.h` 两个独立单选槽位，当前默认 `kInlineFramework=kNone` + `kPltFramework=kBytehook`（PLT 优先、`force_inline` 点退回 Dobby） | `Bcore/box-native/src/main/jni/hook/hook_config.h`；`Bcore/box-native/src/main/jni/hook/hook_backend.cpp`；`Bcore/box-native/src/main/jni/hook/{dobby,shadowhook,bytehook}/`；`AGENTS_MEMORY.md` §4.2 |
@@ -68,7 +68,7 @@
 | `SO_PEERCRED` | 对端凭据 | 服务端用它拿到内核可信的 pid → `ClientResolver`（`BProcessManager.findProcessByPid`），拿不到再沿 ppid 链找已注册祖先；访客零 Java 代码也能定身份 | `Bcore/src/main/jni/link/link_service.cpp`；`AGENTS_MEMORY.md` §4.7 |
 | `memfd_create` | 匿名内存文件 | link 数据面共享内存的 fd 来源：`syscall(__NR_memfd_create=279, MFD_CLOEXEC)`（libc 包装 API 30 才有，minSdk 23 只能走 syscall），失败退回 `/dev/ashmem` | `Bcore/box-native/src/main/jni/link/link_shm.cpp`；`AGENTS_MEMORY.md` §4.7 |
 | 共享内存环 | SPSC ring / `kRegionCapacity=256*1024` | 每端一块 256KB 环形区（头 4KB，记录 = `u32 length` + 数据，可跨环尾两段拷），`__atomic_*` acquire/release 同步，不用 `PTHREAD_PROCESS_SHARED` 互斥量；载荷超过 `kInlineLimit=1024` 才走它，建不起来只退回内联 | `Bcore/box-native/src/main/jni/link/link_shm.cpp`；`docs/link.md`（数据面章节） |
-| `vpid` | 虚拟进程 id | 框架给虚拟进程编的 id，`ProcessRecord`/`BProcessManager`/`BLinkManagerService` 用它标识进程；`docs/new-native.md` 设想 exec_env 只传一个 vpid、由 service 据此发 `ClientConfig`（备忘，非全部落地） | `docs/new-native.md`；`Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java`；`Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java` |
+| `vpid` / `parentVpid` | 虚拟进程 id / 父进程 id | 框架给虚拟进程编的 id（虚拟应用 `0..99`，子孙进程从 `CHILD_VPID_START=100` 起），`ProcessRecord`/`BProcessManager`/`BLinkManagerService` 用它标识进程；`parentVpid` 是这份记录的父进程 vpid，虚拟应用主进程为 `-1`。exec_env 只传一个 `BOX_VPID`（父进程的 vpid），service 据此为子进程现分配 vpid 并发 `ClientConfig` | `Bcore/box-native/src/main/jni/io/exec_env.cpp`；`Bcore/src/main/java/xin/micro/blackbox/server/ProcessRecord.java`；`Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java` |
 | `ClientConfig` / `RemoteConfig` | 客户端配置 / link 下发配置 | `ClientConfig` 是 `box-share` 的 Parcelable 实体（Java 侧）；`RemoteConfig` 是 `link_protocol.h` 的 native 结构，由服务端 `ConfigResolver`（`BEnvironmentX` + `ProcessCore`）当场算、随注册回包下发；注册即隐含 keep alive，没有 unregister/pull-config 码 | `Bcore/box-share/src/main/java/xin/micro/blackbox/entity/ClientConfig.java`；`Bcore/box-native/src/main/jni/link/link_protocol.h`；`Bcore/src/main/jni/link/link_service.cpp`；`docs/link.md` |
 
 ---
@@ -104,5 +104,5 @@
 - Java Hook 框架全貌：[20-java/03-hook-framework.md](../20-java/03-hook-framework.md)
 - Native 子系统全貌：[30-native/README.md](../30-native/README.md)
 - 插件体系：[40-plugins/README.md](../40-plugins/README.md)
-- 完整设计文档：[`docs/link.md`](../../link.md)、[`docs/new-native.md`](../../new-native.md)
+- 完整设计文档：[`docs/link.md`](../../link.md)
 - 全局导航：[docs/struct/README.md](../README.md)；知识库：[`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md)

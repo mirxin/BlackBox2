@@ -73,11 +73,10 @@ namespace box::link::wire
         void client_info(const ClientInfo &info)
         {
             i32(info.pid);
-            i32(info.uid);
             i32(info.vpid);
+            i32(info.parentVpid);
             i32(info.vuid);
             i32(info.userId);
-            i32(info.baseVUid);
             string(info.packageName);
             string(info.processName);
         }
@@ -92,7 +91,7 @@ namespace box::link::wire
             string(config.hostPackage);
         }
 
-        // 框架名单的五份表。
+        // 框架名单的四份表。
         //
         // 先写一个 presence 掩码，只写带标志的表：**没有标志 = 这一桶保持调用方当前
         // 值**，有标志且为空 = 显式清空。两者必须能区分 —— 否则一次「只下发隐藏名单」
@@ -112,9 +111,6 @@ namespace box::link::wire
             if (sets.has_directories) {
                 mask |= kLibrarySetDirectories;
             }
-            if (sets.has_probes) {
-                mask |= kLibrarySetProbes;
-            }
             i32(mask);
             if (sets.has_hidden) {
                 strings(sets.hidden);
@@ -127,9 +123,6 @@ namespace box::link::wire
             }
             if (sets.has_directories) {
                 strings(sets.directories);
-            }
-            if (sets.has_probes) {
-                strings(sets.probes);
             }
         }
 
@@ -266,8 +259,8 @@ namespace box::link::wire
             {
                 return fail();
             }
-            return i32(&info->pid) && i32(&info->uid) && i32(&info->vpid) && i32(&info->vuid) &&
-                   i32(&info->userId) && i32(&info->baseVUid) &&
+            return i32(&info->pid) && i32(&info->vpid) && i32(&info->parentVpid) &&
+                   i32(&info->vuid) && i32(&info->userId) &&
                    string_into(info->packageName, sizeof(info->packageName)) &&
                    string_into(info->processName, sizeof(info->processName));
         }
@@ -302,14 +295,12 @@ namespace box::link::wire
             sets->has_self = (mask & kLibrarySetSelf) != 0;
             sets->has_shim = (mask & kLibrarySetShim) != 0;
             sets->has_directories = (mask & kLibrarySetDirectories) != 0;
-            sets->has_probes = (mask & kLibrarySetProbes) != 0;
 
             if ((sets->has_hidden && !strings(&sets->hidden, kMaxHiddenLibraries, kMaxLibraryName)) ||
                 (sets->has_self && !strings(&sets->self, kMaxHiddenLibraries, kMaxLibraryName)) ||
                 (sets->has_shim && !strings(&sets->shim, kMaxHiddenLibraries, kMaxLibraryName)) ||
                 (sets->has_directories &&
-                 !strings(&sets->directories, kMaxOwnedDirectories, kMaxDirectoryLength)) ||
-                (sets->has_probes && !strings(&sets->probes, kMaxHiddenLibraries, kMaxLibraryName)))
+                 !strings(&sets->directories, kMaxOwnedDirectories, kMaxDirectoryLength)))
             {
                 return fail();
             }

@@ -741,11 +741,12 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             }
             int ownUid = Process.myUid();
             int vuid = BClient.getVUid();
-            int clientUid = BClient.getUid();
             boolean touched = false;
             String[] names = new String[uids.length];
             for (int i = 0; i < uids.length; i++) {
-                if (uids[i] == ownUid || uids[i] == vuid || uids[i] == clientUid) {
+                // 虚拟进程真身以宿主 uid 运行，所以「本进程 uid」与「虚拟 uid」是同一个
+                // 身份的两个视角，其余 uid 都不是本应用的。
+                if (uids[i] == ownUid || uids[i] == vuid) {
                     names[i] = guest;
                     touched = true;
                 }
@@ -1022,7 +1023,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             }
             int uid1 = (Integer) args[0];
             int uid2 = (Integer) args[1];
-            if (uid1 == uid2 && (uid1 == BClient.getVUid() || uid1 == BClient.getUid())) {
+            if (uid1 == uid2 && uid1 == BClient.getVUid()) {
                 return PackageManager.SIGNATURE_MATCH;
             }
             return null;
@@ -1041,7 +1042,7 @@ public class LitePackageManagerStub extends BinderInvocationStubX {
             return false;
         }
         int uid = (Integer) args[0];
-        return uid == Process.myUid() || uid == BClient.getVUid() || uid == BClient.getUid();
+        return uid == Process.myUid() || uid == BClient.getVUid();
     }
 
     private static Object argAt(Object[] args, int index) {

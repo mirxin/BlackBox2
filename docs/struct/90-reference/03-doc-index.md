@@ -111,7 +111,6 @@
 | [`doc/README_UESLESS.md`](../../../doc/README_UESLESS.md) | 自述「没用的 readme」，历史占位 |
 | [`doc/Server_manager-readme.md`](../../../doc/Server_manager-readme.md) | 服务端 manager 设计（含 mermaid 图） |
 | [`docs/link.md`](../../link.md) | Native link service 完整设计：架构/协议/身份解析/共享内存/生命周期/排查/限制 |
-| [`docs/new-native.md`](../../new-native.md) | link 提升为必须组件、`exec_env` 用 `vpid` 注册的设计备忘 |
 | [`Bcore/module.md`](../../../Bcore/module.md) | 模块依赖分层（已标注「以 build.gradle 为准」、`:main` 待实现层不存在） |
 | [`Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md`](../../../Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md) | box-native Java 侧（`VMCore`）与 native 库入口说明 |
 | [`Bcore/box-client/src/main/java/xin/micro/blackbox/client/stub/stub-readme.md`](../../../Bcore/box-client/src/main/java/xin/micro/blackbox/client/stub/stub-readme.md) | Stub 占位组件机制说明 |

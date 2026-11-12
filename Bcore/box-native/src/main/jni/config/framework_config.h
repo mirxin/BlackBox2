@@ -9,14 +9,14 @@
 //
 // 背景：这些名单以前散落在四处硬编码 —— `hook/self_libraries.h` 的 kSelfLibraries、
 // `hide/hide_init.cpp` 的 kHiddenLibraries、`io/exec_shim.cpp` 的 kShimLibraries、
-// 以及 Java 侧 `LinkManager.DEFAULT_HIDDEN_LIBRARIES`，另外还有三份重复的
-// 「框架自有目录」与一个写死的 `libvat_native.so`。任何一处漏改都会造成两类事故：
+// 以及 Java 侧 `LinkEncapsulation.HIDDEN_LIBRARIES`，另外还有三份重复的
+// 「框架自有目录」。任何一处漏改都会造成两类事故：
 //
 //   * 漏在 self 名单里 → PLT 后端给自己的库打 GOT 补丁（等于自己调自己）、
 //     syscall 扫描把注入库当成访客 so 去插桩（插桩后自己崩）。
 //   * 漏在 hidden 名单里 → `/proc/self/maps` 与 `dl_iterate_phdr` 里留下注入痕迹。
 //
-// 现在权威名单只有一份，放在宿主 `:black` 的 Link Service（Java 侧 `LinkManager`），
+// 现在权威名单只有一份，放在宿主 `:black` 的 Link Service（Java 侧 `LinkEncapsulation`），
 // 在子进程注册时随注册回包下发（见 docs/link.md）。本文件是运行期的存放点：
 //
 //   * service 还没下发时用下面的**编译期兜底表**（它是 Java 那份的子集，只保证
@@ -87,11 +87,6 @@ inline constexpr const char *kBootstrapOwnedDirectories[] = {
     "/files/.shim/",
 };
 
-// 检测方自己的模块：开启 kHideProbeModule 时整条从 dl_iterate_phdr 里删掉。
-inline constexpr const char *kBootstrapProbeModules[] = {
-    "libvat_native.so",
-};
-
 // ---------------------------------------------------------------------------
 // 运行期名单（service 下发）
 // ---------------------------------------------------------------------------
@@ -99,31 +94,29 @@ inline constexpr const char *kBootstrapProbeModules[] = {
 // 服务端下发的整份清单。字段语义与上面的编译期表一一对应，元素写法宽容：
 // 路径 / `libfoo.so` / `libfoo` / `foo.so` / `foo` 都会被归一。
 //
-// 五个桶各自有 `has_*` 标志：**没有标志 = 这一桶保持当前值**（下发侧可能只更新其中
+// 四个桶各自有 `has_*` 标志：**没有标志 = 这一桶保持当前值**（下发侧可能只更新其中
 // 一部分，例如宿主侧 setHiddenLibraries 只改隐藏名单）。带标志且为空 = 显式清空。
 struct LibrarySets {
     bool has_hidden = false;
     bool has_self = false;
     bool has_shim = false;
     bool has_directories = false;
-    bool has_probes = false;
 
     std::vector<std::string> hidden;       // 短名（内部会归一）
     std::vector<std::string> shim;         // so 全名
     std::vector<std::string> self;         // so 全名
     std::vector<std::string> directories;  // 目录前缀（建议以 '/' 结尾）
-    std::vector<std::string> probes;       // 模块 basename
 
     bool empty() const {
-        return !has_hidden && !has_self && !has_shim && !has_directories && !has_probes;
+        return !has_hidden && !has_self && !has_shim && !has_directories;
     }
 };
 
 // 整份替换并发布（只替换带 has_* 标志的桶）。返回生效后的隐藏条目数。
-// **不是增量**：调用方必须把该桶的完整清单传进来（Java 侧 LinkManager 就是这么做的）。
+// **不是增量**：调用方必须把该桶的完整清单传进来（Java 侧 LinkEncapsulation 就是这么做的）。
 size_t publish(const LibrarySets &sets);
 
-// 只替换「隐藏」桶，其余四个桶沿用当前快照（宿主侧 setHiddenLibraries 用）。
+// 只替换「隐藏」桶，其余三个桶沿用当前快照（宿主侧 setHiddenLibraries 用）。
 size_t publish_hidden(const std::vector<std::string> &hidden);
 
 // 发布完成后的回调（在发布线程上、所有内部锁之外执行）。给 PLT 后端用：新增的
@@ -145,9 +138,6 @@ bool is_hidden_library(const char *path_or_name) noexcept;
 // 这个路径是否落在框架自有目录下（子串匹配，与历史实现一致）。
 bool is_owned_directory(const char *path) noexcept;
 
-// 是否需要整条删除的检测方模块（basename 比较）。
-bool is_probe_module(const char *basename) noexcept;
-
 // 是否需要从 APK 解包到 shim 目录（basename 比较）。
 bool is_shim_library(const char *basename) noexcept;
 
@@ -161,8 +151,6 @@ size_t shim_library_count() noexcept;
 const char *shim_library_at(size_t index) noexcept;
 size_t directory_count() noexcept;
 const char *directory_at(size_t index) noexcept;
-size_t probe_count() noexcept;
-const char *probe_at(size_t index) noexcept;
 
 }  // namespace box::config
 

@@ -97,7 +97,7 @@ public final class LinkRepository {
 
     /**
      * 已注册的进程快照。每项是
-     * {@code "pid,vpid,vuid,uid,userId,packageName,processName"}。
+     * {@code "pid,vpid,parentVpid,vuid,userId,packageName,processName"}。
      */
     public static List<LinkProcess> getProcesses() {
         ILinkManager manager = getManager();

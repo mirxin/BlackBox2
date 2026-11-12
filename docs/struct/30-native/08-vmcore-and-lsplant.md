@@ -35,7 +35,7 @@
 | `vmcore.cpp:69` | `initPreload` | 触发 `preload::run()`（与 constructor 同一套回调，幂等） |
 | `vmcore.cpp:85` | `fakeBuild` | 调 `hide/fake_build` 覆写 `android.os.Build` |
 | `vmcore.cpp:165` | `setHideFeatures` | JNI → `hide_policy::set_hide_features()` + 重跑 `verify_map_view()` 自检 |
-| `vmcore.cpp:180` | `getHideFeatures` | 读回当前 8 位掩码 |
+| `vmcore.cpp:180` | `getHideFeatures` | 读回当前 7 位掩码 |
 | `vmcore.cpp:15` | `extern "C" bool InitLsplant(JNIEnv*)` | lsplant 初始化声明 |
 
 > **JNI `FindClass` 只有两处**：`xin/micro/blackbox/client/VMCore`（`vmcore.cpp:71`/`:78`）与 `android/os/Build`（`hide/fake_build.cpp:37`，`SetStaticObjectField` 覆写 `static final` 字段，JNI 写 final 是合法的）。加新 JNI 类前先确认这个边界。
@@ -53,7 +53,7 @@
 | `lsplant/LSPlantHook.java` | `hookMethod` / `hookConstructor` 等入口 |
 | `lsplant/WARN.md` | **使用限制**：「lsplant 带领的 hook 方法仅可用于调试 不应该用于功能」+ 构造方法 hook 示例（`hookConstructor` / `HookCallback` / `invokeOriginal`，**一个 Constructor 只能 hook 一次，重复抛 `IllegalStateException`**） |
 
-`VMCore.java:41-42` 的 `fakeBuild()` javadoc 列出实际覆写字段：`BRAND` / `MANUFACTURER` / `MODEL` / `PRODUCT` / `DEVICE` / `BOARD` / `HARDWARE`（`hide/fake_build.cpp:16-22` 给的是 samsung / SM-F9560 / q6q / qcom）。`setHideFeatures` 的 javadoc（`:53-74`）与 [04-hide.md](./04-hide.md) 的 8 位表一一对应，并明确「**已经安装的 hook 不会被卸载；关闭某一项只是让它在之后的回调里不再改写**」。
+`VMCore.java:41-42` 的 `fakeBuild()` javadoc 列出实际覆写字段：`BRAND` / `MANUFACTURER` / `MODEL` / `PRODUCT` / `DEVICE` / `BOARD` / `HARDWARE`（`hide/fake_build.cpp:16-22` 给的是 samsung / SM-F9560 / q6q / qcom）。`setHideFeatures` 的 javadoc（`:53-74`）与 [04-hide.md](./04-hide.md) 的 7 位表一一对应，并明确「**已经安装的 hook 不会被卸载；关闭某一项只是让它在之后的回调里不再改写**」。
 
 ## LSPlant 硬约束（DEVELOPER.md）
 

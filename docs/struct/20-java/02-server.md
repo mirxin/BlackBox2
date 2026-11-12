@@ -130,7 +130,7 @@ client 文件在 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/manag
 | 路径 | 用途 |
 |---|---|
 | `xin/micro/blackbox/server/IEmpty.aidl` | 空接口（V_SERVICE 时代的占位） |
-| `xin/micro/blackbox/server/ILinkManager.aidl` | link 注册表只读/控制入口 |
+| `xin/micro/blackbox/server/link/ILinkManager.aidl` | link 注册表只读/控制入口 |
 | `xin/micro/blackbox/server/am/IBActivityManagerService.aidl` | 虚拟 AMS |
 | `xin/micro/blackbox/server/am/IBJobManagerService.aidl` | Job 服务 |
 | `xin/micro/blackbox/server/location/IBLocationManagerService.aidl` | 虚拟定位服务（对应 `ServicesNames.LOCATION_MANAGER`，`BLocationManagerService` 已注册进 `ServiceManager` 表） |
@@ -208,7 +208,7 @@ acquire provider，顺带把 `:black` 重新算进可感知 oom_adj、解冻 Fre
 | 类 | 文件 | 职责 |
 |---|---|---|
 | `BLinkManagerService` | `Bcore/src/main/java/xin/micro/blackbox/server/BLinkManagerService.java:24` | `extends ILinkManager.Stub`；把 native 注册表包成 Binder 服务，注册名 `LINK_MANAGER="link_manager"`；`get()` 单例，构造时 `LinkManager.init()`（`:50`） |
-| `LinkManager` | `Bcore/src/main/java/xin/micro/blackbox/server/LinkManager.java:35` | `init():54` 建 native socket 监听；`quit/quitAll/invokeClient/getClientSnapshot/setHiddenLibraries` 等 Java 门面；由 `BlackBoxCore:185` 在 `Server` 分支调用 |
+| `LinkEncapsulation` | `Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java` | `init()` 建 native socket 监听；`quit/quitAll/invokeClient/getClientSnapshot/setHiddenLibraries` 等 Java 门面；另含 `@Keep` 回调 `resolveClient` / `resolveByVpid` / `resolveChild` / `onClientGone` |
 | `LinkNative` | `Bcore/src/main/java/xin/micro/blackbox/server/LinkNative.java:31` | `libbmlink.so` 的 JNI 门面；`installResolvers()` / `startSocketServer()` / `resolveClient` / `resolveConfig`，native 方法带 `n` 前缀 |
 
 注册表本体在 `:black` 的 native（`link_service.cpp`）；app 主进程只能通过

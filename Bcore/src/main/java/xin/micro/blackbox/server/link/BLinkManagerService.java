@@ -29,8 +29,8 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
     /** {@link #getClients()} 每个字段的位置，和 native 侧拼串的顺序一致。 */
     public static final int FIELD_PID = 0;
     public static final int FIELD_VPID = 1;
-    public static final int FIELD_VUID = 2;
-    public static final int FIELD_UID = 3;
+    public static final int FIELD_PARENT_VPID = 2;
+    public static final int FIELD_VUID = 3;
     public static final int FIELD_USER_ID = 4;
     public static final int FIELD_PACKAGE_NAME = 5;
     public static final int FIELD_PROCESS_NAME = 6;

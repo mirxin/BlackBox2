@@ -93,8 +93,7 @@ namespace box::hide
         //
         // 装它等于 hook 一次 dl_iterate_phdr（force_inline），但只改 dlpi_name，
         // dlpi_addr/dlpi_phdr 原样保留，因此不影响任何工具按地址回溯模块。
-        if (hide_feature_enabled(kHideModuleDisguise) ||
-            hide_feature_enabled(kHideProbeModule))
+        if (hide_feature_enabled(kHideModuleDisguise))
         {
             install_phdr_hider(directory.c_str());
         }

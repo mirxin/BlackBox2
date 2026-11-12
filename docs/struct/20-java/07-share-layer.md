@@ -112,7 +112,7 @@ Cached Apps Freezer（见 [02-server.md](./02-server.md) 的守护说明）。
 
 | 类 | 职责 | 谁用它 |
 |---|---|---|
-| `entity/ClientConfig.java` | 进程配置（下行 `_VM_|_client_config_`）：包名、进程名、userId、vpid、binder | `StubContentProvider.call` → `BClient.initProcess`、插件 `ON_CLIENT_INIT` |
+| `entity/ClientConfig.java` | 进程配置（下行 `_VM_|_client_config_`）：包名、进程名、vpid、parentVpid、vuid、userId | `StubContentProvider.call` → `BClient.initProcess`、插件 `ON_CLIENT_INIT` |
 | `entity/JobRecord.java` | Job 调度记录 | `BJobManager` / `ClientJobServiceManager` |
 | `entity/UnbindRecord.java` | unbindService 记录 | `ClientServiceManager` |
 | `entity/am/PendingResultData.java` | 广播 pending result | `StubBroadcastReceiver` → 虚拟 AMS |

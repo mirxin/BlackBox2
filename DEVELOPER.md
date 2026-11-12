@@ -13,3 +13,6 @@ lsplant是供插件使用的
 ## Native
 native 中使用了vmproload 覆盖AndroidAPP 与原生ELF的直接执行
 所以 有些进程里是没有java space的 
+
+## ALL
+开发时 时刻清理工作区已经淘汰的代码 不用向后兼容 让代码始终干净

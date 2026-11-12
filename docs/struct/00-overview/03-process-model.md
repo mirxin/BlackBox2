@@ -99,7 +99,7 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
 │                 DaemonService.keepAlive(context)                 // :179 BIND_IMPORTANT，
 │                                                                //   把 :black oom_adj 抬到 PERCEPTIBLE
 │               else:
-│                 LinkManager.init()                              // :185 服务进程唯一持有
+│                 LinkEncapsulation.init()                        // 服务进程唯一持有
 │                                                                //   native link 注册表，尽早建监听
 │
 └─ 8. :188-195  if (mProcessType == BAppClient):
@@ -142,7 +142,7 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
    （控制面 `SOCK_SEQPACKET` 抽象命名空间 `\0blackbox.link.<uid>`，数据面共享内存 +
    `SCM_RIGHTS` 传 fd，见 [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) §4.7）。
 2. **访客侧 link 没有任何 Java 代码**：身份与配置由宿主 `:black` 用 `SO_PEERCRED` 拿 pid、
-   回问 Java 侧 `LinkManager.resolveClient/resolveConfig` 解析，客户端不需要 Java、
+   回问 Java 侧 `LinkEncapsulation.resolveClient/resolveConfig` 解析，客户端不需要 Java、
    也不需要环境变量（`AGENTS_MEMORY.md` §4.7「访客侧没有任何 Java 代码」）。
 
 ### ASCII 进程 / 初始化时序
@@ -159,7 +159,7 @@ Zygote
   │
   ├─► :black (Server)
   │     doAttachBaseContext()
-  │       [all: DaemonService.start] [==Server: LinkManager.init()]
+  │       [all: DaemonService.start] [==Server: LinkEncapsulation.init()]
   │       └─ System.loadLibrary("bmlink") → libbmlink.so 监听 \0blackbox.link.<uid>
   │       承载虚拟 AMS/PMS/… binder 服务（保持前台，避免 Freezer 冻结）
   │
@@ -168,7 +168,7 @@ Zygote
           [all: DaemonService.start] [!=Server: keepAlive]
           [BAppClient: ClientMain.init() + HookManager.init() → 装虚拟 AMS]
         System.loadLibrary → libvmcore.so --DT_NEEDED--> libvmpreload.so
-          └─ vm_preload_init() (constructor, BOX_VM_PRELOAD=1) 装 io/hide/syscall/link
+          └─ vm_preload_init() (constructor, BOX_VPID 门控) 装 link/hide/io/syscall
         │
         └─► fork/exec 原生子进程 (ls / sh / logcat …)  ★ 无 ART / 无 java space
               execve 包装补 LD_PRELOAD → libvmpreload.so
@@ -182,7 +182,7 @@ Zygote
   `bindService()` 会被 `ActivityManagerStub` 改写，keep-alive 绑定失效（源码 `:172-174` 注释）。
 - **`:black` 必须保持前台**：否则 Android 11+ Cached Apps Freezer 冻结服务端，guest 每次
   `bindService` 得到 `DeadObjectException`。
-- **`LinkManager.init()` 只在 `Server` 分支**：服务进程是唯一持有 native link 注册表的地方，
+- **`LinkEncapsulation.init()` 只在 `Server` 分支**：服务进程是唯一持有 native link 注册表的地方，
   失败只打日志、不影响进程启动（源码 `:181-185` 注释）。
 - **不要假设被注入进程有 ART / Java**：写 native 侧逻辑、设计进程间通道时按「可能没有 java space」
   处理；link 通道因此选择 socket 而非 binder。

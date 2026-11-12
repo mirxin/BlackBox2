@@ -39,6 +39,8 @@ namespace
         jmethodID resolve_client = nullptr;
         jmethodID resolve_config = nullptr;
         jmethodID resolve_by_vpid = nullptr;
+        jmethodID resolve_child = nullptr;
+        jmethodID client_gone = nullptr;
         bool installed = false;
     };
 
@@ -153,7 +155,7 @@ namespace
     }
 
     // Java 侧 LinkNative.resolveClient(int pid) 返回
-    // "vuid,userId,baseVUid,packageName,processName"，不属于虚拟应用时返回 null。
+    // "vuid,userId,packageName,processName"，不属于虚拟应用时返回 null。
     //
     // 在 socket 读线程上被调用：必须快（一次 map 查找），不能阻塞。
     bool java_resolve_client(int32_t pid, box::link::ClientInfo *info)
@@ -186,11 +188,11 @@ namespace
             env->DeleteLocalRef(resolved);
             return false;
         }
-        // 手工按逗号切 5 段：包名与进程名不会带逗号，够用且不用再开 Java 数组。
-        const char *fields[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-        size_t lengths[5] = {0, 0, 0, 0, 0};
+        // 手工按逗号切 4 段：包名与进程名不会带逗号，够用且不用再开 Java 数组。
+        const char *fields[4] = {nullptr, nullptr, nullptr, nullptr};
+        size_t lengths[4] = {0, 0, 0, 0};
         const char *cursor = chars;
-        for (size_t index = 0; index < 5 && cursor != nullptr; ++index)
+        for (size_t index = 0; index < 4 && cursor != nullptr; ++index)
         {
             const char *comma = strchr(cursor, ',');
             fields[index] = cursor;
@@ -208,17 +210,13 @@ namespace
         }
         if (fields[2] != nullptr && lengths[2] > 0)
         {
-            info->baseVUid = atoi(std::string(fields[2], lengths[2]).c_str());
+            box::link::copy_truncated_span(info->packageName, sizeof(info->packageName),
+                                           fields[2], lengths[2]);
         }
         if (fields[3] != nullptr && lengths[3] > 0)
         {
-            box::link::copy_truncated_span(info->packageName, sizeof(info->packageName),
-                                           fields[3], lengths[3]);
-        }
-        if (fields[4] != nullptr && lengths[4] > 0)
-        {
             box::link::copy_truncated_span(info->processName, sizeof(info->processName),
-                                           fields[4], lengths[4]);
+                                           fields[3], lengths[3]);
         }
         env->ReleaseStringUTFChars(resolved, chars);
         env->DeleteLocalRef(resolved);
@@ -292,11 +290,85 @@ namespace
         return config->internalPrefix[0] != '\0';
     }
 
-    // Java 侧 LinkNative.resolveByVpid(int vpid) 返回一个 String[]：
-    //   { vuid, userId, baseVUid, packageName, processName,
+    // 身份 + 运行期配置的数组形态，Java 侧两处回调共用：
+    //   { vpid, parentVpid, vuid, userId, packageName, processName,
     //     internalPrefix, externalPrefix, hostPackage }
-    // 或 null（这个 vpid 不在注册表里）。一次调用同时给出身份与运行期配置 —— 这就是
-    // 注册回包里"按 vpid 发放的 clientconfig"。
+    //
+    // 一次调用同时给出身份与运行期配置 —— 这就是注册回包里"按 vpid 发放的
+    // clientconfig"。返回 false 表示数组格式不对或前缀缺失。
+    bool parse_identity_array(JNIEnv *env, jobjectArray result, box::link::ClientInfo *info,
+                              box::link::RemoteConfig *config)
+    {
+        if (result == nullptr || env->GetArrayLength(result) < 9)
+        {
+            if (result != nullptr)
+            {
+                env->DeleteLocalRef(result);
+            }
+            return false;
+        }
+
+        auto field = [&](jsize index) -> jstring {
+            return static_cast<jstring>(env->GetObjectArrayElement(result, index));
+        };
+
+        jstring own_vpid = field(0);
+        jstring parent_vpid = field(1);
+        jstring vuid = field(2);
+        jstring user_id = field(3);
+        jstring package_name = field(4);
+        jstring process_name = field(5);
+        jstring internal_prefix = field(6);
+        jstring external_prefix = field(7);
+        jstring host_package = field(8);
+
+        auto copy_number = [&](jstring value, int32_t *out) {
+            if (out == nullptr)
+            {
+                return;
+            }
+            const char *chars = value != nullptr ? env->GetStringUTFChars(value, nullptr)
+                                                 : nullptr;
+            if (chars == nullptr)
+            {
+                return;
+            }
+            *out = static_cast<int32_t>(atoi(chars));
+            env->ReleaseStringUTFChars(value, chars);
+        };
+
+        copy_number(own_vpid, &info->vpid);
+        copy_number(parent_vpid, &info->parentVpid);
+        copy_number(vuid, &info->vuid);
+        copy_number(user_id, &info->userId);
+        copy_java_string(env, package_name, info->packageName, sizeof(info->packageName));
+        copy_java_string(env, process_name, info->processName, sizeof(info->processName));
+        copy_java_string(env, internal_prefix, config->internalPrefix,
+                         sizeof(config->internalPrefix));
+        copy_java_string(env, external_prefix, config->externalPrefix,
+                         sizeof(config->externalPrefix));
+        copy_java_string(env, host_package, config->hostPackage, sizeof(config->hostPackage));
+        copy_java_string(env, package_name, config->packageName, sizeof(config->packageName));
+
+        const jstring fields[] = {own_vpid,    parent_vpid,     vuid,            user_id,
+                                  package_name, process_name,   internal_prefix, external_prefix,
+                                  host_package};
+        for (jstring value : fields)
+        {
+            if (value != nullptr)
+            {
+                env->DeleteLocalRef(value);
+            }
+        }
+        env->DeleteLocalRef(result);
+
+        config->userId = info->userId;
+        config->vpid = info->vpid;
+        // 前缀至少要有一个，否则这份配置对 io 重定向毫无意义。
+        return config->internalPrefix[0] != '\0';
+    }
+
+    // 按 vpid 取完整 clientconfig（虚拟应用主进程那条路）。
     //
     // 在 socket 读线程上被调用：必须快（一次 map 查找），不能阻塞。
     bool java_resolve_by_vpid(int32_t vpid, box::link::ClientInfo *info,
@@ -320,71 +392,54 @@ namespace
             clear_exception(env);
             return false;
         }
-        if (result == nullptr || env->GetArrayLength(result) < 8)
+        return parse_identity_array(env, result, info, config);
+    }
+
+    // 子孙进程：客户端只报了父进程的 vpid，由 Java 侧分配一个新 vpid 并登记。
+    // 回包形态与 java_resolve_by_vpid 完全一致（vpid 是分配结果）。
+    bool java_resolve_child(int32_t parent_vpid, int32_t pid, box::link::ClientInfo *info,
+                            box::link::RemoteConfig *config)
+    {
+        JavaBridge &java = bridge();
+        if (!java.installed || java.resolve_child == nullptr)
         {
-            if (result != nullptr)
-            {
-                env->DeleteLocalRef(result);
-            }
             return false;
         }
-
-        auto field = [&](jsize index) -> jstring {
-            return static_cast<jstring>(env->GetObjectArrayElement(result, index));
-        };
-
-        jstring vuid = field(0);
-        jstring user_id = field(1);
-        jstring base_vuid = field(2);
-        jstring package_name = field(3);
-        jstring process_name = field(4);
-        jstring internal_prefix = field(5);
-        jstring external_prefix = field(6);
-        jstring host_package = field(7);
-
-        auto copy_number = [&](jstring value, int32_t *out) {
-            if (out == nullptr)
-            {
-                return;
-            }
-            const char *chars = value != nullptr ? env->GetStringUTFChars(value, nullptr)
-                                                 : nullptr;
-            if (chars == nullptr)
-            {
-                return;
-            }
-            *out = static_cast<int32_t>(atoi(chars));
-            env->ReleaseStringUTFChars(value, chars);
-        };
-
-        copy_number(vuid, &info->vuid);
-        copy_number(user_id, &info->userId);
-        copy_number(base_vuid, &info->baseVUid);
-        copy_java_string(env, package_name, info->packageName, sizeof(info->packageName));
-        copy_java_string(env, process_name, info->processName, sizeof(info->processName));
-        copy_java_string(env, internal_prefix, config->internalPrefix,
-                         sizeof(config->internalPrefix));
-        copy_java_string(env, external_prefix, config->externalPrefix,
-                         sizeof(config->externalPrefix));
-        copy_java_string(env, host_package, config->hostPackage, sizeof(config->hostPackage));
-        copy_java_string(env, package_name, config->packageName, sizeof(config->packageName));
-
-        const jstring fields[] = {vuid,      user_id,        base_vuid,       package_name,
-                                  process_name, internal_prefix, external_prefix, host_package};
-        for (jstring value : fields)
+        JNIEnv *env = attach_env(java.vm);
+        if (env == nullptr)
         {
-            if (value != nullptr)
-            {
-                env->DeleteLocalRef(value);
-            }
+            return false;
         }
-        env->DeleteLocalRef(result);
+        auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+                java.clazz, java.resolve_child, static_cast<jint>(parent_vpid),
+                static_cast<jint>(pid)));
+        if (env->ExceptionCheck())
+        {
+            clear_exception(env);
+            return false;
+        }
+        return parse_identity_array(env, result, info, config);
+    }
 
-        info->vpid = vpid;
-        config->userId = info->userId;
-        config->vpid = vpid;
-        // 前缀至少要有一个，否则这份配置对 io 重定向毫无意义。
-        return config->internalPrefix[0] != '\0';
+    // link 会话断开：Java 侧据此回收子孙进程记录（那些进程没有 binder 记录，
+    // linkToDeath 那条路走不到它们身上）。
+    void java_client_gone(int32_t pid)
+    {
+        JavaBridge &java = bridge();
+        if (!java.installed || java.client_gone == nullptr)
+        {
+            return;
+        }
+        JNIEnv *env = attach_env(java.vm);
+        if (env == nullptr)
+        {
+            return;
+        }
+        env->CallStaticVoidMethod(java.clazz, java.client_gone, static_cast<jint>(pid));
+        if (env->ExceptionCheck())
+        {
+            clear_exception(env);
+        }
     }
 
 } // namespace
@@ -454,6 +509,33 @@ Java_xin_micro_blackbox_server_LinkNative_nInstallResolvers(JNIEnv *env, jclass 
         box::link::service_set_vpid_resolver(&java_resolve_by_vpid);
     }
 
+    java.resolve_child = env->GetStaticMethodID(
+            java.clazz, "resolveChild", "(II)[Ljava/lang/String;");
+    if (java.resolve_child == nullptr)
+    {
+        // 子孙进程登记器是必须的：缺了它，exec / fork 出来的进程永远拿不到自己的
+        // vpid 与 clientconfig。
+        clear_exception(env);
+        __android_log_print(ANDROID_LOG_ERROR, LINK_LOG_TAG,
+                            "LinkNative.resolveChild(int, int) is missing");
+        return JNI_FALSE;
+    }
+    box::link::service_set_child_resolver(&java_resolve_child);
+
+    java.client_gone = env->GetStaticMethodID(java.clazz, "onClientGone", "(I)V");
+    if (java.client_gone == nullptr)
+    {
+        // 回收是可选的（不做只是白占子进程池的槽位）。
+        clear_exception(env);
+        __android_log_print(ANDROID_LOG_WARN, LINK_LOG_TAG,
+                            "LinkNative.onClientGone(int) is missing; "
+                            "child records will not be reclaimed");
+    }
+    else
+    {
+        box::link::service_set_client_gone(&java_client_gone);
+    }
+
     java.installed = true;
     box::link::service_set_resolver(&java_resolve_client, &java_resolve_config);
     return JNI_TRUE;
@@ -467,7 +549,7 @@ Java_xin_micro_blackbox_server_LinkNative_nClientCount(JNIEnv *env, jclass clazz
     return static_cast<jint>(box::link::service_client_count());
 }
 
-// 每个元素是 "pid,vpid,vuid,uid,userId,packageName,processName"。
+// 每个元素是 "pid,vpid,parentVpid,vuid,userId,packageName,processName"。
 JNIEXPORT jobjectArray JNICALL
 Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass clazz)
 {
@@ -491,8 +573,8 @@ Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass cl
     {
         const box::link::ClientInfo &info = clients[i];
         char buffer[1024];
-        snprintf(buffer, sizeof(buffer), "%d,%d,%d,%d,%d,%s,%s", info.pid, info.vpid, info.vuid,
-                 info.uid, info.userId, info.packageName, info.processName);
+        snprintf(buffer, sizeof(buffer), "%d,%d,%d,%d,%d,%s,%s", info.pid, info.vpid,
+                 info.parentVpid, info.vuid, info.userId, info.packageName, info.processName);
         jstring element = env->NewStringUTF(buffer);
         if (element == nullptr)
         {
@@ -505,14 +587,13 @@ Java_xin_micro_blackbox_server_LinkNative_nClientSnapshot(JNIEnv *env, jclass cl
     return array;
 }
 
-// 整份框架名单。Java 侧一次给全五份表（隐藏 / 自身 / shim / 自有目录 / 探针模块），
+// 整份框架名单。Java 侧一次给全四份表（隐藏 / 自身 / shim / 自有目录），
 // 传 null 的桶表示「这一桶不下发、保持当前值」，传空数组表示「显式清空」。
 JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_LinkNative_nSetLibrarySets(JNIEnv *env, jclass clazz,
                                                           jobjectArray hidden, jobjectArray self,
                                                           jobjectArray shim,
-                                                          jobjectArray directories,
-                                                          jobjectArray probes)
+                                                          jobjectArray directories)
 {
     (void) clazz;
     box::config::LibrarySets sets;
@@ -535,11 +616,6 @@ Java_xin_micro_blackbox_server_LinkNative_nSetLibrarySets(JNIEnv *env, jclass cl
     {
         sets.has_directories = true;
         sets.directories = to_string_vector(env, directories);
-    }
-    if (probes != nullptr)
-    {
-        sets.has_probes = true;
-        sets.probes = to_string_vector(env, probes);
     }
     return static_cast<jint>(box::link::service_set_library_sets(sets));
 }
@@ -602,7 +678,7 @@ Java_xin_micro_blackbox_server_LinkNative_nShutdown(JNIEnv *env, jclass clazz)
     box::link::service_shutdown();
 }
 
-// 打开 socket 通道。只在宿主 :black 进程里调用（见 LinkManager.init）。
+// 打开 socket 通道。只在宿主 :black 进程里调用（见 LinkEncapsulation.init）。
 JNIEXPORT jboolean JNICALL
 Java_xin_micro_blackbox_server_LinkNative_nStartSocketServer(JNIEnv *env, jclass clazz)
 {

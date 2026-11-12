@@ -1085,16 +1085,13 @@ public class BClient extends IBClient.Stub {
         return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
     }
 
+    /** 父进程的 vpid；虚拟应用主进程为 -1。 */
+    public static int getParentVPid() {
+        return getClient().clientConfig == null ? -1 : getClient().clientConfig.parentVpid;
+    }
+
     public static int getVUid() {
         return getClient().clientConfig == null ? 10000 : getClient().clientConfig.vuid;
-    }
-
-    public static int getBaseVUid() {
-        return getClient().clientConfig == null ? 10000 : getClient().clientConfig.baseVUid;
-    }
-
-    public static int getUid() {
-        return getClient().clientConfig == null ? -1 : getClient().clientConfig.uid;
     }
 
     public static int getUserId() {

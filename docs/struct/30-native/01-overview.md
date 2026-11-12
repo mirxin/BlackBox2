@@ -46,7 +46,7 @@ libvmpreload.so  │  io(路径) / hide(视图) / syscall(svc) / link(socket) / 
 
 | priority | 模块 | 回调 | 为什么是这个位置 |
 |---|---|---|---|
-| 0 | `link` | `box::link::preload_init` | **最前**：必须组件。凭 `BOX_VPID` 向 :black 注册并阻塞到 clientconfig + 框架名单（`box::config` 的五份表）下发为止，之后的 hide / io / syscall 才能查到正确的名单；写 `set_maps_line_filter` / `set_extra_disguise_matcher` 只是写原子槽，hide 之后无论何时装 read hook 都认这份 |
+| 0 | `link` | `box::link::preload_init` | **最前**：必须组件。凭 `BOX_VPID` 向 :black 注册并阻塞到 clientconfig + 框架名单（`box::config` 的四份表）下发为止，之后的 hide / io / syscall 才能查到正确的名单；写 `set_maps_line_filter` / `set_extra_disguise_matcher` 只是写原子槽，hide 之后无论何时装 read hook 都认这份 |
 | 100 | `hide` | `box::hide::preload_init` | 先装 `/proc/self/maps` 行过滤，之后的 io / syscall 才能看到隐藏后的映射视图；要处理的库名查 `box::config` |
 | 200 | `io` | `box::io::preload_init` | 依赖 hide 已就绪的映射视图；装 100 条 libc 路径 hook；exec 解包清单查 `box::config` 的 shim 表 |
 | 300 | `syscall` | `box::syscall_hook::preload_init` | 挂 vApp SO 加载监听与 `svc #0` 插桩 |
@@ -59,7 +59,7 @@ libvmpreload.so  │  io(路径) / hide(视图) / syscall(svc) / link(socket) / 
 // register_module("crc", &box::crc::preload_init, 400);
 ```
 
-即 crc 子系统完整存在、被编进 `libvmpreload.so`（`BOX_CRC_SOURCES` 7 个 .cpp 一个没少），但**默认不注册 / 不初始化 / 不激活**。AGENTS_MEMORY.md §4.6 记为「当前已注册 / 已重新启用」，该知识库条目已落后于当前仓库 HEAD（6014a55 0.8.21）；§4.1 / §4.8 / §5.2 记「crc 是关的」才与源码一致。若需启用，取消该行注释；**启用前请以源码核对 §4.6**。详见 [06-crc.md](./06-crc.md)。
+即 crc 子系统完整存在、被编进 `libvmpreload.so`（`BOX_CRC_SOURCES` 的 .cpp 一个没少），但**默认不注册 / 不初始化 / 不激活**。AGENTS_MEMORY.md §4.6 记为「当前已注册 / 已重新启用」，该知识库条目已落后于当前仓库 HEAD（6014a55 0.8.21）；§4.1 / §4.8 / §5.2 记「crc 是关的」才与源码一致。若需启用，取消该行注释；**启用前请以源码核对 §4.6**。详见 [06-crc.md](./06-crc.md)。
 
 > 历史上 `hide` 那行曾挂 `//会有严重问题`，说的是**旧版 hide 无条件改写内存视图**（相邻 VMA 合并 + 内存段换匿名页 + 整条删模块）；该注释已随 §4.4 的策略层重构删除。现在 hide 由 `hide_policy` 门控，默认不含那三项破坏性能力，见 [04-hide.md](./04-hide.md)。
 
@@ -84,10 +84,9 @@ extern "C" __attribute__((constructor)) void vm_preload_init() {
 }
 ```
 
-- **只由 `BOX_VM_PRELOAD=1` 门控**：`is_enabled()`（brief 记 `:146`，当前源码 `:156`）只读 `getenv("BOX_VM_PRELOAD")` 并比对 `"1"`，不读第二个变量。
-- ⚠️ `preload.h:32` 的注释仍写「同时兼容旧的 `BOX_IO_GUEST=1`」，但 `is_enabled()` **已经不读它了** —— 这是**过期注释**，别照它排查。
+- **只由 `BOX_VPID` 门控**：`is_enabled()` 只读 `getenv(box::kVpidEnvName)` 并 `strtol` 判定 `>= 0`，不读第二个变量。
 - 早期还有 `quit`（终止广播接收者）与 `fatal`（致命信号接管）两个「无条件安装、不受门控」的特例，已在 `0.7.66` / `0.7.80-W` 删除；注释里关于「quit 必须无条件安装」的描述同属历史遗留。
-- 宿主进程也执行这个构造函数（它也是被 `System.loadLibrary` 加载的），但宿主不设 `BOX_VM_PRELOAD`，于是直接返回，改由 JNI 入口 `VMCore.initPreload()` 显式调 `run()`。
+- 宿主进程也执行这个构造函数（它也是被 `System.loadLibrary` 加载的），但宿主环境里没有 `BOX_VPID`，于是直接返回，改由 JNI 入口 `VMCore.initPreload()` 显式调 `run()`。
 
 ### registry / mutex 放堆上且永不析构
 
@@ -107,21 +106,19 @@ pthread_mutex_destroy called on a destroyed mutex
 |---|---|---|
 | 注入 shim | `io/exec_shim.cpp` `resolve_guest_shim()` | 定位或从 APK 解包 `libvmpreload.so`，产出 `ShimPaths{library,directory}`；`DT_RUNPATH` → `LD_LIBRARY_PATH` |
 | 构造 envp | `io/exec_env.cpp` `build_exec_env(ExecEnvRequest)` | 见下 |
-| 丢弃旧值 | `io/exec_env.cpp` | 旧 `BOX_IO_*` / `BOX_VM_*` / `BOX_HIDE_*` 一律丢弃（bionic `getenv` 取**第一个**匹配项，不丢旧值会盖住新值） |
+| 丢弃旧值 | `io/exec_env.cpp` | 旧 `BOX_VPID` 丢弃（bionic `getenv` 取**第一个**匹配项，不丢旧值会盖住新值） |
 
 `build_exec_env()` 下发的条目（实际已精简，见 `03-config-and-env.md` §2.2）：
 
 ```
-BOX_VPID=<n>                         唯一引导变量，子进程凭它向 link service 取回 clientconfig
-BOX_IO_INTERNAL_PREFIX / BOX_IO_EXTERNAL_PREFIX / BOX_IO_USER_ID / BOX_IO_HOST_PACKAGE
-                                       4 项重定向配置（仍由 exec 下发 / 宿主 JNI 写入）
+BOX_VPID=<n>                         唯一引导变量（父进程的 vpid），子进程凭它注册并取回 clientconfig
 LD_LIBRARY_PATH                      shim 目录 + 调用方原有路径的映射
 LD_PRELOAD                           libvmpreload.so（+ 调用方原有 preload 映射）
 ```
 
-> 历史上下发过 `BOX_VM_PRELOAD`、`BOX_HIDE_FEATURES`（hide 策略沿 exec 链继承）等约 10 项；现已改为只下发 `BOX_VPID`，其余配置由 link service 按 vpid 下发，hide 策略改由 JNI `setHideFeatures` 控制。
+> 目录前缀 / user id / 宿主包名 / 身份 / hide 策略一律由 link service 按 vpid 下发。
 
-`build_exec_env()` 返回 `nullptr` 表示溢出 / 不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。注意 [../../new-native.md](../../new-native.md) 记着一个方向性调整：把 link 提升为必须组件后，`exec_env.cpp` 构造 `LD_PRELOAD` 只传一个 vpid、PRELOAD 正式开始时直接向 service 注册并传 vpid、由 service 发放 clientconfig —— 即以 socket 注册取代成堆环境变量传参。
+`build_exec_env()` 返回 `nullptr` 表示溢出 / 不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。exec 链上只剩 `BOX_VPID` 一个整数，socket 注册取代了历史上成堆的环境变量传参。
 
 ## 硬约束 / 陷阱：栈预算（§5.4）
 
@@ -140,6 +137,6 @@ LD_PRELOAD                           libvmpreload.so（+ 调用方原有 preload
 - [03-io-redirect.md](./03-io-redirect.md) — `io/` 装表、映射规则、`execve` 注入链细节
 - [04-hide.md](./04-hide.md) — hide 策略层与「只改视图」总原则
 - [07-link-channel.md](./07-link-channel.md) — 为什么无 binder、socket 注册取代环境变量
-- [../50-guides/03-config-and-env.md](../50-guides/03-config-and-env.md) — 全部 `BOX_*` 环境变量（`BOX_VM_PRELOAD` / `BOX_HIDE_*` / `BOX_IO_*` 等）
+- [../50-guides/03-config-and-env.md](../50-guides/03-config-and-env.md) — 唯一的 `BOX_VPID` 与 hide 策略掩码
 - [../50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) — 硬规则汇总
 - [../../../DEVELOPER.md](../../../DEVELOPER.md) — 「有些进程里没有 java space」「lsplant 仅供插件」原文

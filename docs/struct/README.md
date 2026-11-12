@@ -88,7 +88,6 @@ Native 侧 `libvmpreload.so` 通过 `LD_PRELOAD` / `DT_NEEDED` 注入访客进�
 | 文档 | 主题 |
 |---|---|
 | [`docs/link.md`](../link.md) | Native link service 完整设计（架构 / 协议 / 身份解析 / 共享内存） |
-| [`docs/new-native.md`](../new-native.md) | link 提升为必须组件、exec_env 用 vpid 注册的设计备忘 |
 | [`doc/AboutLaunchApk2.md`](../../doc/AboutLaunchApk2.md) | 启动访客 App 的完整调用栈 |
 | [`doc/AboutLaunchApk.md`](../../doc/AboutLaunchApk.md) | App 启动流程（ActivityStack 视角） |
 | [`doc/plugin_ai.md`](../../doc/plugin_ai.md) | 插件系统需求与 `boxplugin.json` 示例 |

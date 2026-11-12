@@ -10,7 +10,7 @@ namespace box::io {
 void init_file_redirect_hooks();
 
 // preload 入口：安装 hook。重定向配置（目录前缀 / user id / 宿主包名 / vpid）由 link
-// 模块先行从宿主 service 取回并发布到快照里，这里不再读任何 BOX_IO_* 环境变量。幂等。
+// 模块先行从宿主 service 取回并发布到快照里，这里不读任何环境变量。幂等。
 void preload_init();
 
 }  // namespace box::io
