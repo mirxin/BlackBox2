@@ -1,4 +1,4 @@
-package xin.micro.blackbox.server;
+package xin.micro.blackbox.server.link;
 
 import android.text.TextUtils;
 import android.util.Log;
@@ -12,6 +12,7 @@ import java.util.List;
 
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.server.*;
 
 /**
  * 宿主 :black 进程侧的 link 管理器。
@@ -32,8 +33,9 @@ import xin.micro.blackbox.share.process.ProcessCore;
  * {@link #invokeClient}，不需要子进程配合。所有方法都是「尽力而为」：link 不可用时
  * 返回 0 / null / false，调用方不需要额外判断。
  */
+// in face, it just a native encapsulation
 @Keep
-public final class LinkManager {
+public final class LinkEncapsulation {
 
     public static final String TAG = "LinkManager";
 
@@ -79,7 +81,7 @@ public final class LinkManager {
 
     private static volatile boolean initialized = false;
 
-    private LinkManager() {
+    private LinkEncapsulation() {
     }
 
     /**
@@ -91,7 +93,7 @@ public final class LinkManager {
         if (initialized) {
             return;
         }
-        synchronized (LinkManager.class) {
+        synchronized (LinkEncapsulation.class) {
             if (initialized) {
                 return;
             }

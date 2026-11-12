@@ -1,5 +1,5 @@
 // ILinkManager.aidl
-package xin.micro.blackbox.server;
+package xin.micro.blackbox.server.link;
 
 import java.lang.String;
 

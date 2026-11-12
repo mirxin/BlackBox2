@@ -14,6 +14,7 @@ import java.util.Arrays;
 import xin.micro.blackbox.client.IBClient;
 import xin.micro.blackbox.client.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
+import xin.micro.blackbox.server.link.LinkNative;
 
 public class ProcessRecord extends Binder implements Parcelable {
     public final ApplicationInfo info;

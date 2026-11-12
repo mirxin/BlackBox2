@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-import xin.micro.blackbox.server.ILinkManager;
+import xin.micro.blackbox.server.link.ILinkManager;
 import xin.micro.blackbox.share.ServicesNames;
 
 /**

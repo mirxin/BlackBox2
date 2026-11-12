@@ -36,7 +36,7 @@ import xin.micro.blackbox.client.managers.ServicesMain;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
-import xin.micro.blackbox.server.LinkManager;
+import xin.micro.blackbox.server.link.LinkEncapsulation;
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.share.model.ProcessType;
@@ -182,7 +182,7 @@ public class BlackBoxCore {
             // libvmpreload 注入的进程（含没有 ART 的 ls / sh）连上来就能直接注册上，
             // 不必等一次性初始化。失败（库未加载 / bind 不到抽象地址）只打日志，
             // 不影响进程启动。
-            LinkManager.init();
+            LinkEncapsulation.init();
         }
 
         if (this.mProcessType == ProcessType.BAppClient) {

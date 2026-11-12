@@ -283,7 +283,6 @@ public class BProcessManager {
                     client.unlinkToDeath(this, 0);
                     // binder 死亡本身不含死因，向 AMS 查询该 pid 的 ApplicationExitInfo
                     // （native crash / lmkd / 自杀 / 外部 SIGKILL），异步执行。
-                    GuestExitReport.report(app.processName, app.pid);
                     onProcessDie(app);
                 }
             }, 0);

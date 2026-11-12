@@ -1,4 +1,4 @@
-package xin.micro.blackbox.server;
+package xin.micro.blackbox.server.link;
 
 import android.os.RemoteException;
 import android.util.Log;
@@ -8,6 +8,7 @@ import androidx.annotation.Keep;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import xin.micro.blackbox.server.*;
 
 /**
  * 把 native link 注册表（{@code link_service.cpp}）暴露成一个 Binder 服务。
@@ -47,12 +48,12 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
     public void systemReady() {
         // socket 监听已经在 LinkManager.init() 里建好了（BlackBoxCore 调用）。
         // 这里只需要确保它真的起来了；重复调用是幂等的。
-        LinkManager.init();
+        LinkEncapsulation.init();
     }
 
     @Override
     public String[] getClients() throws RemoteException {
-        List<String> rows = LinkManager.getClientSnapshot();
+        List<String> rows = LinkEncapsulation.getClientSnapshot();
         if (rows == null || rows.isEmpty()) {
             return new String[0];
         }
@@ -61,7 +62,7 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
 
     @Override
     public int getClientCount() throws RemoteException {
-        return LinkManager.getClientCount();
+        return LinkEncapsulation.getClientCount();
     }
 
     @Override
@@ -71,12 +72,12 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
             // 误把 0 当成「pid 未知」。
             return 0;
         }
-        return LinkManager.quit(pid);
+        return LinkEncapsulation.quit(pid);
     }
 
     @Override
     public int quitAll() throws RemoteException {
-        return LinkManager.quitAll();
+        return LinkEncapsulation.quitAll();
     }
 
     @Override
@@ -86,13 +87,13 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
         }
         List<String> list = new ArrayList<>(libraries.length);
         Collections.addAll(list, libraries);
-        return LinkManager.setHiddenLibraries(list);
+        return LinkEncapsulation.setHiddenLibraries(list);
     }
 
     @Override
     public byte[] invokeClient(int pid, int functionId, byte[] payload) throws RemoteException {
         try {
-            return LinkManager.invokeClient(pid, functionId, payload);
+            return LinkEncapsulation.invokeClient(pid, functionId, payload);
         } catch (Throwable e) {
             Log.w(TAG, "invokeClient failed for pid " + pid, e);
             return null;

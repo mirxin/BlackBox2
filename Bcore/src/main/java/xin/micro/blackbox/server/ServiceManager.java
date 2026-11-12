@@ -10,6 +10,7 @@ import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.am.BJobManagerService;
 import xin.micro.blackbox.server.location.BLocationManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
+import xin.micro.blackbox.server.link.BLinkManagerService;
 import xin.micro.blackbox.server.os.BStorageManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserManagerService;

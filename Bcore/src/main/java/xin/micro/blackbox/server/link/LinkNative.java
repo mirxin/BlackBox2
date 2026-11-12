@@ -1,4 +1,4 @@
-package xin.micro.blackbox.server;
+package xin.micro.blackbox.server.link;
 
 import android.util.Log;
 
@@ -7,6 +7,7 @@ import androidx.annotation.Keep;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import xin.micro.blackbox.server.*;
 
 /**
  * 宿主 :black 进程侧 native link 的 JNI 门面（libbmlink.so）。
@@ -242,7 +243,7 @@ public final class LinkNative {
      */
     @Keep
     public static String resolveClient(int pid) {
-        return LinkManager.resolveClient(pid);
+        return LinkEncapsulation.resolveClient(pid);
     }
 
     /**
@@ -252,7 +253,7 @@ public final class LinkNative {
      */
     @Keep
     public static String[] resolveConfig(int userId, int vpid, String packageName) {
-        return LinkManager.resolveConfig(userId, vpid, packageName);
+        return LinkEncapsulation.resolveConfig(userId, vpid, packageName);
     }
 
     /**
@@ -264,7 +265,7 @@ public final class LinkNative {
      */
     @Keep
     public static String[] resolveByVpid(int vpid) {
-        return LinkManager.resolveByVpid(vpid);
+        return LinkEncapsulation.resolveByVpid(vpid);
     }
 
     private static native boolean nInstallResolvers();
