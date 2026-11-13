@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.manage;
+package com.blackbox.plugin.xposed.manage;
 
 import java.io.File;
 

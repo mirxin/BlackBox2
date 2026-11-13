@@ -48,7 +48,7 @@
 
 #### 1.4 R8 / 混淆：只有两份规则文件
 
-- `gradle/consumer-rules.pro`：知识库 §7（`AGENTS_MEMORY.md:1406`）记 **25 行**（旧值），当前源码实测 **33 行**（含空行/注释）。内容：`-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod` + keep 分组（`xin.micro.blackbox.client.plugins.**` / `lsplant.**` / `client.hook.BinderProxy` / `dexkit.**` / `client.hook.provider.**` / `client.VMCore` / `client.stub.**` / `mirror.**` / `android.accounts.**` / `android.app.**` / `android.content.**` / `android.database.**` / `android.location.**` / `android.net.**` / `android.os.**` / `com.android.internal.**` / `BlackBoxCore` / `entity.**`），以及 native link 段（keep `server.link.LinkNative` / `LinkEncapsulation` / `BLinkManagerService` / `ILinkManager` / `ILinkManager$Stub` / `ILinkManager$Stub$Proxy`，注释「JNI 按类名/方法名/签名查找，R8 改名后 `FindClass`/`GetMethodID` 都会失败」）。
+- `gradle/consumer-rules.pro`：当前源码实测 **64 行**（含空行/注释；`0.9.7-W` 之前是 33 行，Xposed keep 段删掉、插件 ABI 包名改了之后又加了解释性注释）。内容：`-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod` + keep 分组（`xin.micro.blackbox.share.plugins.**` / `lsplant.**` / `client.hook.BinderProxy` / `dexkit.**` / `client.hook.provider.**` / `client.VMCore` / `client.stub.**` / `mirror.**` / `android.accounts.**` / `android.app.**` / `android.content.**` / `android.database.**` / `android.location.**` / `android.net.**` / `android.os.**` / `com.android.internal.**` / `BlackBoxCore` / `entity.**`），以及 native link 段（keep `server.link.LinkNative` / `LinkEncapsulation` / `BLinkManagerService` / `ILinkManager` / `ILinkManager$Stub` / `ILinkManager$Stub$Proxy`，注释「JNI 按类名/方法名/签名查找，R8 改名后 `FindClass`/`GetMethodID` 都会失败」）。
 - `app/proguard-rules.pro`：实测 **8 行**：`-keep class xin.micro.blackboxa.widget.**` / `App` / `view.**` / `databinding.**`、`-keepattributes SourceFile,LineNumberTable`、`-renamesourcefileattribute SourceFile`、`-dontwarn **`。
 - **5 个库模块统一挂** `consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]`：`Bcore/build.gradle:17`、`Bcore/box-client/build.gradle:13`、`Bcore/box-share/build.gradle:13`、`Bcore/box-native/build.gradle:16`、`Bcore/android-mirror/build.gradle:19`。
 - **`app` release 是全项目唯一 `minifyEnabled true`**（`app/build.gradle:39`；`debug minifyEnabled false` `:30`）；`shrinkResources` 刻意没开。已删除 `Bcore/{,box-client,box-share,android-mirror}/consumer-rules.pro`、`Bcore/proguard-rules.pro`、`android-mirror/proguard-rules.pro`。
@@ -116,7 +116,7 @@
 | 开关 | 作用 | 位置 / 注意 |
 |---|---|---|
 | `VMCore.native_setHideFeatures(int)` / `native_getHideFeatures()` | 运行期改 hide 策略掩码，改完立刻重跑自检 | `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java:82` / `:84`；已装 hook 不卸载；调用前先 `native_getHideFeatures()` 再按位改，否则整体覆盖 |
-| 插件文件开关 `.disable` | 启用/禁用插件 = 改文件名 `<id>.zip` ↔ `<id>.zip.disable` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/plugins/PluginManager.java:51` `DISABLED_SUFFIX = ".disable"`；无状态文件，状态由文件名推导；`loadPlugins` 只扫 `.zip`，`getInstalledPlugins` 两种后缀都扫，`syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache 并清理残留 = 「禁用后重启虚拟应用即不生效」实现点；禁用前已运行进程不卸载；`importPlugin` 先写 `<id>.zip.importing` 再改名 |
+| 插件文件开关 `.disable` | 启用/禁用插件 = 改文件名 `<id>.zip` ↔ `<id>.zip.disable` | `Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/PluginManager.java` `DISABLED_SUFFIX = ".disable"`；无状态文件，状态由文件名推导；`loadPlugins` 只扫 `.zip`，`getInstalledPlugins` 两种后缀都扫，`syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache 并清理残留 = 「禁用后重启虚拟应用即不生效」实现点；禁用前已运行进程不卸载；`importPlugin` 先写 `<id>.zip.importing` 再改名 |
 | `register_builtin_modules()` 里 crc=400 注释行 | 调试「crc 是否崩溃主因」的二分开关 | `preload.cpp` `register_builtin_modules()`；crc 代码仍编译进 `libvmpreload.so` 但不初始化，要启用取消注释该行 |
 | 模块优先级 | link=0 / hide=100 / io=200 / syscall=300 / crc=400（注册被注释，默认不跑） | `preload.cpp` `register_builtin_modules()`；link 排最前，因为其余模块都要在拿到 clientconfig 之后才能按正确的前缀/名单初始化 |
 | 插件 `apiVersion` / 七字段 / `id == zip 名` | 加载期硬校验，不是运行期开关但常在配置排查里一起查 | 见 [02-hard-rules.md](./02-hard-rules.md) §D 与 [10-modules/plugins.md](../10-modules/plugins.md) |
@@ -126,7 +126,7 @@
 - **只有 `BOX_VPID` 一个环境变量**：`grep getenv` 全仓只剩 `preload.cpp` 与 `link/link_client.cpp` 两处，且都读 `box::kVpidEnvName`。任何新加的环境变量都会重新变成「配置散落在环境里」的老问题，应当走 clientconfig。
 - **exec 链必须丢弃调用方旧 `BOX_VPID`**：bionic `getenv` 取第一个匹配项，不丢会被父进程旧值盖住新下发的值。
 - **R8 规则只有两份、release 只有 `app` 开混淆**：给库模块单独加 `minifyEnabled`、另建规则文件、或删 `consumer-rules.pro` 的 native link 段，都会让 `FindClass` / `GetMethodID` 在 release 崩。
-- **`gradle/consumer-rules.pro` 行数**：知识库记 25 行（旧值），当前源码 33 行；别按旧行数去核对文件是否被改过。
+- **`gradle/consumer-rules.pro` 行数**：当前源码 64 行（`0.9.7-W` 前 33 行）；别按旧行数去核对文件是否被改过。
 - **`_GNU_SOURCE` / CMake 显式源文件列表 / `pickFirsts.add` / 注入库三处** 都是构建期硬项，详见 [02-hard-rules.md](./02-hard-rules.md) §E。
 - **hide 策略只有 `normalize()` 两不变量**：任何掩码入口（默认值 / `native_setHideFeatures`）都要过 `normalize()`，「开 merge 不带 cross-process」会被自动纠正。
 

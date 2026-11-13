@@ -92,7 +92,10 @@
   用的是 `xin.micro.blackboxa`——写路径反射、`BuildConfig`、content authorities 时要分清。
 - 只有 `:app:release` 跑 R8；库模块的 keep 规则通过 `consumerProguardFiles` 合并进来
   （统一维护在 `gradle/consumer-rules.pro`）。改混淆规则不要在各库模块各写一份。
-- 插件按 `mainClass` 字符串反射加载，宿主混淆后类名会变，调试请用 `:app:debug`（不混淆）。
+- 插件按 `boxplugin.json` 的 `*EntryClass` 字符串反射加载（入口类在插件 dex 里，插件自身不混淆），
+  但插件用到的宿主类若被 R8 改名，插件侧的反射 / 符号引用会失效，调试插件相关功能请用 `:app:debug`。
+- Xposed 管理界面不在 `app` 里：它是 `:plugin-xposed` 插件用 `PluginApi.registerUi(...)` 注册的
+  `PluginUiPage`，由 `app/.../view/plugins/PluginUiActivity` 承载。
 
 ---
 

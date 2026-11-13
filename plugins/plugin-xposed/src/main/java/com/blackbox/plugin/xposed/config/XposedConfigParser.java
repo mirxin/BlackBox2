@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.config;
+package com.blackbox.plugin.xposed.config;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -13,11 +13,11 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.xposed.XposedLog;
-import xin.micro.blackbox.xposed.XposedPaths;
+import com.blackbox.plugin.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedPaths;
 
 /**
- * 读取并校验 {@code cache/xposed/config.json}。
+ * 读取并校验 {@code <plugin-data>/config.json}。
  *
  * <p>解析策略是「<b>单条容错</b>」：某个模块条目写坏了（缺 id、id 非法、scope 类型不对）
  * 只跳过这一条并打日志，其余模块照常生效；只有整份 JSON 语法错误或
@@ -34,7 +34,7 @@ public final class XposedConfigParser {
     public static final String ID_PATTERN = "[A-Za-z][A-Za-z0-9_.-]*";
 
     /**
-     * 只允许同目录下的普通 APK 文件名，避免 {@code ../../} 越出 cache/xposed。
+     * 只允许同目录下的普通 APK 文件名，避免 {@code ../../} 越出插件数据目录。
      * 管理界面（模块安装）也用这一份规则，保证「装得进去的一定能被加载」。
      */
     public static final String APK_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]*\\.apk";
@@ -142,7 +142,7 @@ public final class XposedConfigParser {
                     + "] 的 \"id\" 缺失或非法（要求 " + ID_PATTERN + "），跳过：" + id);
             return null;
         }
-        // apk 缺省是 <id>.apk，与用户要求的「cache/xposed/xxx.apk」布局一致。
+        // apk 缺省是 <id>.apk，与用户要求的「<plugin-data>/xxx.apk」布局一致。
         String apkName = item.optString("apk", "").trim();
         if (apkName.isEmpty()) {
             apkName = id + ".apk";

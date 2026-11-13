@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.loader;
+package com.blackbox.plugin.xposed.loader;
 
 import java.io.File;
 import java.util.ArrayList;

@@ -1,6 +1,6 @@
 # 01 — plugin-kirito（QQ 检测修补，含 native 的实战插件）
 
-> `:plugin-kirito` 是三个内置插件里**最完整、含 native 的实战范例**：Java 侧用 LSPlant 伪装
+> `:plugin-kirito` 是四个内置插件里**最完整、含 native 的实战范例**：Java 侧用 LSPlant 伪装
 > BlackBox 动态代理的类名、用 DexKit 兜底定位被混淆的腾讯系方法/字段，native 侧用 Dobby 做
 > inline hook。它演示了「插件自己引三方/框架能力下 hook」的完整链路。
 >
@@ -17,7 +17,8 @@
   `plugins/plugin-kirito`，模块名仍平铺）。
 - **`ext.pluginId = 'kirito'`**（`plugins/plugin-kirito/build.gradle:7`），决定 zip 名 `kirito.zip`
   与占位 `applicationId`。
-- **入口**：`mainClass = "com.kirito.plugin.Entry"`，`namespace = 'com.kirito.plugin'`。
+- **入口**：`clientEntryClass = "com.kirito.plugin.Entry"`（**只声明 client**，主进程与服务进程
+  都不加载它），`namespace = 'com.kirito.plugin'`。
 - 目标：修补 QQ / 腾讯系对「虚拟化、注入、动态代理」的检测。`boxplugin.json` 的 description 原文为
   「QQ 相关的检测修补：类名兼容、腾讯系方法/字段 hook（含 DexKit 兜底定位）」。
 
@@ -36,7 +37,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(File)` 里 `System.load(new File(pluginDir, "lib/arm64-v8a/libkirito.so"))`、调 `native_hello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释（`Entry.java:15-28`）；`onEvent` 在 `ON_PREPARE_PROXY` 时 `ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1])`（`Entry.java:30-34`） |
+| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(PluginApi)` 里 `System.load(new File(api.getPluginDir(), "lib/arm64-v8a/libkirito.so"))`、调 `native_hello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释；整个 `onLoad` 包 try/catch(Throwable) → 失败 `return false`；`onEvent` 在 `ON_PREPARE_PROXY` 时 `ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1])`（`Entry.java:30-34`） |
 | `java/com/kirito/plugin/ClassNameCompat.java` | **核心**。用 `LSPlantHook.hookMethod` hook `Class.getName` / `getTypeName` / `getCanonicalName` / `getSimpleName` / `toString`（`ClassNameCompat.java:81-85`），把登记过的动态代理类的名字伪装成被替换的真实类名（`PROXY_NAMES` Map + `spoof`，`ClassNameCompat.java:22-23, 112-138`） |
 | `java/com/kirito/plugin/ObjectCompat.java` | 备用（当前未启用）：hook `Object.getClass` / `Object.toString`，遇 `BinderProxy` 返回其 `getBase()` 的真实 Class / toString，用 `ThreadLocal` 防递归（`ObjectCompat.java:32-94`） |
 | `java/com/kirito/plugin/DexKitScanner.java` | DexKit bridge 与查询解析通用工具：`findMethods(Application, FindMethod)` 用访客 `ClassLoader` 把 `MethodData` 解析成反射 `Method`（`DexKitScanner.java:38-68`）；`bridge(...)` 按 APK 路径缓存 `DexKitBridge`（`DexKitScanner.java:79-93`），`release()` 关 bridge（`DexKitScanner.java:71-77`） |
@@ -47,7 +48,7 @@
 | `cpp/lib/symbol_finder.h` / `symbol_finder.cpp` | `SymbolFinder` 类：从 `/proc/self/maps` 找 so 基址、mmap 解析 ELF 节头，用 GNU hash / ELF hash / 线性缓存三种方式 `FindSymbol(symbol_name)` 返回符号偏移（`symbol_finder.cpp:285-322, 191-281`） |
 | `cpp/lib/example.cpp` | 独立示例（未被 CMakeLists 编译）：`onLibraryLoad` constructor 起线程，`get_libclient_base("libsensorservice.so")` + `SymbolFinder.FindSymbol(...)` 定位 `convertToSensorEvent` 并 `DobbyHookWithProtect` 替换（`example.cpp:104-151`） |
 | `cpp/lib/side_log.h` | `SideLog` 单例后台线程异步日志（`SIDE_LOGI` 宏），供 `example.cpp` 用（`side_log.h:14-120`） |
-| `plugin/boxplugin.json` | 七字段元数据：`apiVersion=1`、`id="kirito"`、`versionCode=2`、`mainClass="com.kirito.plugin.Entry"` |
+| `plugin/boxplugin.json` | 元数据：`apiVersion=2`、`id="kirito"`、`versionCode=3`、`clientEntryClass="com.kirito.plugin.Entry"`（无 `mainEntryClass` / `serviceEntryClass`） |
 | `AndroidManifest.xml` | 占位清单（`android:hasCode="true"` + `android:label="Kirito"`），不参与运行，打包只取 `classes.dex` |
 
 > Dobby 源目录的相对层级容易数错：`plugins/plugin-kirito/src/main/cpp/CMakeLists.txt:10` 用
@@ -151,12 +152,12 @@ gradle/plugin-common.gradle:26
   与 Dobby 自演示。
 - **`src/main/cpp/CMakeLists.txt` 存在即触发 native 打包**：想做纯 Java 插件就别放这个文件
   （见 [02-plugin-boxdebug.md](./02-plugin-boxdebug.md)）。
-- **改包名要同步四处**：`namespace` / java 包目录 / `boxplugin.json` 的 `mainClass` /
+- **改包名要同步四处**：`namespace` / java 包目录 / `boxplugin.json` 的 `clientEntryClass` /
   JNI 符号 `Java_<pkg>_Entry_native_1hello`（`AGENTS_MEMORY.md` §2.1）。kirito 重构时从占位的
   `com.example.plugin` 改成 `com.kirito.plugin`，JNI 符号随之改为
   `Java_com_kirito_plugin_Entry_native_1hello`（`native-lib.cpp:50`），库名 `libkirito.so`。
-- **三铁律与 API_VERSION=1 硬校验**见 [README.md](./README.md)：`compileOnly` / 不混淆 /
-  `id == zip 文件名`；`apiVersion != 1` 直接拒绝加载。
+- **三铁律与 API_VERSION=2 硬校验**见 [README.md](./README.md)：`compileOnly` / 不混淆 /
+  `id == zip 文件名`；`apiVersion != 2` 直接拒绝加载。
 - **Dobby 改页权限不还原**：`AGENTS_MEMORY.md` §5.5-4.1 记过 `DobbyCodePatch` 把目标页强制改成
   r-x 且不还原；`DobbyHookHelper` 的 `DobbyHookWithProtectAndRestore` 才会在 hook 后恢复 RX
   （`DobbyHookHelper.cpp:111-145`）。

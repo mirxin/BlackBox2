@@ -1,19 +1,16 @@
 
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
--keep class xin.micro.blackbox.client.plugins.** { *; }
+# 插件 ABI 与加载器：宿主按 boxplugin.json 里的入口类名字符串反射加载，
+# 插件侧又按这些类型做 instanceof 判定，名字一改就全部失效。
+-keep class xin.micro.blackbox.share.plugins.** { *; }
 -keep class xin.micro.blackbox.lsplant.** { *; }
 -keep class xin.micro.blackbox.client.hook.BinderProxy { *; }
 -keep class xin.micro.blackbox.dexkit.** { *; }
 
-# Xposed 支持：模块侧的 de.robv.android.xposed.* 是**对外 ABI** —— 模块 APK 由
-# 用户自己编译，里面的类名/方法名/字段名都是按未混淆的名字写死的；宿主 release
-# 一混淆，模块的 hookMethod / XC_MethodHook 覆写就会全部失效（NoSuchMethodError /
-# 抽象方法未实现）。同理 XposedHookEngine 里 LSPlant 的 JNI 入口按类名查找。
--keep class de.robv.android.xposed.** { *; }
--keep class xin.micro.blackbox.xposed.** { *; }
-# 模块实现入口接口时用的是运行时 instanceof 判定，接口与实现都必须保留名字
--keep interface de.robv.android.xposed.** { *; }
+# Xposed 支持已经搬进 plugins/plugin-xposed 插件，宿主 APK 里不再有
+# de.robv.android.xposed.* —— 插件不跑 R8（见 gradle/plugin-common.gradle），
+# 所以这些名字天然不会被混淆，不需要在这里 keep。
 
 # Xposed 模块的类加载器对「非框架类」是子优先（XposedModuleClassLoader），但模块
 # 没打包的依赖仍然会回退到宿主。宿主 APK 里的 Kotlin 标准库如果被 R8 改了名

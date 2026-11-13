@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.hook;
+package com.blackbox.plugin.xposed.hook;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Member;
@@ -14,7 +14,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import xin.micro.blackbox.lsplant.HookCallback;
 import xin.micro.blackbox.lsplant.HookHandle;
 import xin.micro.blackbox.lsplant.LSPlantHook;
-import xin.micro.blackbox.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedLog;
 
 /**
  * Xposed 方法 hook 的唯一实现点。

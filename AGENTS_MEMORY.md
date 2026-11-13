@@ -24,15 +24,15 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 
 | 路径 | 内容 |
 |---|---|
-| `app/` | 宿主 App（UI、应用列表、设置、插件/Xposed 管理），namespace `xin.micro.blackboxa` |
+| `app/` | 宿主 App（UI、应用列表、设置、插件管理 + 通用插件界面容器 `PluginUiActivity`），namespace `xin.micro.blackboxa` |
 | `Bcore/src/` | `BlackBoxCore` 入口 + `server/`（进程/包/Activity/广播/Job/账户/定位/link 服务端）+ `main/jni/`（宿主 `libbmlink.so`：`bmlink.cpp` + **service 专属**的 `link/link_service.*`、`link/link_ancestry.*`，见 §4.7） |
-| `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 50 个目录 + `delegate/` + `fixer/`）、`provider/`、`env/`、`plugins/`、`managers/`、`stub/` |
-| `Bcore/box-xposed/` | Xposed 支持：`config/`（`cache/xposed/config.json` 解析 + 原样读写 + 作用域）、`loader/`、`manage/`、`hook/XposedHookEngine`（**唯一**用 LSPlant 的地方）、模块侧 `de.robv.android.xposed.*` API，见 §3.7 |
-| `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、`server/` 共享接口（26 个 `.aidl`）、`utils`（`ProcessCore`、`BuildCompat`…） |
+| `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 50 个目录 + `delegate/` + `fixer/`）、`provider/`、`env/`、`managers/`、`stub/`。**插件 ABI 已不在这里**（搬到 `box-share/plugins/`），只保留事件派发 |
+| `Bcore/box-share/.../share/plugins/` | **插件 ABI**（七类）：`BlackBoxPlugin` / `PluginApi` / `PluginDescriptor` / `PluginEvent` / `PluginManager` / `PluginUiPage` / `PluginHost`；加载点在 `ProcessCore.init()`，见 §3.6 |
+| `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、`server/` 共享接口（26 个 `.aidl`）、`utils`（`ProcessCore`、`BuildCompat`…）、**`plugins/` 插件 ABI**（见上） |
 | `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,config,lsplant}` + `vmcore.cpp`；`jni/link/` 只放访客侧 + 两端共用源码（`link_client.*` / `link_hidden.*` / `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
-| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，纯 Java，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，含最小 native 示例） |
+| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，纯 Java，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7） |
 | `gradle/` | `consumer-rules.pro`（唯一 R8 规则）+ `package-plugin.gradle` + `plugin-common.gradle`（插件公共构建脚本） |
 | `docs/doc/` | 8 篇早期设计文档：`Hooks_About.md`、`Hooks_AboutBinder.md`、`proxyX-readme.md`、`plugin_ai.md`、`Server_manager-readme.md`、`AboutLaunchApk{,2}.md`、`README_UESLESS.md` |
 | `docs/` | `link.md`（native link 全量文档）、`new-struct.md`、`struct/`（44 篇架构文档，入口 `docs/struct/README.md`，见 §7） |
@@ -41,11 +41,11 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 模块依赖（以 `build.gradle` 实际声明为准，`Bcore/module.md` 是理想分层方向）：
 
 ```
-app → Bcore, box-share, box-client, box-xposed（box-client 对它是 implementation，不传递）
+app → Bcore, box-share, box-client
 Bcore → android-mirror, box-share, box-client, box-native
-box-client → android-mirror, box-share, box-native, box-xposed
-box-xposed → box-share, box-native        box-share → android-mirror
-plugin-* → box-client, box-native（compileOnly）
+box-client → android-mirror, box-share, box-native
+box-share → android-mirror
+plugin-* → box-share, box-client, box-native（全部 compileOnly）
 ```
 
 **插件模块的 Gradle 路径是平铺的**：源码在 `plugins/plugin-xxx/`，但 `settings.gradle` 用
@@ -76,7 +76,8 @@ plugin-* → box-client, box-native（compileOnly）
   Stream、`List.of` 等**；需要函数式参数时在类内自定义 `interface`。
 - 根目录 `binst.sh` / `brun.sh` / `crun.sh` 是开发者本地脚本（安装/启动/清理），默认不要动。
 - `DEVELOPER.md` 三条硬约束：**① `PathRedirect.java` 是 `io/redirect.cpp` 的 Java 实现，逻辑改动
-  必须两边同步；② lsplant 只给插件用，主项目内禁止（`box-xposed` 是唯一例外，见 §3.7）；
+  必须两边同步；② lsplant 只给插件用，主项目内禁止（此前 `box-xposed` 是唯一例外，现在它也已经是
+  插件 `plugins/plugin-xposed`，**规则再无例外**，见 §3.7）；
   ③ native 覆盖原生 ELF 直接执行，有些进程里没有 Java 空间。** 另有总则：时刻清理淘汰代码，
   不向后兼容。
 
@@ -97,13 +98,15 @@ apply from: rootProject.file('gradle/plugin-common.gradle')
 - 产物是 **zip 不是 APK**：`./gradlew :plugin-kirito:packagePlugin` →
   `plugins/plugin-kirito/build/outputs/plugin/kirito.zip`（`boxplugin.json` + `classes.dex` + `lib/arm64-v8a/*.so`）。
 - 三条不能破的约定：
-  1. 依赖只能用 `compileOnly` 引 `:Bcore:box-client` / `:Bcore:box-native`。用 `implementation`
-     会把 `BlackBoxPlugin` 接口再打一份进插件 dex，宿主 `instanceof` 直接失败。
+  1. 依赖只能用 `compileOnly` 引 `:Bcore:box-share` / `:Bcore:box-client` / `:Bcore:box-native`。
+     用 `implementation` 会把 `BlackBoxPlugin` 接口再打一份进插件 dex，宿主 `instanceof` 直接失败。
   2. **不能开混淆**（公共脚本已把 debug/release 的 `minifyEnabled` 都钉死 false）：宿主按
-     `boxplugin.json` 的 `mainClass` 字符串反射加载。
+     `boxplugin.json` 的 `clientEntryClass` / `mainEntryClass` / `serviceEntryClass` 字符串反射加载。
   3. **`boxplugin.json` 的 `id` 必须等于 zip 文件名**（§3.6）。
-- 改包名要同步四处：`namespace` / java 包目录 / `boxplugin.json` 的 `mainClass` /
-  JNI 符号 `Java_<pkg>_Entry_<method>`。
+- 改包名要同步四处：`namespace` / java 包目录 / `boxplugin.json` 的三个 `*EntryClass` /
+  JNI 符号 `Java_<pkg>_<Class>_<method>`。
+- **`apiVersion` 必须是 2**（`PluginManager.API_VERSION = 2`）。api2 = 三进程入口 + `PluginApi`
+  + 界面注册；api1 的 `mainClass` / `onLoad(File)` 已删，老插件必须重新打包。
 - Kotlin：三个插件当前**全是纯 Java**，公共脚本也不加 `kotlin-stdlib`。但 AGP 9 的
   `android.builtInKotlin` 默认开启，往 `src/main/{java,kotlin}` 放 `.kt` 会直接编。
   ⚠️ **宿主从 `0.8.16`（`8af4cf0`）起已移除所有 `kotlin-stdlib` 依赖**（`ext.kotlinVersion = '2.2.10'`
@@ -194,7 +197,7 @@ target_compile_definitions(vmcore    PRIVATE _GNU_SOURCE)
   |---|---|
   | `:149` | `HiddenApiBypass.addHiddenApiExemptions("")` → **隐藏 API 反射基本可用** |
   | `:153-154` | `ProcessCore.init` / `getProcessType` |
-  | `:156-159` | Main 分支：`initJarEnv` + `syncInstalledPlugins` |
+  | `:156-159` | Main 分支：`initJarEnv`（插件同步/加载已在 `ProcessCore.init` 里做） |
   | `:175` | `DaemonService.start`，**对所有进程**（注释 :161-174：避开 Android 11+ Cached Apps Freezer 的 `Transaction failed because process frozen`，且必须早于 `HookManager.init`，否则虚拟 AMS 改写 `bindService` 导致保活失败） |
   | `:179` | 非 Server 进程走 `DaemonService.keepAlive` |
   | `:185` | Server（`:black`）走 `LinkEncapsulation.init()` |
@@ -425,68 +428,121 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
   `getAppActiveNotifications`，全部 `ReplaceCallingPkgMethodHook`；
   `getBubblePreferenceForPackage(String pkg,int uid)` 用 `ReplaceUidAndPackageMethodHook(name, 0)`。
 
-### 3.6 插件系统（`box-client/.../plugins/` + `plugins/` 源码目录）
+### 3.6 插件系统（`box-share/.../share/plugins/` + `plugins/` 源码目录）
 
-四个类构成全部 ABI：`BlackBoxPlugin`（`boolean onLoad(File pluginDir)` +
-`default void onEvent(PluginEvent, Object...)`）、`PluginDescriptor`、`PluginEvent`、`PluginManager`。
+**七个类构成全部 ABI**，都在 `Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/`：
 
-- **`API_VERSION = 1` 是硬校验**（`PluginManager.java:39`，比较在 `:399` 之前）：`boxplugin.json` 的
-  `apiVersion != 1` 直接拒绝加载。api1 只提供事件回调，**没有**任何「读内存 / 下 hook」的宿主 API
-  —— 插件要 hook 就自己用 lsplant / Dobby（`compileOnly` 引 `:Bcore:box-native`）。
-- **七个**必填字段（`readDescriptor`，`:377`）：`apiVersion`、`id`、`name`、`description`、
-  `versionCode`、`dex`、`mainClass`；少一个或类型不对就抛 `IOException`，插件被静默忽略
-  （日志 `Ignoring invalid plugin archive`）。
-- **`id` 必须等于 zip 文件名**（`:399` `if (!expectedId.equals(id) ...)`），`isValidId`(:506) =
-  `[A-Za-z][A-Za-z0-9_.-]*`。这条是插件最常见的手工错误：改 `boxplugin.json` 的 id 忘了改产物名。
+| 类 | 关键成员 |
+|---|---|
+| `BlackBoxPlugin` | `boolean onLoad(PluginApi api)` + `default void onEvent(PluginEvent, Object...)` |
+| `PluginApi` | `getPluginId/ getPluginDir / getPluginDataDir / getVirtualRoot / getHostContext / getProcessType / isMainProcess / isClientProcess / isServerProcess / getHostPackageName / getDescriptor / registerUi` |
+| `PluginDescriptor` | `apiVersion,id,name,description,versionCode,dex,clientEntryClass,mainEntryClass,serviceEntryClass` + `enabled`；`getEntryClass(ProcessType)` / `hasAnyEntry()` / `describeEntries()` |
+| `PluginEvent` | 七个事件（见下表） |
+| `PluginManager` | 安装 / 启停 / files→cache 同步 / 解压 / 反射加载 / 派发 / 界面注册表 |
+| `PluginUiPage` | `getTitle(Context)` / `createView(Activity)` / `default onAttachHost(PluginHost)` |
+| `PluginHost` | `pickFile(String, FilePickCallback)` / `toast(CharSequence)` |
+
+> ABI 从 `box-client/.../client/plugins/` 搬到 `box-share` 的原因：加载点从
+> `ClientMain` 下移到 `ProcessCore.init()`，而 `ProcessCore` 在 box-share 里，反向依赖不可能。
+> `box-client` 现在只保留事件**派发**（`BClient` / `ClassInvocationStub` / `BinderInvocationStubX`）。
+
+- **`API_VERSION = 2` 是硬校验**：`boxplugin.json` 的 `apiVersion != 2` 直接拒绝加载。
+  **api 1 已不兼容**（老字段 `mainClass`、老签名 `onLoad(File)` 都已删除）。
+- **六个必填字段**（`readDescriptor`）：`apiVersion`、`id`、`name`、`description`、`versionCode`、`dex`；
+  外加三个**可空**入口 `clientEntryClass` / `mainEntryClass` / `serviceEntryClass`，**至少一个非空**。
+  少一个必填、类型不对或三个入口全空都抛 `IOException`，插件被静默忽略（`Ignoring invalid plugin archive`）。
+- **三进程入口**：宿主按当前 `ProcessType` 只 `loadClass` 对应的那一个，其余入口在本进程里根本不解析。
+  | 字段 | `ProcessType` | 用途 |
+  |---|---|---|
+  | `clientEntryClass` | `BAppClient`（`:pN`） | hook 访客，绝大多数插件只用这个 |
+  | `mainEntryClass` | `Main` | 唯一有 UI 的进程：`registerUi(...)`、读写配置 |
+  | `serviceEntryClass` | `Server`（`:black`） | 参与系统服务代理 / 进程管理才需要 |
+  同一个插件在不同进程是**不同对象**，静态状态不共享，跨进程共享必须落盘（`getPluginDataDir()`）。
+- **`id` 必须等于 zip 文件名**（`if (!expectedId.equals(id) ...)`），`isValidId` = `[A-Za-z][A-Za-z0-9_.-]*`。
+  改 `boxplugin.json` 的 id 忘了改产物名是最常见的手工错误。
+- **加载点只有一个：`ProcessCore.init(Context)`**（`ProcessCore` 里有私有 `loadPlugins(Context)`）：
+  | `ProcessType` | 行为 |
+  |---|---|
+  | `Main` | 先 `PluginManager.syncInstalledPlugins(context)`，再 `loadPluginsFor(context, Main)` |
+  | `Server` | 直接 `loadPluginsFor(context, Server)` |
+  | `BAppClient` | **只记 `pendingClientLoadContext`**，等第一次 `dispatchEvent` 时 `ensureClientPluginsLoaded()` 才加载 |
+  BAppClient 必须延迟：`ProcessCore.init()` 在 `ClientMain.init()` 的 `VMCore.load()` **之前**跑，
+  那时 `libvmcore` 还没加载，插件里的 `LSPlantHook` / `DexKitCompat` 会 `UnsatisfiedLinkError`。
+  加载完再按 type 派发 `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT`（BAppClient 的 `ON_CLIENT_INIT` 由
+  `BClient.initProcess` 派发）。
+- **`loadPluginsFor` 里 `getEntryClass(type) == null` 是安静 `continue`**，不是错误：本进程没声明入口是
+  正常情况，打日志会淹没真正的问题。
 - 目录：安装包放 `context.getFilesDir()/plugins/<id>.zip`；运行期从
-  `BEnvironmentX.PrivateRoot.Cache.getDir()/plugins/*.zip` 读（`:303`）、解压到 `<cache>/<id>`，
-  `syncInstalledPlugins`(:185) 负责 files→cache 的同步与孤儿清理。`importPlugin`(:138) **先写
-  `<id>.zip.importing`(:152) 再改名**，避免半个 zip 被当成合法插件。
-- 加载（`loadPlugins`:231）：`DexClassLoader(dex, <pluginDir>/odex, nativePath, BlackBoxPlugin.class.getClassLoader())`
-  → `loadClass(mainClass)` → `isAssignableFrom` 校验 → `onLoad(pluginDir)`；返回 `false` 即放弃
+  `BEnvironmentX.PrivateRoot.Cache.getDir()/plugins/*.zip` 读、解压到 `<cache>/<id>`，
+  `syncInstalledPlugins` 负责 files→cache 的同步与孤儿清理。`importPlugin` **先写
+  `<id>.zip.importing` 再改名**，避免半个 zip 被当成合法插件。
+  **持久化目录是 `<cache>/plugin-data/<id>/`**（`PluginManager.getPluginDataDir(id)` / `PluginApi.getPluginDataDir()`），
+  与解压目录 `<cache>/<id>` 分开：**解压目录每次插件升级都会删掉重建，不能往那里写配置**。
+- 加载：`DexClassLoader(dex, <pluginDir>/odex, nativePath, BlackBoxPlugin.class.getClassLoader())`
+  → `loadClass(entryClassName)` → `isAssignableFrom` 校验 → `onLoad(api)`；返回 `false` 即放弃
   （`Plugin declined loading`），**没有重试**。dex 与 `lib/**.so` 在加载前被 chmod 成只读。
-- **启用 / 禁用 = 改文件名**（`DISABLED_SUFFIX = ".disable"`:51，`setPluginEnabled`）：禁用即
+- **启用 / 禁用 = 改文件名**（`DISABLED_SUFFIX = ".disable"`，public）：禁用即
   `<id>.zip` → `<id>.zip.disable`，启用反向改名。**没有状态文件**，状态一律由文件名推导。
   - `getInstalledPlugins` 两种后缀都扫，`PluginDescriptor.enabled` 由文件名决定 → UI 能列出被禁用的；
   - `loadPlugins` 只扫 `.zip`，禁用插件天然不加载；
   - `syncInstalledPlugins` 不把 `.zip.disable` 同步进 cache，且清理循环会删掉它残留的 cache 副本与
-    `<cache>/<id>` 解压目录 —— 这就是「禁用后重启虚拟应用即不生效」的实现点；
-  - 禁用前已在运行的进程不会卸载（见下条）。
-- 宿主侧 UI：`PluginManagerActivity` 用 `RecyclerView` + `PluginAdapter`（`item_plugin.xml`，右侧
-  `SwitchCompat`），滑动开关调 `setPluginEnabled`；切换失败会 `refreshPlugins()` 把开关拨回真实状态。
+    解压目录 —— 这就是「禁用后重启虚拟应用即不生效」的实现点；
+  - 禁用前已在运行的进程不会卸载。
+- 宿主侧 UI：`app/.../view/plugins/PluginManagerActivity`（`RecyclerView` + `PluginAdapter` +
+  `item_plugin.xml`，右侧 `SwitchCompat` 启停、点击进入插件界面、长按删除）；
+  插件界面由 `app/.../view/plugins/PluginUiActivity`（`implements PluginHost`）承载 —— 插件 zip 里
+  **只有 classes.dex，没有 res / Activity 清单项**，所以插件 UI 必须是纯代码 View。
 - 事件（`PluginEvent`）：
 
-  | 事件 | args |
-  |---|---|
-  | `ON_CLIENT_INIT` | `[0]` `ClientConfig` |
-  | `ON_CLIENT_BIND_APPLICATION` | `[0]` packageName、`[1]` processName |
-  | `AFTER_APPLICATION_CREATE` | `[0]`、`[1]`、`[2]` guest `Application` |
-  | `ON_PREPARE_PROXY` | `[0]` 代理 Class、`[1]` 真实 Class（`ClassInvocationStub.java:84`；binder 级的 `BinderInvocationStubX` 会连发两次） |
+  | 事件 | 派发点 | args |
+  |---|---|---|
+  | `ON_MAIN_PROCESS_INIT` | `ProcessCore.loadPlugins`（Main） | `[0]` `Context` |
+  | `ON_SERVICE_INIT` | `ProcessCore.loadPlugins`（Server） | `[0]` `Context` |
+  | `ON_CLIENT_INIT` | `BClient.initProcess` 尾部 | `[0]` `ClientConfig` |
+  | `ON_CLIENT_BIND_APPLICATION` | `BClient.bindApplication(pkg, proc)` 第一行 | `[0]` packageName、`[1]` processName |
+  | `BEFORE_APPLICATION_CREATE` | `BClient.handleBindApplication`，`logGuestApkState` 之后、`LoadedApk.makeApplication` **之前** | `[0]`、`[1]`、`[2]` 访客 `ClassLoader`、`[3]` 访客 `ApplicationInfo` |
+  | `AFTER_APPLICATION_CREATE` | 访客 `Application` 创建之后 | `[0]`、`[1]`、`[2]` 访客 `Application` |
+  | `ON_PREPARE_PROXY` | `ClassInvocationStub` / `BinderInvocationStubX` | `[0]` 代理 Class、`[1]` 真实 Class（binder 级会连发两次） |
 
-  派发点在 `BClient.java`：`ON_CLIENT_INIT` `:178`、`ON_CLIENT_BIND_APPLICATION` `:275`、
-  `AFTER_APPLICATION_CREATE` `:547`（第三个参数就是 guest `Application`，插件要 `Class.forName`
-  访客类必须用它的 `getClassLoader()` —— 插件自己的父加载器是宿主的，看不到访客 APK）。
-  `onEvent` **不在主线程**（随 hook 点走），插件自己做线程切换；单个插件抛异常只被 catch 记日志；
-  `dispatchEvent`(:292) 是唯一入口。
+  **`BEFORE_APPLICATION_CREATE` 是插件装 Xposed 类框架的唯一正确时机**：晚于 `makeApplication` 就会
+  错过访客 `Application` 的 `attachBaseContext`，典型表现是「模块日志有、hook 不生效」。
+  插件要 `Class.forName` 访客类必须用 `[2]` 那个 `ClassLoader`（插件自己的父加载器是宿主的，
+  看不到访客 APK）。`onEvent` **不在主线程**（随 hook 点走），插件自己做线程切换；
+  单个插件抛异常只被 catch 记日志；`dispatchEvent` 是唯一入口。
 - **插件没有 unload**：`LOADED_PLUGINS` 只增不减，`removePlugin` 只删磁盘文件，已加载的类留在进程里
   直到退出。插件的静态状态要自己保证幂等。
-- 加载时机：`client/ClientMain.java` 的 `PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())`
-  —— 在 `VMCore.load()` / `VMCore.native_fakeBuild()` 之后（**没有** `Loader.hookLog()` 这一步，那是旧版说法）。
-  所以在 `onLoad` 里 native 侧已可用（`VMCore` 已 load），但**还没到 `AFTER_APPLICATION_CREATE`**，
-  此时拿不到 guest Application，要等事件。
-- 宿主侧 UI 入口：`app/.../view/plugins/PluginManagerActivity.java`。
 - DexKit 在插件里用：`System.loadLibrary("dexkit")` 必须显式调（`DexKitCompat` 已封装），
   bridge 很贵，按需开、用完关、结果缓存。
 
-### 3.7 Xposed 支持（`Bcore/box-xposed/`）
+### 3.7 Xposed 支持（`plugins/plugin-xposed/`，**已插件化**）
 
-独立 Gradle 模块，被 `box-client` 以 `implementation` 依赖，唯一调用点是
-`BClient.handleBindApplication`（在 `LoadedApk.makeApplication` **之前**）。完整文档见
-`Bcore/box-xposed/README.md`，这里只记读代码看不出来的部分。
+以前是核心模块 `Bcore/box-xposed/`（被 `box-client` 以 `implementation` 依赖，唯一调用点是
+`BClient.handleBindApplication` 里硬编码的 `XposedSupport.install(...)`）。现在它是**普通插件**
+`:plugin-xposed`（`plugins/plugin-xposed/`，包名 `com.blackbox.plugin.xposed`），宿主**完全不知道
+Xposed 存在**。完整文档见 `docs/struct/40-plugins/04-plugin-xposed.md`，这里只记读代码看不出来的部分。
+
+**插件化改了什么**
+- 两个入口：`clientEntryClass = com.blackbox.plugin.xposed.ClientEntry`（在
+  `PluginEvent.BEFORE_APPLICATION_CREATE` 里调 `XposedSupport.install(...)`）、
+  `mainEntryClass = com.blackbox.plugin.xposed.MainEntry`（`api.registerUi(new XposedUiPage(...))`）。
+  **没有** `serviceEntryClass`。
+- 宿主里所有 xposed 相关代码已删除：`box-client` / `app` 不再依赖它、`gradle/consumer-rules.pro`
+  里 `xin.micro.blackbox.xposed.**` 与 `de.robv.android.xposed.**` 的 keep 段已删（插件不跑 R8）、
+  `app/.../view/xposed/XposedManagerActivity` + `XposedModuleAdapter` + `item_xposed_module.xml` +
+  `menu_main.xml` 的 `main_xposed` 全部删掉。管理界面现在是插件的 `XposedUiPage`（纯代码 View），
+  由宿主通用 `PluginUiActivity` 承载。
+- **代价**：插件没装 / 没启用 = **Xposed 完全没有**。这是插件化的本意。
+- `de.robv.android.xposed.*` 包名**保持不变**（它是所有现成模块的编译期 ABI），文件搬到
+  `plugins/plugin-xposed/src/main/java/de/robv/android/xposed/`。
+- `XposedPaths` 改成**注入式**：`init(File pluginData, File virtual)` 由入口在 `onLoad` 里调，
+  不再 import `BEnvironmentX`（插件只能用 `share.plugins` 这套 ABI）。
 
 **路径与配置**
-- `<virtual>/cache/xposed/`（`XposedPaths.root()`）。`config.json`、模块归档 `xxx.apk` 都在这一层；
-  解压产物在 `lib/<id>/`（native）与 `odex/<id>/`（DexClassLoader）。整个宿主**共享一份**。
+- `<virtual>/cache/plugin-data/xposed/`（`PluginApi.getPluginDataDir()`，`XposedPaths.root()`）。
+  `config.json`、模块归档 `xxx.apk` 都在这一层；解压产物在 `lib/<id>/`（native）与 `odex/<id>/`
+  （DexClassLoader），只在 chmod 只读失败时才用 `dex/<id>/`。整个宿主**共享一份**。
+- **老目录 `<virtual>/cache/xposed/` 会被自动迁移**（`XposedPaths.migrateLegacy`：新目录还没有
+  `config.json` 时把老目录的 `config.json` 与 `*.apk` 拷过来，失败静默），否则老用户升级后「模块全没了」。
 - **config.json schema**：`{apiVersion:1, enabled:bool, modules:[{id, apk, enabled, scope}]}`。
   `id` 正则 `[A-Za-z][A-Za-z0-9_.-]*`、`apk` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.-]*\.apk`（防路径穿越），
   `apk` 缺省 = `<id>.apk`。**解析单条容错**：坏条目跳过并打日志，只有 JSON 语法错或
@@ -499,14 +555,15 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
   不看 AndroidManifest 的 meta-data。
 
 **LSPlant 与 hook 链**
-- **DEVELOPER.md 的 lsplant 禁令有唯一例外**：`hook/XposedHookEngine.java` 是全项目唯一 import
-  `xin.micro.blackbox.lsplant.*` 的地方（`de.robv.android.xposed.XposedBridge` 只转调它）。
-  以后换 hook 后端只改这一个文件。**不要在别处再 import lsplant。**
+- **DEVELOPER.md 的 lsplant 禁令现在没有例外**：`plugins/plugin-xposed/src/main/java/com/blackbox/plugin/xposed/hook/XposedHookEngine.java`
+  是全项目唯一 import `xin.micro.blackbox.lsplant.*` 的地方（`de.robv.android.xposed.XposedBridge`
+  只转调它），而它已经在插件里、不在宿主核心。以后换 hook 后端只改这一个文件。
+  **不要在别处再 import lsplant。**
 - **一个目标方法只能有一条 LSPlant hook**：引擎维护 `Member → 回调链`，第一次 hook 时装 LSPlant，
   后续只往链上加，链空了才 unhook。回调按 `priority` **降序**（`PRIORITY_HIGHEST=10000` 最先），
   同 priority 按注册顺序（不可变快照，调用期间不持锁，否则回调里再 hook 会死锁）。
-- **依赖方向不能反**：`box-client → box-xposed → {box-share, box-native}`。box-xposed 拿不到
-  `BClient`（会成环），所以包名/进程名由调用方传参；`XSharedPreferences` 找模块配置时直接扫
+- **依赖方向**：插件 → `{box-share, box-client, box-native}`（全部 `compileOnly`）。插件拿不到
+  宿主内部类，所以包名/进程名由事件参数传入；`XSharedPreferences` 找模块配置时直接扫
   `<virtual>/data/user/*/<pkg>/shared_prefs/`，不走 `BEnvironmentX.PrivateRoot.Data.App`。
 - **与真实 Xposed 的差异**：没有 zygote —— `handleLoadPackage` 是**每进程一次**（一个应用 N 个
   进程 = N 次）、`initZygote` 也是每进程一次且 `startsSystemServer` 恒 false；**资源替换未实现**
@@ -561,7 +618,7 @@ XCallback.Param` —— 模块会 `param.getExtra()`，这些类型/继承关系
 - **模块 APK 必须先去掉写位才能喂给 DexClassLoader**。ART 的 `DexFile.openDexFileNative` 一进来就
   `access(W_OK)`，可写就抛 `SecurityException: Writable dex file '…' is not allowed.`；从外部推/导入的
   APK 权限通常是 `0664`。两处处理：导入时 `chmod 0444`（`importModule`），运行期兜底
-  `XposedModuleLoader.ensureReadableDex`（chmod 不生效就复制到 `cache/xposed/dex/<id>/` 再加载）。
+  `XposedModuleLoader.ensureReadableDex`（chmod 不生效就复制到 `<plugin-data>/dex/<id>/` 再加载）。
   **`dex/<id>/` 不能并到 `odex/<id>/`**：后者是 DexClassLoader 的 dex 输出目录，塞 `.apk` 会被 ART
   当待优化产物扫到。
 - **解压 native 库的 EACCES 坑**：旧实现把 `.so` chmod 成 `0444` 后，下次 `new FileOutputStream(target)`
@@ -586,12 +643,17 @@ XCallback.Param` —— 模块会 `param.getExtra()`，这些类型/继承关系
   走 `PackageManager.getPackageArchiveInfo`，不加载代码），高于 82 标「可能加载失败」；同时显示
   「N 个入口 / native / classes.dex」诊断行，点击模块弹详情并可一键复制。
 
-**管理界面（`app` 侧）**
-- 入口在 `MainActivity` 溢出菜单 `main_xposed`（`menu_main.xml`，用户选的是「加到现有溢出菜单」而不是
-  新建 DrawerLayout），页面是 `app/.../view/xposed/XposedManagerActivity`（纯代码 LinearLayout，风格与
-  `PluginManagerActivity`/`LinkProcessActivity` 一致，列表行才用 `res/layout/item_xposed_module.xml`）。
-  手势：**点击改作用域、长按删除**、右侧开关启停。
-- **管理逻辑全在 `manage/XposedModuleManager`**，`app` 不碰文件与 JSON。三条容易写错的约定：
+**管理界面（插件里的 `XposedUiPage`，不再是 `app` 的 Activity）**
+- 宿主侧的 `XposedManagerActivity` **已删除**（连同 `menu_main.xml` 的 `main_xposed`、
+  `item_xposed_module.xml`、`strings.xml` 的 `xposed_*`）。插件在主进程入口
+  `api.registerUi(new XposedUiPage(...))` 注册，宿主用通用 `PluginUiActivity`（`implements PluginHost`）
+  承载 —— 用户从插件列表点「进入」就到这里。
+- `XposedUiPage` 是**纯代码 View**（`ScrollView` + `LinearLayout` + `Button` + `CheckBox` +
+  `AlertDialog`），**只用 framework 控件**：插件 zip 里没有 res，也拿不到 appcompat 的
+  `RecyclerView`/`SwitchCompat` 运行期保证。手势：**点击看详情、长按删除**、右侧 `CheckBox` 启停；
+  详情弹框里「作用域」→ 多行 EditText 填包名（一行一个，留空 = 全部应用）。
+  文件选择走 `PluginHost.pickFile("*/*", callback)`，Toast 走 `PluginHost.toast(...)`。
+- **管理逻辑全在插件的 `manage/XposedModuleManager`**，`XposedUiPage` 不碰文件与 JSON。三条容易写错的约定：
   1. **启停只改 `modules[].enabled`，不改 APK 文件名**（用户拍板）。与插件系统
      `<id>.zip ↔ <id>.zip.disable` **相反**，照抄插件实现会写出运行期不认的孤儿文件。
   2. **编辑走 `XposedConfigJson`（JSONObject 原地改 + 固定键序输出 + tmp→rename 原子替换），
@@ -600,10 +662,11 @@ XCallback.Param` —— 模块会 `param.getExtra()`，这些类型/继承关系
      底层 HashMap，`toString(2)` 每次进程键序都不同。
   3. **先落 APK 再写 config**（反了会留下「配置有、文件无」的条目，每次启动打 `apk missing`）；
      导入失败要同时删临时文件与 APK。`removeModule` 还要清 `lib/<id>`、`odex/<id>`、`dex/<id>`。
-- **`app` 必须显式 `implementation project(':Bcore:box-xposed')`**：box-client 对它是
-  `implementation`、不传递。
+- **`app` / `box-client` 都不再有 `box-xposed` 依赖**：Xposed 是插件（`:plugin-xposed`），
+  宿主里没有任何 xposed 包。`app` 也不需要它 —— 管理界面由插件通过 `PluginApi.registerUi` 注册。
 - **`config.json` 损坏时管理界面弹框而不是显示空列表**：空列表会诱导用户重新导入、把原配置覆盖掉。
-  `refreshModules()` 用 `configErrorDialogShowing` 防 `onResume` 重复叠加弹框。
+  `XposedUiPage` 用一个 `configErrorDialogShowing` 标志防重复叠加弹框（原来 `onResume` 每次都会触发
+  刷新，现在改成显式「刷新」按钮 + 首次进入时刷新）。
 
 **⚠️ `javac -cp android.jar` 验证不到「JDK 有、android.jar 没有」的方法**
 JDK 21 的 `--release` / `-source 21` 会让 `java.*` 从 **JDK 的 platform module** 解析，android.jar
@@ -905,14 +968,48 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
 `only_use_system_oat_files_` 为 false（只有 `ProcessList` 对 embedded-dex 应用、或
 privileged+OOB 应用才置 `ONLY_USE_SYSTEM_OAT_FILES`），所以 oat 可以按 executable 打开。
 
+**两道上游闸门（2026-11-13 实测确认，比 CLC 更靠前，任意一道为真就完全拿不到编译代码）**：
+
+1. **访客 APK 是 `FLAG_DEBUGGABLE` → PMS 永不编译到 verify 以上**。
+   `PackageDexOptimizer.getRealCompilerFilter`
+   （`services/core/java/com/android/server/pm/PackageDexOptimizer.java:648-679`）：
+   `vmSafeModeOrDebuggable = isVmSafeMode() || isDebuggable()` → 为真直接
+   `getSafeModeCompilerFilter(target)`，而 `CompilerFilter::GetSafeModeFilterFrom`
+   （`libartbase/base/compiler_filter.cc:121-140`）把 `space/speed/everything` 及其 profile 变体
+   **全部降成 `verify`**。注意这行判断排在 `isUsedByOtherApps`（→ `pm.dexopt.shared=speed`）
+   **之前**，所以「访客 dex 被宿主加载」这条也救不回来；连 `cmd package compile -m speed -f` 也降级
+   （实测 `dumpsys package dexopt` 输出 `[status=verify] [reason=cmdline]`）。
+2. **宿主进程是 Java-debuggable → ART 整体忽略 AOT 代码**。
+   `ProcessList.startProcess`（`services/core/java/com/android/server/am/ProcessList.java:1893-1900`）
+   看到 `FLAG_DEBUGGABLE` 就置 `Zygote.DEBUG_JAVA_DEBUGGABLE`，
+   `dalvik_system_ZygoteHooks.cc:207-210` → `runtime->SetJavaDebuggable(true)`；
+   然后 `ClassLinker::ShouldUseInterpreterEntrypoint`（`art/runtime/class_linker.cc:3362-3405`）
+   `if (runtime->IsJavaDebuggable())` 直接 `return true`（除非 JIT code cache 已含该 PC）
+   —— **只信 JIT，不执行任何 AOT 代码**。连带 `OatFileBase::ShouldUnquickenVDex()`
+   （`oat_file.cc:276-287`）为真 → vdex 被 unquicken，**连 quickened 指令这个确定性收益也没了**。
+
+   → 所以 **debug 包测不出 AOT 收益，必须打 release 包**；访客 APK 若带 debuggable 标志
+   （`generateApplicationInfo` 原样透传，项目不强制剥离）则无论宿主如何都只能拿到 verify。
+
 **验证办法**：`GuestOatProbe`（`box-client/.../hook/env/GuestOatProbe.java`，在
-`BClient.handleBindApplication` 里 `ensureApacheHttpLoaded` 之后调用）打 `GuestOatProbe` 标签：
-- `oat dir .../oat/arm64 readable=... entries=N` + 每个文件 size：产物在不在、权位够不够读。
-- `status <apk> -> ...`：`DexFile.getDexFileStatus` 的输出。**注意它传 `context=nullptr`，
+`BClient.handleBindApplication` 里 `ensureApacheHttpLoaded` 之后调用）打 `GuestOatProbe` 标签。
+**默认就输出**（只开 INFO 级；`setprop log.tag.GuestOatProbe VERBOSE` 才额外打 `getDexFileStatus`，
+那个要读整个 APK，不能默认开）：
+- `gate host-debuggable=<bool> guest-debuggable=<bool>`：上面两道闸门。任一为 `true` 时还会各跟一条
+  `Log.w`（`host process is Java-debuggable: ART ignores AOT code` /
+  `guest apk is debuggable: PMS will never compile it above verify`）。
+- `dir <oat目录> readable=<bool> +x=<bool>`：oat 目录权限。**`oat/arm64` 是 `drwxr-x--x`(0751,
+  system:system)，宿主进程不在 system 组 → `readable=false` 是正常的**（连 `/proc/self/root` 视图也一样）。
+  所以探针不能 `listFiles()`（必然 `entries=-1`），只能按已知文件名 stat —— 目录有 `+x` 就够。
+- `<base>.odex len=N | <base>.vdex len=N`：`-1` = 不存在。
+- `status <apk> -> ...`（VERBOSE）：`DexFile.getDexFileStatus` 的输出。**注意它传 `context=nullptr`，
   CLC 校验被跳过，报 `kOatUpToDate` 不代表运行期真用上了。**
-- `mapped <line>` 与 `oat mappings=N`：`/proc/self/maps` 里落在该 oat 目录的映射。
-  **这才是唯一能证明「ART 真的用上了」的证据**：`base.odex` 以 `r-xp` 出现 = 在跑编译代码；
-  只有 `base.vdex` = vdex-only；一条都没有 = 退回读 APK。
+- `mapped <line>` 与 `oat mappings=N executable=M`：`/proc/self/maps` 里落在该 oat 目录的映射。
+  **这才是唯一能证明「ART 真的用上了」的证据**：`base.odex` 出现 `r-xp` = 在跑编译代码；
+  `executable=0` 时额外打 `oat is mapped but has no executable segment: vdex-level only`；
+  一条都没有 = 退回读 APK。
+  实测（release 用户设备、访客 debuggable）：只出现 `r--p` 的 `base.odex` 与 `rw-p` 的 `base.vdex`
+  —— 正是 `verify` 过滤器 + debuggable 的解释器路线，重定向改动本身是生效的。
 - `CLC risk: ...`：上面两个破坏条件命中时打印。
 
 ### 4.4 `hide/`（反检测的「视图层」）
@@ -1362,7 +1459,7 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
   透传原模板（语义损失 = 那次临时文件不虚拟化，不会崩）。
 
 ### 5.6 待回归 / 待办（未完成）
-1. **release 首次真正走 R8**（`0.8.00`）：需验证宿主启动、插件加载（boxplugin.json mainClass）、
+1. **release 首次真正走 R8**（`0.8.00`）：需验证宿主启动、插件加载（boxplugin.json 三个 `*EntryClass`）、
    StubActivity/Service/ContentProvider 跳转、mirror 层取隐藏 API、app 自定义 View 在 layout 里 inflate。
 2. `io` hook 表从 79 扩到 **100** 条后未经真机回归；重点看 `mount/chroot/quota`、mktemp 家族、`scandir`
    自实现、`statvfs` 字段转换。
@@ -1634,9 +1731,9 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
   `android.googlesource.com`（`?format=TEXT` 返回 base64，需 `base64 -d`）。
 
 **proguard / R8（`0.8.00` 起，全项目只有两份规则文件）**
-- `gradle/consumer-rules.pro`（67 行）= **唯一框架规则**，经 **6 个**库模块（`Bcore`、`box-client`、
-  `box-share`、`box-native`、`box-xposed`、`android-mirror`）的 `consumerProguardFiles` 打进各自 AAR，
-  app release 再显式引用一次。keep 清单按「为什么」分组：插件 ABI（`client.plugins.**`/`lsplant.**`/`hook.BinderProxy`/`dexkit.**`）、
+- `gradle/consumer-rules.pro`（64 行）= **唯一框架规则**，经 **5 个**库模块（`Bcore`、`box-client`、
+  `box-share`、`box-native`、`android-mirror`）的 `consumerProguardFiles` 打进各自 AAR，
+  app release 再显式引用一次。keep 清单按「为什么」分组：插件 ABI（`share.plugins.**`/`lsplant.**`/`hook.BinderProxy`/`dexkit.**`）、
   JNI 锚点（`client.VMCore`）、按字符串拼类名（`client.stub.**`）、反射镜像（`mirror.**`）、android-mirror
   自己编译的 `android.{accounts,app,content,database,location,net,os}.**` 与 `com.android.internal.**`、
   框架 AIDL/实体（`server.**`/`entity.**`）、`hook.provider.**`。另有
@@ -1698,7 +1795,7 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
 
 | 版本 | commit | 内容 |
 |---|---|---|
-| 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。新增诊断 `GuestOatProbe`。详见 §4.3.1 |
+| 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |
 | 0.9.5-W | `4a759b6` | 进程身份与 link 协议 v4：`ClientConfig` 精简为 6 字段（删 `uid`/`baseVUid`/`token`）、新增 `parentVpid`（vapp 主进程 -1，子孙从 `CHILD_VPID_START` 独立池分配、只进 `pidsSelfLocked`、`onClientGone` 回收）、link 协议 v3→v4（`isChild` + 7 字段 `ClientInfo` + `ChildResolver`/`ClientGone`）、移除 `libvat_native` 针对性对抗（删 probes 桶、hide 掩码 8→7 位）、删掉全部 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量。详见 §4.7/§4.8/§5.7G |
 | 0.9.4-W | `da3ea37` | 结构调整：`server/link/` 分包（`ILinkManager.aidl`/`BLinkManagerService`/`LinkNative`/`LinkEncapsulation`）、删 `GuestExitReport`、根 `doc/` → `docs/doc/`、新增 `docs/new-struct.md` |

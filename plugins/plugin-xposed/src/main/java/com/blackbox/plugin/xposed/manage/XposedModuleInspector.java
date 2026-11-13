@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.manage;
+package com.blackbox.plugin.xposed.manage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-import xin.micro.blackbox.xposed.manage.XposedModuleEntry.State;
+import com.blackbox.plugin.xposed.manage.XposedModuleEntry.State;
 
 /**
  * 只读地检查一个 APK「是不是合法 Xposed 模块」，并读出可供界面展示的元数据。

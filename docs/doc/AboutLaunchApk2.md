@@ -99,8 +99,8 @@ BlackBoxCore.doAttachBaseContext(context)                    Bcore/src/main/java
  ├─ ProcessCore.instance.init(context) → ProcessType.BAppClient        BlackBoxCore.java:152-153
  └─ if (processType == ProcessType.BAppClient)                        BlackBoxCore.java:181
      ├─ ClientMain.getInstance().init()                                BlackBoxCore.java:186
-     │   └─ VMCore.load(); VMCore.native_fakeBuild(); Loader.hookLog();
-     │      PluginManager.loadPlugins(...)              box-client/.../client/ClientMain.java:19-36
+     │   └─ VMCore.load(); VMCore.native_fakeBuild();
+     │      （插件加载已移到 ProcessCore.init，虚拟进程延迟到首次 dispatchEvent）
      └─ HookManager.get().init()   // 装 ActivityManagerStub 等          BlackBoxCore.java:187
 ```
 

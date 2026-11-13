@@ -24,7 +24,6 @@ import java.util.List;
 import mirror.android.app.ActivityThread;
 import xin.micro.blackbox.client.ClientMain;
 import xin.micro.blackbox.client.hook.HookManager;
-import xin.micro.blackbox.client.plugins.PluginManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BJobManager;
@@ -155,7 +154,8 @@ public class BlackBoxCore {
 
         if (this.processType == ProcessType.Main) {
             initJarEnv();
-            PluginManager.syncInstalledPlugins(context);
+            // 插件的同步/加载已经在 ProcessCore.init() 里按进程类型做完了
+            // （主进程顺便把「安装目录 → 虚拟树缓存」同步一遍）。
         }
 
         // 服务端进程 :black 承载所有 BlackBox binder 服务（AMS/PMS/...）。

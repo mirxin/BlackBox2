@@ -70,14 +70,13 @@ import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.plugins.PluginEvent;
-import xin.micro.blackbox.client.plugins.PluginManager;
 import xin.micro.blackbox.client.stub.ClientServiceManager;
 import xin.micro.blackbox.client.utils.AppCompatCompat;
-import xin.micro.blackbox.xposed.XposedSupport;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.share.plugins.PluginEvent;
+import xin.micro.blackbox.share.plugins.PluginManager;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.ActivityManagerCompat;
@@ -344,21 +343,26 @@ public class BClient extends IBClient.Stub {
         sanitizeNetworkSecurityConfigResource(applicationInfo, packageContext);
         logGuestApkState(applicationInfo);
 
-        // Xposed 模块装载。必须放在 Application 创建之前（下面 LoadedApk.makeApplication）：
-        // 模块的 handleLoadPackage 里常常直接 hook 访客的 Application / 首个 Activity，
-        // 晚于 makeApplication 就会错过 attachBaseContext，典型表现是「模块日志有、
-        // hook 不生效」。同时必须在 VMCore.load()（ClientMain.init / initProcess 里已做）
-        // 之后 —— LSPlant 是在 libvmcore.so 的 JNI_OnLoad 里初始化的。
+        // 插件装载点（BEFORE_APPLICATION_CREATE）。必须放在 Application 创建之前
+        // （下面 LoadedApk.makeApplication）：
+        // 插件常常直接 hook 访客的 Application / 首个 Activity，晚于 makeApplication
+        // 就会错过 attachBaseContext，典型表现是「插件日志有、hook 不生效」。同时也必须
+        // 在 VMCore.load()（ClientMain.init 里已做）之后 —— 插件若用 LSPlant，它是在
+        // libvmcore.so 的 JNI_OnLoad 里初始化的。
         //
-        // 只在这一处调用：老版本曾在 AppInstrumentation.newApplication 里做同样的事，
+        // 只在这一处派发：老版本曾在 AppInstrumentation.newApplication 里做同样的事，
         // 那会在每个 Activity/Service 首次创建 classloader 时重复触发。
+        //
+        // Xposed 支持以前是这里的硬编码调用（XposedSupport.install），现在它已经变成一个
+        // 普通插件，通过本事件拿访客 ClassLoader / ApplicationInfo。
         try {
             ClassLoader guestClassLoader =
                     (ClassLoader) LoadedApk.getClassLoader.call(loadedApk);
-            XposedSupport.install(packageName, processName, guestClassLoader, applicationInfo);
+            PluginManager.dispatchEvent(PluginEvent.BEFORE_APPLICATION_CREATE,
+                    packageName, processName, guestClassLoader, applicationInfo);
         } catch (Throwable e) {
-            // Xposed 是可选能力，任何失败都只记日志，不能影响访客启动
-            Log.e(TAG, "xposed install failed: " + e);
+            // 插件是可选能力，任何失败都只记日志，不能影响访客启动
+            Log.e(TAG, "plugin BEFORE_APPLICATION_CREATE failed: " + e);
         }
 
         // 兜底注入系统库：framework 会按 ApplicationInfo.sharedLibraryFiles 构建 vapp 的

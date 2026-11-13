@@ -24,8 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.plugins.PluginEvent;
-import xin.micro.blackbox.client.plugins.PluginManager;
+import xin.micro.blackbox.share.plugins.PluginEvent;
+import xin.micro.blackbox.share.plugins.PluginManager;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
 

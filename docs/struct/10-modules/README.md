@@ -20,7 +20,7 @@
 | [box-client.md](./box-client.md) | `:Bcore:box-client` | 访客侧 Hook 主体：系统服务代理、Stub 组件、插件 ABI | 150 |
 | [box-native.md](./box-native.md) | `:Bcore:box-native` | Native 层：`libvmpreload.so` + `libvmcore.so`（hook/io/hide/syscall/crc/link/lsplant） | 129 |
 | [lib-lsplant.md](./lib-lsplant.md) | `:Bcore:lib-lsplant` | LSPlant AAR 封装（仅 AAR，无 `src`），仅供插件使用 | 0（AAR only） |
-| [plugins.md](./plugins.md) | `:plugin-kirito` / `:plugin-boxdebug` / `:plugin-example` | 插件模块概览（Gradle 层、三铁律、zip 产物） | kirito 15 / boxdebug 24 / example 5 |
+| [plugins.md](./plugins.md) | `:plugin-kirito` / `:plugin-boxdebug` / `:plugin-example` / `:plugin-xposed` | 插件模块概览（Gradle 层、三铁律、zip 产物） | kirito 15 / boxdebug 24 / example 8 / xposed 34 |
 
 > 「源码规模」是对应 `src/main/` 目录下**全部文件**数（含 `.java` / `.aidl` / `.cpp` / `.h` /
 > `res/` / `CMakeLists.txt` / `readme`），用 `find <module>/src/main -type f | wc -l` 得到，
@@ -42,7 +42,7 @@
                            :Bcore:lib-lsplant, api dexkit:2.2.0,
                            bytehook:1.1.2, shadowhook:2.0.1
 :Bcore:lib-lsplant      -> （无项目依赖，仅发布 lsplant-6.4-331-standalone.aar）
-:plugin-*               -> compileOnly :Bcore:box-client, :Bcore:box-native
+:plugin-*               -> compileOnly :Bcore:box-share, :Bcore:box-client, :Bcore:box-native
 ```
 
 依赖方向（箭头 = 「依赖于」，与 [`../../../Bcore/module.md`](../../../Bcore/module.md) 一致）：
@@ -56,11 +56,11 @@
 | `:Bcore:android-mirror` | —（叶子/最底层） | androidx appcompat |
 | `:Bcore:box-native` | `:Bcore:lib-lsplant` | `androidx.annotation:1.7.0`、`xz:5.2.5`(prefab)、`api dexkit:2.2.0`、`bytehook:1.1.2`、`shadowhook:2.0.1` |
 | `:Bcore:lib-lsplant` | — | 发布 `lsplant-6.4-331-standalone.aar` |
-| `:plugin-*` | `compileOnly :Bcore:box-client`、`:Bcore:box-native` | 无（宿主提供运行期类） |
+| `:plugin-*` | `compileOnly :Bcore:box-share`、`:Bcore:box-client`、`:Bcore:box-native` | 无（宿主提供运行期类） |
 
 > 模块清单来自 [`../../../settings.gradle`](../../../settings.gradle)：`include ':Bcore' / ':Bcore:android-mirror' / ':Bcore:lib-lsplant' /
-> ':Bcore:box-share' / ':Bcore:box-client' / ':Bcore:box-native' / ':app'` 以及三个扁平路径的
-> `:plugin-*`。
+> ':Bcore:box-share' / ':Bcore:box-client' / ':Bcore:box-native' / ':app'` 以及四个扁平路径的
+> `:plugin-*`（`kirito` / `boxdebug` / `example` / `xposed`，源码在 `plugins/plugin-*/`）。
 
 ---
 

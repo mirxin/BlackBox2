@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.config;
+package com.blackbox.plugin.xposed.config;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -16,7 +16,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 
-import xin.micro.blackbox.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedLog;
 
 /**
  * 对 {@code config.json} 的<b>原样读写</b>，供管理界面（安装 / 启用停用 / 删除）使用。

@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.manage;
+package com.blackbox.plugin.xposed.manage;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -7,7 +7,7 @@ import android.content.pm.PackageManager;
 
 import java.io.File;
 
-import xin.micro.blackbox.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedLog;
 
 /**
  * 读 APK 的 AndroidManifest 元数据，主要用于拿 {@code xposedminversion}。

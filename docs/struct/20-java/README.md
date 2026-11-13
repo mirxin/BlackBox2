@@ -16,7 +16,7 @@
 | [03-hook-framework.md](./03-hook-framework.md) | **Hook 框架核心（最重要）**：`HookManager`/`ClassInvocationStub`/`MethodHook`、Binder 代理两代、Proxy+CheckJNI 硬规则、Binder 编解码约定 | 所有会碰 hook 的人，动手前必读 |
 | [04-hook-proxies.md](./04-hook-proxies.md) | 系统服务代理层：`proxies/` 50 个目录、AM/ATMS 两种入口、base/delegate/fixer/env/provider、服务 hook 现状与死代码 | 新增或排查某个系统服务 hook 的人 |
 | [05-stub-components.md](./05-stub-components.md) | Stub 占位组件：四族 + Receiver、Manifest 中的 100 个 `:pN`、为什么需要占位组件 | 排查「访客组件起不来」的人 |
-| [06-plugin-system.md](./06-plugin-system.md) | 插件系统 Java ABI 与加载：四个 ABI 类、`API_VERSION=1` 硬校验、七字段、目录与启用/禁用、事件表 | 插件作者、改插件加载器的人 |
+| [06-plugin-system.md](./06-plugin-system.md) | 插件系统 Java ABI 与加载：七个 ABI 类、`API_VERSION=2` 硬校验、六必填 + 三进程入口、目录与启用/禁用、事件表 | 插件作者、改插件加载器的人 |
 | [07-share-layer.md](./07-share-layer.md) | 共享层实体与工具：`BEnvironmentX`/`PathRedirect`/`entity`/`server`/`share`/`utils`，三个跨层关键点 | 需要跨进程传数据、改路径映射的人 |
 
 ---
@@ -32,7 +32,7 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  app/.../view/plugins/PluginManagerActivity.java   插件管理 UI (宿主侧)      │
 │  BlackBoxCore (doAttachBaseContext / doCreate)                               │
-│    ├─ Main 分支: initJarEnv() + PluginManager.syncInstalledPlugins(context) │
+│    ├─ Main 分支: initJarEnv()（插件同步在 ProcessCore.init）                 │
 │    ├─ DaemonService.start() / keepAlive()                                    │
 │    └─ initService() 预热 4 个服务 binder (ServicesMain)                      │
 │  BxxxManager (client 侧门面) ──Binder/AIDL──> :black 的 BxxxManagerService  │
@@ -60,15 +60,15 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 │ :p0 .. :p99               访客进程 (ProcessType.BAppClient)                  │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  BClient / ClientMain                    ← BlackBoxCore 的 BAppClient 分支    │
-│    ├─ ClientMain.init(): VMCore.load() → VMCore.native_fakeBuild()                  │
-│    │      → PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache...)    │
+│    ├─ ClientMain.init(): VMCore.load() → VMCore.native_fakeBuild()          │
+│    │      （插件由 ProcessCore.init 触发，延迟到首次 dispatchEvent）          │
 │    └─ HookManager.get().init() → injectAll()                                 │
 │         ├─ HookManager / ClassInvocationStub / MethodHook / IInjectHook      │
 │         ├─ proxies/*  (50 个系统服务 Stub: AM / ATMS / PM / notification …)  │
 │         ├─ delegate / fixer / env / provider                                 │
 │         ├─ InvocationBridgeBinder / BinderInvocationStubX (binder 级代理)     │
-│         └─ plugins ABI: BlackBoxPlugin / PluginDescriptor / PluginEvent /     │
-│                         PluginManager  (ON_PREPARE_PROXY 等事件在此派发)      │
+│         └─ 插件事件派发：PluginEvent / PluginManager（ABI 在 box-share，      │
+│                          ON_PREPARE_PROXY / ON_CLIENT_* 等在此派发）          │
 │  Stub 组件家族 (box-client 源码, 声明在 Bcore 的 AndroidManifest)            │
 │    StubActivity$P0..P99 / StubService$P0..P99 /                              │
 │    StubContentProvider$StubContentProviderP0..P99 / StubJobService$P0..P99   │
@@ -82,7 +82,8 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 图例要点：
 - `BlackBoxCore` 是**每进程一份**的单例门面（`class:60`），靠 `ProcessCore.getProcessType()` 分流。
 - `:app` 与 `:pN` 的 Java 代码主要来自 `Bcore/box-client/`；`:black` 的服务实现来自 `Bcore/src/main/java/`。
-- `box-share` 的实体/AIDL/路径工具被三个进程共享；`plugins ABI` 只在 `:pN`（加载）与 `:app`（管理 UI）出现。
+- `box-share` 的实体/AIDL/路径工具/插件 ABI 被三个进程共享；插件在 `ProcessCore.init()` 里按
+  `ProcessType` 各自加载（主进程注册界面、虚拟进程 hook 访客、服务进程接管系统服务）。
 - 跨进程通信只有两条显式通道：`ServicesMain → BindProvider → ServiceManager`（取服务 binder）与
   `BProcessManager → ProviderCall → StubContentProvider`（拉起并 attach 访客进程）。
 
@@ -95,7 +96,7 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 | `BlackBoxCore` | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` (`class:60`) | 框架门面；`doAttachBaseContext(Context):146`、`doCreate():200` 两段初始化；全部公开 API 的汇聚点 |
 | `BClient` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/BClient.java` (`extends IBClient.Stub:102`) | 访客进程内被 `:black` 持有的 binder；`initProcess(ClientConfig):145`、插件事件派发点 |
 | `HookManager` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/HookManager.java` (`class:88`) | 收集 `IInjectHook`、`init():99` 只在虚拟进程注册、`injectAll():287` 逐条注入 |
-| `ClientMain` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java` (`class:9`) | `init():20` —— `VMCore.load()` → `VMCore.native_fakeBuild()` → `PluginManager.loadPlugins(...)`:25 |
+| `ClientMain` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java` (`class:9`) | `init():20` —— `VMCore.load()` → `VMCore.native_fakeBuild()`（插件加载已移到 `ProcessCore.init()`） |
 
 四个入口的调用顺序（`:pN`）：`BlackBoxCore.doAttachBaseContext()` → `ClientMain.init()` →
 `HookManager.init()` →（稍后被 `:black` 反向调用）`BClient.initProcess()` → 访客 `Application` 起来。

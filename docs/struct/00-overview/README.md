@@ -43,7 +43,7 @@
 | [../10-modules/README.md](../10-modules/README.md) | 逐 Gradle 模块代码地图 |
 | [../20-java/README.md](../20-java/README.md) | Java 层专题 |
 | [../30-native/README.md](../30-native/README.md) | Native 层专题 |
-| [../40-plugins/README.md](../40-plugins/README.md) | 插件体系与三个内置插件 |
+| [../40-plugins/README.md](../40-plugins/README.md) | 插件体系与四个内置插件 |
 | [../50-guides/README.md](../50-guides/README.md) | 跨层专题：启动链路、硬规则、环境变量 |
 | [../90-reference/README.md](../90-reference/README.md) | 目录地图、术语表、文档索引 |
 | [../../../README.md](../../../README.md) | 仓库根 `README.md`（项目简介 / License） |

@@ -1,9 +1,9 @@
 {
-  "apiVersion": 1,
+  "apiVersion": 2,
   "id": "boxdebug",
   "name": "BoxDebug",
   "description": "全屏调试浮窗：搜索类、Hook 方法与字段、查看调用日志；音量+显示，音量-隐藏",
-  "versionCode": 2,
+  "versionCode": 3,
   "dex": "classes.dex",
-  "mainClass": "com.boxdebug.Entry"
+  "clientEntryClass": "com.boxdebug.Entry"
 }

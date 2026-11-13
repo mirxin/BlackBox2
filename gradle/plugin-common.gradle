@@ -16,8 +16,9 @@
 //
 // 两条硬约定（与宿主的关系）：
 //   1. 插件**只**用 compileOnly 依赖宿主模块：插件 dex 在宿主的 DexClassLoader 里运行，
-//      若把 box-client/box-native 打进来，就会出现两份 BlackBoxPlugin / 两份 hook 类，
-//      与宿主里的 PluginManager 类型不匹配。运行期所需类一律由宿主提供。
+//      若把 box-share / box-client / box-native 打进来，就会出现两份 BlackBoxPlugin /
+//      两份 hook 类，与宿主里的 PluginManager 类型不匹配（instanceof 直接失败）。
+//      运行期所需类一律由宿主提供。
 //   2. 插件产物是 zip（classes.dex + boxplugin.json [+ lib/arm64-v8a]），不是 APK。
 
 def pluginId = project.ext.has('pluginId') ? project.ext.pluginId : project.name
@@ -70,7 +71,7 @@ android {
 
     buildTypes {
         release {
-            // 插件不跑 R8：宿主按 mainClass 字符串反射加载入口类，
+            // 插件不跑 R8：宿主按 boxplugin.json 里的入口类名字符串反射加载，
             // 一旦混淆掉 com.xxx.Entry 或插件 ABI 的类名，运行期直接 ClassNotFoundException。
             minifyEnabled = false
         }
@@ -104,6 +105,10 @@ android {
 
 dependencies {
     // 见文件头约定 1：宿主提供运行期类，插件只在编译期可见。
+    // box-share 是插件 ABI 的家（BlackBoxPlugin / PluginApi / PluginEvent 都在
+    // xin.micro.blackbox.share.plugins），任何插件都必须能编译期看到它；
+    // box-client / box-native 只在写虚拟进程逻辑或调 lsplant 时才需要。
+    compileOnly project(':Bcore:box-share')
     compileOnly project(':Bcore:box-client')
     compileOnly project(':Bcore:box-native')
 }

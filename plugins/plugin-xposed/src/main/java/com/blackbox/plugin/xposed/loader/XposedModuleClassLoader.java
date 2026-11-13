@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.loader;
+package com.blackbox.plugin.xposed.loader;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -46,7 +46,8 @@ public final class XposedModuleClassLoader extends DexClassLoader {
      *   <li>{@code de.robv.android.xposed.} —— 模块 API 必须用框架这份。老模块常自带
      *       完整的 {@code XposedBridge}，若让模块的版本生效，{@code hookMethod} 会记到它自己
      *       的静态表里，框架完全看不到，hook 静默失效；</li>
-     *   <li>{@code xin.micro.blackbox.} —— 框架自己的类；</li>
+     *   <li>{@code xin.micro.blackbox.} —— 宿主框架自己的类（插件 ABI、lsplant …）；</li>
+     *   <li>{@code com.blackbox.plugin.xposed.} —— 本插件（框架实现）自己的类；</li>
      *   <li>{@code java. / javax.} —— 有 JVM 保证，不允许被模块覆盖；</li>
      *   <li>{@code android. / dalvik. / com.android. / sun. / org.apache.http.} —— 系统类，
      *       由 boot classloader 提供；模块里同名的是编译期桩。</li>
@@ -55,6 +56,7 @@ public final class XposedModuleClassLoader extends DexClassLoader {
     private static final String[] PARENT_FIRST_PREFIXES = {
             "de.robv.android.xposed.",
             "xin.micro.blackbox.",
+            "com.blackbox.plugin.xposed.",
             "java.",
             "javax.",
             "android.",

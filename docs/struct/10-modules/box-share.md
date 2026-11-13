@@ -53,7 +53,7 @@
 
 | 子包 / 文件 | 职责 |
 |---|---|
-| `BEnvironmentX.java` | 路径环境：虚拟根目录、私有目录、缓存目录（`PrivateRoot.Cache.getDir()` 被 `ClientMain.init()` 用作插件目录）等常量 |
+| `BEnvironmentX.java` | 路径环境：虚拟根目录、私有目录、缓存目录（`PrivateRoot.Cache.getDir()` 是插件 zip / 解压目录 / 插件数据目录的根，由 `ProcessCore.init()` 触发加载）等常量 |
 | `PathRedirect.java` | **纯 Java 路径重定向**（迁移自 native `box::io`）：`/data/user/<uid>/...` 保留 uid、`/data/data/...` 映射到虚拟 uid、外部存储别名归一到 `ex_v/storage/emulated/<uid>`；快照读 + `AtomicReference` 发布 |
 | `entity/*`（`ClientConfig`、`JobRecord`、`UnbindRecord`、`am/*`、`location/*`、`pm/*`） | AIDL Parcelable 的 Java 实现 + `BLocationConfig` 等辅助 |
 | `server/pm/BPackage.java`、`BPackageSettings.java`、`BPackageUserState.java` | 虚拟包信息 / 安装设置 / 用户状态（服务端与客户端共享的持久模型） |

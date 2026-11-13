@@ -1,0 +1,177 @@
+# 04 — plugin-xposed（Xposed 支持插件）
+
+> `:plugin-xposed` 是「**Xposed 支持从核心模块降级成一个普通插件**」的成果：
+> 框架实现、模块加载器、配置管理、模块侧 `de.robv.android.xposed.*` API、管理界面，
+> 全部装在一个 zip 里，通过 `PluginApi` 与宿主 ABI 打交道。
+>
+> 它是**唯一同时使用两个入口**的实战插件：`clientEntryClass` 在虚拟应用进程装模块，
+> `mainEntryClass` 在主进程注册管理界面。
+>
+> 插件体系总览见 [README.md](./README.md)。路径相对仓库根，按符号名 grep 才是可靠锚点。
+
+---
+
+## 职责 / 定位
+
+- **id**：`xposed`（`plugins/plugin-xposed/src/main/plugin/boxplugin.json`）。
+- **Gradle 路径**：`:plugin-xposed`（`settings.gradle` 把 `projectDir` 指向 `plugins/plugin-xposed`）。
+- **`ext.pluginId = 'xposed'`**，`namespace = 'com.blackbox.plugin.xposed'`。
+- **入口**：`clientEntryClass = "com.blackbox.plugin.xposed.ClientEntry"`、
+  `mainEntryClass = "com.blackbox.plugin.xposed.MainEntry"`，**没有** `serviceEntryClass`
+  （`:black` 里不需要装模块）。
+- **无 native**：方法 hook 走宿主 `box-native` 的 LSPlant（`compileOnly` 引
+  `project(':Bcore:box-native')`）。
+
+### 它曾经是核心模块
+
+老版本是 `Bcore/box-xposed/`（`namespace xin.micro.blackbox.xposed`），被 `box-client`
+以 `implementation` 依赖，唯一调用点是 `BClient.handleBindApplication` 里硬编码的
+`XposedSupport.install(...)`。改成插件后：
+
+| 老 | 新 |
+|---|---|
+| `box-client` 依赖 `box-xposed` | 宿主**完全不知道** Xposed 存在 |
+| `BClient` 硬编码调 `XposedSupport.install(...)` | `BClient` 只派发 `PluginEvent.BEFORE_APPLICATION_CREATE`，插件自己接 |
+| `app` 依赖 `box-xposed` 直接用 `XposedModuleManager` | 插件 `MainEntry` 用 `PluginApi.registerUi(...)` 注册 `XposedUiPage` |
+| `XposedPaths.root()` = `<virtual>/cache/xposed/` | `XposedPaths.root()` = `<virtual>/cache/plugin-data/xposed/`（`PluginApi.getPluginDataDir()`）|
+| `app/.../view/xposed/XposedManagerActivity` | `plugins/plugin-xposed/.../XposedUiPage`（纯代码 View） |
+
+代价（已知且可接受）：**插件没启用 / 没安装 = Xposed 完全没有**。这是插件化的本意。
+
+---
+
+## 源码结构
+
+全部在 `plugins/plugin-xposed/src/main/java/` 下，包名 `com.blackbox.plugin.xposed`
+（模块侧 ABI 除外，见最后一行）：
+
+| 路径 | 职责 |
+|---|---|
+| `com/blackbox/plugin/xposed/ClientEntry.java` | 虚拟应用进程入口：`onLoad` 注入 `XposedPaths`，`onEvent` 只处理 `BEFORE_APPLICATION_CREATE` → `XposedSupport.install(...)` |
+| `com/blackbox/plugin/xposed/MainEntry.java` | 宿主主进程入口：`onLoad` 注入 `XposedPaths` + `api.registerUi(new XposedUiPage(api.getHostContext()))` |
+| `com/blackbox/plugin/xposed/XposedSupport.java` | 模块装载门面：`loadConfig()` / `invalidateConfig()` / `install(pkg, proc, guestClassLoader, appInfo)` → `List<String>` / `getInstalledModuleIds()`。**任何异常都不外抛** |
+| `com/blackbox/plugin/xposed/XposedPaths.java` | 全部路径；`init(File pluginData, File virtual)` 由入口注入（**不 import 任何宿主内部类**），首次注入时把老目录 `cache/xposed/` 的 `config.json` 与 `*.apk` 迁过来 |
+| `com/blackbox/plugin/xposed/XposedLog.java` | tag `BlackBoxXposed`，阶段前缀 `[config]` / `[scope]` / `[inspect]` / `[loader]` / `[hook]` / `[call]`，`describe(Throwable)` |
+| `com/blackbox/plugin/xposed/XposedUiPage.java` | 管理界面（`implements PluginUiPage`，约 500 行纯代码 View）：安装 APK / 启停 / 删除 / 详情 / 改作用域 |
+| `config/` | `XposedConfig`（内存模型）、`XposedConfigJson`（原样读写，**管理界面用它做读-改-写**）、`XposedConfigParser`（运行期解析，单条容错）、`XposedModuleConfig`、`XposedScope` |
+| `loader/` | `XposedModuleLoader`（读 `assets/xposed_init`、解 so、chmod、建 ClassLoader）、`XposedModuleClassLoader`（框架类父优先 + 模块类子优先）、`XposedModuleRegistry`（只增不减）、`LoadedXposedModule` |
+| `hook/XposedHookEngine.java` | **唯一** import `xin.micro.blackbox.lsplant.*` 的插件类：`Member → 回调链`，`hookedMethodCount()` |
+| `manage/` | `XposedModuleManager`（导入 / 启停 / 删除 / 作用域，宿主 UI 不碰文件与 JSON）、`XposedModuleEntry`、`XposedModuleInspector`、`XposedApkMetadata` |
+| `de/robv/android/xposed/**` | **模块侧 ABI**，包名故意保留原样：`XposedBridge` / `XposedHelpers` / `XSharedPreferences` / `XC_MethodHook` / `XC_MethodReplacement` / `XCallback` / `IXUnhook` / `XC_LoadPackage` / `XC_InitPackageResources` / `IXposedHookLoadPackage` / `IXposedHookZygoteInit` / `IXposedHookInitPackageResources` |
+
+> `de.robv.android.xposed.*` 的包名**不能改**：几乎每个现成 Xposed 模块都是
+> `import de.robv.android.xposed.XposedHelpers;` 编译出来的，改名等于所有模块失效。
+
+---
+
+## 两个入口各做什么
+
+### `ClientEntry` —— 装模块（虚拟应用进程）
+
+```java
+onLoad(PluginApi api)
+   ├─ api.getProcessType() != ProcessType.BAppClient → return false
+   └─ XposedPaths.init(api.getPluginDataDir(), api.getVirtualRoot())
+
+onEvent(PluginEvent event, Object... args)
+   └─ event != BEFORE_APPLICATION_CREATE → return
+         packageName        = args[0] (String)
+         processName        = args[1] (String)
+         guestClassLoader   = args[2] (ClassLoader)
+         appInfo            = args[3] (ApplicationInfo)
+         XposedSupport.install(packageName, processName, guestClassLoader, appInfo)
+            包在 try/catch(Throwable) —— Xposed 失败不能让访客启动失败
+```
+
+**时机要求**：`BEFORE_APPLICATION_CREATE` 在 `LoadedApk.makeApplication` **之前**、
+`VMCore.load()` 之后。晚于 `makeApplication` 就会错过访客 `Application` 的
+`attachBaseContext`，典型表现是「模块日志有、hook 不生效」。这也是为什么宿主专门加了这个
+事件，而不是复用 `AFTER_APPLICATION_CREATE`。
+
+### `MainEntry` —— 注册界面（宿主主进程）
+
+```java
+onLoad(PluginApi api)
+   ├─ api.getProcessType() != ProcessType.Main → return false
+   ├─ XposedPaths.init(api.getPluginDataDir(), api.getVirtualRoot())
+   └─ api.registerUi(new XposedUiPage(api.getHostContext()))
+```
+
+界面与运行期共用同一套 `config/` + `manage/` 代码：**装得进就一定加载得起来**，
+不存在「UI 认为合法、loader 认为非法」的两套规则。
+
+### `XposedUiPage` —— 管理界面
+
+`implements PluginUiPage`，纯代码 View（`ScrollView` + `LinearLayout` + `Button` +
+`CheckBox` + `AlertDialog`），只用 framework 控件 —— 插件 dex 里没有 appcompat 的
+`RecyclerView` / `SwitchCompat` 运行期保证，能不用就不用。
+
+功能与老的 `XposedManagerActivity` 一致：
+
+| 交互 | 行为 |
+|---|---|
+| 顶部「安装模块 APK」 | `host.pickFile("*/*", callback)` → 弹框确认模块 ID（默认取文件名，`XposedModuleManager.deriveId`）→ `importModule(id, input)` |
+| 顶部「刷新」 | 重读 `config.json` 并重建列表 |
+| 点击某行 | 详情弹框：ID / 模块 API / 框架 API 82 / 状态 / 作用域 / APK 大小 / 诊断；按钮「作用域」「复制」 |
+| 长按某行 | 删除确认（同时删 APK 与解压产物） |
+| 右侧开关 | `XposedModuleManager.setModuleEnabled(...)`；坏条目（APK 缺失 / 无效）不给切换 |
+| 详情里「作用域」 | 多行 EditText 填访客包名，一行一个，留空 = 全部应用；保存时**保留已有的 `processes` 维度** |
+
+**`config.json` 损坏时弹框而不是显示空列表**：空列表会诱导用户重新导入、把原配置覆盖掉。
+
+---
+
+## 配置与路径
+
+`XposedPaths.root()` = 插件私有数据目录 `<virtual>/cache/plugin-data/xposed/`，
+**整个宿主共享一份**（所有进程读同一个 `config.json`，模块归档也只有一份）：
+
+```
+<virtual>/cache/plugin-data/xposed/
+├── config.json          启动时读取的配置
+├── <id>.apk             模块归档（Xposed 模块就是普通 APK）
+├── lib/<id>/            从模块 APK 解出来的 lib/arm64-v8a/*.so
+├── odex/<id>/           DexClassLoader 的优化目录
+├── dex/<id>/            仅在 APK chmod 只读失败时才用的副本目录
+└── prefs/               XSharedPreferences 读取的 XML 目录
+```
+
+`config.json` schema（`config.example.json` 是同名示例）：
+`{apiVersion:1, enabled:bool, modules:[{id, apk, enabled, scope}]}`。
+`id` 正则 `[A-Za-z][A-Za-z0-9_.-]*`、`apk` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.-]*\.apk`（防路径穿越），
+`apk` 缺省 = `<id>.apk`。**解析单条容错**：坏条目跳过并打日志，只有 JSON 语法错或
+`apiVersion != 1` 才整体停用；文件不存在 = `XposedConfig.empty()`，**永不抛异常**。
+
+**迁移**：`XposedPaths.init` 第一次被调用时，如果老目录 `<virtual>/cache/xposed/` 存在、
+新目录还没有 `config.json`，就把里面的 `config.json` 与 `*.apk` 拷过来（失败静默）。
+老用户升级后模块不会「全没了」。
+
+---
+
+## 陷阱
+
+- **`de.robv.android.xposed` 包名不能改**：那是所有现成模块的编译期 ABI。
+- **`XposedModuleClassLoader` 的父优先前缀表必须包含 `com.blackbox.plugin.xposed.`**：
+  插件自己的框架类也必须父优先，否则模块拿到的 `XposedBridge` 可能是另一份，类型不匹配。
+- **模块 APK 必须先去掉写位才能喂给 `DexClassLoader`**（ART 拒绝加载可写 dex）。
+  `importModule` 时 chmod 0444，运行期 `XposedModuleLoader.ensureReadableDex` 再兜一次。
+- **`dex/<id>/` 不能并到 `odex/<id>/`**：后者是 `DexClassLoader` 的 dex 输出目录，
+  塞 `.apk` 会被 ART 当待优化产物扫到。
+- **管理界面的编辑必须走 `XposedConfigJson`**（JSONObject 原地改 + 固定键序 + 原子替换），
+  **不能走 `XposedConfigParser`**：解析器会丢坏条目、也丢未知字段，用它做「读-改-写」等于
+  点一次开关就把用户手写的配置抹掉。
+- **先落 APK 再写 config**（反了会留下「配置有、文件无」的条目，每次启动打 `apk missing`）。
+- **启停只改 `modules[].enabled`，不改 APK 文件名** —— 与插件系统自己的
+  `<id>.zip ↔ <id>.zip.disable` **相反**，照抄插件实现会写出运行期不认的孤儿文件。
+- **lsplant 规则**：`hook/XposedHookEngine.java` 是唯一 import lsplant 的插件类，
+  以后换 hook 后端只改这一个文件。
+
+---
+
+## 延伸阅读
+
+- 插件体系总览：[README.md](./README.md)
+- Java ABI 与三进程加载：[20-java/06-plugin-system.md](../20-java/06-plugin-system.md)
+- Gradle 层：[10-modules/plugins.md](../10-modules/plugins.md)
+- 模块依赖与「Xposed 去哪了」：[Bcore/module.md](../../../Bcore/module.md)
+- 知识库：`AGENTS_MEMORY.md` §3.7「Xposed 插件」

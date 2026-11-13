@@ -1,173 +1,225 @@
 # 06 / 插件系统（Java ABI 与加载）
 
-> 讲 `Bcore/box-client/src/main/java/xin/micro/blackbox/client/plugins/` 下的**插件 Java ABI**：
-> 四个类、硬性校验规则、目录与启用/禁用、加载流程、事件表与派发点。
-> 插件只在两处出现：`:pN` 访客进程（加载 + 事件）与 `:app` 宿主主进程（管理 UI）。
+> 讲 `Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/` 下的**插件 Java ABI**：
+> 七个类、硬性校验规则、目录与启用/禁用、三进程入口、加载流程、事件表与派发点。
+> 插件在**三种进程**里都会被加载：宿主主进程（`Main`）、虚拟应用进程（`BAppClient`）、
+> 服务进程（`Server`，即 `:black`）。
 >
-> 行号以**当前源码**为准；知识库 `AGENTS_MEMORY.md` §3.6 里的 `:37 / :260 / :281 / :150 / :113`
-> 等是旧版本行号，本文统一用当前 `PluginManager.java` 实读结果。
+> 行号以**当前源码**为准；知识库 `AGENTS_MEMORY.md` §3.6 里的旧行号只作历史参考，
+> 定位请按符号名 grep。
 
 ---
 
 ## 职责 / 定位
 
-插件系统给「不改 BlackBox 本体、往访客进程里注入自定义逻辑」提供一条**极薄的 ABI**：
-框架只负责把插件 zip 解压、用 `DexClassLoader` 加载、回调 `onLoad` 与 `onEvent`；**不提供**
-任何读内存 / 下 hook 的宿主 API。插件要 hook 访客或系统，必须自己带 lsplant / Dobby
-（`compileOnly` 引 `:Bcore:box-native`）。
+插件系统给「不改 BlackBox 本体、往任一进程里注入自定义逻辑」提供一条**极薄的 ABI**：
+框架只负责把插件 zip 解压、用 `DexClassLoader` 加载、按当前进程类型实例化对应入口、
+回调 `onLoad(PluginApi)` 与 `onEvent`；**不提供**任何读内存 / 下 hook 的宿主 API。
+插件要 hook 访客或系统，必须自己带 lsplant / Dobby（`compileOnly` 引 `:Bcore:box-native`）。
 
-全部 ABI 就是四个类（`box-client/.../client/plugins/`）：
+ABI 住在 **`box-share`** 而不是 `box-client`：`ProcessCore` 在 `box-share` 里，加载点就在它
+的 `init()` 上；`box-share` 又是依赖最底层，插件与宿主各进程都能无环地看到同一份类型。
+
+七个类（`Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/`）：
 
 | 类 | 关键符号 | 职责 |
 |---|---|---|
-| `BlackBoxPlugin` | `interface:5`；`boolean onLoad(File pluginDir):6`；`default void onEvent(PluginEvent, Object...):8` | 插件入口接口。`onLoad` 返回 `false` 表示放弃加载；`onEvent` 默认空实现 |
-| `PluginDescriptor` | `class:3`；`final` 字段 `apiVersion / id / name / description / versionCode / dex / mainClass`（`:4-10`）+ `enabled`（`:18`） | `boxplugin.json` 解析结果；`enabled` 由**文件名**推导，不来自 json |
-| `PluginEvent` | `enum:16`：`ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `AFTER_APPLICATION_CREATE` / `ON_PREPARE_PROXY` | 事件枚举；参数约定写在类 javadoc 里 |
-| `PluginManager` | `class`（当前 562 行）；见下表 | 目录管理、同步、加载、启用/禁用、事件派发 |
+| `BlackBoxPlugin` | `boolean onLoad(PluginApi api)`；`default void onEvent(PluginEvent, Object...)` | 插件入口接口。`onLoad` 返回 `false` = 「本进程不需要我」，宿主安静跳过 |
+| `PluginApi` | `getPluginId / getPluginDir / getPluginDataDir / getVirtualRoot / getHostContext / getProcessType / isMainProcess / isClientProcess / isServerProcess / getHostPackageName / getDescriptor / registerUi` | 传给入口的 API 门面；**实例**，每插件每进程一份 |
+| `PluginDescriptor` | `final` 字段 `apiVersion / id / name / description / versionCode / dex / clientEntryClass / mainEntryClass / serviceEntryClass` + `enabled`；`getEntryClass(ProcessType)` / `hasAnyEntry()` / `describeEntries()` | `boxplugin.json` 解析结果；`enabled` 由**文件名**推导 |
+| `PluginEvent` | `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT` / `ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `BEFORE_APPLICATION_CREATE` / `AFTER_APPLICATION_CREATE` / `ON_PREPARE_PROXY` | 事件枚举；参数约定写在类 javadoc |
+| `PluginManager` | `API_VERSION=2`、`loadPlugins(Context)`、`loadPluginsFor(Context,ProcessType)`、`dispatchEvent(...)`、`readDescriptor(...)`、`getUiPage(...)`、`getPluginDataDir(...)` | 目录管理、同步、加载、启用/禁用、事件派发、界面注册表 |
+| `PluginUiPage` | `getTitle(Context)` / `createView(Activity)` / `default onAttachHost(PluginHost)` | 插件注册给宿主的一块界面（纯代码 View） |
+| `PluginHost` | `pickFile(String, FilePickCallback)` / `toast(CharSequence)` | 宿主提供给插件页面的能力（插件没有自己的 Activity） |
 
 ---
 
 ## 关键内容
 
-### `API_VERSION = 1` 硬校验
+### `API_VERSION = 2` 硬校验
 
-- `PluginManager.API_VERSION = 1`（`Bcore/box-client/src/main/java/xin/micro/blackbox/client/plugins/PluginManager.java:39`）；
-  `CONFIG_FILE = "boxplugin.json"`（`:41`）。
-- `readDescriptor():377` 里 `apiVersion != API_VERSION` 直接抛
-  `IOException("Unsupported plugin API version: " + apiVersion)`（`:390`）。
-- **api1 只有事件回调**：`BlackBoxPlugin` 仅 `onLoad` + `onEvent`，没有读内存 / 下 hook 的宿主 API。
-  插件自己用 lsplant / Dobby（`compileOnly` 引 `:Bcore:box-native`），参见
-  [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) 与
-  [doc/plugin_ai.md](../../../doc/plugin_ai.md)。
+- `PluginManager.API_VERSION = 2`；`CONFIG_FILE = "boxplugin.json"`。
+- `readDescriptor(...)` 里 `apiVersion != API_VERSION` 直接抛
+  `IOException("Unsupported plugin API version: " + apiVersion)`。
+- **api2 的变化**：`boxplugin.json` 用三个按进程区分的入口字段取代了唯一的 `mainClass`，
+  入口方法从 `onLoad(File pluginDir)` 变成 `onLoad(PluginApi api)`。
+  **api1 的插件不会被加载**，必须按新字段重新打包（错误信息里带
+  `old plugins used mainClass and must be rebuilt`）。
+- api2 仍然**没有**读内存 / 下 hook 的宿主 API：插件自己用 lsplant / Dobby
+  （`compileOnly` 引 `:Bcore:box-native`），参见
+  [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle)。
 
-### 七必填字段（`readDescriptor():377`）
+### 六个必填 + 三个可选入口
 
-`boxplugin.json` 必须含以下 7 个字段，少一个或类型不对即抛 `IOException`，插件被**静默忽略**
-（日志 `Ignoring invalid plugin archive <name>`，`:86`）：
+`boxplugin.json` 必须含下列字段，类型不对即抛 `IOException`，插件被**静默忽略**
+（日志 `Ignoring invalid plugin archive <name>`）：
 
 | 字段 | 类型 | 校验 |
 |---|---|---|
-| `apiVersion` | `Integer` | `!= 1` 拒绝（`:390`） |
-| `id` | `String` | 必须**等于 zip 文件名**（`:399` `expectedId.equals(id)`），且 `isValidId` |
+| `apiVersion` | `Integer` | `!= 2` 拒绝 |
+| `id` | `String` | 必须**等于 zip 文件名**（`expectedId.equals(id)`），且 `isValidId` |
 | `name` | `String` | `requireString` |
 | `description` | `String` | `requireString` |
-| `versionCode` | `Integer` | `>= 0`（`:401`） |
+| `versionCode` | `Integer` | `>= 0` |
 | `dex` | `String` | 形如 `[A-Za-z0-9_.-]+\.dex`，且 zip 内存在该 entry |
-| `mainClass` | `String` | 合法全限定类名；`loadClass` 后 `isAssignableFrom(BlackBoxPlugin)` |
+| `clientEntryClass` | `String`，**可空** | 虚拟应用进程入口；合法全限定类名 |
+| `mainEntryClass` | `String`，**可空** | 宿主主进程入口 |
+| `serviceEntryClass` | `String`，**可空** | 服务进程 `:black` 入口 |
 
-`isValidId(String):506` = `[A-Za-z][A-Za-z0-9_.-]*`。**「id 必须等于 zip 文件名」是最常见的手工
-错误**：改了 `boxplugin.json` 的 `id` 却忘了改产物名（`:399`）。
+三个 `*EntryClass` **至少有一个非空**（全空直接拒绝），且宿主按**当前进程类型**只
+`loadClass` 对应的那一个 —— 其余入口在该进程里根本不会被解析。
 
-### 目录与同步（表格）
+`isValidId(String)` = `[A-Za-z][A-Za-z0-9_.-]*`。**「id 必须等于 zip 文件名」是最常见的
+手工错误**：改了 `boxplugin.json` 的 `id` 却忘了改产物名。
+
+### 三进程入口对照
+
+| 字段 | 进程 | `ProcessType` | 典型用途 |
+|---|---|---|---|
+| `clientEntryClass` | 虚拟应用进程 `:pN` | `BAppClient` | 拿访客包名 / 进程名 / `Application`，hook 访客类。**绝大多数插件只写这个** |
+| `mainEntryClass` | 宿主主进程 | `Main` | 唯一有 UI 的进程：`registerUi(...)` 注册管理界面、读写配置 |
+| `serviceEntryClass` | 服务进程 `:black` | `Server` | 承载宿主全部 binder 服务，参与系统服务代理 / 进程管理才需要 |
+
+同一个插件在主进程与虚拟应用进程里是**两个不同的对象**，静态状态不共享 —— 要跨进程
+共享数据只能落盘（用 `PluginApi.getPluginDataDir()`）。
+
+### 目录与同步
 
 | 位置 | 路径 | 由谁产生 |
 |---|---|---|
-| 安装包目录 | `context.getFilesDir()/plugins/<id>.zip` | `getPluginFilesDir(Context):59`；`importPlugin():138` 写入 |
-| 临时文件 | `<id>.zip.importing`（`:152`） | `importPlugin` 先写临时名、校验通过再改名（`:162-167`），避免半个 zip 被当合法插件 |
-| 禁用后缀 | `<id>.zip.disable` | `setPluginEnabled():101` 改名（`DISABLED_SUFFIX=".disable":51`） |
-| 运行期缓存 | `BEnvironmentX.PrivateRoot.Cache.getDir()/plugins/*.zip` | `syncInstalledPlugins(Context):185` 从 files 同步过来 |
-| 解压目录 | `<cache>/<id>` | `loadPlugins(File cacheDir):231` 解压（`:250` 附近） |
-| 优化输出 | `<pluginDir>/odex` | `DexClassLoader` 的 `optimizedDirectory`（`:268`） |
-| native 库 | `<pluginDir>/lib/**.so` | `makePluginNativeLibrariesReadOnly()`（`:255`、`:366`） |
+| 安装包目录 | `context.getFilesDir()/plugins/<id>.zip` | `getPluginFilesDir(Context)`；`importPlugin(Context, Uri)` 写入 |
+| 临时文件 | `<id>.zip.importing` | `importPlugin` 先写临时名、校验通过再改名，避免半个 zip 被当合法插件 |
+| 禁用后缀 | `<id>.zip.disable` | `setPluginEnabled(...)` 改名（`DISABLED_SUFFIX=".disable"`） |
+| 运行期缓存 | `<virtual>/cache/plugins/*.zip` | `syncInstalledPlugins(Context)` 从 files 同步过来（只在主进程做） |
+| 解压目录 | `<virtual>/cache/<id>/` | `loadPluginsFor(...)` 解压；**每次加载前整个删掉重建** |
+| 插件私有数据 | `<virtual>/cache/plugin-data/<id>/` | `getPluginDataDir(id)`；**升级不清空**，插件持久化必须用这个 |
+| 优化输出 | `<pluginDir>/odex` | `DexClassLoader` 的 `optimizedDirectory` |
+| native 库 | `<pluginDir>/lib/**.so` | `makePluginNativeLibrariesReadOnly(...)` |
 
-`syncInstalledPlugins(Context):185` 负责 **files → cache 的同步与孤儿清理**，要点：
+`syncInstalledPlugins(Context)` 负责 **files → cache 的同步与孤儿清理**，要点：
 - 只把 `.zip`（启用态）同步进 cache，**不把 `.zip.disable` 同步进去**；
 - 清理循环会删掉禁用插件残留的 cache 副本与 `<cache>/<id>` 解压目录 —— 这是「禁用后重启虚拟
   应用即不生效」的实现点；
-- 它由 `BlackBoxCore.doAttachBaseContext()` 的 Main 分支（`:158`）调用。
+- 只在 `ProcessType.Main` 里被调用（`PluginManager.loadPlugins(Context)` 内部判进程类型）。
 
-### 加载流程（`loadPlugins():231`）
+### 加载流程
+
+加载点**只有一个**：`ProcessCore.init(Context)`（
+`Bcore/box-share/src/main/java/xin/micro/blackbox/share/process/ProcessCore.java`）。
+三种进程的唯一共同点就是它，所以插件加载与进程类型的判定放在一起：
 
 ```
-loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())
-   （调用点 ClientMain.init():25，见 01-core-entry.md）
-└─ 只扫 cache/plugins/*.zip（:234，禁用态 .zip.disable 天然不加载）
-     for each archive:
-       ├─ 解压到 <cache>/<id>（:250 附近）
-       ├─ makePluginNativeLibrariesReadOnly(<pluginDir>/lib)        :255 / :366
-       │    dex 与 lib/**.so 在加载前 chmod 成「只读」
-       │    （:261 FileUtils.chmod(dexFile, MODE_IRUSR|MODE_IRGRP|MODE_IROTH)）
-       ├─ optimizedDir = <pluginDir>/odex                          :268
-       ├─ nativePath = <pluginDir> : <pluginDir>/lib/arm64-v8a      :270-271
-       ├─ new DexClassLoader(dex, odex, nativePath,
-       │        BlackBoxPlugin.class.getClassLoader())              :272
-       ├─ entryClass = classLoader.loadClass(descriptor.mainClass)  :273
-       ├─ if (!BlackBoxPlugin.class.isAssignableFrom(entryClass))
-       │        throw IOException("Plugin entry must implement BlackBoxPlugin")  :275-276
-       ├─ plugin = entryClass.getDeclaredConstructor().newInstance()
-       └─ if (plugin.onLoad(pluginDir))                            :279
-              LOADED_PLUGINS.add(new LoadedPlugin(id, plugin))     :280
-           else
-              Log.i(TAG, "Plugin declined loading: " + id)         :283  ★ 返回 false 放弃，无重试
-      catch (Throwable e) → 只记日志，继续下一个插件
+ProcessCore.init(Context)
+   ├─ 判定 type = Main / Server / BAppClient
+   └─ PluginManager.loadPlugins(context)
+        ├─ Main       → syncInstalledPlugins(context) → loadPluginsFor(context, Main)
+        ├─ Server     → loadPluginsFor(context, Server)
+        └─ BAppClient → 只记下 context（pendingClientLoadContext），先不加载
+             └─ 第一次 dispatchEvent(...) 时 ensureClientPluginsLoaded()
+                （那时 ClientMain.init() 已把 libvmcore 加载完，插件用 LSPlant 才安全）
 ```
 
-`LOADED_PLUGINS`（`:54`）是 `List<LoadedPlugin>`，**只增不减**：插件**没有 unload**，
-`removePlugin` 只删磁盘文件，已加载的类留在进程里直到退出，插件静态状态要自己保证幂等。
+`loadPluginsFor(Context, ProcessType)` 对每个 `<cache>/plugins/*.zip`：
+
+```
+for each archive（按文件名排序）:
+  ├─ id = resolveId(archive.getName())，!isValidId → 跳过
+  ├─ containsLoaded(id) → 跳过（每个进程只加载一次）
+  ├─ descriptor = readDescriptor(archive, id, true)
+  ├─ entryClassName = descriptor.getEntryClass(processType)
+  │     == null → continue（本进程没声明入口，正常情况，不打日志）
+  ├─ 删掉旧的 <cache>/<id>，重新解压
+  ├─ makePluginNativeLibrariesReadOnly(<pluginDir>/lib)
+  ├─ chmod dex 只读（Android 14+ 拒绝加载可写 dex）
+  ├─ new DexClassLoader(dex, <pluginDir>/odex, pluginDir:pluginDir/lib/arm64-v8a,
+  │                     BlackBoxPlugin.class.getClassLoader())
+  ├─ entryClass = classLoader.loadClass(entryClassName)
+  ├─ !BlackBoxPlugin.class.isAssignableFrom(entryClass) → throw
+  ├─ plugin = entryClass.getDeclaredConstructor().newInstance()
+  ├─ api = new PluginApi(descriptor, pluginDir, context, processType)
+  └─ plugin.onLoad(api) ? LOADED_PLUGINS.add(...) : Log.i("Plugin declined loading ...")
+  任何 Throwable → 删解压目录 + Log.e("Failed to load plugin ...")，继续下一个
+```
+
+`LOADED_PLUGINS` 是 `List<LoadedPlugin>`，**只增不减**：插件**没有 unload**，
+`removePlugin` 只删磁盘文件，已加载的类留在进程里直到退出。
 
 ### 启用 / 禁用 = 改文件名
 
-- `setPluginEnabled(Context, String id, boolean enabled):101`：启用 `<id>.zip.disable → <id>.zip`，
-  禁用反向改名；改完调 `syncInstalledPlugins(context)`（`:120`）。
-- **没有状态文件**：启用状态一律由文件名推导（`resolveId():315` 附近 / `isEnabledArchive()`）。
-- `getInstalledPlugins(Context):63` **两种后缀都扫**（`:66`），`PluginDescriptor.enabled` 由文件名决定，
-  所以宿主 UI 能列出被禁用的插件；`loadPlugins():231` **只扫 `.zip`**，禁用插件天然不加载。
+- `setPluginEnabled(Context, String id, boolean enabled)`：启用 `<id>.zip.disable → <id>.zip`，
+  禁用反向改名；改完调 `syncInstalledPlugins(context)`。
+- **没有状态文件**：启用状态一律由文件名推导。
+- `getInstalledPlugins(Context)` **两种后缀都扫**，`PluginDescriptor.enabled` 由文件名决定，
+  所以宿主 UI 能列出被禁用的插件；`loadPluginsFor` **只扫 `.zip`**，禁用插件天然不加载。
 - 禁用前**已经在运行的进程不会卸载**（no unload），要重启虚拟应用才生效。
 
 ### 宿主 UI
 
-`app/src/main/java/xin/micro/blackboxa/view/plugins/PluginManagerActivity.java` +
-`PluginAdapter.java` + `app/src/main/res/layout/item_plugin.xml`：
-`RecyclerView` + `PluginAdapter`，每行右侧 `SwitchCompat`；滑动开关调
-`PluginManager.setPluginEnabled(...)`，切换失败 `refreshPlugins()` 把开关拨回真实状态。
-全部文件仍在 `app/` 模块（宿主侧），不进 `box-client`。
+`app/src/main/java/xin/micro/blackboxa/view/plugins/`：
+
+- `PluginManagerActivity`：列表（`RecyclerView` + `PluginAdapter`），每行开关调
+  `PluginManager.setPluginEnabled(...)`；有界面的插件额外显示「进入」按钮。
+- `PluginUiActivity`：**通用插件界面宿主**，`extends BaseActivity implements PluginHost`。
+  按 `EXTRA_PLUGIN_ID` 取 `PluginManager.getUiPage(id)`，把 `PluginUiPage.createView(Activity)`
+  塞进 Toolbar 下面。插件没注册界面就 Toast + `finish()`。
+- `PluginAdapter`：`entries` 行显示 `descriptor.describeEntries()`（`client` / `main` /
+  `service` / `client+main`），`openUi` 按钮只在 `getUiPage(id) != null` 时可见。
+
+**插件界面为什么必须是纯代码 View**：插件 zip 里只有 `classes.dex`，没有资源、没有
+Activity 清单项，宿主无法 inflate 插件的布局。所以 `PluginUiPage.createView` 返回的
+`View` 是插件自己在代码里 new 出来的；插件需要选文件 / 弹 Toast 时走 `PluginHost`。
 
 ### 事件表（`PluginEvent`，参数约定见类 javadoc）
 
-| 事件 | `args` | 派发点 |
-|---|---|---|
-| `ON_CLIENT_INIT` | `[0]` `ClientConfig` | `BClient.java:176`（`BClient.initProcess` 早期） |
-| `ON_CLIENT_BIND_APPLICATION` | `[0]` packageName、`[1]` processName | `BClient.java:273` |
-| `AFTER_APPLICATION_CREATE` | `[0]` packageName、`[1]` processName、`[2]` guest `Application` | `BClient.java:528`（`application` 由 `:529-530` 传入） |
-| `ON_PREPARE_PROXY` | `[0]` 代理 Class、`[1]` 真实 Class | `ClassInvocationStub.java:84`；binder 级 `BinderInvocationStubX.java:69` 与 `:70` **连发两次**（proxyBinder / proxyIInterface 各一次） |
+| 事件 | 派发进程 | `args` | 派发点 |
+|---|---|---|---|
+| `ON_MAIN_PROCESS_INIT` | Main | `[0]` 宿主 `Context` | `ProcessCore.loadPlugins(Context)` |
+| `ON_SERVICE_INIT` | Server | `[0]` 本进程 `Context` | 同上 |
+| `ON_CLIENT_INIT` | BAppClient | `[0]` `ClientConfig` | `BClient.initProcess` 尾部 |
+| `ON_CLIENT_BIND_APPLICATION` | BAppClient | `[0]` packageName、`[1]` processName | `BClient.bindApplication` 第一行 |
+| `BEFORE_APPLICATION_CREATE` | BAppClient | `[0]` pkg、`[1]` proc、`[2]` 访客 `ClassLoader`、`[3]` 访客 `ApplicationInfo` | `BClient.handleBindApplication`，在 `LoadedApk.makeApplication` **之前**、`VMCore.load()` 之后 |
+| `AFTER_APPLICATION_CREATE` | BAppClient | `[0]` pkg、`[1]` proc、`[2]` 访客 `Application` | `BClient.handleBindApplication`，`retryDeferredProviders` 之后 |
+| `ON_PREPARE_PROXY` | BAppClient | `[0]` 代理 `Class`、`[1]` 真实 `Class` | `ClassInvocationStub` / `BinderInvocationStubX`（后者会连发两次） |
 
-`AFTER_APPLICATION_CREATE` 的第三参数（guest `Application`）是**插件能 hook 访客类的唯一钥匙**：
-插件 `DexClassLoader` 的父加载器是宿主（`box-client`）的，看不到访客 APK 里的类；
-要 `Class.forName("com.tencent.mobileqq.*")` 必须用 `application.getClassLoader()`。
-`PluginEvent` 的 javadoc 注明该参数「尚未 onCreate 之后可能仍为 null」，插件要做空判。
+`BEFORE_APPLICATION_CREATE` 是**新增事件**，也是「插件装 Xposed 类框架」的唯一正确时机：
+模块的 `handleLoadPackage` 常常直接 hook 访客的 Application / 首个 Activity，晚于
+`makeApplication` 就会错过 `attachBaseContext`。它同样替代了老版本 `BClient` 里硬编码的
+`XposedSupport.install(...)` 调用 —— 宿主不再认识 Xposed。
 
-### 派发语义（`dispatchEvent():292`）
+### 派发语义（`dispatchEvent`）
 
+- 派发前先 `ensureClientPluginsLoaded()`（虚拟应用进程的延迟加载）；
 - `onEvent` **不在主线程**（随 hook 点走），插件自己做线程切换；
-- `dispatchEvent()` 遍历 `new ArrayList<>(LOADED_PLUGINS)` 快照，**单个插件抛异常只被 catch 记日志**，
-  不影响其它插件与框架；
-- 加载时机 `ClientMain.init():20` → `loadPlugins(...):25`，在 `VMCore.load():23` /
-  `VMCore.native_fakeBuild():24` 之后。所以 `onLoad` 时 native 侧已可用（`VMCore` 已 load），
-  但**还没到 `AFTER_APPLICATION_CREATE`**，此时拿不到 guest Application，要等事件。
+- 遍历 `new ArrayList<>(LOADED_PLUGINS)` 快照，**单个插件抛异常只被 catch 记日志**，
+  不影响其它插件与框架。
 
 ---
 
 ## 硬约束 / 陷阱（速查）
 
-- **`API_VERSION != 1` 直接拒绝**；api1 **没有**读内存 / 下 hook 的宿主 API，插件自己带 lsplant/Dobby。
-- **七字段缺一或类型错就静默忽略**（日志 `Ignoring invalid plugin archive`）；`id` 必须等于
-  zip 文件名，`isValidId = [A-Za-z][A-Za-z0-9_.-]*`。
+- **`API_VERSION != 2` 直接拒绝**；api1 插件要重新打包。
+- **六必填 + 三个可空入口**，`*EntryClass` 至少一个非空；`id` 必须等于 zip 文件名。
+- **入口按进程类型选**：`getEntryClass(ProcessType)`，没声明就安静跳过，不是错误。
+- **加载点是 `ProcessCore.init()`，唯一**。不要在各进程的初始化代码里再调
+  `loadPlugins` —— `BAppClient` 的加载还必须延迟到第一次事件（等 `VMCore.load()`）。
 - **`importPlugin` 必须先写 `.zip.importing` 再改名**，别直接写 `<id>.zip`。
 - **dex 与 `lib/**.so` 加载前 chmod 只读**（Android 14+ 拒绝加载可写 dex）。
 - **`onLoad` 返回 false 放弃、无重试**；插件**没有 unload**，`LOADED_PLUGINS` 只增不减。
-- **启用/禁用靠改文件名**，不存状态文件；`loadPlugins` 只扫 `.zip`。
-- **`onEvent` 不在主线程**，单插件异常只 catch；hook 访客类必须用
-  `AFTER_APPLICATION_CREATE` 传下来的 guest `Application.getClassLoader()`。
+- **启用/禁用靠改文件名**，不存状态文件。
+- **持久化只能用 `getPluginDataDir()`**：`getPluginDir()` 每次插件升级都会被删掉重建。
+- **`onEvent` 不在主线程**，单插件异常只 catch；要访问访客类必须用事件带来的访客
+  `ClassLoader` / `Application.getClassLoader()`。
 - `ON_PREPARE_PROXY` 在 `BinderInvocationStubX` 路径下**会连发两次**，插件事件处理要幂等。
-- 行号锚点：用符号名 grep（`readDescriptor`、`syncInstalledPlugins`、`loadPlugins`、
-  `dispatchEvent`、`isValidId`），别依赖旧版行号。
+- 行号锚点：用符号名 grep（`readDescriptor`、`syncInstalledPlugins`、`loadPluginsFor`、
+  `dispatchEvent`、`getEntryClass`、`registerUiPage`），别依赖旧版行号。
 
 ---
 
 ## 相关文件
 
 - 插件体系总览：[40-plugins/README.md](../40-plugins/README.md)
+- 内置插件：[40-plugins/01-plugin-kirito.md](../40-plugins/01-plugin-kirito.md)、[40-plugins/02-plugin-boxdebug.md](../40-plugins/02-plugin-boxdebug.md)、[40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md)、[40-plugins/04-plugin-xposed.md](../40-plugins/04-plugin-xposed.md)
 - 插件模块与构建：[10-modules/plugins.md](../10-modules/plugins.md)、[gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle)
 - 插件作者指引：[doc/plugin_ai.md](../../../doc/plugin_ai.md)
-- 同目录：[01-core-entry.md](./01-core-entry.md)（`ClientMain.init()` 加载时机）、[03-hook-framework.md](./03-hook-framework.md)（`ON_PREPARE_PROXY` 派发）、[07-share-layer.md](./07-share-layer.md)（`BEnvironmentX.PrivateRoot.Cache`）
-- 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.6「插件系统」
+- 同目录：[01-core-entry.md](./01-core-entry.md)（`ClientMain.init()` 现在**不再**加载插件）、[03-hook-framework.md](./03-hook-framework.md)（`ON_PREPARE_PROXY` 派发）、[07-share-layer.md](./07-share-layer.md)（`ProcessCore` / `BEnvironmentX`）
+- 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.6「插件系统」、§3.7「Xposed 插件」

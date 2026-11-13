@@ -8,7 +8,7 @@
 // 真正需要 hook 时把 Dobby 接进来（见 build.gradle 的 CMake 开关与 plugin-kirito 的实现）。
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_example_plugin_Entry_native_1hello(JNIEnv *env, jclass) {
+Java_com_example_plugin_NativeBridge_native_1hello(JNIEnv *env, jclass) {
     LOGI("native_hello called");
     return env->NewStringUTF("Hello World from native code");
 }

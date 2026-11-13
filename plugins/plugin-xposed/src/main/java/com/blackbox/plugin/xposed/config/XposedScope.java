@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.config;
+package com.blackbox.plugin.xposed.config;
 
 import java.util.ArrayList;
 import java.util.Collections;

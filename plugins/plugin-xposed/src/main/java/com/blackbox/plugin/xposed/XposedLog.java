@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed;
+package com.blackbox.plugin.xposed;
 
 import android.util.Log;
 

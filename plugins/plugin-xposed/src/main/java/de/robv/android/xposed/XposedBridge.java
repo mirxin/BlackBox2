@@ -9,8 +9,8 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import de.robv.android.xposed.callbacks.XCallback;
-import xin.micro.blackbox.xposed.XposedPaths;
-import xin.micro.blackbox.xposed.hook.XposedHookEngine;
+import com.blackbox.plugin.xposed.XposedPaths;
+import com.blackbox.plugin.xposed.hook.XposedHookEngine;
 
 /**
  * 模块侧主入口，目标是与 <b>Xposed API 82</b> 的
@@ -67,11 +67,11 @@ public final class XposedBridge {
     }
 
     public static void log(String text) {
-        xin.micro.blackbox.xposed.XposedLog.i(text == null ? "null" : text);
+        com.blackbox.plugin.xposed.XposedLog.i(text == null ? "null" : text);
     }
 
     public static void log(Throwable t) {
-        xin.micro.blackbox.xposed.XposedLog.e("module logged an exception", t);
+        com.blackbox.plugin.xposed.XposedLog.e("module logged an exception", t);
     }
 
     /**
@@ -112,7 +112,7 @@ public final class XposedBridge {
             try {
                 unhooks.add(hookMethod(method, callback));
             } catch (Throwable t) {
-                xin.micro.blackbox.xposed.XposedLog.e(
+                com.blackbox.plugin.xposed.XposedLog.e(
                         "hookAllMethods failed for " + hookClass.getName() + '.' + methodName, t);
             }
         }
@@ -132,7 +132,7 @@ public final class XposedBridge {
             try {
                 unhooks.add(hookMethod(constructor, callback));
             } catch (Throwable t) {
-                xin.micro.blackbox.xposed.XposedLog.e(
+                com.blackbox.plugin.xposed.XposedLog.e(
                         "hookAllConstructors failed for " + hookClass.getName(), t);
             }
         }
@@ -179,12 +179,12 @@ public final class XposedBridge {
      * —— 调用它不会报错，但也不会真的去优化编译产物（模块一般只在调试时用）。
      */
     public static void deoptimizeMethod(Member method) {
-        xin.micro.blackbox.xposed.XposedLog.d("deoptimizeMethod(" + method + ") is a no-op here");
+        com.blackbox.plugin.xposed.XposedLog.d("deoptimizeMethod(" + method + ") is a no-op here");
     }
 
     /** 见 {@link #deoptimizeMethod(Member)}。 */
     public static void deoptimizeConstructor(Member constructor) {
-        xin.micro.blackbox.xposed.XposedLog.d("deoptimizeConstructor(" + constructor + ") is a no-op here");
+        com.blackbox.plugin.xposed.XposedLog.d("deoptimizeConstructor(" + constructor + ") is a no-op here");
     }
 
     /**
@@ -200,7 +200,7 @@ public final class XposedBridge {
             method.setAccessible(true);
             return method.invoke(null);
         } catch (Throwable t) {
-            xin.micro.blackbox.xposed.XposedLog.e("getActivityThread failed", t);
+            com.blackbox.plugin.xposed.XposedLog.e("getActivityThread failed", t);
             return null;
         }
     }

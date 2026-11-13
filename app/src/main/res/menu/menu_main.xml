@@ -19,11 +19,6 @@
             app:showAsAction="never" />
 
     <item
-            android:id="@+id/main_xposed"
-            android:title="@string/xposed_manager"
-            app:showAsAction="never" />
-
-    <item
             android:id="@+id/main_git"
             android:title="@string/open_source_path"
             app:showAsAction="never" />

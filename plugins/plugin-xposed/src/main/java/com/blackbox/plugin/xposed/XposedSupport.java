@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed;
+package com.blackbox.plugin.xposed;
 
 import android.content.pm.ApplicationInfo;
 
@@ -11,12 +11,12 @@ import java.util.Set;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import xin.micro.blackbox.xposed.config.XposedConfig;
-import xin.micro.blackbox.xposed.hook.XposedHookEngine;
-import xin.micro.blackbox.xposed.config.XposedConfigParser;
-import xin.micro.blackbox.xposed.config.XposedModuleConfig;
-import xin.micro.blackbox.xposed.loader.LoadedXposedModule;
-import xin.micro.blackbox.xposed.loader.XposedModuleRegistry;
+import com.blackbox.plugin.xposed.config.XposedConfig;
+import com.blackbox.plugin.xposed.hook.XposedHookEngine;
+import com.blackbox.plugin.xposed.config.XposedConfigParser;
+import com.blackbox.plugin.xposed.config.XposedModuleConfig;
+import com.blackbox.plugin.xposed.loader.LoadedXposedModule;
+import com.blackbox.plugin.xposed.loader.XposedModuleRegistry;
 
 /**
  * Xposed 支持对外的唯一入口（由 {@code box-client} 调用）。

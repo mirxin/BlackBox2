@@ -44,9 +44,10 @@ BlackBox 的架构可以横切为「Gradle 模块依赖」与「运行平面」�
               依赖方向见下表（叶子：android-mirror / box-native）
 
 ┌─────────────────────────────────────────────────────────────────┐
-│ 插件层 :plugin-kirito / :plugin-boxdebug / :plugin-example         │
-│   compileOnly → :Bcore:box-client , :Bcore:box-native             │
+│ 插件层 :plugin-{kirito,boxdebug,example,xposed}                     │
+│   compileOnly → :Bcore:box-share , :Bcore:box-client , :Bcore:box-native │
 │   产物 zip（classes.dex + boxplugin.json [+ lib/arm64-v8a]）        │
+│   加载点：ProcessCore.init() 按 ProcessType 选对应 *EntryClass       │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -56,12 +57,12 @@ BlackBox 的架构可以横切为「Gradle 模块依赖」与「运行平面」�
 |---|---|
 | `:app`（宿主 UI） | 宿主 App，应用列表 / 设置 / 插件管理 UI；`BlackBoxCore.doCreate()` 由 `MainActivity.onCreate()` 调用；打包出宿主 APK。 |
 | `:Bcore`（框架门面 + 服务端） | `BlackBoxCore` 入口（多进程单例）与 `server/` 下进程 / 包 / Activity / 广播 / Job / 账户 / 定位服务端；同时用 `jni/` 编译宿主侧 `libbmlink.so`（link service）。 |
-| `:box-client`（访客侧） | Hook 主体：`hook/`（框架 + `proxies/` 各系统服务 + `delegate/` + `fixer/`）、`provider/`、`env/`、`plugins/`、`stub/`、`managers/`；在访客进程里安装虚拟 AMS/PMS。 |
-| `:box-share`（共享） | `BEnvironmentX`、`PathRedirect`、实体类、server 共享接口、`utils`（`ProcessCore`、`BuildCompat`）；唯一开 `aidl = true` 的模块。 |
+| `:box-client`（访客侧） | Hook 主体：`hook/`（框架 + `proxies/` 各系统服务 + `delegate/` + `fixer/`）、`provider/`、`env/`、`stub/`、`managers/`；在访客进程里安装虚拟 AMS/PMS。插件 ABI 已搬到 `box-share`，这里只派发插件事件。 |
+| `:box-share`（共享） | `BEnvironmentX`、`PathRedirect`、实体类、server 共享接口、`utils`（`ProcessCore`、`BuildCompat`）、**`share/plugins/` 插件 ABI**；唯一开 `aidl = true` 的模块。 |
 | `:android-mirror`（镜像） | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass` / `RefMethod` / `Singleton`），被上层依赖但不反向依赖别人。 |
 | `:box-native`（native） | `src/main/jni/{preload,hook,io,hide,syscall,crc,lsplant,link}` + `vmcore.cpp`；产出访客侧 3 个 `.so` 中的两个，并以 prefab 暴露给插件 / 宿主编译。 |
 | `:lib-lsplant` | LSPlant 依赖封装（AAR），仅供插件使用。 |
-| `:plugin-*` | 插件源码，运行期由宿主 `PluginManager` 反射加载，`compileOnly` 依赖宿主模块。 |
+| `:plugin-*` | 插件源码（`kirito` / `boxdebug` / `example` / `xposed`），运行期由 `ProcessCore.init()` 触发 `PluginManager` 按进程类型反射加载；`compileOnly` 依赖宿主模块。**Xposed 支持也是插件**，宿主核心不含任何 xposed 包。 |
 
 ### 真实依赖表（以各模块 `build.gradle` 为准）
 
@@ -69,16 +70,16 @@ BlackBox 的架构可以横切为「Gradle 模块依赖」与「运行平面」�
 |---|---|
 | `app` | `project(':Bcore')`、`project(':Bcore:box-share')`、`project(':Bcore:box-client')`（`app/build.gradle` 的 `dependencies`） |
 | `Bcore` | `project(':Bcore:android-mirror')`、`project(':Bcore:box-share')`、`project(':Bcore:box-client')`、`project(':Bcore:box-native')`（`Bcore/build.gradle:66-73`） |
-| `box-client` | `project(':Bcore:android-mirror')`、`project(':Bcore:box-share')`、`project(':Bcore:box-native')`（`Bcore/box-client/build.gradle:44-46`） |
+| `box-client` | `project(':Bcore:android-mirror')`、`project(':Bcore:box-share')`、`project(':Bcore:box-native')`（`Bcore/box-client/build.gradle:44-46`；`box-xposed` 依赖已删） |
 | `box-share` | `project(':Bcore:android-mirror')`（`Bcore/box-share/build.gradle:37`） |
 | `box-native` | `project(':Bcore:lib-lsplant')`、bytehook / shadowhook / dexkit / xz 的 Maven prefab 依赖 |
-| `plugin-*` | `compileOnly project(':Bcore:box-client')`、`compileOnly project(':Bcore:box-native')`（`gradle/plugin-common.gradle` 的 `dependencies`） |
+| `plugin-*` | `compileOnly project(':Bcore:box-share')`、`compileOnly project(':Bcore:box-client')`、`compileOnly project(':Bcore:box-native')`（`gradle/plugin-common.gradle` 的 `dependencies`） |
 
 > 这张表与 [`Bcore/module.md`](../../../Bcore/module.md) 开头的「`core<-client<-share`」**理想分层方向**
 > 不是一回事：那是当年设想的依赖方向，且文件里已注明「此处文档过时 待更新」并以
 > `settings.gradle` / 各 `build.gradle` 为准。**仓库里从来没有 `:main` 这个 Gradle 模块**——
 > `settings.gradle` 只声明了 `Bcore` / `android-mirror` / `lib-lsplant` / `box-share` /
-> `box-client` / `box-native` / `app` / `plugin-kirito` / `plugin-boxdebug` / `plugin-example`，
+> `box-client` / `box-native` / `app` / `plugin-kirito` / `plugin-boxdebug` / `plugin-example` / `plugin-xposed`，
 > 当年设想的「`main` 只依赖 share」这一层并不存在，各类入口直接落在 `:app` 与 `:Bcore` 里。
 > 新增模块请挂在叶子一侧，不要反向依赖 `box-client`。
 

@@ -71,10 +71,11 @@
 
 | 文件 | 一句话主题 |
 |---|---|
-| [README.md](../40-plugins/README.md) | 插件体系总览、三铁律与 zip 产物 |
+| [README.md](../40-plugins/README.md) | 插件体系总览、七类 ABI、三铁律与 zip 产物 |
 | [01-plugin-kirito.md](../40-plugins/01-plugin-kirito.md) | `plugin-kirito`：QQ 检测修补（含 native） |
 | [02-plugin-boxdebug.md](../40-plugins/02-plugin-boxdebug.md) | `plugin-boxdebug`：调试浮窗（纯 Java） |
-| [03-plugin-example.md](../40-plugins/03-plugin-example.md) | `plugin-example`：最小插件模板 |
+| [03-plugin-example.md](../40-plugins/03-plugin-example.md) | `plugin-example`：最小插件模板（三入口） |
+| [04-plugin-xposed.md](../40-plugins/04-plugin-xposed.md) | `plugin-xposed`：Xposed 支持插件（原 `Bcore/box-xposed` 模块） |
 
 ### 50-guides/ — 跨层专题
 

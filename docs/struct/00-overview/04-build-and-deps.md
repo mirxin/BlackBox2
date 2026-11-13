@@ -139,9 +139,9 @@ AGP 会把 prefab 那一份复制进 `library_jni`，于是与 AAR 自带 `jni/`
 | `:plugin-*` | **zip，不是 APK** | `./gradlew :plugin-kirito:packagePlugin` → `plugins/plugin-kirito/build/outputs/plugin/kirito.zip`，含 `boxplugin.json` + `classes.dex` + `lib/arm64-v8a/*.so`（有 native 时）；公共脚本见 [`gradle/plugin-common.gradle`](../../../gradle/plugin-common.gradle) |
 
 > 插件三条不能破的约定（`AGENTS_MEMORY.md` §2.1）：① 依赖只能用 `compileOnly`
-> 引 `:Bcore:box-client` / `:Bcore:box-native`；② 不能开混淆（debug/release 都钉死
-> `minifyEnabled false`，宿主按 `mainClass` 字符串反射加载）；③ `boxplugin.json` 的 `id`
-> 必须等于 zip 文件名。
+> 引 `:Bcore:box-share` / `:Bcore:box-client` / `:Bcore:box-native`；② 不能开混淆（debug/release
+> 都钉死 `minifyEnabled false`，宿主按 `boxplugin.json` 的 `*EntryClass` 字符串反射加载）；
+> ③ `boxplugin.json` 的 `id` 必须等于 zip 文件名。
 
 ### native PCH 坑（改 CMake / 加 `.cpp` 前必读）
 

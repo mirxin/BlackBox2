@@ -31,7 +31,6 @@ import xin.micro.blackboxa.view.list.ListActivity;
 import xin.micro.blackboxa.view.link.LinkProcessActivity;
 import xin.micro.blackboxa.view.plugins.PluginManagerActivity;
 import xin.micro.blackboxa.view.setting.SettingActivity;
-import xin.micro.blackboxa.view.xposed.XposedManagerActivity;
 
 public class MainActivity extends BaseActivity {
     private ActivityMainBinding viewBinding;
@@ -145,8 +144,6 @@ public class MainActivity extends BaseActivity {
             startActivity(new Intent(this, LinkProcessActivity.class));
         } else if (itemId == R.id.main_plugins) {
             startActivity(new Intent(this, PluginManagerActivity.class));
-        } else if (itemId == R.id.main_xposed) {
-            startActivity(new Intent(this, XposedManagerActivity.class));
         } else if (itemId == R.id.main_exit) {
             // 1. 通知所有子进程主动退出（:black / :vat 等）
             // Intent exitIntent = new Intent("xin.micro.blackbox.ACTION_EXIT");

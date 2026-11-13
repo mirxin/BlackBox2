@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.manage;
+package com.blackbox.plugin.xposed.manage;
 
 import android.content.Context;
 
@@ -13,15 +13,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
 import xin.micro.blackbox.utils.FileUtils;
-import xin.micro.blackbox.xposed.XposedLog;
-import xin.micro.blackbox.xposed.XposedPaths;
-import xin.micro.blackbox.xposed.config.XposedConfigJson;
-import xin.micro.blackbox.xposed.config.XposedConfigParser;
-import xin.micro.blackbox.xposed.config.XposedScope;
+import com.blackbox.plugin.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedPaths;
+import com.blackbox.plugin.xposed.config.XposedConfigJson;
+import com.blackbox.plugin.xposed.config.XposedConfigParser;
+import com.blackbox.plugin.xposed.config.XposedScope;
 
 /**
  * Xposed 模块管理：列表 / 安装 / 启用停用 / 删除。
@@ -103,7 +105,14 @@ public final class XposedModuleManager {
             File apk = XposedPaths.moduleApk(apkName);
             entries.add(buildEntry(context, id, apkName, apk, enabled, scopeText));
         }
-        entries.sort((a, b) -> a.getId().compareToIgnoreCase(b.getId()));
+        // 不用 List#sort / Comparator.comparing：项目没开 core library desugaring，
+        // 这些方法在 minSdk 23 的机器上是 NoSuchMethodError。
+        Collections.sort(entries, new Comparator<XposedModuleEntry>() {
+            @Override
+            public int compare(XposedModuleEntry left, XposedModuleEntry right) {
+                return left.getId().compareToIgnoreCase(right.getId());
+            }
+        });
         return entries;
     }
 

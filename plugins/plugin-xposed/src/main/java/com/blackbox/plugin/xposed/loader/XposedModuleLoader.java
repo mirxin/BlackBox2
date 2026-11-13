@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.loader;
+package com.blackbox.plugin.xposed.loader;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -19,8 +19,8 @@ import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XposedBridge;
 import xin.micro.blackbox.utils.FileUtils;
-import xin.micro.blackbox.xposed.XposedLog;
-import xin.micro.blackbox.xposed.XposedPaths;
+import com.blackbox.plugin.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedPaths;
 
 /**
  * 把一个 Xposed 模块 APK 变成可调用的 {@link LoadedXposedModule}。
@@ -28,7 +28,7 @@ import xin.micro.blackbox.xposed.XposedPaths;
  * <p>三步，与真实 Xposed 的 {@code XposedInit.loadModule} 对应：</p>
  * <ol>
  *   <li>读 {@code assets/xposed_init}，得到入口类名列表（一行一个，{@code #} 开头是注释）；</li>
- *   <li>把 APK 里的 {@code lib/arm64-v8a/*.so} 解到 {@code cache/xposed/lib/<id>}，
+ *   <li>把 APK 里的 {@code lib/arm64-v8a/*.so} 解到 {@code <plugin-data>/lib/<id>}，
  *       供模块的 native 部分使用（很多模块带 native）；</li>
  *   <li>建 {@link DexClassLoader} 并实例化每个入口，按实现的接口分到三个列表里。</li>
  * </ol>
@@ -86,7 +86,7 @@ final class XposedModuleLoader {
         File odexDir = XposedPaths.odexDir(moduleId);
         FileUtils.mkdirs(odexDir);
         // nativePath 是「库目录列表」（File.pathSeparator 分隔）。这里同时给
-        // 本模块解压目录和共享的 cache/xposed/lib：后者是历史版本落地的位置，
+        // 本模块解压目录和共享的 <plugin-data>/lib：后者是历史版本落地的位置，
         // 老用户目录里可能还有 so，一并保留让 System.loadLibrary 找得到。
         String nativePath = nativeDir.getAbsolutePath() + File.pathSeparator
                 + new File(XposedPaths.root(), "lib").getAbsolutePath();
@@ -268,7 +268,7 @@ final class XposedModuleLoader {
      * 模块 APK 是从外部推/导入的，权限通常是 0664，所以加载前必须先去掉写位。</p>
      *
      * <p>如果 chmod 不生效（文件在只读挂载上、或被别的 SELinux 域限制），退化成
-     * 「复制一份到 {@code cache/xposed/dex/<id>/}」—— 那一份是我们自己建的，
+     * 「复制一份到 {@code <plugin-data>/dex/<id>/}」—— 那一份是我们自己建的，
      * 权限可控（不放 odex/，那是 ART 的输出目录）。</p>
      *
      * @return 实际应该加载的文件
@@ -309,7 +309,7 @@ final class XposedModuleLoader {
         }
     }
     /**
-     * 把 APK 里的 {@code lib/arm64-v8a/*.so} 解到 {@code cache/xposed/lib/<id>}。
+     * 把 APK 里的 {@code lib/arm64-v8a/*.so} 解到 {@code <plugin-data>/lib/<id>}。
      *
      * <p>直接解到磁盘而不是用 {@code ApplicationInfo.nativeLibraryDir}：模块是以
      * 「共享库」身份被 load 的，框架不会替它做 native lib 安装，只有这样才能让模块

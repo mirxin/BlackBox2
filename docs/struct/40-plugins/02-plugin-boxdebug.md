@@ -1,6 +1,6 @@
 # 02 — plugin-boxdebug（调试浮窗插件，纯 Java）
 
-> `:plugin-boxdebug` 是三个内置插件里**唯一的纯 Java 插件**：在访客进程里挂一个全屏调试浮窗，
+> `:plugin-boxdebug` 是四个内置插件里的**纯 Java 实战范例**（另一个纯 Java 的是 `plugin-xposed`）：在访客进程里挂一个全屏调试浮窗，
 > 用 DexKit 搜索类、用 LSPlant 对方法与字段下 Hook、展示调用日志，靠音量上/下键显隐。
 > 它演示了「不放 native、只靠 compileOnly 引框架能力」的插件形态，也是本目录最该小心的
 > **包名陷阱**所在。
@@ -18,7 +18,7 @@
   `plugins/plugin-boxdebug`，模块名仍平铺）。
 - **`ext.pluginId = 'boxdebug'`**（`plugins/plugin-boxdebug/build.gradle:6`），`namespace = 'com.boxdebug'`
   （`build.gradle:9`）。
-- **入口**：`mainClass = "com.boxdebug.Entry"`。
+- **入口**：`clientEntryClass = "com.boxdebug.Entry"`（只声明 client）。
 - `boxplugin.json` 的 description 原文：「全屏调试浮窗：搜索类、Hook 方法与字段、查看调用日志；
   音量+显示，音量-隐藏」。
 
@@ -35,7 +35,7 @@ PluginEvent.AFTER_APPLICATION_CREATE（args[2] = guest Application）
              └─ VolumeKeyWatcher(...)          音量上 show() / 音量下 hide()
 ```
 
-- `Entry.onLoad(File pluginDir)` 只保存 `pluginDir` 并打日志、返回 `true`（`Entry.java:22-26`），
+- `Entry.onLoad(PluginApi api)` 只保存 `api.getPluginDir()` 并打日志、返回 `true`，
   **不加载任何 so**——纯 Java 插件没有 native 初始化。
 - `DebugSession` 用 `pluginDir` 作为状态目录（为空则退到 `application.getFilesDir()/boxdebug`），
   构造 `Storage` / `HookRegistry` / `ClassSearch` / `DebugOverlay` / `VolumeKeyWatcher` 并
@@ -68,12 +68,12 @@ PluginEvent.AFTER_APPLICATION_CREATE（args[2] = guest Application）
 
 | 文件 / 目录 | 职责 |
 |---|---|
-| `java/com/boxdebug/Entry.java` | 入口 `implements BlackBoxPlugin`；`onLoad` 存 `pluginDir`，`onEvent` 只在 `AFTER_APPLICATION_CREATE` 调 `DebugSession.install` |
+| `java/com/boxdebug/Entry.java` | 入口 `implements BlackBoxPlugin`；`onLoad(PluginApi)` 存 `pluginDir`，`onEvent` 只在 `AFTER_APPLICATION_CREATE` 调 `DebugSession.install` |
 | `java/com/boxdebug/DebugSession.java` | 每进程单例，组装 Storage / HookRegistry / ClassSearch / DebugOverlay / VolumeKeyWatcher |
 | `java/com/boxdebug/core/*` | `HookRecord`（调用记录 + 自身栈帧过滤）、`HookRegistry`（LSPlant hook 注册表 + 主线程投递）、`ClassSearch`（DexKit 找类/方法/字段）、`Storage`（关注类状态）、`CallEntry`、`ArgsFormatter`、`TypeNames` |
 | `java/com/boxdebug/floating/*` | `DebugOverlay`（全屏浮窗）、`VolumeKeyWatcher`（音量键 / 广播监听） |
 | `java/com/boxdebug/layout/*` | `DebugPanel`、`Screen` / `ScreenHost`、`SearchScreen` / `FavoritesScreen` / `LogsScreen` / `SettingsScreen`、`InfoSheet` / `DetailSheet`、`NavIconView`、`Ui` |
-| `plugin/boxplugin.json` | 七字段元数据：`apiVersion=1`、`id="boxdebug"`、`versionCode=2`、`mainClass="com.boxdebug.Entry"` |
+| `plugin/boxplugin.json` | 元数据：`apiVersion=2`、`id="boxdebug"`、`versionCode=3`、`clientEntryClass="com.boxdebug.Entry"`（无 `mainEntryClass` / `serviceEntryClass`） |
 | `AndroidManifest.xml` | 占位清单（不参与运行，打包只取 `classes.dex`） |
 | `build.gradle` | `ext.pluginId = 'boxdebug'`、`namespace = 'com.boxdebug'` + `apply from: gradle/plugin-common.gradle`；注释明确「没有 `src/main/cpp`，自动跳过 native 编译与打包」（`build.gradle:12-14`） |
 
@@ -143,7 +143,7 @@ private static String buildStack() {
 - **若确实要改包名，必须同步改 `HookRecord.buildStack()` 里的字面量**（更稳妥的做法是改成
   基于 `HookRecord.class.getPackage().getName()` 之类不写死前缀的判据）；只要改一处忘了另一处，
   调用日志就会被自身栈帧污染。`AGENTS_MEMORY.md` §2.1 的「改包名要同步四处」清单
-  （`namespace` / java 包目录 / `boxplugin.json` 的 `mainClass` / JNI 符号）对纯 Java 插件
+  （`namespace` / java 包目录 / `boxplugin.json` 的 `clientEntryClass` / JNI 符号）对纯 Java 插件
   还少算这一处——**这里是第 5 处**。
 
 > 顺带：`buildStack()` 还过滤 `xin.micro.blackbox.lsplant.`、`java.lang.Thread`、
@@ -154,7 +154,7 @@ private static String buildStack() {
 
 ## 硬约束 / 陷阱（其余）
 
-- 三铁律与 `API_VERSION = 1` 硬校验见 [README.md](./README.md)：`compileOnly` / 不混淆 /
+- 三铁律与 `API_VERSION = 2` 硬校验见 [README.md](./README.md)：`compileOnly` / 不混淆 /
   `id == zip 文件名`。boxdebug 同样适用，且因为无 native，改包名时**没有 JNI 符号**要同步
   （但有上面那条 `buildStack` 字面量要同步）。
 - **没有 unload**：`DebugSession.instance` 是进程内单例、`install()` 双重检查只装一次

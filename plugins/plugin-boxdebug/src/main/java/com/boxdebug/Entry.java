@@ -5,8 +5,9 @@ import android.util.Log;
 
 import java.io.File;
 
-import xin.micro.blackbox.client.plugins.BlackBoxPlugin;
-import xin.micro.blackbox.client.plugins.PluginEvent;
+import xin.micro.blackbox.share.plugins.BlackBoxPlugin;
+import xin.micro.blackbox.share.plugins.PluginApi;
+import xin.micro.blackbox.share.plugins.PluginEvent;
 
 /**
  * boxdebug 插件入口。
@@ -19,8 +20,8 @@ public final class Entry implements BlackBoxPlugin {
     private File pluginDir;
 
     @Override
-    public boolean onLoad(File pluginDir) {
-        this.pluginDir = pluginDir;
+    public boolean onLoad(PluginApi api) {
+        this.pluginDir = api.getPluginDir();
         Log.i(TAG, "BoxDebug plugin loaded from " + pluginDir);
         return true;
     }

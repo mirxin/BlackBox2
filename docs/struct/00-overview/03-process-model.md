@@ -80,11 +80,15 @@ doAttachBaseContext(context)  [BlackBoxCore.java:146]
 ├─ 2. :151      this.context = context
 │    :152      String processName = getProcessName(this.context)
 ├─ 3. :153      ProcessCore.getInstance().init(context)            // 判进程类型
+│              └─ 插件加载点：PluginManager.loadPlugins(context)
+│                 按 type 分流（Main 同步+加载 / Server 直接加载 /
+│                 BAppClient 延迟到第一次 dispatchEvent，等 VMCore 就绪）
+│                 随后派发 ON_MAIN_PROCESS_INIT / ON_SERVICE_INIT
 ├─ 4. :154      processType = ProcessCore.getInstance().getProcessType()
 │
 ├─ 5. :156-159  if (processType == Main):
 │              initJarEnv()                                       // :157 释放 assets/junit.jar
-│              PluginManager.syncInstalledPlugins(context)         // :158 同步已装插件
+│              （插件同步已上移到 ProcessCore.init，这里不再做）
 │
 ├─ 6. :175      DaemonService.start(this.context)                  // ★ 所有进程都调，不在 Main 分支内
 │              目的（:161-174 注释）：让所有进程都尝试拉起 :black 守护服务；
@@ -153,7 +157,7 @@ Zygote
   ├─► 宿主主进程 (Main)
   │     Application.attachBaseContext → BlackBoxCore.doAttachBaseContext()
   │       [隐藏API豁免 → ProcessCore.init → processType=Main]
-  │       [Main: initJarEnv + syncInstalledPlugins]
+  │       [Main: initJarEnv]（插件同步/加载已在 ProcessCore.init 里按进程类型做完）
   │       [all: DaemonService.start] [!=Server: keepAlive]
   │     MainActivity.onCreate → doCreate() → initService()
   │

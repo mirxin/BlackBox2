@@ -1,8 +1,9 @@
 # :Bcore:box-client — 访客侧 Hook 主体
 
-> `com.android.library` 模块，`namespace xin.micro.blackbox.client`，`src/main/` 共 150 个文件
-> （其中 `.java` 147 个）。这是 BlackBox 的**访客侧 Hook 主体**：系统服务代理、Instrumentation
-> 替换、Stub 组件、插件 ABI 全在这里。运行于每个访客进程 `:p0..:p99` 内。
+> `com.android.library` 模块，`namespace xin.micro.blackbox.client`，`src/main/` 共 154 个文件
+> （其中 `.java` 151 个）。这是 BlackBox 的**访客侧 Hook 主体**：系统服务代理、Instrumentation
+> 替换、Stub 组件。**插件 ABI 不在本模块**（已搬到 `box-share`，见下）。运行于每个访客进程
+> `:p0..:p99` 内。
 
 配置来源：[`../../../Bcore/box-client/build.gradle`](../../../Bcore/box-client/build.gradle)。
 
@@ -16,7 +17,8 @@
   `hook/fixer/`，让访客 APK 以为自己正常安装运行。
 - **Stub 组件**：`stub/` 下的 Activity/Service/ContentProvider/JobService/BroadcastReceiver
   是宿主 manifest 里声明的占位组件的**类定义**（声明在 `:Bcore`，见 [Bcore.md](./Bcore.md)）。
-- **插件 ABI**：`plugins/` 定义 `BlackBoxPlugin` 接口与 `PluginManager`，宿主加载插件。
+- **插件事件派发**：插件 ABI 已搬到 `Bcore/box-share/.../share/plugins/`（加载点是 `ProcessCore.init()`），
+  本模块只 import 并在 `BClient` / `ClassInvocationStub` / `BinderInvocationStubX` 里派发事件。
 - **管理器门面**：`managers/` 下的 `BxxxManager` 是访客侧调用服务端 Binder 的门面。
 
 ### build.gradle 关键开关
@@ -48,10 +50,16 @@
 | `hook/provider/`（`FileProvider`、`FileProviderHandler`） | 文件 Provider 的 Hook |
 | `hook/proxies/`（**约 50 个系统服务子目录**，一个服务一个 Stub） | `am/ActivityManagerStub`、`pm/LitePackageManagerStub`（`pm/PackageManagerStub` 已废弃为 `@Deprecated` 空壳）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明 |
 | `managers/`（`BAccountManager`、`BActivityManager`、`BJobManager`、`BLinkManager`、`BlackManager`、`BLocationManager`、`BNotificationManager`、`BPackageManager`、`BStorageManager`、`BUserManager`、`ServicesMain`） | 访客侧各系统服务门面，`BlackManager` 基类，`ServicesMain` 汇聚 |
-| `plugins/`（`BlackBoxPlugin`、`PluginDescriptor`、`PluginEvent`、`PluginManager`） | 插件 ABI：接口、描述符、事件、加载/启用/禁用管理 |
 | `record/service/ServiceRecord.java` | 服务记录 |
 | `stub/`（`StubActivity`、`StubService`、`StubContentProvider`、`StubJobService`、`StubBroadcastReceiver`、`StubManifest`、`ClientServiceManager`、`ClientJobServiceManager`、`record/*`、`stub-readme.md`） | 占位组件类 + 名字格式化（`StubManifest.FREE_COUNT=100`）+ 客户端 Service/Job 管理 + 记录类 |
 | `utils/`（`AllFilesAccess`、`AppCompatCompat`、`MethodParameterUtils`） | 访客侧工具 |
+
+> 插件 ABI（`BlackBoxPlugin` / `PluginApi` / `PluginDescriptor` / `PluginEvent` / `PluginManager` /
+> `PluginUiPage` / `PluginHost`）**已不在本模块**，搬到了 `Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/`：
+> 加载点从 `ClientMain` 移到了 `ProcessCore.init()`，而 `ProcessCore` 在 `box-share` 里。本模块只保留
+> 事件**派发**（`BClient` / `ClassInvocationStub` / `BinderInvocationStubX` 里 import
+> `xin.micro.blackbox.share.plugins.*`）。Xposed 也不再是 `box-client` 的依赖 ——
+> 它是 `plugins/plugin-xposed` 插件。
 
 > 注意 `StubManifest.java` 实际在 `client/` 根下（`xin/micro/blackbox/client/StubManifest.java`），
 > 与 `stub/` 子包里的 Stub 组件类分开放；提供 `getStubActivity(index)` / `getStubService(index)` /
@@ -59,19 +67,22 @@
 
 ### `ClientMain.init()` 初始化顺序
 
-来源：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java:20`，
-`public void init()` 三步，顺序固定：
+来源：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java`，
+`public void init()` 只剩两步（**插件加载已经移出**）：
 
 ```
 ClientMain.init()
   1. VMCore.load()                 // 自动调用 native_initPreload，加载 native 库
-  2. VMCore.native_fakeBuild()            // 篡改 Build 指纹（设备伪装）
-  3. PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())
-                                   // 从缓存目录加载插件 zip
+  2. VMCore.native_fakeBuild()     // 篡改 Build 指纹（设备伪装）
 ```
 
 - `VMCore`（`Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java`）是 native 侧
   的 JNI 锚点，`load()` / `native_fakeBuild()` 都走它。
+- 虚拟应用进程的插件加载由 `ProcessCore.init()` 触发，但**真正实例化被延迟到第一次
+  `PluginManager.dispatchEvent(...)`**（`PluginManager.pendingClientLoadContext`）：
+  `ProcessCore.init()` 在 `ClientMain.init()` 之前，那时 `VMCore.load()` 还没跑，
+  插件的 native 依赖（如 lsplant）尚不可用。第一次派发点是 `BClient.handleBindApplication`
+  开头的 `ON_CLIENT_BIND_APPLICATION`。
 - 插件目录来自 `box-share` 的 `BEnvironmentX.PrivateRoot.Cache.getDir()`。
 
 ---
@@ -81,8 +92,8 @@ ClientMain.init()
 - `aidl = false`：不要在 `box-client` 放 `.aidl`，Binder 接口统一在 `box-share`。
 - Stub 组件**类**在本模块，但**声明**在 `:Bcore` 的 manifest；新增/改名 Stub 必须同步
   `Bcore/src/main/AndroidManifest.xml`（各 100 个 `P0..P99`）。
-- 插件 `BlackBoxPlugin` 接口由宿主提供，插件模块对它只能 `compileOnly` 依赖本模块
-  （见 [plugins.md](./plugins.md)），否则 `instanceof` 因重复打包失败。
+- 插件 `BlackBoxPlugin` / `PluginApi` 接口由宿主提供（在 `box-share`），插件模块对它只能
+  `compileOnly` 依赖（见 [plugins.md](./plugins.md)），否则 `instanceof` 因重复打包失败。
 - lsplant 仅供插件使用，主项目 Hook 走 Java 层代理 + Native 后端，不在本模块直接用
   LSPlant（见 [`../../../DEVELOPER.md`](../../../DEVELOPER.md)）。
 

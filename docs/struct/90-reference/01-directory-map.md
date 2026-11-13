@@ -33,10 +33,10 @@ BlackBox-Main/                         # 仓库根
 │   │   ├── lsplant-6.4-331-standalone.aar
 │   │   └── README.md
 │   ├── box-share/                     # :Bcore:box-share —— 共享层（AIDL / 实体 / 路径映射 / 常量）
-│   │   └── src/main/                  # PathRedirect.java、BEnvironmentX、entity/、share/、*.aidl
+│   │   └── src/main/                  # PathRedirect.java、BEnvironmentX、entity/、share/（含 plugins/ 插件 ABI）、*.aidl
 │   ├── box-client/                    # :Bcore:box-client —— 访客侧 Hook 主体（框架代码最多的一层）
 │   │   └── src/main/java/             # hook/（含 proxies/ delegate/ fixer/ base/ env/ provider/）、
-│   │                                  # plugins/ stub/ managers/ record/ arthook/ config/ utils/ + BClient / ClientMain
+│   │                                  # stub/ managers/ record/ arthook/ config/ utils/ + BClient / ClientMain
 │   ├── box-native/                    # :Bcore:box-native —— Native 层（.so 来源）
 │   │   ├── src/main/java/             # VMCore.java（JNI 入口）等极少量 Java
 │   │   ├── src/main/jni/              # preload/hook/io/hide/syscall/crc/link/lsplant + vmcore.cpp + CMakeLists.txt
@@ -49,7 +49,8 @@ BlackBox-Main/                         # 仓库根
 ├── plugins/                           # 全部插件源码（每个子目录一个平铺 Gradle 模块）
 │   ├── plugin-kirito/                 # :plugin-kirito —— QQ 检测修补（含 native）
 │   ├── plugin-boxdebug/               # :plugin-boxdebug —— 调试浮窗（纯 Java）
-│   └── plugin-example/                # :plugin-example —— 插件模板（含最小 native 示例 + README.md）
+│   ├── plugin-example/                # :plugin-example —— 插件模板（三入口 + 最小 native + README.md）
+│   └── plugin-xposed/                 # :plugin-xposed —— Xposed 支持（原 Bcore/box-xposed 模块）
 │
 ├── gradle/                            # 构建脚本 / 规则（非Gradle Wrapper 本体）
 │   ├── consumer-rules.pro             # 唯一框架 R8 规则（经 5 个库模块 consumerProguardFiles 打进 AAR）
@@ -75,7 +76,7 @@ BlackBox-Main/                         # 仓库根
 │       ├── 10-modules/                # 逐 Gradle 模块代码地图
 │       ├── 20-java/                   # Java 层：入口/服务端/Hook 框架/代理/Stub/插件 ABI/共享层
 │       ├── 30-native/                 # Native 层：概览/Hook 后端/IO 重定向/反检测/syscall/CRC/link/vmcore
-│       ├── 40-plugins/                # 插件体系与三个内置插件
+│       ├── 40-plugins/                # 插件体系与四个内置插件
 │       ├── 50-guides/                 # 跨层专题：启动链路/硬约束/配置与环境变量
 │       └── 90-reference/              # 【本目录】目录地图 / 术语表 / 文档索引
 │           ├── README.md
@@ -109,16 +110,17 @@ BlackBox-Main/                         # 仓库根
 
 | 模块 / 目录 | 源码目录 | 文件数 | 备注 |
 |---|---|---|---|
-| `:app` | `app/src/main/` | 79 | 宿主 UI |
+| `:app` | `app/src/main/` | 80 | 宿主 UI（含通用插件界面容器 `PluginUiActivity`） |
 | `:Bcore:android-mirror` | `Bcore/android-mirror/src/main/` | 289 | 隐藏 API 镜像，体量最大 |
-| `:Bcore:box-client` | `Bcore/box-client/src/main/` | 150 | Hook 主体 |
-| `:Bcore:box-share` | `Bcore/box-share/src/main/` | 79 | 含 26 个 `.aidl` |
+| `:Bcore:box-client` | `Bcore/box-client/src/main/` | 154 | Hook 主体（插件 ABI 已搬出） |
+| `:Bcore:box-share` | `Bcore/box-share/src/main/` | 86 | 含 26 个 `.aidl` 与 `share/plugins/` 插件 ABI（7 个类） |
 | `:Bcore:box-native` | `Bcore/box-native/src/main/` | 129 | native C++20 + 极少量 Java |
 | `:Bcore:lib-lsplant` | —（无 `src/main`） | 0（AAR only） | 仅 `lsplant-6.4-331-standalone.aar` |
 | `:Bcore` | `Bcore/src/` | 61 | 门面 + 服务端 + 宿主侧 `jni/` |
 | `:plugin-kirito` | `plugins/plugin-kirito/src/main/` | 15 | 含 native |
 | `:plugin-boxdebug` | `plugins/plugin-boxdebug/src/main/` | 24 | 纯 Java |
-| `:plugin-example` | `plugins/plugin-example/src/main/` | 5 | 模板 |
+| `:plugin-example` | `plugins/plugin-example/src/main/` | 8 | 模板（三入口 + native + 示例界面） |
+| `:plugin-xposed` | `plugins/plugin-xposed/src/main/` | 34 | 纯 Java，含 `de.robv.android.xposed.*` 模块 ABI |
 
 ---
 
@@ -132,13 +134,14 @@ BlackBox-Main/                         # 仓库根
 | `:app` | `app/` | **APK**（`xin.micro.blackboxa64`） | 仓库唯一可安装 APK；release 唯一开 R8 |
 | `:Bcore` | `Bcore/src/` | AAR + `libbmlink.so` | 框架门面 + 服务端；`Bcore/src/main/jni/` 编宿主侧 native link 库 |
 | `:Bcore:android-mirror` | `Bcore/android-mirror/` | AAR | 编译期可见的 `android.*` 隐藏 API 镜像，最底层 |
-| `:Bcore:box-share` | `Bcore/box-share/` | AAR | 共享实体 / AIDL / `PathRedirect.java` |
-| `:Bcore:box-client` | `Bcore/box-client/` | AAR | 访客侧 Hook 框架 / Stub / 插件 ABI |
+| `:Bcore:box-share` | `Bcore/box-share/` | AAR | 共享实体 / AIDL / `PathRedirect.java` / 插件 ABI |
+| `:Bcore:box-client` | `Bcore/box-client/` | AAR | 访客侧 Hook 框架 / Stub（插件 ABI 已搬到 box-share） |
 | `:Bcore:box-native` | `Bcore/box-native/` | AAR + `libvmpreload.so` + `libvmcore.so` | `libvmpreload.so` 由 `LD_PRELOAD` / `DT_NEEDED` 进访客进程 |
 | `:Bcore:lib-lsplant` | `Bcore/lib-lsplant/` | 发布 AAR（`lsplant-6.4-331-standalone.aar`） | 仅供插件使用，主项目禁止 |
 | `:plugin-kirito` | `plugins/plugin-kirito/` | **`kirito.zip`** | 插件产物是 zip，**不是 APK** |
 | `:plugin-boxdebug` | `plugins/plugin-boxdebug/` | `boxdebug.zip` | 同上 |
 | `:plugin-example` | `plugins/plugin-example/` | `example.zip` | 同上 |
+| `:plugin-xposed` | `plugins/plugin-xposed/` | `xposed.zip` | 同上；宿主里不再有 xposed 包 |
 
 插件 zip 由 `gradle/package-plugin.gradle` 从 `assembleRelease` 的 APK 里抽出
 `classes.dex` + `boxplugin.json` [+ `lib/arm64-v8a/*.so`] 重新打包，产物名 `<id>.zip`
@@ -153,7 +156,7 @@ BlackBox-Main/                         # 仓库根
 :Bcore:box-client     -> :Bcore:android-mirror, :Bcore:box-share, :Bcore:box-native
 :Bcore:box-share      -> :Bcore:android-mirror
 :Bcore:box-native     -> :Bcore:lib-lsplant（+ prefab: bytehook / shadowhook / dexkit / xz）
-:plugin-*             -> compileOnly :Bcore:box-client, :Bcore:box-native
+:plugin-*             -> compileOnly :Bcore:box-share, :Bcore:box-client, :Bcore:box-native
 ```
 
 ---

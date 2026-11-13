@@ -20,8 +20,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.client.plugins.PluginDescriptor;
-import xin.micro.blackbox.client.plugins.PluginManager;
+import xin.micro.blackbox.share.plugins.PluginDescriptor;
+import xin.micro.blackbox.share.plugins.PluginManager;
 import xin.micro.blackboxa.R;
 import xin.micro.blackboxa.view.base.BaseActivity;
 
@@ -31,6 +31,9 @@ import xin.micro.blackboxa.view.base.BaseActivity;
  * <p>列表每行右侧是滑动开关，控制插件是否启用：关闭开关即把插件文件名从
  * {@code <id>.zip} 改成 {@code <id>.zip.disable}，开启则改回来。
  * 被禁用的插件不会同步到虚拟应用的 cache 目录，因此下次启动虚拟应用时不会被加载。</p>
+ *
+ * <p>有界面的插件（在主进程里调过 {@code PluginApi.registerUi}）在行内多一个「进入」
+ * 按钮，点开由 {@link PluginUiActivity} 承载；点击整行等价于点这个按钮。</p>
  */
 public class PluginManagerActivity extends BaseActivity {
     private final List<PluginDescriptor> plugins = new ArrayList<>();
@@ -83,8 +86,10 @@ public class PluginManagerActivity extends BaseActivity {
         RecyclerView recyclerView = new RecyclerView(this);
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         adapter = new PluginAdapter();
+        adapter.setOnItemClick((position, binding, plugin) -> openPluginUi(plugin));
         adapter.setOnItemLongClick((position, binding, plugin) -> showRemoveDialog(plugin));
         adapter.setOnToggleListener(this::togglePlugin);
+        adapter.setOnOpenUiListener(this::openPluginUi);
         recyclerView.setAdapter(adapter);
         root.addView(recyclerView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
@@ -120,6 +125,15 @@ public class PluginManagerActivity extends BaseActivity {
             Toast.makeText(this, getString(R.string.plugin_toggle_failed, e.getMessage()),
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** 打开插件注册的界面；没注册就提示（而不是点进去白屏）。 */
+    private void openPluginUi(PluginDescriptor plugin) {
+        if (PluginManager.getUiPage(plugin.id) == null) {
+            Toast.makeText(this, getString(R.string.plugin_no_ui, plugin.name), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivity(PluginUiActivity.createIntent(this, plugin.id));
     }
 
     private void showRemoveDialog(PluginDescriptor plugin) {

@@ -13,7 +13,8 @@
 
 1. 判断当前进程类型（`ProcessCore` / `ProcessType`），据此分流初始化；
 2. 在最早时机绕过 Hidden API 限制、拉起守护服务、初始化 native link 注册表；
-3. 在访客进程里依次启动 `ClientMain`（native + 插件）与 `HookManager`（系统服务 Hook）。
+3. 在访客进程里依次启动 `ClientMain`（native）与 `HookManager`（系统服务 Hook）；插件加载点在
+   `ProcessCore.init()`，虚拟进程里延迟到首次派发事件。
 
 公开 API（安装 / 卸载 / 启动 / 多用户查询）也只是把调用转发给 `client/managers/` 下的
 `BxxxManager`，真正实现在 `:black` 的 `BxxxManagerService`（见 [02-server.md](./02-server.md)）。
@@ -57,8 +58,8 @@ doAttachBaseContext(context)                                      :146
 ├─ processType = ProcessCore.getInstance().getProcessType()      :154
 │
 ├─ if (processType == ProcessType.Main)                          :156-159
-│     ├─ initJarEnv()                                            :157  释放 assets/junit.jar
-│     └─ PluginManager.syncInstalledPlugins(context)            :158  files/plugins → cache/plugins
+│     └─ initJarEnv()                                            :157  释放 assets/junit.jar
+│     （插件同步/加载已在 :153 的 ProcessCore.init 里按进程类型做完）
 │
 ├─ DaemonService.start(this.context)                              :175  ★ 所有进程都调用
 │     注释 :161-174：拉起 :black 守护服务，避免 Cached Apps Freezer 把服务端冻结
@@ -70,7 +71,7 @@ doAttachBaseContext(context)                                      :146
 │           └─ LinkEncapsulation.init()                              建 native link socket 监听
 │
 └─ if (processType == ProcessType.BAppClient)                    :188-195
-      ├─ ClientMain.getInstance().init()                         :193  native + 插件
+      ├─ ClientMain.getInstance().init()                         :193  native（插件不在此处）
       └─ HookManager.get().init()                                :194  装全部系统服务 Hook
 ```
 
@@ -101,27 +102,29 @@ doCreate()                                                        :200
 
 ---
 
-### `ClientMain.init()` 顺序（访客侧 native + 插件）
+### `ClientMain.init()` 顺序（访客侧 native）
 
-文件：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java`（`class:9`）
+文件：`Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java`
 
 ```
-ClientMain.getInstance().init()                                   :20
-├─ VMCore.load()                                                 :23
+ClientMain.getInstance().init()
+├─ VMCore.load()
 │     System.loadLibrary("vmcore") → native_initPreload()（native preload 初始化，幂等）
-├─ VMCore.native_fakeBuild()                                            :24
-│     覆写 android.os.Build 静态字段（BRAND/MODEL/... 反检测）
-└─ PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())   :25
-      从 <cache>/plugins/*.zip 解压并加载插件（见 06-plugin-system.md）
+└─ VMCore.native_fakeBuild()
+      覆写 android.os.Build 静态字段（BRAND/MODEL/... 反检测）
 ```
 
 - `VMCore` 在 `Bcore/box-native/src/main/java/xin/micro/blackbox/client/VMCore.java`（`load():16`、
   `native_fakeBuild():58`），是访客侧 JNI 入口（`libvmcore.so`）。
-- 知识库指出加载时机在 `Loader.hookLog()`（日志 hook 示例，
-  `Bcore/box-client/src/main/java/xin/micro/blackbox/client/arthook/Loader.java:24`）**之后**；
-  但当前 `ClientMain.init()` 源码里只有上面三行，`Loader.hookLog()` 未在此文件被调用（见文末「疑点」）。
-  可确定的结论：在 `onLoad` 时 `VMCore` 已 load，native 侧可用，但还没到
-  `AFTER_APPLICATION_CREATE`，此时拿不到 guest `Application`。
+- **插件加载已经不在这个文件里**：加载点下移到 `ProcessCore.init()`（见
+  [06-plugin-system.md](./06-plugin-system.md)）。但 `ProcessCore.init()` 早于
+  `ClientMain.init()`，所以 `PluginManager.loadPlugins(context)` 在
+  `ProcessType.BAppClient` 下只记下 `pendingClientLoadContext`，真正的
+  `loadPluginsFor(context, BAppClient)` 推迟到第一次
+  `PluginManager.dispatchEvent(...)` —— 那时 `VMCore.load()` 已跑完，插件用 LSPlant 才安全。
+- 知识库提到的 `Loader.hookLog()`（日志 hook 示例，
+  `Bcore/box-client/src/main/java/xin/micro/blackbox/client/arthook/Loader.java:24`）未在
+  `ClientMain` 被调用（见文末「疑点」）。
 - `VMCore.load()` 在 `BClient.initProcess()` 里还会被重复调一次（有 `loaded` 标志保护，幂等）。
 
 ---
@@ -174,11 +177,11 @@ ClientMain.getInstance().init()                                   :20
 BlackBoxCore.doAttachBaseContext()  ── HiddenApiBypass / ProcessCore.init / getProcessType
         │
         ├───────────── Main ─────────────┬────────── Server ──────────┬──────── BAppClient ─────────┐
-        │ initJarEnv + syncPlugins       │ LinkEncapsulation.init()   │ ClientMain.init()         │
+        │ initJarEnv                     │ LinkEncapsulation.init()   │ ClientMain.init()         │
         │ DaemonService.start            │ DaemonService.start        │  VMCore.load/native_fakeBuild    │
-        │ keepAlive                      │                            │  loadPlugins              │
-        │ initService (doCreate)         │                            │ HookManager.init()        │
-        │                               │                            │  → injectAll() 装 Hook    │
+        │ keepAlive                      │                            │ HookManager.init()        │
+        │ initService (doCreate)         │                            │  → injectAll() 装 Hook    │
+        │                                │                            │ （插件延迟到首次派发事件）│
         ▼                               ▼                            ▼                          │
 :app UI / 插件管理 UI           :black 服务就绪 / link 监听      :pN 等待被 attach             │
                                                                                               │

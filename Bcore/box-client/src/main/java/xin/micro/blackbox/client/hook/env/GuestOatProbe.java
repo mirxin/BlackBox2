@@ -22,7 +22,7 @@ import java.util.List;
  *
  * <p>三级收益从高到低：
  * <ol>
- *     <li>odex 的编译代码被映射（{@code /proc/self/maps} 里有可执行的 oat 段）；</li>
+ *     <li>odex 的编译代码被映射（{@code /proc/self/maps} 里有 {@code r-xp} 的 oat 段）；</li>
  *     <li>vdex-only（无编译代码，但带已验证的 class status + quickened 指令）；</li>
  *     <li>读 APK 内 dex（解释执行，也就是本次改动前的状态）。</li>
  * </ol>
@@ -40,13 +40,14 @@ public final class GuestOatProbe {
     }
 
     public static void dump(ApplicationInfo info, ClassLoader guestClassLoader) {
-        // 便宜的部分（列目录、扫 maps）默认就开着，否则排查时什么都看不到；
-        // 贵的部分（getDexFileStatus 要读整个 APK 算校验和、逐个文件打 size）压在 VERBOSE 后面：
-        //   adb shell setprop log.tag.GuestOatProbe VERBOSE   （进程需重启）
-        if (info == null || !Log.isLoggable(TAG, Log.INFO)) {
+        // 默认就输出：这里是排查用的诊断，静默等于没写。
+        // 全部是 stat / 读 maps，开销相对于一次 bindApplication 可以忽略；
+        // 只有 getDexFileStatus 要读整个 APK，留在 VERBOSE 后面。
+        if (info == null) {
             return;
         }
         try {
+            dumpRuntimeGate(info);
             List<String> codePaths = new ArrayList<>();
             if (info.sourceDir != null) {
                 codePaths.add(info.sourceDir);
@@ -64,47 +65,85 @@ public final class GuestOatProbe {
         }
     }
 
+    /**
+     * 两道上游闸门。任意一道为真，AOT 编译代码都不会被执行——
+     * 这时候「odex 生效」只代表拿到了验证过的 dex，不代表在跑编译代码。
+     */
+    private static void dumpRuntimeGate(ApplicationInfo info) {
+        try {
+            boolean javaDebuggable = isJavaDebuggable();
+            boolean guestDebuggable =
+                    (info.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            Log.i(TAG, "gate host-debuggable=" + javaDebuggable
+                    + " guest-debuggable=" + guestDebuggable);
+            if (javaDebuggable) {
+                // ClassLinker::ShouldUseInterpreterEntrypoint: runtime->IsJavaDebuggable() 时
+                // 直接 ignore precompiled code 走解释器；而且 OatFileBase::ShouldUnquickenVDex()
+                // 也会为真，vdex 会被 unquicken（quickened 指令白拿不到）。
+                // 只有宿主自己是非 debuggable 进程（release 包）时才可能跑到 AOT 代码。
+                Log.w(TAG, "host process is Java-debuggable: ART ignores AOT code"
+                        + " (build a release BlackBox to test real AOT)");
+            }
+            if (guestDebuggable) {
+                // PackageDexOptimizer.getRealCompilerFilter: FLAG_DEBUGGABLE →
+                // getSafeModeCompilerFilter → 任何 speed* 都降级成 verify，压根不产出编译代码。
+                Log.w(TAG, "guest apk is debuggable: PMS will never compile it above verify");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isJavaDebuggable() {
+        try {
+            Class<?> vmRuntime = Class.forName("dalvik.system.VMRuntime");
+            Object runtime = vmRuntime.getMethod("getRuntime").invoke(null);
+            Object value = vmRuntime.getMethod("isJavaDebuggable").invoke(runtime);
+            return Boolean.TRUE.equals(value);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void dumpCodePath(String path) {
         try {
             File apk = new File(path);
+            String base = apk.getName();
+            int dot = base.lastIndexOf('.');
+            if (dot > 0) {
+                base = base.substring(0, dot);
+            }
             File oatDir = new File(apk.getParentFile(), "oat/" + ISA);
-            // 注意：这个 listFiles 走的是 libc 的 open/getdents，会被路径重定向改写，
-            // 所以它看到的是「访客视角」——也就是 ART 实际能打开的那个目录。
-            Log.i(TAG, "guest " + describe(oatDir));
-            // /proc/self/root 前缀不匹配任何重定向规则，能拿到磁盘上的真实情况。
-            // 两者不一致说明 native 侧的放行没生效（或没重新编译 so）。
-            Log.i(TAG, "real  " + describe(new File("/proc/self/root" + oatDir.getAbsolutePath())));
+            // 关键：oat 目录是 0751（owner/group 可读，其他人只能进入），访客进程按宿主 uid
+            // 跑，不在 system 组里，所以 readdir 会 EACCES —— 但 stat 单个已知文件名只要
+            // 目录可执行就够了。所以这里不能 listFiles()，只能按名字探测。
+            Log.i(TAG, "dir " + oatDir.getAbsolutePath()
+                    + " readable=" + oatDir.canRead()
+                    + " +x=" + oatDir.canExecute());
+            String odex = base + ".odex";
+            String vdex = base + ".vdex";
+            Log.i(TAG, "  " + odex + " len=" + sizeOf(new File(oatDir, odex))
+                    + " | " + vdex + " len=" + sizeOf(new File(oatDir, vdex)));
             if (Log.isLoggable(TAG, Log.VERBOSE)) {
-                File[] files = oatDir.listFiles();
-                if (files != null) {
-                    for (File file : files) {
-                        Log.i(TAG, "  " + file.getName() + " size=" + file.length());
-                    }
-                }
-                Log.i(TAG, "status " + path + " -> " + dexFileStatus(path));
+                Log.i(TAG, "  status " + path + " -> " + dexFileStatus(path));
             }
         } catch (Throwable e) {
             Log.w(TAG, "probe failed for " + path, e);
         }
     }
 
-    private static String describe(File dir) {
-        File[] files = dir.listFiles();
-        if (files == null) {
-            return dir + " entries=-1 (打不开)";
-        }
-        StringBuilder builder = new StringBuilder(dir.toString())
-                .append(" entries=").append(files.length);
-        for (File file : files) {
-            builder.append(' ').append(file.getName());
-        }
-        return builder.toString();
+    private static long sizeOf(File file) {
+        // 不存在返回 -1；存在但读不了内容时 stat 仍然拿得到大小。
+        return file.exists() ? file.length() : -1L;
     }
 
     /**
      * 扫描本进程的内存映射。这是唯一能证明「ART 真的用上了这份产物」的证据：
-     * base.odex 若被以 r-xp 映射，说明编译代码在跑；只映射了 base.vdex 说明是 vdex-only；
-     * 两者都没有就是退回读 APK 内 dex 了。
+     * <ul>
+     *     <li>base.odex 被映射成 {@code r-xp}：编译代码真的在跑（AOT 生效）；</li>
+     *     <li>base.odex 只有 {@code r--p} / base.vdex 被映射：拿到的是 vdex 级内容，
+     *         没有编译代码（通常是 verify 过滤器，或 debuggable 进程）；</li>
+     *     <li>两者都没有：退回读 APK 内 dex 了。</li>
+     * </ul>
      */
     private static void dumpMapping(List<String> codePaths) {
         List<String> wanted = new ArrayList<>();
@@ -119,9 +158,13 @@ public final class GuestOatProbe {
         try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/maps"))) {
             String line;
             int found = 0;
+            int execSegments = 0;
             while ((line = reader.readLine()) != null) {
                 for (String prefix : wanted) {
                     if (line.contains(prefix)) {
+                        if (isExecutableMapping(line)) {
+                            execSegments++;
+                        }
                         if (found < 8) {
                             Log.i(TAG, "mapped " + line);
                         }
@@ -130,10 +173,23 @@ public final class GuestOatProbe {
                     }
                 }
             }
-            Log.i(TAG, "oat mappings=" + found);
+            Log.i(TAG, "oat mappings=" + found + " executable=" + execSegments);
+            if (found > 0 && execSegments == 0) {
+                Log.w(TAG, "oat is mapped but has no executable segment: vdex-level only");
+            }
         } catch (Throwable e) {
             Log.w(TAG, "read /proc/self/maps failed", e);
         }
+    }
+
+    /** maps 行格式：{@code addr-addr perms offset dev inode path}，perms 第 3 个字符是 x。 */
+    private static boolean isExecutableMapping(String line) {
+        int space = line.indexOf(' ');
+        if (space < 0) {
+            return false;
+        }
+        String perms = line.substring(0, space);
+        return perms.length() >= 3 && perms.charAt(2) == 'x';
     }
 
     /**

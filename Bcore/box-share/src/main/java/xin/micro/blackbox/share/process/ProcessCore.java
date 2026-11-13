@@ -6,6 +6,8 @@ import android.os.Process;
 
 import xin.micro.blackbox.share.R;
 import xin.micro.blackbox.share.model.ProcessType;
+import xin.micro.blackbox.share.plugins.PluginEvent;
+import xin.micro.blackbox.share.plugins.PluginManager;
 import xin.micro.blackbox.utils.Slog;
 
 //Micro
@@ -32,6 +34,34 @@ public class ProcessCore {
             type = ProcessType.BAppClient;//虚拟APP
         }
         Slog.i("[CoreApp]", "Process "+Process.myPid()+" T:"+this.type);
+
+        // 插件加载点：按本进程的 ProcessType 只加载对应入口（见 PluginManager）。
+        // 必须放在这里而不是各进程的初始化代码里 —— 主进程 / 服务进程 / 虚拟应用进程
+        // 三种流程的共同点只有 ProcessCore.init()。loadPlugins 内部用
+        // BEnvironmentX.PrivateRoot.Cache，那个路径依赖 selfContext，所以只能在
+        // selfContext/type 都就绪之后调用。
+        loadPlugins(context);
+    }
+
+    private void loadPlugins(Context context) {
+        try {
+            PluginManager.loadPlugins(context);
+            switch (type) {
+                case Main:
+                    PluginManager.dispatchEvent(PluginEvent.ON_MAIN_PROCESS_INIT, context);
+                    break;
+                case Server:
+                    PluginManager.dispatchEvent(PluginEvent.ON_SERVICE_INIT, context);
+                    break;
+                case BAppClient:
+                default:
+                    // 虚拟应用进程的 ON_CLIENT_INIT 由 BClient 在拿到 ClientConfig 后派发
+                    break;
+            }
+        } catch (Throwable e) {
+            // 插件是增强能力，任何失败都不能让进程起不来
+            Slog.e("[CoreApp]", "Plugin loading failed in " + type + ": " + e);
+        }
     }
 
     public static ProcessCore getInstance() {

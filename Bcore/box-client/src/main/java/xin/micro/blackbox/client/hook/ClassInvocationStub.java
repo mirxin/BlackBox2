@@ -10,8 +10,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.client.plugins.PluginEvent;
-import xin.micro.blackbox.client.plugins.PluginManager;
+import xin.micro.blackbox.share.plugins.PluginEvent;
+import xin.micro.blackbox.share.plugins.PluginManager;
 
 /**
  * Created by Milk on 3/30/21.

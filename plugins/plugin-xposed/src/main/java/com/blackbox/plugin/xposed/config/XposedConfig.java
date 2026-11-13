@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.config;
+package com.blackbox.plugin.xposed.config;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -6,7 +6,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * {@code cache/xposed/config.json} 的内存模型。
+ * {@code <plugin-data>/config.json} 的内存模型。
  *
  * <p>配置是<b>整宿主共享</b>的：每个访客进程启动时都会重新读一次，按
  * {@link XposedModuleConfig#getScope()} 过滤出「本进程该加载的模块」。文件不存在

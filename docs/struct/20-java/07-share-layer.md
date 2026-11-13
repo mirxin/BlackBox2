@@ -100,8 +100,9 @@ Cached Apps Freezer（见 [02-server.md](./02-server.md) 的守护说明）。
 | `PrivateRoot.Cache`（`class:160`，`getDir():161`） | 160 / 161 | 缓存根：`/virtual/cache` —— **插件运行期 zip 与解压目录都在这里** |
 | `UserSpace` / `PackageCache` 等内部类 | 197 / 257 起 | 按 userId / packageName 细分的数据目录 |
 
-谁用它：`ClientMain.init():25` 的 `PluginManager.loadPlugins(BEnvironmentX.PrivateRoot.Cache.getDir())`、
-`ClientConfig`（进程配置里的路径）、`BlackBoxCore.initJarEnv():322`、几乎所有 IO 相关代码。
+谁用它：`PluginManager`（插件 zip 与解压目录都在 `<cache>/plugins`、`<cache>/<id>`，私有数据在
+`<cache>/plugin-data/<id>`，由 `ProcessCore.init()` 触发加载）、`ClientConfig`（进程配置里的路径）、
+`BlackBoxCore.initJarEnv():322`、几乎所有 IO 相关代码。
 路径映射规则本身在 `PathRedirect`，`BEnvironmentX` 只负责「根」的命名。
 
 ---

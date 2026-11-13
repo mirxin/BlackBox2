@@ -20,8 +20,8 @@ import java.util.Set;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import xin.micro.blackbox.xposed.XposedLog;
-import xin.micro.blackbox.xposed.XposedPaths;
+import com.blackbox.plugin.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedPaths;
 
 /**
  * 只读的 {@link SharedPreferences}，用于在<b>目标应用进程</b>里读模块自己的配置。
@@ -93,7 +93,11 @@ public final class XSharedPreferences implements SharedPreferences {
         if (pushed.isFile()) {
             return pushed;
         }
-        File userRoot = new File(xin.micro.blackbox.BEnvironmentX.getVirtualRoot(), "data/user");
+        File virtualRoot = com.blackbox.plugin.xposed.XposedPaths.virtualRoot();
+        if (virtualRoot == null) {
+            return pushed;
+        }
+        File userRoot = new File(virtualRoot, "data/user");
         File[] users = userRoot.listFiles();
         if (users != null) {
             java.util.Arrays.sort(users, new java.util.Comparator<File>() {

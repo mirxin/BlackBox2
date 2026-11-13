@@ -1,4 +1,4 @@
-package xin.micro.blackbox.xposed.loader;
+package com.blackbox.plugin.xposed.loader;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -6,7 +6,7 @@ import java.util.Collections;
 import java.util.List;
 
 import de.robv.android.xposed.XposedBridge;
-import xin.micro.blackbox.xposed.XposedLog;
+import com.blackbox.plugin.xposed.XposedLog;
 
 /**
  * 本进程里已加载的模块表。

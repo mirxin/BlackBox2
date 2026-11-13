@@ -42,7 +42,27 @@
             android:layout_marginTop="2dp"
             android:textSize="11sp"
             tools:text="已启用" />
+
+        <TextView
+            android:id="@+id/entries"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="11sp"
+            tools:text="进程入口：client+main" />
     </LinearLayout>
+
+    <!-- 只有注册过界面的插件才显示；没界面的插件这行是 GONE -->
+    <Button
+        android:id="@+id/openUi"
+        style="?android:attr/borderlessButtonStyle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="0dp"
+        android:text="@string/plugin_open_ui"
+        android:visibility="gone"
+        tools:visibility="visible" />
 
     <androidx.appcompat.widget.SwitchCompat
         android:id="@+id/switchEnable"

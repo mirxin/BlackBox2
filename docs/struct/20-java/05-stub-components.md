@@ -116,9 +116,11 @@ call(method, arg, extras)                                        :32
           └─ BClient.initProcess(clientConfig)                   :37  ← 唯一入口
                  │
                  ├─ VMCore.load()（native，幂等）
-                 ├─ ClientMain.init()（插件 + VMCore.native_fakeBuild）
+                 ├─ ClientMain.init()（VMCore.native_fakeBuild；插件已移出）
                  ├─ HookManager.init()（装系统服务 Hook）
                  ├─ bindApplication() → 访客 Application.onCreate
+                 ├─ PluginManager.dispatchEvent(ON_CLIENT_BIND_APPLICATION)  ← 首次派发
+                 ├─ PluginManager.dispatchEvent(BEFORE_APPLICATION_CREATE, pkg, proc, guestCl, appInfo)
                  └─ PluginManager.dispatchEvent(AFTER_APPLICATION_CREATE, guest Application)
           ▼
 [:black] attachClientL(record, binder) 拿到 IBClient             BProcessManager:175

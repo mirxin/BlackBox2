@@ -33,12 +33,12 @@ BlackBox 是一款 **Android 应用虚拟化引擎**（VirtualApp 风格，深�
    ▼
 :app ──> :Bcore（框架门面 + 服务端）──> :box-client（访客侧 Hook 主体）
    │                       │                    │
-   │                       │                    ├─> :box-share（共享实体 / AIDL / 路径映射）
+   │                       │                    ├─> :box-share（共享实体 / AIDL / 路径映射 / 插件 ABI）
    │                       │                    ├─> :android-mirror（隐藏 API 反射镜像）
    │                       │                    └─> :box-native（native .so）
    │                       └─> :box-native（libbmlink.so：link service 侧）
    │
-   └─> :plugin-*（插件，compileOnly 依赖 box-client / box-native）
+   └─> :plugin-*（插件，compileOnly 依赖 box-share / box-client / box-native）
 ```
 
 三个运行环境进程：宿主主进程 `Main`、服务端 `:black`、访客进程 `:p0..:p99`（`BAppClient`）。
@@ -55,7 +55,7 @@ Native 侧 `libvmpreload.so` 通过 `LD_PRELOAD` / `DT_NEEDED` 注入访客进�
 | [10-modules/](10-modules/README.md) | 逐 Gradle 模块说明（7 个模块 + 插件） | 想定位「代码在哪」 |
 | [20-java/](20-java/README.md) | Java 层：框架入口、服务端、Hook 框架、系统服务代理、Stub、插件 ABI | Java / Framework 开发 |
 | [30-native/](30-native/README.md) | Native 层：preload 框架、Hook 后端、IO 重定向、反检测、syscall、CRC、link 通道 | Native / 逆向开发 |
-| [40-plugins/](40-plugins/README.md) | 插件体系与三个内置插件 | 插件作者 |
+| [40-plugins/](40-plugins/README.md) | 插件体系与四个内置插件（kirito / boxdebug / example / xposed） | 插件作者 |
 | [50-guides/](50-guides/README.md) | 跨层专题：启动链路、硬约束、配置与环境变量 | 动手改代码前 |
 | [90-reference/](90-reference/README.md) | 目录地图、术语表、文档索引 | 速查 |
 
