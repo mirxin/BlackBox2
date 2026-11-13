@@ -32,13 +32,17 @@ import com.blackbox.plugin.xposed.XposedLog;
  *
  * <h3>执行顺序</h3>
  * <p>before 回调按 priority <b>降序</b>执行（{@link XC_MethodHook#PRIORITY_HIGHEST} 先跑），
- * after 回调按同一顺序，与 Xposed 一致。任意 before 回调
- * {@code setResult}/{@code setThrowable} 之后，<b>剩余 before 回调不再执行</b>
- * （after 仍然对该回调之前已执行的那些执行）。</p>
+ * 与 Xposed 一致；after 回调按<b>相反</b>顺序执行（后进先出），同样与 rovo89 的
+ * {@code handleHookedMethod} 一致 —— 高优先级回调的 after 最后收尾，能观察到低优先级
+ * 回调的改动。任意 before 回调 {@code setResult}/{@code setThrowable} 之后，<b>剩余 before
+ * 回调不再执行</b>（after 仍然对该回调之前已执行的那些执行）。</p>
  *
  * <h3>异常</h3>
  * <p>模块回调抛出的任何异常都被吞掉并记日志：访客应用不能因为模块写错而崩溃。
- * before 回调出错时按「已短路」处理，直接返回默认值。</p>
+ * <b>before 回调出错时原方法照常执行</b>（只清掉它可能留下的短路标记），不是「返回默认值」。
+ * 真机踩过：QAuxiliary 的 xp51 兼容层缺 API 抛 {@code NoSuchMethodError}，旧策略把
+ * {@code attachBaseContext} 整段跳过，Application 没挂上 base context，最后在
+ * {@code QFixApplication.onCreate} 里 NPE 崩成 {@code Unable to makeApplication}。</p>
  */
 public final class XposedHookEngine {
 
@@ -158,7 +162,7 @@ public final class XposedHookEngine {
         XC_MethodHook.MethodHookParam param =
                 new XC_MethodHook.MethodHookParam(member, receiver, args);
 
-        // 已执行 before 的回调（after 只对这些执行）
+        // 已执行 before 的回调（after 只对这些执行，且按相反顺序）
         List<HookRecord> executed = new ArrayList<>(snapshot.size());
         boolean earlyReturn = false;
 
@@ -168,8 +172,10 @@ public final class XposedHookEngine {
                 callback.dispatchBefore(param);
             } catch (Throwable t) {
                 XposedLog.e("beforeHookedMethod of " + member + " threw", t);
-                // 模块自己炸了：不让访客方法继续执行，直接返回默认值
-                param.setResult(defaultValue(member));
+                // 与 rovo89 的 handleHookedMethod 一致：模块自己炸了不代表原方法该被跳过。
+                // 旧实现这里 setResult(默认值) 短路原方法，等于把模块的一次无害异常放大成
+                // 访客崩溃（attachBaseContext 被跳过 → Application 无 base context → onCreate NPE）。
+                param.clearResult();
             }
             executed.add(record);
             if (param.hasResult() || param.hasThrowable()) {
@@ -187,11 +193,22 @@ public final class XposedHookEngine {
             }
         }
 
-        for (HookRecord record : executed) {
+        // after 按 before 的逆序执行（后进先出），与 rovo89 的 `while (--afterIdx >= 0)` 一致：
+        // 高优先级回调的 after 最后收尾，能看到低优先级回调对结果的改动。
+        for (int i = executed.size() - 1; i >= 0; i--) {
+            // 与 rovo89 一致：after 抛异常时回滚它已经改过的结果/异常，
+            // 不让「半途炸掉」的回调留下一个不完整的 param。
+            Object lastResult = param.getResult();
+            Throwable lastThrowable = param.getThrowable();
             try {
-                record.callback.dispatchAfter(param);
+                executed.get(i).callback.dispatchAfter(param);
             } catch (Throwable t) {
                 XposedLog.e("afterHookedMethod of " + member + " threw", t);
+                if (lastThrowable == null) {
+                    param.setResult(lastResult);
+                } else {
+                    param.setThrowable(lastThrowable);
+                }
             }
         }
 
@@ -217,46 +234,6 @@ public final class XposedHookEngine {
             }
         }
         return t;
-    }
-
-    /**
-     * 返回值类型对应的默认值。before 回调炸掉时用它短路，避免拖垮访客方法。
-     *
-     * <p>构造方法（void）返回 null；{@code void} 方法的返回值本来就被丢弃。</p>
-     */
-    static Object defaultValue(Member member) {
-        if (!(member instanceof Method)) {
-            return null;
-        }
-        Class<?> type = ((Method) member).getReturnType();
-        if (type == null || type == void.class || !type.isPrimitive()) {
-            return null;
-        }
-        if (type == boolean.class) {
-            return Boolean.FALSE;
-        }
-        if (type == byte.class) {
-            return (byte) 0;
-        }
-        if (type == char.class) {
-            return (char) 0;
-        }
-        if (type == short.class) {
-            return (short) 0;
-        }
-        if (type == int.class) {
-            return 0;
-        }
-        if (type == long.class) {
-            return 0L;
-        }
-        if (type == float.class) {
-            return 0f;
-        }
-        if (type == double.class) {
-            return 0d;
-        }
-        return null;
     }
 
     /** 一个目标方法上挂着的所有回调。 */

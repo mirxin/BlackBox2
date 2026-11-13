@@ -15,7 +15,7 @@ public class XC_LoadPackage {
      * <p>{@code appInfo} 在 api82 里叫 {@code appInfo}，类型
      * {@code android.content.pm.ApplicationInfo}，本框架一致。</p>
      */
-    public static class LoadPackageParam extends XCallback.Param<LoadPackageParam> {
+    public static class LoadPackageParam extends XCallback.Param {
         /** 访客包名，例如 {@code cn.kuwo.player}。 */
         public String packageName;
         /** 访客进程名，例如 {@code cn.kuwo.player} 或 {@code cn.kuwo.player:push}。 */

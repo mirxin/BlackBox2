@@ -121,6 +121,32 @@ onLoad(PluginApi api)
 
 ---
 
+## hook 链与回调语义
+
+`hook/XposedHookEngine.java` 把「一个目标 `Member`」和「N 个模块回调」解耦：LSPlant 对同一个
+`Member` 只能 hook 一次，所以第一次 `hookMethod` 装 LSPlant，之后只往链上加 `HookRecord`，
+链空了才 unhook。回调存进 `Member → HookedMethod.records`，每次变更重排成**不可变快照**
+（调用期间不持锁，否则回调里再 hook 会死锁）。
+
+| 阶段 | 顺序 | 说明 |
+|---|---|---|
+| before | priority **降序**（`PRIORITY_HIGHEST=10000` 最先），同 priority 按注册顺序 | 任一回调 `setResult` / `setThrowable` 后，**剩余 before 不再执行** |
+| 原方法 | — | 只要没有回调主动短路就照常执行 |
+| after | 与 before **逆序**（后进先出） | 只对「已执行过 before」的回调执行；高优先级的 after 最后收尾，能看到低优先级的改动 |
+
+**异常策略（与 rovo89 的 `handleHookedMethod` 对齐）**：
+
+- before 回调抛异常 → `XposedLog.e` 记日志，`param.clearResult()` 复位，**继续往下走、原方法照常执行**。
+  **绝不能**改成 `setResult(默认值)` 短路。
+- after 回调抛异常 → 记日志，并把 `result` / `throwable` 回滚到该回调执行前的值。
+- **真机踩过**：QAuxiliary 的 xp51 兼容层在 before 里调 `getObjectExtra`/`setObjectExtra`，
+  `XCallback.Param` 缺这两个方法就 `NoSuchMethodError`。旧策略把这次「无害异常」当成短路，
+  `QFixApplication.attachBaseContext` 被整段跳过 → `Application` 没有 base context →
+  `QFixApplication.onCreate` 里 `getPackageManager()` / `onCreate()` NPE →
+  `RuntimeException: Unable to makeApplication` 直接崩访客。**一个模块的 API 缺失不该升级成访客崩溃。**
+
+---
+
 ## 配置与路径
 
 `XposedPaths.root()` = 插件私有数据目录 `<virtual>/cache/plugin-data/xposed/`，
@@ -165,6 +191,13 @@ onLoad(PluginApi api)
   `<id>.zip ↔ <id>.zip.disable` **相反**，照抄插件实现会写出运行期不认的孤儿文件。
 - **lsplant 规则**：`hook/XposedHookEngine.java` 是唯一 import lsplant 的插件类，
   以后换 hook 后端只改这一个文件。
+- **`XCallback.Param` 必须是 api82 的完整签名**：`getExtra()Landroid/os/Bundle;`、
+  `getObjectExtra(Ljava/lang/String;)Ljava/lang/Object;`、
+  `setObjectExtra(Ljava/lang/String;Ljava/lang/Object;)V`。少一个就是模块 `NoSuchMethodError`。
+  `Param` 在 api82 里**不是泛型**，`MethodHookParam extends XCallback.Param` 也不带类型实参 ——
+  泛型化会让 `getExtra()` 的擦除签名变成 `()Ljava/lang/Object;`，链接期照样炸。
+- **before 回调抛异常 ≠ 短路**：见上文「hook 链与回调语义」。把模块异常翻译成
+  「原方法不执行」会把 `attachBaseContext` 这类生命期方法整段跳过，代价是访客直接崩溃。
 
 ---
 

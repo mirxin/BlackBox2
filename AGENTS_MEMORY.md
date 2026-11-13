@@ -568,8 +568,17 @@ Xposed 存在**。完整文档见 `docs/struct/40-plugins/04-plugin-xposed.md`�
   `<virtual>/data/user/*/<pkg>/shared_prefs/`，不走 `BEnvironmentX.PrivateRoot.Data.App`。
 - **与真实 Xposed 的差异**：没有 zygote —— `handleLoadPackage` 是**每进程一次**（一个应用 N 个
   进程 = N 次）、`initZygote` 也是每进程一次且 `startsSystemServer` 恒 false；**资源替换未实现**
-  （`IXposedHookInitPackageResources` 只做编译兼容，加载时打警告）；模块回调抛异常被**吞掉**并记日志
-  （before 阶段出错按返回值默认值短路），确保模块写错不带崩访客。
+  （`IXposedHookInitPackageResources` 只做编译兼容，加载时打警告）；模块回调抛异常被**吞掉**并记日志，
+  确保模块写错不带崩访客。
+- **回调顺序与异常语义必须与 rovo89 的 `handleHookedMethod` 一致**（0.9.10-W 修正）：
+  before 按 priority **降序**，after 按 before 的**逆序**（`while (--afterIdx >= 0)`），
+  after 抛异常时回滚 `result`/`throwable` 到该回调执行前的值。
+  **before 回调抛异常时原方法照常执行**（`XposedLog.e` + `param.clearResult()`），
+  **不是**「按返回值默认值短路」。旧策略把模块的一次异常放大成访客崩溃：
+  QAuxiliary xp51 兼容层在 before 里调 `getObjectExtra`/`setObjectExtra`，`XCallback.Param` 缺方法
+  抛 `NoSuchMethodError` → `QFixApplication.attachBaseContext` 被整段跳过 → Application 没挂上
+  base context → `QFixApplication.onCreate` NPE → `Unable to makeApplication`。
+  `XposedHookEngine.defaultValue(Member)` 已随之删除，别再加回来。
 
 **api82 二进制签名（「模块装了但不生效」的头号原因）**
 模块按官方 api82 jar 编译，调用点在链接期绑定签名，**返回类型对不上就是 `NoSuchMethodError`**。已核对：
@@ -578,7 +587,14 @@ Xposed 存在**。完整文档见 `docs/struct/40-plugins/04-plugin-xposed.md`�
 `hookMethod(Member, XC_MethodHook)`；`invokeOriginalMethod(Member,Object,Object[])`（语义不完整、已
 @Deprecated）；`deoptimizeMethod/Constructor` 存在但空实现。**`XC_MethodHook extends XCallback`**、
 `IXUnhook<T>` 是**带类型参数的接口**（有 `getCallback()`）、`XC_LoadPackage.LoadPackageParam extends
-XCallback.Param` —— 模块会 `param.getExtra()`，这些类型/继承关系缺一个就在链接期炸。
+XCallback.Param` —— 模块会 `param.getExtra()` / `param.getObjectExtra(k)` / `param.setObjectExtra(k,v)`，
+这些类型/继承关系/方法签名缺一个就在链接期炸。
+**`XCallback.Param` 是 api82 的完整实现**：`private Bundle extra` + `synchronized Bundle getExtra()`
+（懒创建）+ `getObjectExtra(String)` / `setObjectExtra(String, Object)`（用 `SerializeWrapper implements
+Serializable`，`serialVersionUID = 1L` 包装任意对象塞进 Bundle）。**注意 `Param` 在 api82 里不是泛型**，
+`MethodHookParam extends XCallback.Param` 也不带类型实参 —— 曾写成泛型 `Param<T>` + `T getExtra()`，
+擦除后签名是 `()Ljava/lang/Object;`，与官方 `()Landroid/os/Bundle;` 不符，QAuxiliary 一调就
+`NoSuchMethodError`（真机踩到，见本节的崩溃链）。
 框架自己的标识另开 `getFrameworkName()`（非 api82）。
 - **`XposedHelpers.findAndHookMethod` 家族必须存在**（`findAndHookMethod(Class|String, ...)` /
   `findAndHookConstructor(...)`）：几乎每个模块第一行就是它；约定「参数类型在前、回调在最后」，

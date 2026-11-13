@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Process;
@@ -39,6 +40,7 @@ import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.hook.delegate.ServiceConnectionStubX;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
+import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.stub.StubActivity;
@@ -561,8 +563,13 @@ public class ActivityManagerStub extends ClassInvocationStub {
             }
 
             // todo
-            for (Intent intent : intents) {
-                intent.setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubActivity.P0.class.getName()));
+            for (int i = 0; i < intents.length; i++) {
+                Intent intent = intents[i];
+                // PendingIntent 里的 intent 会被真实 ATMS 长期持有，发送时同样要对
+                // 它做 URI 授权检查。这里先换掉访客 provider 的 URI，否则「造一个分享用的
+                // PendingIntent」这一步不崩，等到真正 send 时照样 SecurityException。
+                intents[i] = FileProviderHandler.sanitizeIntent(intent);
+                intents[i].setComponent(new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubActivity.P0.class.getName()));
             }
             Object result = method.invoke(who, args);
             // Ported from VirtualBox: remember the creator so getPackageForIntentSender()/
@@ -615,7 +622,10 @@ public class ActivityManagerStub extends ClassInvocationStub {
             String resolvedType = (String) args[intentIndex + 1];
             Intent proxyIntent = BActivityManager.get().sendBroadcast(intent, resolvedType, BClient.getUserId());
             if (proxyIntent != null) {
-                args[intentIndex] = proxyIntent;
+                // 带 grant 标志的广播同样要经过系统 UriGrantsManagerService 的授权检查，
+                // 访客 provider 的 URI 一样会被拒；这里对服务端造出来的 shadow 副本做转换
+                // （不改访客原 intent，它后面可能还要复用）。
+                args[intentIndex] = FileProviderHandler.sanitizeIntent(proxyIntent);
             }
             for (int i = 0; i < args.length; i++) {
                 Object o = args[i];
@@ -734,7 +744,29 @@ public class ActivityManagerStub extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceLastUserId(args);
+            replaceGuestUri(args);
             return method.invoke(who, args);
+        }
+
+        /**
+         * 把 {@code grantUriPermission} 的目标 URI 换成宿主 FileProvider 的 URI。
+         *
+         * <p>访客主动给别的应用授权（{@code Context#grantUriPermission}）时，UR 的
+         * authority 属于访客自己的 provider，真实系统只会回答「你（宿主）不是这个
+         * authority 的 owner」并抛 SecurityException。换成宿主 URI 后授权才落在
+         * 真正会收到这次访问的那个 provider 上。</p>
+         */
+        private void replaceGuestUri(Object[] args) {
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Uri) {
+                    Uri converted = FileProviderHandler.convertGuestUri(
+                            BClient.getApplication(), (Uri) args[i]);
+                    if (converted != null) {
+                        args[i] = converted;
+                    }
+                    return;
+                }
+            }
         }
     }
 

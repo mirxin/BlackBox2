@@ -65,7 +65,9 @@ public class CommonStub {
                     return method.invoke(who, args);
                 }
                 if (ComponentUtils.isRequestInstall(intent)) {
-                    intent.setData(FileProviderHandler.convertFileUri(BClient.getApplication(), intent.getData()));
+                    // 安装包也要先把 URI 换成宿主的：访客把 APK 放进自己的虚拟目录后，
+                    // file:///content:// 的 authority 归访客，真实系统对宿主无授权可言。
+                    args[intentIndex] = FileProviderHandler.sanitizeIntent(intent);
                     return method.invoke(who, args);
                 }
                 String dataString = intent.getDataString();
@@ -79,6 +81,12 @@ public class CommonStub {
                         StartActivityCompat.getResolvedType(args),
                         BClient.getUserId());
                 if (resolveInfo == null) {
+                    // 目标应用不在虚拟环境里（系统分享面板、别的真实应用……），这次调用会
+                    // 直接落到真实 ATMS。Intent 里若还带着访客 provider 的 URI，系统在
+                    // UriGrantsManagerService 里按「authority 的 owner」查授权，宿主永远
+                    // 查不到，于是抛 SecurityException 把访客进程杀掉。改成宿主 FileProvider
+                    // 的 URI 再转发（详见 FileProviderHandler 的类注释）。
+                    args[intentIndex] = FileProviderHandler.sanitizeIntent(intent);
                     return method.invoke(who, args);
                 }
 
@@ -131,7 +139,22 @@ public class CommonStub {
             Bundle options = args.length > intentsIndex + 3 && args[intentsIndex + 3] instanceof Bundle
                     ? (Bundle) args[intentsIndex + 3] : null;
 
-            if (intents == null || intents.length == 0 || !isSelf(intents)) {
+            if (intents == null || intents.length == 0) {
+                return method.invoke(who, args);
+            }
+            if (!isSelf(intents)) {
+                // 透传分支：整批 intent 都要直给真实 ATMS，逐个把访客 URI 换成宿主
+                // FileProvider 的 URI（理由见 FileProviderHandler 类注释）。新建数组
+                // 而不是原地改，访客可能还在复用这组 Intent。
+                Intent[] replaced = new Intent[intents.length];
+                boolean changed = false;
+                for (int i = 0; i < intents.length; i++) {
+                    replaced[i] = FileProviderHandler.sanitizeIntent(intents[i]);
+                    changed |= replaced[i] != intents[i];
+                }
+                if (changed) {
+                    args[intentsIndex] = replaced;
+                }
                 return method.invoke(who, args);
             }
 

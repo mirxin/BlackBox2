@@ -19,9 +19,14 @@ import de.robv.android.xposed.callbacks.XCallback;
  *
  * <p>行为上与真实 Xposed 的差异（本框架约定）：</p>
  * <ul>
- *   <li>before 回调抛异常时，<b>原方法不会被执行</b>，异常被吞掉并记日志，返回方法类型的默认值；</li>
- *   <li>after 回调抛异常同样只记日志，不影响返回值。</li>
+ *   <li>before 回调抛异常时只记日志，<b>原方法照常执行</b>（与 rovo89 的
+ *       {@code handleHookedMethod} 一致：{@code param.setResult(null); param.returnEarly = false;}），
+ *       异常不会传给访客应用；</li>
+ *   <li>after 回调抛异常同样只记日志，不影响返回值 / 异常。</li>
  * </ul>
+ * <p>注意：<b>不能</b>把「before 抛异常」当成 {@code setResult(默认值)} 短路。真机踩过：模块里一次
+ * 无害的 {@code NoSuchMethodError} 会把 {@code attachBaseContext} 整个跳过，Application 没挂上
+ * base context，最后在 {@code onCreate} 里 NPE 崩成 {@code Unable to makeApplication}。</p>
  */
 public class XC_MethodHook extends XCallback {
 
@@ -72,13 +77,14 @@ public class XC_MethodHook extends XCallback {
     /**
      * 一次 hook 的上下文，与 api82 的 {@code XC_MethodHook.MethodHookParam} 同构。
      *
-     * <p>api82 里它继承 {@code XCallback.Param<Object>}，模块可能调 {@code getExtra()}，
-     * 所以这里同样继承（{@code extra} 恒为 null，见 {@link XCallback.Param}）。</p>
+     * <p>api82 里它继承 {@code XCallback.Param}（非泛型），模块会调
+     * {@code getExtra()} / {@code getObjectExtra()} / {@code setObjectExtra()}，
+     * 所以这里同样继承，且完整实现那三个方法（见 {@link XCallback.Param}）。</p>
      *
      * <p>字段是 public 的，与 api82 一致（模块会直接读 {@code param.method} /
      * {@code param.thisObject} / {@code param.args}）。</p>
      */
-    public static final class MethodHookParam extends XCallback.Param<Object> {
+    public static final class MethodHookParam extends XCallback.Param {
         /** 被 hook 的成员：{@code Method} 或 {@code Constructor}。 */
         public Member method;
         /** {@code this}；静态方法与构造方法为 null。 */
@@ -140,14 +146,13 @@ public class XC_MethodHook extends XCallback {
             return throwable;
         }
 
-        /** 把「原方法抛出」的结果记进去（框架内部用，不触发短路语义）。 */
-        void setThrowableInternal(Throwable throwable) {
-            this.throwable = throwable;
-            this.returnEarly = true;
-        }
-
-        /** 框架内部：清掉短路标记，让原方法真正执行。 */
-        void clearResult() {
+        /**
+         * 清掉短路标记，让原方法照常执行。
+         *
+         * <p>框架扩展（非 api82）：{@link #beforeHookedMethod} 抛异常时引擎用它复位参数，
+         * 与 rovo89 的 {@code param.setResult(null); param.returnEarly = false;} 等价。</p>
+         */
+        public void clearResult() {
             this.result = null;
             this.throwable = null;
             this.returnEarly = false;
