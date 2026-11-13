@@ -32,7 +32,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,config,lsplant}` + `vmcore.cpp`；`jni/link/` 只放访客侧 + 两端共用源码（`link_client.*` / `link_hidden.*` / `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
-| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，纯 Java，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7） |
+| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，**Java space + Native space 双模式，自带 native（Dobby）**，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7） |
 | `gradle/` | `consumer-rules.pro`（唯一 R8 规则）+ `package-plugin.gradle` + `plugin-common.gradle`（插件公共构建脚本） |
 | `docs/doc/` | 8 篇早期设计文档：`Hooks_About.md`、`Hooks_AboutBinder.md`、`proxyX-readme.md`、`plugin_ai.md`、`Server_manager-readme.md`、`AboutLaunchApk{,2}.md`、`README_UESLESS.md` |
 | `docs/` | `link.md`（native link 全量文档）、`new-struct.md`、`struct/`（44 篇架构文档，入口 `docs/struct/README.md`，见 §7） |
@@ -94,8 +94,9 @@ apply from: rootProject.file('gradle/plugin-common.gradle')
 ```
 
 - 公共脚本按 `project.file('src/main/cpp/CMakeLists.txt').isFile()` 自动判断有无 native：
-  没有（如 `plugin-boxdebug`）就跳过 `externalNativeBuild`、abiFilters 与 Dobby 开关，
-  `includeNativeLibraries=false` 只打 `classes.dex` + `boxplugin.json`。
+  没有就跳过 `externalNativeBuild`、abiFilters 与 Dobby 开关，`includeNativeLibraries=false`
+  只打 `classes.dex` + `boxplugin.json`；`plugin-boxdebug` 现在是**有** native 的（`libboxdebug.so`，
+  内部 `add_subdirectory` 编一份 Dobby）。
 - 产物是 **zip 不是 APK**：`./gradlew :plugin-kirito:packagePlugin` →
   `plugins/plugin-kirito/build/outputs/plugin/kirito.zip`（`boxplugin.json` + `classes.dex` + `lib/arm64-v8a/*.so`）。
 - 三条不能破的约定：
@@ -1727,6 +1728,74 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
 **`plugin-boxdebug` 的 java 包名 `com.boxdebug` 故意没改** —— `core/HookRecord.java:102` 用
 `frameClass.startsWith("com.boxdebug.")` 过滤自身栈帧，改包名会静默让浮窗把自己的调用也记进日志。
 详见 §1 / §2.1 / §3.6。
+
+### 5.11 plugin-boxdebug 的 Native space（Java space / Native space 双模式）
+在 `plugins/plugin-boxdebug` 里加了一整层 native 调试能力，UI 顶栏可在 **Java / Native** 两个
+space 间切换（`Storage.getSpace()` / `setSpace(int)`，`SPACE_JAVA=0` / `SPACE_NATIVE=1`，默认
+Native）。两个 space 的标签页**共用同一组下标**，含义按当前 space 解释：
+
+| 下标 | Java space | Native space |
+|---|---|---|
+| 0 | 搜索（DexKit 类） | so 库（模块 → 符号） |
+| 1 | 收藏 | Native Hook（hook + 调用记录） |
+| 2 | 日志 | 内存（搜索/查看/写/附近 hex） |
+| 3 | 设置 | 设置（共用） |
+
+native 层（`src/main/cpp/`，产物 `libboxdebug.so`，Java 侧 `com.boxdebug.nativebridge.NativeBridge`
+用 `System.load(<pluginDir>/lib/arm64-v8a/libboxdebug.so)` 显式加载，失败则整体降级为
+`NativeBridge.isAvailable()==false`，不影响 Java space）：
+
+- `memory_tool.{h,cpp}`：`read_maps()`（解析 `/proc/self/maps`）、`read_self_memory()`
+  （**必须走 raw `syscall(__NR_process_vm_readv, ...)`** —— 宿主 `crc/crc_memread.cpp` 把 libc 版
+  `process_vm_readv` hook 成 pid==self 时返回 sanitize 过的字节）、`write_memory()`
+  （mprotect 加写 → memcpy → 还原，失败退 `/proc/self/mem` + pwrite）、`search_range()`
+  （1 MiB 攒块 + `pattern_size-1` 跨块重叠，数字类型按自身宽度对齐，Float/Double 用相对误差）、
+  `filter_addresses()`、`hex_dump()`。
+- `elf_image.{h,cpp}`：`read_symbols(bias, path, max)`。**主路径解析内存里的 ELF**
+  （ELF header → PT_LOAD 求 `min_vaddr` → PT_DYNAMIC → `.dynsym`），所以从 APK 直接映射的 so
+  也有导出符号；符号数从 `DT_GNU_HASH`（bloom → buckets 取 max → chain 找最低位 1）或
+  `DT_HASH` 的 nchain 推出，退化为 `strtab - symtab` 距离估算。`path` 可打开时再追加文件里的
+  `.symtab`（只有未 strip 的 so 有）。**传进来的 bias 是 maps 里 offset 为 0 的那条映射起始地址**，
+  内部 `load_bias = bias - align_down(min_vaddr)`（`min_vaddr` 通常 0，但不能假设）。
+- `native_hook.{h,cpp}` + `native_hook_asm.S`：`kMaxHooks=24`。Dobby 要求 replace 函数签名与
+  目标一致，C 里写不出通用签名，所以汇编写 24 个跳板 `bd_stub_0..23`，`g_stubs[]` 是
+  `dobby_dummy_func_t` 表。跳板保存 x0–x9 + q0–q7 + x29/x30（栈帧 0xE0），x0–x7 在栈上连续
+  布局，直接当 `uint64_t args[8]` 交给 `bd_record_call`；**跳转前 `add sp,sp,#0xE0` 还原 caller sp**，
+  所以 >8 参数 / va_list / 结构体返回都正常。返回值靠「把 x30 改成续点 `bd_resume_N`」捕获，
+  续点调 `bd_record_return` 拿回真实 lr 再 `br`。线程本地 `g_pending[]`（LIFO，深度 64）配对
+  入参与返回值；记录是 1024 项环形缓冲（`seq` 判覆盖、`returned` 判完整，`take_calls` 遇
+  未返回就 break 保序）。
+- `jni_bridge.cpp`：JNI 名固定 `Java_com_boxdebug_nativebridge_NativeBridge_native*`，返回
+  `|` 拼好的 `String[]` / `long[]` / `byte[]`，Java 侧 `split("\|", n)` 解析。
+
+Java 侧新增：`core/{ValueType,SoModule,SoSymbol,MemoryRegion,NativeHookInfo,NativeCall,SavedAddress}.java`、
+`core/NativeDebug.java`（符号缓存 + 400ms 轮询拉调用记录，只有存在监听者时才轮询）、
+`core/MemorySearch.java`（后台单线程扫全量映射）、`layout/{ModulesScreen,NativeHooksScreen,MemoryScreen}.java`
+（新页面）、`layout/{Sheet,ActionSheet,InputSheet}.java`（统一弹层），`DebugPanel` 重写为
+space 感知并实现新的 `ScreenHost`（`getSpace()` / `showSpace(int)` / `showSheet(Sheet)` /
+`openMemory(long, ValueType)`）。
+
+**踩坑记录**：`ActionSheet` 的动作按钮原来排成一行，值类型选择有 7 个选项会被压成细条，
+已改成每行最多 3 个；`NavIconView` 的 `icon` 字段改成可变（`setIcon(int)`）以便切 space 换图标。
+**包名坑**：`native` 是 Java 关键字，不能做包名（`import com.boxdebug.native.NativeBridge;` 会报
+`错误: 需要<标识符>`），所以原生桥放在 `com.boxdebug.nativebridge`，JNI 符号也随之是
+`Java_com_boxdebug_nativebridge_*`。
+
+**不用 gradle 的静态校验办法**（改完插件想先确认能不能过编译，但不想跑 gradle 时）：
+```
+CP=/home/micro/android-sdk/platforms/android-37.0/android.jar \
+   :Bcore/box-share/build/intermediates/compile_library_classes_jar/release/bundleLibCompileToJarRelease/classes.jar \
+   :Bcore/box-client/build/intermediates/compile_library_classes_jar/release/bundleLibCompileToJarRelease/classes.jar \
+   :Bcore/box-native/build/intermediates/compile_library_classes_jar/release/bundleLibCompileToJarRelease/classes.jar \
+   :Bcore/android-mirror/build/intermediates/compile_library_classes_jar/release/bundleLibCompileToJarRelease/classes.jar \
+   :<gradle caches>/transforms/*/transformed/dexkit-2.2.0-api.jar \
+   :<gradle caches>/transforms/*/transformed/lsplant-*-api.jar
+javac -d /tmp/out -encoding UTF-8 -cp "$CP" $(find plugins/plugin-boxdebug/src/main/java -name '*.java')
+```
+SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbox.lsplant` 与
+`xin.micro.blackbox.dexkit` 只在 **box-native** 的 classes.jar 里。native 侧同理可用
+`$NDK/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++`
+加 `-fsyntax-only -std=c++17 -I. -IDobby-latest/include` 快速过语法（`.S` 用 clang `-c`）。
 
 ---
 

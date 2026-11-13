@@ -3,6 +3,7 @@ package com.boxdebug.layout;
 import android.content.Context;
 import android.graphics.Color;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -10,7 +11,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** 通用的只读信息弹层，例如调用堆栈。 */
-public final class InfoSheet extends FrameLayout {
+public final class InfoSheet extends FrameLayout implements Sheet {
 
     private final Runnable onClose;
     private boolean closed;
@@ -69,6 +70,12 @@ public final class InfoSheet extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    @Override
+    public View getView() {
+        return this;
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;

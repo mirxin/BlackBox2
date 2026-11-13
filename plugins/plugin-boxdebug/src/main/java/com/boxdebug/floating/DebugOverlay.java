@@ -19,6 +19,8 @@ import android.view.WindowManager;
 
 import com.boxdebug.core.ClassSearch;
 import com.boxdebug.core.HookRegistry;
+import com.boxdebug.core.MemorySearch;
+import com.boxdebug.core.NativeDebug;
 import com.boxdebug.core.Storage;
 import com.boxdebug.layout.DebugPanel;
 
@@ -95,11 +97,12 @@ public final class DebugOverlay {
             };
 
     public DebugOverlay(Application application, Storage storage, ClassSearch classSearch,
-                        HookRegistry hooks) {
+                        HookRegistry hooks, NativeDebug nativeDebug, MemorySearch memorySearch) {
         this.application = application;
         this.windowManager = (WindowManager) application.getSystemService(
                 Context.WINDOW_SERVICE);
-        this.panel = new DebugPanel(application, storage, classSearch, hooks, this::hide);
+        this.panel = new DebugPanel(application, storage, classSearch, hooks, nativeDebug,
+                memorySearch, this::hide);
         this.panel.setFocusableInTouchMode(true);
         this.panel.setOnKeyListener((view, keyCode, event) -> {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {

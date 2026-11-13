@@ -9,6 +9,6 @@ android {
     namespace = 'com.boxdebug'
 }
 
-// 本模块是纯 Java 插件（没有 src/main/cpp），plugin-common.gradle 会自动跳过
-// native 编译与 native 打包。
+// 本模块自带 native 层（src/main/cpp/libboxdebug.so，内含 Dobby），
+// plugin-common.gradle 会据此编译并打包 lib/arm64-v8a。
 apply from: rootProject.file('gradle/plugin-common.gradle')

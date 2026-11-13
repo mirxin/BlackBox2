@@ -2,8 +2,8 @@
   "apiVersion": 2,
   "id": "boxdebug",
   "name": "BoxDebug",
-  "description": "全屏调试浮窗：搜索类、Hook 方法与字段、查看调用日志；音量+显示，音量-隐藏",
-  "versionCode": 3,
+  "description": "全屏调试浮窗：Java 空间搜索类、Hook 方法与字段；Native 空间浏览 so 库与符号、Hook 原生函数、搜索/查看/修改内存并查看附近内存。音量+显示，音量-隐藏",
+  "versionCode": 4,
   "dex": "classes.dex",
   "clientEntryClass": "com.boxdebug.Entry"
 }

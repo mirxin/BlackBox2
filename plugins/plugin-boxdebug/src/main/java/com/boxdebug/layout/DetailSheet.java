@@ -3,6 +3,7 @@ package com.boxdebug.layout;
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -17,7 +18,7 @@ import org.luckypray.dexkit.result.FieldData;
 import org.luckypray.dexkit.result.MethodData;
 
 /** 方法 / 字段详情面板：签名、所属类、关注、Hook。 */
-public final class DetailSheet extends FrameLayout {
+public final class DetailSheet extends FrameLayout implements Sheet {
 
     private final Storage storage;
     private final HookRegistry hooks;
@@ -218,6 +219,12 @@ public final class DetailSheet extends FrameLayout {
                 ViewGroup.LayoutParams.WRAP_CONTENT, weight);
     }
 
+    @Override
+    public View getView() {
+        return this;
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;

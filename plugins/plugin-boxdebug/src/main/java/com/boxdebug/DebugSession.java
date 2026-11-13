@@ -5,9 +5,12 @@ import android.util.Log;
 
 import com.boxdebug.core.ClassSearch;
 import com.boxdebug.core.HookRegistry;
+import com.boxdebug.core.MemorySearch;
+import com.boxdebug.core.NativeDebug;
 import com.boxdebug.core.Storage;
 import com.boxdebug.floating.DebugOverlay;
 import com.boxdebug.floating.VolumeKeyWatcher;
+import com.boxdebug.nativebridge.NativeBridge;
 
 import java.io.File;
 
@@ -29,10 +32,16 @@ public final class DebugSession {
             Log.w(TAG, "cannot create state dir " + stateDir);
         }
 
+        // native 库失败不影响 Java 空间，只是 Native 页面会显示不可用。
+        NativeBridge.load(pluginDir);
+
         Storage storage = new Storage(stateDir);
         HookRegistry hooks = new HookRegistry(application);
         ClassSearch classSearch = new ClassSearch(application);
-        overlay = new DebugOverlay(application, storage, classSearch, hooks);
+        NativeDebug nativeDebug = new NativeDebug();
+        MemorySearch memorySearch = new MemorySearch();
+        overlay = new DebugOverlay(application, storage, classSearch, hooks, nativeDebug,
+                memorySearch);
         volumeKeyWatcher = new VolumeKeyWatcher(application,
                 new VolumeKeyWatcher.Listener() {
                     @Override
