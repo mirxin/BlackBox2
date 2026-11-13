@@ -126,9 +126,7 @@ void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
             break;
         default:
             // NOSYM / READ_ELF 是常态（该 ELF 没引用这个符号），bytehook 自己会吞掉。
-            if (status_code != BYTEHOOK_STATUS_CODE_NOSYM &&
-                status_code != BYTEHOOK_STATUS_CODE_READ_ELF) {
-            }
+            // 其余错误码只说明这个 GOT 槽没改成，长期任务会在下个 ELF 上继续尝试。
             break;
     }
 }
@@ -274,22 +272,12 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         *registered = true;
     }
 
-    const size_t patched = record->patched.load(std::memory_order_relaxed);
-    // if (patched == 0) {
-    //     // 很常见：访客 so 还没 dlopen 进来，长期任务会在加载时补上。
-    //     LOGD("hook plt: %s registered (%zu candidate caller(s), patched 0 so far)",
-    //          request.symbol, record->candidates.load(std::memory_order_relaxed));
-    // } else {
-    //     LOGD("hook plt: %s patched %zu got slot(s)", request.symbol, patched);
-    // }
-
     // 原始实现由调用方 dlsym 得到：它就是该库导出的入口，比从 GOT 读旧值更可靠——旧值
     // 取决于链接器解析顺序，且「同一符号被别的框架先改过」时会指到别人的代理函数。
-    // 调用方在入口可能已被改写时会把 publish 置空（见 hook_backend.cpp 的 install_plt）；
+    // 调用方在入口可能已被改写时会把 publish 置空（见 hook_backend.cpp 的 install_plt_leg）；
     // 这里再兜一层：发布结果等于替换实现本身就一定不是原始实现，转发即自递归。
-    if (request.publish != nullptr) {
-        if (request.target == nullptr) {
-        } else if (request.target == reinterpret_cast<void *>(request.replacement)) {
+    if (request.publish != nullptr && request.target != nullptr) {
+        if (request.target == reinterpret_cast<void *>(request.replacement)) {
             LOGE("hook plt: %s: refusing to publish the replacement itself as the "
                  "original implementation",
                  request.symbol);
@@ -299,7 +287,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         }
     }
 
-    return patched;
+    return record->patched.load(std::memory_order_relaxed);
 }
 
 }  // namespace box::hook

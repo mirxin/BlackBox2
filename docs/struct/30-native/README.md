@@ -7,7 +7,7 @@
 | 文档 | 主题 | 适合谁 |
 |---|---|---|
 | [01-overview.md](./01-overview.md) | Native 总览与 `preload.cpp` 入口：两平面分工、按 priority 注册、env 下发链、栈预算 | 第一次读 native 层的人；要搞清「为什么有些进程没有 java space」的人 |
-| [02-hook-backend.md](./02-hook-backend.md) | `hook/` 机制层：`HookSlot` / `InstallOnce` / 后端分发器 / 三个后端 / `HookInstall` 与 `InlineOutcome` | 要装新 hook、改 HookSpec 表、排查「装不上 / 无限递归」的人 |
+| [02-hook-backend.md](./02-hook-backend.md) | `hook/` 机制层：`HookSlot` / `InstallOnce` / 后端分发器 / 四个后端 / `HookInstall` 与 `InlineOutcome` | 要装新 hook、改 HookSpec 表、排查「装不上 / 无限递归」的人 |
 | [03-io-redirect.md](./03-io-redirect.md) | `io/` 路径重定向：100 条 libc 符号表、映射规则两份真源、`execve` 注入链 | 改路径映射、加 hook 符号、排查 `execve`/vfork/栈溢出的人 |
 | [04-hide.md](./04-hide.md) | `hide/` 反检测视图层：`hide_policy` 7 位掩码、`map_hider` / `phdr_hider` / `memory_hider` / `fake_*` | 配置隐藏策略、理解「只改视图不碰真实内存」原则的人 |
 | [05-syscall.md](./05-syscall.md) | `syscall/` 应用 SO 里的 `svc #0` 观察点：按消费者插桩、四道校验、加载时同步插桩 | 排查 AOB 扫描失败 / SIGSEGV、新增 svc 观察者的人 |

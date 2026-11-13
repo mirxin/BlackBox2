@@ -65,15 +65,9 @@ bool install_hook_slot(void *target, HookedFn hooked, HookSlot<Fn> &slot,
         &slot,
         force_inline,
     };
-    const InstallResult result = install(request);
-    if (!result.installed) {
-        return false;
-    }
-    if (!slot.available()) {
-        // 装上了但没拿到原始实现：替换实现只能退回裸 syscall（io/hook_call.h 的
-        // dispatch 就是这么写），语义上仍可用，但要留痕。
-    }
-    return true;
+    // 装上了没拿到原始实现也算成功：替换实现会退回裸 syscall（io/hook_call.h 的
+    // dispatch 就是这么写的）。
+    return install(request);
 }
 
 }  // namespace box::hook

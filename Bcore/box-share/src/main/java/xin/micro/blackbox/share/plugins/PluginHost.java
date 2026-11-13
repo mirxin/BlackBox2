@@ -23,7 +23,7 @@ public interface PluginHost {
     /**
      * 打开系统文件选择器。
      *
-     * @param mimeType MIME 过滤，例如 {@code "*/*"}
+     * @param mimeType MIME 过滤，例如 {@code "* /*"}
      * @param callback 结果回调，主线程
      */
     void pickFile(String mimeType, FilePickCallback callback);

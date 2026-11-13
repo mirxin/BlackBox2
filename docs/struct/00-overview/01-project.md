@@ -37,6 +37,7 @@ BlackBox（黑盒）是一款 **Android 应用虚拟化 / 多开引擎**，Virtu
 | Java 隐藏 API | HiddenApiBypass（LSPosed） | `HiddenApiBypass.addHiddenApiExemptions("")` 放开 Android 9+ 隐藏 API 限制 | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` 的 `doAttachBaseContext()`；`Bcore/build.gradle` 的 `hiddenApiBypassVersion = '6.2'` |
 | Native inline hook | Dobby（vendored `Dobby-latest`） | inline 补丁 / `DobbyInstrument`（`svc #0` 插桩）；`force_inline` 点的兜底后端 | `Bcore/box-native/src/main/jni/hook/dobby/`；`hook/hook_config.h` 的 `kInlineFramework` |
 | Native PLT/GOT hook | ByteHook 1.1.2 | 默认 PLT 后端，改访客 so 的 GOT 槽拦截 libc 调用 | `Bcore/box-native/build.gradle` 的 `com.bytedance:bytehook:1.1.2`；`hook/hook_config.h` 的 `kPltFramework = kBytehook` |
+| Native PLT/GOT hook | LSPlt 2.1 | 可选的第二个 PLT 后端，按 (dev, inode) 定位 ELF 显式提交，之后加载的 so 由本项目的加载观察者补 | `Bcore/box-native/build.gradle` 的 `org.lsposed.lsplt:lsplt:2.1`；`hook/lsplt/` |
 | Native inline hook | ShadowHook 2.0.1 | 可选的 inline 后端（arm64 入口 4 字节跳转 / MULTI 模式） | `Bcore/box-native/build.gradle` 的 `com.bytedance.android:shadowhook:2.0.1`；`hook/shadowhook/` |
 | Java 方法 hook | LSPlant（`lib-lsplant` 模块，AAR 封装） | **仅供插件使用**，主项目（Bcore）内禁止使用 | `Bcore/lib-lsplant/build.gradle`；[`DEVELOPER.md`](../../../DEVELOPER.md) 与 `AGENTS_MEMORY.md` §2 |
 | 反混淆 / 定位 | DexKit 2.2.0 | 静态 dex 分析，运行时定位被混淆的类 / 方法 / 字段 | `Bcore/box-native/build.gradle` 的 `api('org.luckypray:dexkit:2.2.0')` |

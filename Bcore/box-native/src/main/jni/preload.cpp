@@ -136,17 +136,11 @@ int run() {
     // hook 会在各模块内部才触发初始化，失败原因埋在业务日志里。这里提前做，失败
     // 也只影响 PLT 腿（各模块随后会看到 install 未生效并打自己的日志）。
     //
-    // prepare() 的返回值只描述 PLT 腿是否就绪（没配 PLT 腿时恒为 true）。因此
-    // 这里不能再说「改用 inline 继续」——inline 腿完全可能没配。
+    // prepare() 的返回值只描述 PLT 腿是否就绪（没配 PLT 腿时恒为 true）。
     if (!box::hook::prepare()) {
-        if (box::hook::uses_inline_hook()) {
-            LOGW("preload: PLT hook backend is unavailable; continuing with the "
-                 "inline backend (%s) only",
-                 box::hook::inline_backend_name());
-        } else {
-            LOGW("preload: PLT hook backend is unavailable and no inline backend "
-                 "is configured; hooks will not be installed");
-        }
+        LOGW("preload: PLT hook backend is unavailable; continuing with the "
+             "inline backend (%s) only",
+             box::hook::inline_backend_name());
     }
 
     for (const ModuleEntry &module : modules) {

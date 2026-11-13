@@ -81,6 +81,8 @@ native 判定：`plugin-common.gradle` 的
 ```
 
 > 输出目录是 `build/outputs/plugin/<archiveName>`，`archiveName = "${pluginId}.zip"`。
+> 一次性「构建 + 推到设备」用 `plugins/plugin-<id>-build-push.sh`（内部就是
+> `./gradlew :plugin-<id>:packagePlugin` + `adb push .../outputs/plugin/<id>.zip /sdcard`）。
 > 插件清单根本不参与运行，宿主只按 `boxplugin.json` 的 `clientEntryClass` /
 > `mainEntryClass` / `serviceEntryClass` 反射加载入口。
 

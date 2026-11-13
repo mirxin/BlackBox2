@@ -55,19 +55,21 @@ inline constexpr const char *kBootstrapSelfLibraries[] = {
     "libbytehook.so",
     "libshadowhook.so",
     "libshadowhook_nothing.so",
+    "liblsplt.so",
 };
 
 // 需要从 /proc/self/maps 与 dl_iterate_phdr 视图里藏掉的库（短名：无 lib 前缀、无 .so）。
 inline constexpr const char *kBootstrapHiddenLibraries[] = {
     "bytehook", "vmcore", "vmpreload", "lzma",
     "dobby",    "lsplant", "shadowhook", "shadowhook_nothing",
+    "lsplt",
 };
 
 // 需要从 APK 里解包到 <私有目录>/files/.shim 的库（so 全名）。
 //
-// 三个 hook 库全部列出，不能按当前后端配置裁剪：force_inline 的安装点在纯 PLT 配置下
-// 同样会用到 libdobby.so。libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个都
-// 必须落盘到同一目录，否则 LD_PRELOAD 解析依赖失败（访客进程 exit 127）。
+// 四个 hook 库全部列出，不能按当前后端配置裁剪：它们无条件链进 libvmpreload.so 的
+// DT_NEEDED，缺一个都会让 LD_PRELOAD 解析失败（访客进程 exit 127）。libbytehook.so
+// 的 DT_NEEDED 里有 libshadowhook.so，两个都必须落盘到同一目录。
 // libshadowhook_nothing.so 也不是可选的：libshadowhook 在 sh_linker_init() 里按名
 // dlopen 它来触发 linker 的 soinfo 布局扫描，拿不到就 init-errno 12、PLT 腿全灭。
 inline constexpr const char *kBootstrapShimLibraries[] = {
@@ -76,6 +78,7 @@ inline constexpr const char *kBootstrapShimLibraries[] = {
     "libbytehook.so",
     "libshadowhook.so",
     "libshadowhook_nothing.so",
+    "liblsplt.so",
     "libc++_shared.so",
 };
 

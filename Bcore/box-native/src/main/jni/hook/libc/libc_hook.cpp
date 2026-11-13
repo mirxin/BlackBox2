@@ -99,7 +99,7 @@ bool Installer::install_one(const char *symbol, const Resolved &resolved,
         context,
         force_inline,
     };
-    if (!box::hook::install(request).installed) {
+    if (!box::hook::install(request)) {
         return false;
     }
     ++installed_;
@@ -135,7 +135,7 @@ bool Installer::hook_raw(const char *name, dobby_dummy_func_t replacement,
         sink,
         force_inline,
     };
-    if (!box::hook::install(request).installed) {
+    if (!box::hook::install(request)) {
         // 安装失败后这条 sink 不会再被回调，可以放掉。
         delete sink;
         return false;

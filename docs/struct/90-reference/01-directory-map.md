@@ -47,6 +47,9 @@ BlackBox-Main/                         # 仓库根
 │   └── .gitignore                      # 第一行是 patch 残留（见第 4 节）
 │
 ├── plugins/                           # 全部插件源码（每个子目录一个平铺 Gradle 模块）
+│   ├── plugin-kirito-build-push.sh    # 构建 :plugin-kirito 并 adb push 到 /sdcard
+│   ├── plugin-boxdebug-build-push.sh  # 构建 :plugin-boxdebug 并 adb push 到 /sdcard
+│   ├── plugin-xposed-build-push.sh    # 构建 :plugin-xposed 并 adb push 到 /sdcard
 │   ├── plugin-kirito/                 # :plugin-kirito —— QQ 检测修补（含 native）
 │   ├── plugin-boxdebug/               # :plugin-boxdebug —— 调试浮窗（纯 Java）
 │   ├── plugin-example/                # :plugin-example —— 插件模板（三入口 + 最小 native + README.md）
@@ -94,7 +97,7 @@ BlackBox-Main/                         # 仓库根
 ├── AGENTS_MEMORY.md                   # 知识库：§1 路径 / §2 构建 / §3 Java / §4 native / §5 风险 / §7 参考 / §8 变更
 ├── DEVELOPER.md                       # 两条必须遵守：PathRedirect 与 redirect.cpp 同步；lsplant 只给插件用
 ├── README.md                          # 项目简介（黑盒 · BlackBox，免安装运行虚拟应用）
-└── binst.sh / brun.sh / crun.sh       # 开发者本地脚本（安装/启动/清理），默认不要动
+└── binst.sh                           # 开发者本地脚本（构建并安装宿主 APK），默认不要动
 ```
 
 > `docs/struct/` 下每个 `NN-xxx/` 目录都有一篇 `README.md` 作该层导航，文件清单见
@@ -155,7 +158,7 @@ BlackBox-Main/                         # 仓库根
 :Bcore                -> :Bcore:android-mirror, :Bcore:box-share, :Bcore:box-client, :Bcore:box-native
 :Bcore:box-client     -> :Bcore:android-mirror, :Bcore:box-share, :Bcore:box-native
 :Bcore:box-share      -> :Bcore:android-mirror
-:Bcore:box-native     -> :Bcore:lib-lsplant（+ prefab: bytehook / shadowhook / dexkit / xz）
+:Bcore:box-native     -> :Bcore:lib-lsplant（+ prefab: bytehook / shadowhook / lsplt / dexkit / xz）
 :plugin-*             -> compileOnly :Bcore:box-share, :Bcore:box-client, :Bcore:box-native
 ```
 
@@ -187,7 +190,8 @@ BlackBox-Main/                         # 仓库根
   `gradle/package-plugin.gradle` 生成；`id` ≠ 文件名会加载失败。
 - **插件 Gradle 路径平铺**：命令行是 `./gradlew :plugin-kirito:packagePlugin`，不存在
   `:plugins:plugin-kirito`。
-- **`binst.sh` / `brun.sh` / `crun.sh` 是开发者本地脚本**，默认不动。
+- **`binst.sh` 是开发者本地脚本**，默认不动；插件侧的构建+push 脚本在
+  `plugins/plugin-<id>-build-push.sh`（每个插件一份，自行切换到仓库根目录再调用 `./gradlew`）。
 
 ---
 

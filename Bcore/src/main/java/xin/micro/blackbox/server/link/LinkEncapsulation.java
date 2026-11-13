@@ -55,21 +55,22 @@ public final class LinkEncapsulation {
     // bmlink 只存在于宿主 :black，但列上不会有副作用（访客进程里根本不会载入）。
     private static final List<String> HIDDEN_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
             "vmcore", "vmpreload", "lzma", "dobby", "lsplant", "bytehook", "shadowhook",
-            "shadowhook_nothing", "bmlink"));
+            "shadowhook_nothing", "lsplt", "bmlink"));
 
     // 框架自己注入的库（so 全名）：PLT 后端不给它们打补丁、syscall 不把它们当访客 so。
     private static final List<String> SELF_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
             "libvmcore.so", "libvmpreload.so", "libdobby.so", "liblsplant.so", "liblzma.so",
-            "libbytehook.so", "libshadowhook.so", "libshadowhook_nothing.so"));
+            "libbytehook.so", "libshadowhook.so", "libshadowhook_nothing.so", "liblsplt.so"));
 
     // 需要从 APK 解包到 <私有目录>/files/.shim 的库（so 全名）。
-    // 三个 hook 库都列上：force_inline 的安装点在纯 PLT 配置下同样会用到 libdobby.so；
-    // libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个必须落在同一目录，否则
-    // LD_PRELOAD 解析依赖失败（访客进程 exit 127）；libshadowhook_nothing.so 是
-    // libshadowhook 初始化时按名 dlopen 的探测库，解不出来 PLT 腿整体不可用。
+    // 四个 hook 库都列上，不能按当前后端配置裁剪：它们全部链进 libvmpreload.so 的
+    // DT_NEEDED，缺一个 LD_PRELOAD 解析失败（访客进程 exit 127）。
+    // libbytehook.so 的 DT_NEEDED 里有 libshadowhook.so，两个必须落在同一目录；
+    // libshadowhook_nothing.so 是 libshadowhook 初始化时按名 dlopen 的探测库，解不出来
+    // PLT 腿整体不可用。
     private static final List<String> SHIM_LIBRARIES = Collections.unmodifiableList(Arrays.asList(
             "libvmpreload.so", "libdobby.so", "libbytehook.so", "libshadowhook.so",
-            "libshadowhook_nothing.so", "libc++_shared.so"));
+            "libshadowhook_nothing.so", "liblsplt.so", "libc++_shared.so"));
 
     // 框架自有目录（按子串匹配）：插件缓存 / 虚拟系统镜像 / 访客 shim。
     private static final List<String> OWNED_DIRECTORIES = Collections.unmodifiableList(Arrays.asList(

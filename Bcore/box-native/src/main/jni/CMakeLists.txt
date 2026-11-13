@@ -22,20 +22,22 @@ set(BOX_CONFIG_SOURCES
         config/framework_config.cpp
 )
 
-# hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，以及三个
+# hook 机制层：符号解析、补丁空间检查、trampoline 发布、安装一次门闩，以及四个
 # 互相独立的后端实现（见 hook/hook_config.h）：
 #   * hook/dobby/      inline，DobbyHook
 #   * hook/shadowhook/ inline，ShadowHook（multi 模式）
 #   * hook/bytehook/   PLT/GOT，ByteHook（MANUAL 模式）
+#   * hook/lsplt/      PLT/GOT，LSPlt（按 inode 显式提交）
 # 只提供机制，不绑定具体业务符号；IO / hide / syscall 等模块复用它（见 hook/）。
 #
-# 三个后端都编进来，哪个真的下 hook 由 hook/hook_config.h 的 constexpr 决定 ——
-# 因此下面三个第三方库也必须无条件链接，不能按配置裁剪。
+# 四个后端都编进来，哪个真的下 hook 由 hook/hook_config.h 的 constexpr 决定 ——
+# 因此下面四个第三方库也必须无条件链接，不能按配置裁剪。
 set(BOX_HOOK_SOURCES
         hook/hook_backend.cpp
         hook/dobby/dobby_backend.cpp
         hook/shadowhook/shadowhook_backend.cpp
         hook/bytehook/bytehook_backend.cpp
+        hook/lsplt/lsplt_backend.cpp
         hook/libc/libc_hook.cpp
 )
 
@@ -259,19 +261,22 @@ target_link_libraries(vmcore
         ${log-lib}
 )
 
-# bytehook / shadowhook 走 AAR 里发布的 prefab 包（见 Bcore/box-native/build.gradle），
-# 不在源码树里 add_subdirectory：
-#   - 两者的 CMakeLists 都要求 cmake_minimum_required(VERSION 4.0.2)，
-#     本项目用的是 3.22.1，直接引入会配置失败；
-#   - 两者都用 -Weverything -Werror 编译，跟着 NDK 升级容易炸。
+# bytehook / shadowhook / lsplt 走 AAR 里发布的 prefab 包（见
+# Bcore/box-native/build.gradle），不在源码树里 add_subdirectory：
+#   - bytehook、shadowhook 的 CMakeLists 都要求 cmake_minimum_required(VERSION
+#     4.0.2)，本项目用的是 3.22.1，直接引入会配置失败；
+#   - bytehook、shadowhook 都用 -Weverything -Werror 编译，跟着 NDK 升级容易炸；
+#   - lsplt 的 CMakeLists 在 LSPLT_STANDALONE=ON 时要 find_package(cxx)，而本项目
+#     已经 exclude 了 dev.rikka.ndk.thirdparty:cxx，只能用它发布出来的 prefab 库。
 #
-# 依赖关系必须显式写出来：两个 AAR 的 prefab.json 里 dependencies 都是空的，
+# 依赖关系必须显式写出来：三个 AAR 的 prefab.json 里 dependencies 都是空的，
 # find_package(bytehook) 不会自动带出 shadowhook。libbytehook.so 的
 # DT_NEEDED 里有 libshadowhook.so，链接期不需要它的符号，但运行期必须能
 # 在同一目录（或 search path）里找到，因此 shadowhook 也必须被链接进来，
 # 由 Gradle 打包进 APK 的 jni 目录。
 find_package(shadowhook REQUIRED CONFIG)
 find_package(bytehook REQUIRED CONFIG)
+find_package(lsplt REQUIRED CONFIG)
 
 # shim 只需要这几个库和系统库，保持最小依赖，方便 LD_PRELOAD 进 guest 进程。
 #
@@ -283,11 +288,12 @@ target_link_libraries(vmpreload
         dobby
         shadowhook::shadowhook
         bytehook::bytehook
+        lsplt::lsplt
         ${log-lib}
 )
 
 # 访客进程是 LD_PRELOAD 进 libvmpreload.so 的，DT_NEEDED 里的
-# libbytehook.so / libshadowhook.so 必须和它落在同一目录：
+# libbytehook.so / libshadowhook.so / liblsplt.so 必须和它落在同一目录：
 #   - io/exec_shim.cpp 的 kShimLibraries 负责把这些库一起解包到 .shim；
 #   - $ORIGIN 让链接器优先在 libvmpreload.so 自己的目录里找，同时也是
 #     libc++_shared 的兜底（优先从 guest 的 $PREFIX/lib 解析，见

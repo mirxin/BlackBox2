@@ -51,7 +51,8 @@ instrument_with_checks(site, on_syscall_instruction, "svc site", false);
 ```
 
 - **`on_syscall_instruction()`（`syscall_hook.cpp:377`）是运行期唯一决策点**：读 `x8` → `is_syscall_intercepted(nr)` 快路径 → 分派给观察者；
-- `g_intercepted_syscalls[kSyscallMaskBits/64]`（`syscall_hook.cpp:40`）是「哪些号有模块关心」的位图；`any_intercepted_syscall()` 为 false 时整条扫描/插桩链路直接跳过；
+- `g_intercepted_syscalls[kSyscallMaskBits/64]`（`syscall_hook.cpp:40`）是「哪些号有模块关心」的位图；`any_intercepted_syscall()` 为 false 时**svc 站点**的扫描/插桩链路直接跳过（`scan_after_load` / `preload_init` 两处）；
+- 但「要不要看加载结果」是另一件事：`load_tracking_needed()` = `any_intercepted_syscall() || any_library_load_observer()`。只要有 `register_library_load_observer()` 的消费者（crc、LSPlt 后端），`dlopen`/`android_dlopen_ext` 入口的观察点就要装 —— 它不改 svc 字节，也不触发应用 SO 代码段扫描；
 - **为什么不能全量插桩**：`DobbyInstrument` 会在站点处改写指令字节，而很多应用 SO 自带完整性校验或按字节特征（AOB / signature scan）定位函数。把 `libil2cpp.so` 里所有 `svc #0` 都改成跳板后，扫描直接找不到特征 —— 实测 Mod 报 **`"expected 1 match, found 0"`**，后续 patch 打在错位置，几秒后 **SIGSEGV**（AGENTS_MEMORY §5.5-4.3，0.8.4-W 实测）。被改写的号若没有消费者，运行期也是立刻返回 —— 纯收益为负。
 - **固定「按消费者插桩」策略**：只给 `g_intercepted_syscalls` 位图里有的号装站点，`-1` 站点默认跳过。历史上那套全量插桩的 A/B 开关已随 env 依赖一并删除。
 

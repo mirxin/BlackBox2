@@ -18,7 +18,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 在宿主进程里 hook 系统服务 + 替换 `Instrumentation` / `ClassLoader` / `IBinder`，让访客 APK
 （`cn.kuwo.player`、Termux、游戏等）以「免安装」方式跑在宿主进程 / 子进程里。
 
-- **纯 Java**（`0.8.16` 起宿主已无 kotlin-stdlib）+ native C++20（Dobby inline / ByteHook PLT / ShadowHook /
+- **纯 Java**（`0.8.16` 起宿主已无 kotlin-stdlib）+ native C++20（Dobby inline / ByteHook PLT / ShadowHook / LSPlt PLT /
   LSPlant / syscall 观察点）。
 - **只支持 arm64-v8a**，无 32 位。**代码库已深度定制，不要照搬 VirtualApp 原版结构。**
 
@@ -74,7 +74,8 @@ plugin-* → box-share, box-client, box-native（全部 compileOnly）
   业务侧对真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。
 - `minSdk 23` 且**全项目未开 core library desugaring** → **不能用 `java.util.function.*`、
   Stream、`List.of` 等**；需要函数式参数时在类内自定义 `interface`。
-- 根目录 `binst.sh` / `brun.sh` / `crun.sh` 是开发者本地脚本（安装/启动/清理），默认不要动。
+- 根目录 `binst.sh`（构建并安装宿主 APK）是开发者本地脚本，默认不要动；插件侧每个插件一份
+  `plugins/plugin-<id>-build-push.sh`（`packagePlugin` + `adb push <id>.zip /sdcard`），同样不动。
 - `DEVELOPER.md` 三条硬约束：**① `PathRedirect.java` 是 `io/redirect.cpp` 的 Java 实现，逻辑改动
   必须两边同步；② lsplant 只给插件用，主项目内禁止（此前 `box-xposed` 是唯一例外，现在它也已经是
   插件 `plugins/plugin-xposed`，**规则再无例外**，见 §3.7）；
@@ -714,52 +715,54 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 |---|---|
 | `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，**单个 `std::atomic<Fn>`**（不再用「bool 已发布 + 指针」两变量，否则读者能读到 available 却拿到空指针）；`publish` 用 CAS 只认第一次（PLT 后端按 ELF 重复回调）；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
 | `hook/hook_once.h` | `InstallOnce`：`begin()`/`finish()`/`done()`/`started()`。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
-| `hook/hook_config.h` | **唯一的后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选）+ `config::kPltFramework`（`kNone`/`kBytehook`）+ `kPltScopeAll` |
+| `hook/hook_config.h` | **唯一的后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选）+ `config::kPltFramework`（`kNone`/`kBytehook`/`kLsplt`）+ `kPltScopeAll` |
 | `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底** |
 | `hook/dobby/dobby_backend.{h,cpp}` | inline 后端 A：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
 | `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
-| `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务 |
+| `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；新 so 靠 ShadowHook 的 dl-init 监视自动补 |
+| `hook/lsplt/lsplt_backend.{h,cpp}` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev,inode) 定位、没有 dl-init 监视（靠 `syscall_hook::register_library_load_observer()` 重新提交）、忽略 `callee` 与 `backup` |
 | `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单唯一存放点是 `config/framework_config`（宿主下发），被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")`+`dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `HookSpec` 表 |
 
 #### 4.2.1 hook 后端：两个互相独立的槽位
 
-**没有构建参数**。Dobby / ByteHook / ShadowHook 无条件编译链接进 `libvmpreload.so`，谁真的下 hook 由
-`hook_config.h` 的常量决定（**当前值**：`kInlineFramework = kDobby`(:19)、`kPltFramework = kBytehook`(:27)、
-`kPltScopeAll = true`）。
+**没有构建参数**。Dobby / ByteHook / ShadowHook / LSPlt 无条件编译链接进 `libvmpreload.so`，谁真的下 hook 由
+`hook_config.h` 的常量决定（**当前值**：`kInlineFramework = kDobby`(:21)、`kPltFramework = kBytehook`(:36)、
+`kPltScopeAll = true`(:51)）。
 
 ⚠️ **这三个值改过六次，读任何旧笔记前先看 `hook_config.h` 本身**：`f87b56b`(0.8.7) 初始 `kNone`+`kBytehook`；
 `9afba2c`(0.8.8) → `kDobby`+`kNone`；`23e2ec5`(0.8.9) → `kShadowhook`+`kBytehook`；`6f692e0`(0.8.10) →
 `kNone`+`kBytehook`；`5bc17dc`(0.8.13) → `kDobby`+`kBytehook`；`dfa8b50`(0.8.15) 又把 PLT 试成 `kNone`；
 `6c05ef9`(0.8.20) 起 → **`kDobby`+`kBytehook`（HEAD）**。
-**但有效行为仍是「PLT 优先、inline 兜底」**（`hook_config.h:29-40` 注释写死）：两条腿都配好时 inline
+**但有效行为仍是「PLT 优先、inline 兜底」**（`hook_config.h:38-47` 注释写死）：两条腿都配好时 inline
 只用于 ① `force_inline` 点 ② PLT 腿不可用（`bytehook_prepare` 失败 / 模式冲突 / 任务登记失败 → 整表
-回退）。普通符号**不会**走 inline，历史笔记里「100 个符号全量 inline 撑爆 64 槽」在当前配置下不复现。
+回退）。普通符号**不会**走 inline。
 
+- **inline 是必配项**：`InlineFramework::kNone` 只作为「`hook_config.h` 被改错」的哨兵 ——
+  `log_backend_config()` 打一条 LOGE，`install()` 直接返回未安装。没有「纯 PLT 配置下 force_inline
+  退回 Dobby」这条隐式路径了（`force_inline_framework()` / `force_inline_backend_name()` 已删除）。
 - **为什么 inline 是单选枚举而不是两个 bool**：Dobby 与 ShadowHook 都改写同一函数入口的头几个字节，
   同时开只会互相覆盖（后装的看到入口已是跳转指令，要么失败要么把前者 trampoline 写坏）。
-- `hook_backend.h` 包装成 `uses_inline_hook()` / `uses_plt_hook()` / `uses_both_legs()` / `plt_scope_all()` /
-  `inline_backend_name()` / `plt_backend_name()` / `backend_name()` / `force_inline_framework()`，
-  业务层只读这几个函数。
+- `hook_backend.h` 只暴露 `uses_inline_hook()` / `uses_plt_hook()` / `inline_backend_name()` /
+  `plt_backend_name()`，业务层只读这几个函数（`uses_both_legs()` / `plt_scope_all()` /
+  `backend_name()` 已删除）。
 
-**「PLT 优先」的判定（`install()`）**
-① `force_inline` → 只走 inline、直接返回；② 普通符号 → 先装 PLT，`plt_registered` 为真即返回；
-③ 只有 PLT 未配置或登记失败，才落到 inline 兜底。
+**安装判定（`hook_backend.cpp` 的 `install()`，三层扁平、无嵌套）**
+① 参数校验 → ② `kInlineFramework == kNone` 直接返回未安装 → ③ `force_inline` 走 `install_inline_leg()`
+→ ④ 配了 PLT 且 `install_plt_leg()` 返回 true 就返回 → ⑤ 否则 `install_inline_leg()` 兜底。
+`install()` 直接返回 `bool`（true = 该入口已被拦住，不代表原始实现一定已交付）。
 **代价**：libc 内部直接调用（`readdir`→`getdents64`、`system`/`popen`→`execve`）与 dlsym 函数指针
-不再被自动覆盖，必须由调用方标 `force_inline`。「PLT 退回 inline」的 LOGW 用 `g_plt_fallback_logged`
-只打一次（io 表 ~100 条否则刷屏）。
-若日后改成「同一次安装里两条腿都落地」，顺序上必须 **inline 先行、且 PLT 不得发布 dlsym 入口**：
+不再被自动覆盖，必须由调用方标 `force_inline`。
+两条腿**不会**在同一次安装里都落地；将来若要改，顺序上必须 **inline 先行、且 PLT 不得发布 dlsym 入口**：
 `HookSlot::publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进槽 → 自递归。
 
 **`force_inline` 的使用点（PLT 腿覆盖不到）**：`syscall/hooks/mprotect.cpp:158`（授可执行权限的调用
-可能来自任何 ELF）、`hide/phdr_hider.cpp:188`（`dl_iterate_phdr`）与 `:222`
+可能来自任何 ELF）、`hide/phdr_hider.cpp:183`（`dl_iterate_phdr`）与 `:216`
 （`__loader_dl_iterate_phdr`，`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。
 落地成功时**不能**把 dlsym 地址当原始实现发布（入口已被改成跳替换实现 → 无限递归）。
-inline 槽位为 `kNone` 时这类安装退回 **Dobby**（`force_inline_framework()`），**不是静默跳过** ——
-静默跳过会让路径翻译和反检测悄悄失效。这也解释了纯 PLT 配置下日志里仍出现 `libdobby.so`。
 
 ⚠️ **`io/io_install.cpp` 里现在一条 `force_inline` 都没有**：`getdents64`(:70) 与 `execve`(:165) 都是
-`false`（`6f692e0` 改的；`hook_config.h:37` 的注释仍把这两个当 `force_inline` 的例子，已过期）。后果：`readdir` → `getdents64` 与 `system`/`popen` → `execve` 的 libc 内部
+`false`（`6f692e0` 改的；`hook_config.h:46` 的注释仍把这两个当 `force_inline` 的例子，已过期）。后果：`readdir` → `getdents64` 与 `system`/`popen` → `execve` 的 libc 内部
 直接调用**不再被自动覆盖**，只有访客 so 走 GOT 的调用会被拦。原因是纯 PLT 配置下走 inline 会把 libc
 代码页改成 rwxp（§5.7A），代价与收益不对称。恢复时改回 `true`，但要同时确认
 `restore_code_pages_strict()` 生效。
@@ -769,12 +772,15 @@ inline 槽位为 `kNone` 时这类安装退回 **Dobby**（`force_inline_framewo
   池按 ELF 分配，4KB 页约 256 点、16KB 页约 1024 点；耗尽时安装失败并返回 errno 40/41/42
   （`HOOK_ISLAND_{EXIT,ENTER,REWRITE}`）→ 调用方应降级到 PLT 腿或放弃该点。它是库的容量上限、
   不是配置错误。好处是**短函数也能打**（不受 Dobby 的 12/16 字节 `has_room_for_patch` 限制）。
-- **`g_inline_patched`：谁补过入口，由分发器自己记**。定长开地址哈希：
-  `kInlinePatchCapacity = 1024`（必须 2 的幂）、`kInlineProbeLimit = 64`、
-  `std::atomic<void *> g_inline_patched[1024]`（直接存地址，nullptr = 空槽，从不删除），
+- **`g_entries`：入口状态，由分发器自己记**。定长开地址哈希：
+  `kEntryCapacity = 1024`（必须 2 的幂）、`kEntryProbeLimit = 64`、
+  `std::atomic<uintptr_t> g_entries[1024]`（0 = 空槽，从不删除），
   哈希 `value = (uintptr_t)target >> 2; value ^= value >> 17; value *= 0x9e3779b97f4a7c15ULL;
-  index = (value >> 40) & 1023`。`was_inline_patched()` 线性探测遇空槽即判定不存在；
-  `mark_inline_patched()` 用 `compare_exchange_strong(nullptr → target)` 抢槽。
+  index = (value >> 40) & 1023`。入口至少 4 字节对齐，低 2 位存 `EntryMark`：
+  `kOurs` = 本项目补丁已落到该入口，`kForeign` = 入口已不是原始字节但不是我们改的。
+  `lookup_entry()` 线性探测遇空槽即判定不存在；`record_entry()` 用 CAS 抢槽且 `kOurs` 不被
+  `kForeign` 覆盖。`patch_inline_once()` 命中 `kOurs` → `kAlreadyHooked`，命中 `kForeign` →
+  `kHookedByOther`（不再重写别人的 trampoline）。
   理由：「这个入口补过没有」**不能**从配置推断 —— 纯 PLT 配置下 `force_inline` 点仍会用 Dobby 真补几个
   地址；反过来 `libc::Installer::resolve()` 的「同地址别名」只是「别重复打补丁」的提示。两者混淆的后果：
   把补过的判成没补 → 再补一次（DUP/代理链）；把没补的判成补过 → 把 dlsym 入口当原始实现发布 →
@@ -783,17 +789,17 @@ inline 槽位为 `kNone` 时这类安装退回 **Dobby**（`force_inline_framewo
   注释断言「force_inline 点个位数，64 足够」。实际 `kShadowhook`+`kBytehook` 时仅 `io_install.cpp`
   一张表就 ~100 个符号，必然溢出；而「记不住」的真实后果不是「重复补一次」，而是 PLT 腿发布入口地址
   → `hooked_pread` 从 `g_pread` 拿到自己 → 512 帧后 sp 撞 guard page（SEGV_ACCERR）。
-  现在的降级：探测链用尽时 `g_inline_record_complete.exchange(false)`（单调不可逆）+ 一条 LOGW，
-  此后 `install()` 一律按「入口可能已改写」处理（不发布原始实现，转发退回裸 syscall）。
+  现在的降级：探测链用尽时 `g_entry_record_complete.store(false)`（单调不可逆），
+  此后 `target_may_be_rewritten()` 恒为 true（不发布原始实现，转发退回裸 syscall）。
   **不要再加回「记满就静默 return」**——那正是那次崩溃的成因。
 - **`HookInstall::inline_already_installed` 已删除**：它只能表达「这是别名」，表达不了「上次真的补成功了」，
-  据此跳过会让失败过的补丁永不重试。现在 `install()` 无条件地在 `inline_framework != kNone &&
-  !already_patched` 时尝试 inline；`libc::Installer::Resolved` 只剩 `address` 一个字段。
+  据此跳过会让失败过的补丁永不重试。现在 `patch_inline_once()` 只在 `lookup_entry() == kOurs` 时跳过；
+  `libc::Installer::Resolved` 只剩 `address` 一个字段。
 
 **`InlineOutcome`：把「装没装上」和「入口是不是原始字节」分开**（`hook_backend.h`）
 `kFailed`（入口仍是原始字节）/ `kInstalled`（本次补上、已发布原始实现）/ `kAlreadyHooked`（入口已是
-改写状态、链上是我们自己）/ `kHookedByOther`（入口已改写但不是我们改的）。配套
-`entry_may_be_rewritten(outcome)` = `outcome != kFailed`。
+改写状态、链上是我们自己）/ `kHookedByOther`（入口已改写但不是我们改的）。
+`kHookedByOther` **不算成功**：替换实现根本不会被执行（`install_inline_leg()` 只认前两者）。
 **不要退回成 `bool`**：旧接口把「库报错」与「同一入口已装过、这次没拿到转发目标」混成同一个 `false`，
 `install()` 于是认为入口未改写、转头让 PLT 腿 `publish(dlsym 入口)` → 转发即跳回自己 → 无限递归
 （0.8.10 冷启动 SIGSEGV 的实测成因）。各后端归约：
@@ -803,17 +809,21 @@ ShadowHook 的 `HOOK_DUP`/`DUP`/`HOOK_MULTI_DUP`/`MODE_CONFLICT` 与「`orig_add
 Dobby 的 `original == request.target` → `DobbyDestroy` + `kHookedByOther`；`bytehook_install()` 兜底
 拒绝 `target == replacement` 的发布。
 
-**为什么不做成构建参数**：三个库都无条件编译链接，`hook_config.h` 只决定哪条腿真下 hook；
+**为什么不做成构建参数**：四个库都无条件编译链接，`hook_config.h` 只决定哪条腿真下 hook；
 `io/exec_shim` 的解包清单同理不参数化（来自宿主下发的 `box::config` shim 表）。参数化后 Gradle 属性与
 CMake 缓存一旦不同步就是「链接了却没解包」/「解包了却没链接」，只在访客进程炸（`exit 127`），
 排查成本远高于收益。
 
 **第三方式库依赖与打包**
-- `com.bytedance:bytehook:1.1.2` + `com.bytedance.android:shadowhook:2.0.1`（AAR prefab，目标名
-  `bytehook::bytehook` / `shadowhook::shadowhook`），`Bcore/box-native/build.gradle` 无条件声明。
-  CMake 里 `find_package` 两者都要显式写 —— 两个 AAR 的 `prefab.json` 的 `dependencies` 都是空数组，
-  `find_package(bytehook)` 不会带出 shadowhook。**不能** `add_subdirectory` 编源码：两者 CMakeLists 都
-  要求 `cmake_minimum_required(VERSION 4.0.2)`（本项目 3.22.1）且用 `-Weverything -Werror`。
+- `com.bytedance:bytehook:1.1.2` + `com.bytedance.android:shadowhook:2.0.1` + `org.lsposed.lsplt:lsplt:2.1`（AAR prefab，目标名
+  `bytehook::bytehook` / `shadowhook::shadowhook` / `lsplt::lsplt`），`Bcore/box-native/build.gradle` 无条件声明。
+  CMake 里三个 `find_package` 都要显式写 —— 三个 AAR 的 `prefab.json` 的 `dependencies` 都是空数组，
+  `find_package(bytehook)` 不会带出 shadowhook。**不能** `add_subdirectory` 编源码：bytehook/shadowhook 的
+  CMakeLists 都要求 `cmake_minimum_required(VERSION 4.0.2)`（本项目 3.22.1）且用 `-Weverything -Werror`；
+  LSPlt 的 CMakeLists 在 `LSPLT_STANDALONE=ON` 时要 `find_package(cxx)`，而本项目已 exclude
+  `dev.rikka.ndk.thirdparty:cxx`，只能用它的 prefab。
+- LSPlt 的 AAR **只带 `prefab/`、没有 `jni/`**（对比 bytehook/shadowhook 两处都有），所以 pickFirsts
+  不需要第三条；它的 `prefab.json` 也没有 dependencies（不像 bytehook 会牵出 shadowhook）。
 - **必须保留的 `pickFirsts`**：两个 AAR 把同一个 ELF 装了两份 —— `jni/<abi>/lib{bytehook,shadowhook}.so`
   （strip 过）与 `prefab/modules/<mod>/libs/android.<abi>/*.so`（带 debug_info、未 strip），BuildID 相同。
   box-native 开 `prefab = true` 且 `vmpreload` 通过 prefab 目标链接，AGP 的 `copyDebugJniLibsProjectOnly`
@@ -1079,7 +1089,7 @@ privileged+OOB 应用才置 `ONLY_USE_SYSTEM_OAT_FILES`），所以 oat 可以�
   失败则 `set_map_hider_enabled(false)` 并 `LOGE`；`VMCore.native_setHideFeatures()` 改完策略后同样重跑。
 
 **`memory_hider`**：把本库目录下的注入库（遍历 `box::config` 的 hidden 表，默认 8 项：vmcore / vmpreload /
-lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing）的内存映射替换为匿名映射
+lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）的内存映射替换为匿名映射
 （`mmap` 匿名 + memcpy + `mprotect` + `mremap(MREMAP_FIXED)`）。**默认关闭**：它让文件后备的 exec/data 段
 变成匿名页，对扫描器就是「凭空多出的 A 区间」，并且与 linker 的 link_map 记账脱钩（不可 dlclose）。
 实测长期 `replaced 0`，纯风险无收益。
@@ -1415,14 +1425,13 @@ native 调用会触发 §3.3 的 CheckJNI abort），**已改为 `ClassInvocatio
   发现。⚠️ **二分前先注意 crc 模块早就是关的**（`preload.cpp:91` 注释），只剩一个嫌疑：
   `register_module("syscall", ...)` 那一行。手法：注掉它，再注掉 `hide`。
 
-### 5.3 `InstallResult` 的 `duplicate` / `conflict` 是**从未实现的字段**
-`hook/hook_backend.h:105` 注释声称「同一 (symbol, callee) 的重复安装由 `install()` 的 `g_install_records`
-去重：同一替换实现再装 → 复用结果并置 `duplicate`，不同替换实现 → 拒绝并置 `conflict`」，
-`InstallResult`（`:140`）也确有这两个字段。但 **`g_install_records` 全仓只有这一行注释**，没有任何 .cpp
-定义它；`duplicate` / `conflict` **从未被写为 true**。
-后果：重复安装同一个 (symbol, callee) 不去重，会静默创建第二个 ByteHook 任务（不改 GOT，只在回调报
-`GOT_VERIFY` 失败）——正是注释里警告的那个现象。当前没有业务代码依赖它（io 表无重复项），不是活跃 bug，
-但**不要以为去重已经生效**：要加依赖时得先真的实现 `g_install_records`，或自己保证表里不重复。
+### 5.3 `InstallResult` 的 `duplicate` / `conflict` 已删除（曾是从未实现的字段）
+0.8.11(`cad1ab5`) 给 `InstallResult` 加了 `duplicate`/`conflict`/`published`，注释声称 `g_install_records`
+负责 `(symbol, callee)` 去重 —— 但那个表**从未存在过**，两字段从未被写为 true（`published`/`plt_patched`/
+`plt_registered`/`inline_installed` 也没有消费者）。现已连同 `InstallResult` 整个结构一起删除，
+`box::hook::install()` 直接返回 `bool`（true = 该入口已被拦住）。
+现状：重复安装同一 `(symbol, callee)` 不去重，会再登记一条 ByteHook 任务（不改 GOT，只在回调报
+`GOT_VERIFY` 失败）。当前 io 表无重复项、无业务依赖，**别以为去重已生效**：要加依赖时得自己保证表里不重复。
 
 ### 5.4 libanort.so 的 LRT permission fault（未闭环）
 guest `com.ChillyRoom.DungeonShooter` 启动约 0.3s 后 SIGSEGV：`esr 0x9200004f`（页已映射但不可写）、
@@ -1598,13 +1607,18 @@ errno 12 只有一个来源：`shadowhook.c` 的 `if (0 != sh_linker_init()) GOT
 `sh_linker_init()` 三步都可能失败，**先看新版日志里的第二条 LOGE 判定是哪一种**（为此
 `shadowhook_prepare()` 现在会在 init 期间把 debuggable 打开，把 libshadowhook 自己的 `linker: ... FAILED`
 诊断打出来，结束后恢复）：
-- a. `dlopen("libshadowhook_nothing.so")` 找不到 —— **最常见的真因**。ShadowHook 2.0 用它触发 linker 的
-  soinfo 布局扫描（load_bias/name/phdr/phnum/constructors_called 偏移全靠这次加载扫描确定）。该库由
-  ShadowHook AAR 附带（1112 字节空壳，**不能删**），但访客进程的搜索路径只有 `LD_LIBRARY_PATH`(=shim 目录)
-  +系统目录，原来 `io/exec_shim.cpp` 的 `kShimLibraries[]` **漏了它** → 访客/`LD_PRELOAD` 场景必然失败。
-  已补进 `SHIM_LIBRARIES`、`HIDDEN_LIBRARIES`；并在 `shadowhook_prepare()` 里先「按名 dlopen，失败则按
-  `dladdr(自己)` 的目录拼绝对路径 dlopen」预加载一次（句柄故意不 dlclose），让库内那次按名查找必定命中
-  （bionic 按名查找会先在已加载库的 soname 里匹配）。
+- a. `dlopen("libshadowhook_nothing.so")` 找不到。ShadowHook 2.0 用它触发 linker 的 soinfo 布局扫描
+  （load_bias/name/phdr/phnum/constructors_called 偏移全靠这次加载扫描确定）。该库由 ShadowHook AAR
+  附带（1112 字节空壳，**不能删**），且必须能被按名找到 —— 访客进程搜索路径只有 `LD_LIBRARY_PATH`(=shim
+  目录)+系统目录，所以它在 `SHIM_LIBRARIES` / `HIDDEN_LIBRARIES` 里。
+  **⚠️ 0.9.2 曾在这里加过「`shadowhook_prepare()` 里先自己 dlopen 这个库预加载一次」，那是错的，已于
+  0.9.6 删除**：扫描里认 `load_bias` 的分支带 `val_5 == 0`（`soinfo::constructors_called` 仍为 0）的条件
+  （`phdr`/`phnum` 分支没有），提前 dlopen 会把 `constructors_called` 置 1，`sh_linker_init()` 里那次
+  `dlopen` 走「已加载」路径、`call_constructors()` 一进去就 return，扫描拿不到样本 →
+  `memory_scan_pre, check offsets FAILED, -1, -1, 0, 8, -1` → errno 12。**预加载不但没用，还会把本来
+  能成功的宿主进程一起弄坏。** 现在这个库只由 `sh_linker_init()` 自己首次加载；`probe_library_loadable()`
+  只在 `SHADOWHOOK_ERRNO_INIT_LINKER` 分支里、init 已失败之后调用，纯粹用于区分「库加载不了」和
+  「soinfo 布局扫描失败」两种日志。
 - b. 系统 linker 不是 AArch64（Houdini / 32 位兼容层）→ `sh_linker_check_arch()` 拒绝。进程内无法修，
   只能接受「纯 inline」。
 - c. linker 的 soinfo 布局扫描失败（新 Android 改了 `call_constructors` 附近字段）→ 只能等 ShadowHook 升级；
@@ -1795,12 +1809,13 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.cpp` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.cpp` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
 | 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |
 | 0.9.5-W | `4a759b6` | 进程身份与 link 协议 v4：`ClientConfig` 精简为 6 字段（删 `uid`/`baseVUid`/`token`）、新增 `parentVpid`（vapp 主进程 -1，子孙从 `CHILD_VPID_START` 独立池分配、只进 `pidsSelfLocked`、`onClientGone` 回收）、link 协议 v3→v4（`isChild` + 7 字段 `ClientInfo` + `ChildResolver`/`ClientGone`）、移除 `libvat_native` 针对性对抗（删 probes 桶、hide 掩码 8→7 位）、删掉全部 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量。详见 §4.7/§4.8/§5.7G |
 | 0.9.4-W | `da3ea37` | 结构调整：`server/link/` 分包（`ILinkManager.aidl`/`BLinkManagerService`/`LinkNative`/`LinkEncapsulation`）、删 `GuestExitReport`、根 `doc/` → `docs/doc/`、新增 `docs/new-struct.md` |
 | 0.9.3-W | `272b862` | 两大块。①**框架自有 so 名单收敛到 link service 统一下发**：新增 `config/framework_config.{h,cpp}`（五份定长快照 + `publish`，消除 `self_libraries.h`/`hide_init`/`exec_shim`/Java `DEFAULT_HIDDEN_LIBRARIES` 四处硬编码），协议 2→3 加 `LibrarySets`/`kSockSetLibrarySets=9`。②**`proxies/pm` 大维护**：新增 `hook/AidlParcelCodec`（修 presence int 错位）、`BinderMethodHook.returnsNullResult()`、`BinderInvocationStubX` 预热缓存、`LitePackageManagerStub` 重写、`LauncherAppsStub`/`ShortcutManagerStub`/`RoleManagerStub`/`WallpaperManagerStub`/`VibratorManagerStub` 补齐、`PackageManagerStub` 降级为空壳、新增 `BLinkManager`。详见 §4.7/§5.7I–M |
-| 0.9.2 | `d46c51d` | 修 `shadowhook_init failed: 12`：`sh_linker_init()` 因 `libshadowhook_nothing.so` 不在访客搜索路径而失败 → 补进 `SHIM_LIBRARIES`/`HIDDEN_LIBRARIES` + `shadowhook_prepare()` 预加载。详见 §5.7H |
+| 0.9.2 | `d46c51d` | 修 `shadowhook_init failed: 12`：`sh_linker_init()` 因 `libshadowhook_nothing.so` 不在访客搜索路径而失败 → 补进 `SHIM_LIBRARIES`/`HIDDEN_LIBRARIES`（其中「`shadowhook_prepare()` 预加载探测库」那半是错的，0.9.6 已删）。详见 §5.7H |
 | 0.9.1 | `ac07cbd` | `Bcore/src/main/AndroidManifest.xml` 权限穷举：一次新增 2892 行 `<uses-permission>`（清单共 5519 行），按本机 `android-37.0/android.jar` 的 `Manifest$permission` 常量生成 |
 | 0.9.0 | `e1dc7dc` | 新增 `Bcore/box-xposed`（Xposed API 82 自实现 + 模块加载器 + 配置 + 管理界面 `XposedManagerActivity`）。详见 §3.7 |
 | 0.8.25 | `5a716fd` | 解开 `BProcessManager` 自锁（冷启动省 3 秒），新增 `ProcessRecord.initializing`。详见 §5.7G |
@@ -1818,7 +1833,7 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
 | 0.8.14 | `1ee5748` | `NotificationManagerStub` 重写：Android 16 `getNotificationChannelGroupsWithoutChannels` 崩溃、三类守卫分流（`FixedResultHook`/`ReplaceCallingPkgMethodHook`）、`ParceledListSlice` 解包（§3.5） |
 | 0.8.13 | `5bc17dc` | 构建提速：native PCH（`prefix.h`/`prefix_vmcore.h`）、Gradle 配置（§2.2）；`kInlineFramework` 由 `kNone` 改回 `kDobby` |
 | 0.8.12 | `e34754e` | 插件目录重构：`examplePlugin/`→`plugins/plugin-kirito/`、`boxdebug/`→`plugins/plugin-boxdebug/`、新建 `plugin-example` 模板，三个 `build.gradle` 收拢到 `gradle/plugin-common.gradle`（§5.10） |
-| 0.8.11 | `cad1ab5` | 注释压缩 + `InstallResult` 加 `duplicate`/`conflict`/`published`（**至今未实现**，§5.3） |
+| 0.8.11 | `cad1ab5` | 注释压缩 + `InstallResult` 加 `duplicate`/`conflict`/`published`（从未实现，已于 0.8.25 删除，§5.3） |
 | 0.8.10 | `6f692e0` | hook 后端改「PLT 优先、inline 只在 `force_inline` 与 PLT 腿失败时兜底」+ 停用 crc + 修冷启动 SIGSEGV |
 | 0.8.9 | `cd8d66a` / `23e2ec5` | ①libc 页权限 rwxp 修复（`restore_code_pages_strict`，§5.7A）；②crc 升级为「磁盘侧为主」+ fd/路径身份层（§4.6）；③「所有文件访问」恒授予（§5.8） |
 | 0.8.8 | `9afba2c` | 注释压缩 + 后端默认值试探（`kDobby` + `kNone`，已回滚） |

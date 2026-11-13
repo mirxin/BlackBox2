@@ -37,6 +37,9 @@ classes.dex
 lib/arm64-v8a/libexample.so
 ```
 
+需要「构建 + 推到设备 /sdcard」时，照 `plugins/plugin-kirito-build-push.sh` 复制一份
+`plugins/plugin-<id>-build-push.sh` 并改掉模块名与 zip 名即可。
+
 从宿主 App 的插件管理页导入；新导入的插件在宿主进程与虚拟客户端进程**下次启动**时加载。
 
 ## 三个进程入口

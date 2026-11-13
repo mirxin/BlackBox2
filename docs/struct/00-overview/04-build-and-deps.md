@@ -104,15 +104,16 @@ classpath，早于 settings 生效（`build.gradle:19-20` 注释）。`clean` �
 |---|---|---|
 | `com.bytedance:bytehook` | `1.1.2`（prefab `bytehook::bytehook`） | PLT/GOT hook 后端 |
 | `com.bytedance.android:shadowhook` | `2.0.1`（prefab `shadowhook::shadowhook`） | inline hook 后端 |
+| `org.lsposed.lsplt:lsplt` | `2.1`（prefab `lsplt::lsplt`，2023-03 后无新版） | 可选的第二个 PLT/GOT hook 后端 |
 | `org.luckypray:dexkit` | `2.2.0`（`api`，排除 `dev.rikka.ndk.thirdparty:cxx`） | 静态 dex 分析 / 反混淆；`api` 是因为插件 `compileOnly :Bcore:box-native` 需要看见 `org.luckypray.dexkit.*` |
 | `com.fpliu.ndk.pkg.prefab.android.21:xz` | `5.2.5` | xz prefab |
 | `project(':Bcore:lib-lsplant')` | AAR（`lsplant-6.4-331-standalone.aar`） | LSPlant，仅供插件使用 |
 | 本地 vendored Dobby | `Bcore/box-native/Dobby-latest` | inline hook / instrumentation，由 CMake 子项目构建 |
 
 > `hook/hook_config.h` 的 `kInlineFramework` / `kPltFramework` 只决定**谁真的下 hook**，
-> 三个库（Dobby / ByteHook / ShadowHook）无条件编译链接进 `libvmpreload.so`
-> （`AGENTS_MEMORY.md` §4.2.1）。当前默认 `kPltFramework = kBytehook`、inline 槽 `kNone`，
-> `force_inline` 点退回 Dobby。
+> 四个库（Dobby / ByteHook / ShadowHook / LSPlt）无条件编译链接进 `libvmpreload.so`
+> （`AGENTS_MEMORY.md` §4.2.1）。当前默认 `kInlineFramework = kDobby` +
+> `kPltFramework = kBytehook`：普通符号走 PLT，`force_inline` 点与 PLT 不可用时走 inline。
 
 ### `app` 的 `packagingOptions` pickFirsts 三件套
 
@@ -123,6 +124,9 @@ pickFirsts.add('**/libc++_shared.so')
 pickFirsts.add('**/libbytehook.so')
 pickFirsts.add('**/libshadowhook.so')
 ```
+
+LSPlt 的 AAR 只有 `prefab/`、没有 `jni/`（不像 ByteHook / ShadowHook 两处都有），
+所以不需要为 `liblsplt.so` 加第三条 pickFirst。
 
 原因：ByteHook / ShadowHook 的 AAR 同时提供两份同名 `.so`——`jni/<abi>/libxxx.so`
 （strip 过的发布版）与 `prefab/modules/xxx/libs/android.<abi>/…`（带 debug_info、未 strip），

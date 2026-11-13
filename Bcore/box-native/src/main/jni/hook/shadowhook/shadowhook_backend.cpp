@@ -23,19 +23,20 @@ std::atomic<bool> g_ready{false};
 // 它靠这次加载让 linker 走一遍 soinfo 布局扫描（load_bias / name / phdr / phnum /
 // constructors_called 的偏移全靠扫描确定）。拿不到这个库就整条初始化失败，
 // init-errno = 12（SHADOWHOOK_ERRNO_INIT_LINKER），后续 hook_sym_* 全部不可用。
+//
+// 这个库必须由 sh_linker_init() 自己「首次加载」：扫描里认 load_bias 的那个分支带
+//   val_5 == 0        // soinfo::constructors_called 仍为 0
+// 的条件（phdr/phnum 分支没有）。也就是说提前把它 dlopen 进来会让 constructors_called
+// 变成非 0，扫描必然在「check offsets FAILED」处失败 —— 预加载不但帮不上忙，还会把
+// 本来能成功的宿主进程一起弄坏。库能被按名找到这件事由搜索路径保证（宿主进程的
+// nativeLibraryDir、访客进程的 LD_LIBRARY_PATH=shim 目录）。
 constexpr char kProbeLibraryName[] = "libshadowhook_nothing.so";
 
-// 按“先按名、再按本库所在目录”的顺序把探测库预加载进来，让 ShadowHook 自己那次
-// 按名 dlopen 必定命中（bionic 按名查找会先在已加载库的 soname 里匹配，不再走路径
-// 搜索）。为什么需要这一步：
-//   * 宿主进程有 nativeLibraryDir 在搜索路径里，按名能直接找到；
-//   * 访客进程是 LD_PRELOAD 进 <私有目录>/files/.shim/libvmpreload.so 的，搜索路径
-//     只剩 LD_LIBRARY_PATH + 系统目录。shim 解包清单里虽然也列了它（见
-//     config/framework_config 的 shim 表，宿主下发），但只要有一份进程里目录不同（例如库从
-//     APK 内路径 "base.apk!/lib/arm64-v8a/" 加载），按名查找就会落空。
-// 加载成功的句柄故意不 dlclose：它要一直活到进程结束。
-bool preload_probe_library() {
-    // 搜索路径里就有（或已经加载过）：什么都不用做。
+// 只在初始化失败后调用：把「探测库能不能加载」单独测出来，用于把 errno 12 拆成两种
+// 成因（库不在搜索路径 / soinfo 布局扫描失败）。绝不能在 shadowhook_init 之前调用，
+// 原因见上面构造函数的注释。此时 init 已经失败，这次 dlopen 没有副作用 —— 句柄不做
+// dlclose 也无所谓。
+bool probe_library_loadable() {
     if (dlopen(kProbeLibraryName, RTLD_NOW) != nullptr) {
         return true;
     }
@@ -44,7 +45,7 @@ bool preload_probe_library() {
     // ".../base.apk!/lib/arm64-v8a/libvmpreload.so" 这种 APK 内路径，两种都能直接
     // 交给 dlopen。
     Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(&preload_probe_library), &info) == 0 ||
+    if (dladdr(reinterpret_cast<void *>(&probe_library_loadable), &info) == 0 ||
         info.dli_fname == nullptr) {
         return false;
     }
@@ -93,12 +94,6 @@ void log_hook_failure(const char *symbol, int error_number) {
 
 bool shadowhook_prepare() noexcept {
     std::call_once(g_init_once, [] {
-        // 先保证 sh_linker_init() 要 dlopen 的探测库能被按名找到：找不到时整条初始化
-        // 以 errno 12（INIT_LINKER）失败，PLT 腿会跟着一起废掉（ByteHook 的 dl-init
-        // 监视也建在 sh_linker_init 之上）。见 preload_probe_library() 的注释。
-        // 这里不做“失败就返回”：预加载只是提高成功率，真正的判定权在 shadowhook_init。
-        const bool probe_ready = preload_probe_library();
-
         // 初始化期间临时打开 ShadowHook 自己的日志（INFO / ERROR）。它的诊断
         // （linker: check soinfo_offset_scan_ok FAILED / dlopen nothing.so FAILED /
         // 符号解析失败…）全部走 SH_LOG_INFO / SH_LOG_ERROR，而这两组宏由 sh_log_priority
@@ -129,14 +124,16 @@ bool shadowhook_prepare() noexcept {
             // 一起失效，现象是“所有普通符号静默退回 Dobby inline”。
             switch (error_number) {
                 case SHADOWHOOK_ERRNO_INIT_LINKER:
-                    // 12：sh_linker_init() 失败，只有三种成因（都已实证）：
+                    // 12：sh_linker_init() 失败，只有三种成因：
                     //   a. dlopen(<探测库>) 拿不到 —— 该库没被打进 APK / 没被解包到
                     //      shim 目录 / 不在 linker 搜索路径里；
                     //   b. 系统 linker 不是 AArch64（Houdini、32 位兼容层），
                     //      sh_linker_check_arch() 直接拒绝；
                     //   c. linker 的 soinfo 布局扫描失败（新 Android 版本改了
                     //      call_constructors 相关字段时会出现，需升级 ShadowHook）。
-                    if (probe_ready) {
+                    // init 已经失败，此时才去探测库能不能加载（不能提前，见
+                    // kProbeLibraryName 的注释）。
+                    if (probe_library_loadable()) {
                         LOGE("hook backend: %s is loadable, so sh_linker_init() failed "
                              "inside shadowhook (linker arch mismatch or soinfo layout "
                              "scan). PLT hook disabled; falling back to inline",
@@ -196,10 +193,10 @@ InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
         const int error_number = shadowhook_get_errno();
         log_hook_failure(request.symbol, error_number);
         // 查重类错误说明入口已被改写过（很可能是本项目另一次安装，或同一入口的别名
-        // 符号）。这种地址绝不能把 dlsym 入口当原始实现发布——转发会跳回自己。这里
-        // 不能顺手 mark_inline_patched：本条安装并没有成功，记录由当初真正补上的那次
-        // 负责。归 kHookedByOther 而不是 kAlreadyHooked：DUP 只说「入口已有代理」，没
-        // 说链上那层是不是本模块的同一条替换实现，据此让 force_inline 走保底（如
+        // 符号）。这种地址绝不能把 dlsym 入口当原始实现发布——转发会跳回自己。
+        // 不在这里写入口记录：本条安装并没有成功，记录由当初真正补上的那次负责。
+        // 归 kHookedByOther 而不是 kAlreadyHooked：DUP 只说「入口已有代理」，没说链上
+        // 那层是不是本模块的同一条替换实现，据此让 force_inline 走保底（如
         // phdr_hider 换用 __loader_ 地址）才安全。
         if (error_number == SHADOWHOOK_ERRNO_HOOK_DUP ||
             error_number == SHADOWHOOK_ERRNO_DUP ||

@@ -116,6 +116,10 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 ./gradlew :plugin-xxx:packagePlugin
 ```
 
+也可直接跑 `plugins/plugin-xxx-build-push.sh`：先 `packagePlugin`，再
+`adb push plugins/plugin-xxx/build/outputs/plugin/<id>.zip /sdcard`（脚本自行切到仓库根目录）。
+目前有 kirito / boxdebug / xposed 三份。
+
 产物：`plugins/plugin-xxx/build/outputs/plugin/<id>.zip`：
 
 ```

@@ -103,6 +103,21 @@ namespace box::syscall_hook
             return false;
         }
 
+        // 是否有加载观察者。观察者（例如 LSPlt 后端）同样要求我们在 dlopen 返回点
+        // 干活，只是不插桩 svc 站点，所以「要不要跟踪加载」不能只看消费者位图。
+        bool any_library_load_observer()
+        {
+            return g_library_load_observer_count.load(std::memory_order_acquire) > 0;
+        }
+
+        // 加载链路是否有人在等：要么有人要 svc 站点，要么有人要「加载完成」这一刻。
+        // 两者都没有时整条链路（入口插桩 + 返回点插桩 + 应用 SO 扫描）都可以跳过：
+        // 装了也没有回调会跑，却要改写应用 SO 的代码字节。
+        bool load_tracking_needed()
+        {
+            return any_intercepted_syscall() || any_library_load_observer();
+        }
+
         std::mutex g_hook_mutex;
         std::mutex g_install_mutex;
 
@@ -699,9 +714,9 @@ namespace box::syscall_hook
             (void)address;
             if (context == nullptr || suspended())
                 return;
-            // 没有消费者时不需要知道加载结果：返回点插桩会改写调用方（应用 SO）
-            // 的代码字节，而扫描出来的站点也不会有回调跑。
-            if (!any_intercepted_syscall())
+            // 没人等加载结果时不必记录：返回点插桩会改写调用方（应用 SO）的代码
+            // 字节，而扫描出来的站点也不会有回调跑。
+            if (!load_tracking_needed())
                 return;
             drain_deferred();
             record_pending_load("dlopen",
@@ -714,8 +729,8 @@ namespace box::syscall_hook
             (void)address;
             if (context == nullptr || suspended())
                 return;
-            // 同 on_dlopen_enter：没有消费者就不碰返回点。
-            if (!any_intercepted_syscall())
+            // 同 on_dlopen_enter：没人等加载结果就不碰返回点。
+            if (!load_tracking_needed())
                 return;
             drain_deferred();
             record_pending_load("android_dlopen_ext",

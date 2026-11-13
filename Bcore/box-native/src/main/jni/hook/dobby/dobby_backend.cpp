@@ -45,7 +45,7 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
     if (ret != 0) {
         // 同一地址重复 DobbyHook 是这里最常见的失败。究竟是「入口本来就装着我们的
         // 补丁」还是「这条请求本身有问题」，只有分发器手里的补丁记录能回答，所以一律
-        // 报 kFailed，由 install() 结合 was_inline_patched() 再定性。
+        // 报 kFailed，由 patch_inline_once() 结合入口记录再定性。
         return InlineOutcome::kFailed;
     }
     if (original == nullptr) {
