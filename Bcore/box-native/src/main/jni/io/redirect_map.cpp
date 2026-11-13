@@ -82,6 +82,34 @@ bool is_real_apk_name(const char *path) {
            strcmp(name + length - 4, ".apk") == 0;
 }
 
+// /data/app/~~<hash>/<包名>-<后缀>/oat 及其下所有内容必须按真实路径打开。
+//
+// ART 从 dex_location 推导 oat/vdex 位置（OatFileAssistant::DexLocationToOdexFilename）：
+//   <apk目录>/oat/<isa>/<base>.odex（vdex 同目录同名）。
+// 系统安装时已为每个应用生成好这些产物。放进虚拟树只会得到 ENOENT，ART 于是退化为直接读
+// APK 里的 dex，丢掉「已验证 + quickened」的 vdex 和编译代码。
+// 与 Java 侧 PathRedirect.isRealOatPath 同步修改。
+bool is_real_oat_path(const char *path) {
+    constexpr const char kPrefix[] = "/data/app/~~";
+    constexpr size_t kPrefixLength = sizeof(kPrefix) - 1;
+    if (strncmp(path, kPrefix, kPrefixLength) != 0) {
+        return false;
+    }
+    const char *cursor = path + kPrefixLength;
+    // 第 1 段：hash（到下一个 '/'）
+    cursor = strchr(cursor, '/');
+    if (cursor == nullptr) {
+        return false;
+    }
+    // 第 2 段：<包名>-<后缀>
+    cursor = strchr(cursor + 1, '/');
+    if (cursor == nullptr) {
+        return false;
+    }
+    // 第 3 段必须正好是 "oat"
+    return has_boundary(cursor, "/oat");
+}
+
 // alias 命中时返回其后的部分（含 '\0' 或 '/'）。
 const char *alias_suffix(const char *path, const char *alias) {
     const size_t length = strlen(alias);
@@ -137,7 +165,8 @@ bool map_guest_path(const char *path, const RedirectSnapshot &config, char *out,
     if (belongs_to_host(path, config.host_package)) {
         return false;
     }
-    if (strncmp(path, "/data/app/~~", 12) == 0 && is_real_apk_name(path)) {
+    if (strncmp(path, "/data/app/~~", 12) == 0 &&
+        (is_real_apk_name(path) || is_real_oat_path(path))) {
         return false;
     }
 

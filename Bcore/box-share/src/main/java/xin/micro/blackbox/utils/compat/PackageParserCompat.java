@@ -328,8 +328,10 @@ public class PackageParserCompat {
             }
             PackageInfo info = new PackageInfo();
             info.packageName = p.packageName;
-            info.versionCode = p.versionCode;
-            info.versionName = p.versionName;
+            // p is the hidden PackageParser.Package stub: these fields keep the m* prefix
+            // on every ROM (AGENTS.md java naming rule 5), unlike BPackage's own fields.
+            info.versionCode = p.mVersionCode;
+            info.versionName = p.mVersionName;
             info.applicationInfo = p.applicationInfo;
             if (p.activities != null) {
                 info.activities = new ActivityInfo[p.activities.size()];

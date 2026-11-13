@@ -61,6 +61,7 @@ import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
+import xin.micro.blackbox.client.hook.env.GuestOatProbe;
 import xin.micro.blackbox.client.hook.env.VirtualRuntime;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.global.AntiDetectHelper;
@@ -369,6 +370,13 @@ public class BClient extends IBClient.Stub {
             SystemLibraryCompat.ensureApacheHttpLoaded(applicationInfo, appClassLoader);
         } catch (Throwable e) {
             Log.e(TAG, "ensure system libraries failed: " + e);
+        }
+        // 诊断：访客的 oat/vdex 到底有没有被 ART 用上（见 GuestOatProbe 的注释）。
+        try {
+            ClassLoader appClassLoader = (ClassLoader) LoadedApk.getClassLoader.call(loadedApk);
+            GuestOatProbe.dump(applicationInfo, appClassLoader);
+        } catch (Throwable e) {
+            Log.e(TAG, "oat probe failed: " + e);
         }
         int targetSdkVersion = applicationInfo.targetSdkVersion;
         if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
@@ -957,7 +965,9 @@ public class BClient extends IBClient.Stub {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                Map<IBinder, Object> activities = ActivityThread.activities.get(BClient.mainThread());
+                // ActivityThread.mActivities is a mirror RefObject field: keep the m* prefix
+                // (AGENTS.md java naming rule 5). Only the local variable follows camelCase.
+                Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
                 if (activities.isEmpty())
                     return;
                 Object clientRecord = activities.get(token);
@@ -1023,7 +1033,9 @@ public class BClient extends IBClient.Stub {
      */
     private static boolean isActivityAlive(IBinder token) {
         try {
-            Map<IBinder, Object> activities = ActivityThread.activities.get(BClient.mainThread());
+            // ActivityThread.mActivities is a mirror RefObject field: keep the m* prefix
+            // (AGENTS.md java naming rule 5). Only the local variable follows camelCase.
+            Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
             if (activities == null) {
                 // Unknown environment: keep the previous behaviour instead of breaking launches.
                 return true;

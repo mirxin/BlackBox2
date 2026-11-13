@@ -94,7 +94,7 @@ public class WifiManagerStub extends BinderInvocationStub {
             @Override
             protected Object hook(Object who, Method method, Object[] args) throws Throwable {
                 if (DeviceConfig.get().hasFakeWifi()) {
-                    return createDhcpInfo(getIpInfo());
+                    return createDhcpInfo(getIPInfo());
                 }
                 return super.hook(who, method, args);
             }
@@ -214,7 +214,7 @@ public class WifiManagerStub extends BinderInvocationStub {
 
     // ---------------------------------------------------------------------------------------------
     // Fake Wi-Fi data, ported from VirtualBox WifiManagerStub (createWifiInfo / createDhcpInfo /
-    // getIpInfo). The fake values come from DeviceConfig instead of SettingConfig.FakeWifiStatus.
+    // getIPInfo). The fake values come from DeviceConfig instead of SettingConfig.FakeWifiStatus.
     // ---------------------------------------------------------------------------------------------
 
     private static WifiInfo createWifiInfo() {
@@ -223,7 +223,7 @@ public class WifiManagerStub extends BinderInvocationStub {
         }
         DeviceConfig config = DeviceConfig.get();
         WifiInfo info = mirror.android.net.wifi.WifiInfo.ctor.newInstance();
-        IPInfo ip = getIpInfo();
+        IPInfo ip = getIPInfo();
         InetAddress address = ip != null ? ip.addr : null;
         if (mirror.android.net.wifi.WifiInfo.mNetworkId != null) {
             mirror.android.net.wifi.WifiInfo.mNetworkId.set(info, 1);
@@ -277,19 +277,19 @@ public class WifiManagerStub extends BinderInvocationStub {
         int netmask_hex;
     }
 
-    private static IPInfo getIpInfo() {
+    private static IPInfo getIPInfo() {
         try {
             List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
             for (NetworkInterface intf : interfaces) {
                 List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
                 for (InetAddress addr : addrs) {
                     if (!addr.isLoopbackAddress()) {
-                        String addr = addr.getHostAddress().toUpperCase();
-                        if (isIpv4Address(addr)) {
+                        String sAddr = addr.getHostAddress().toUpperCase();
+                        if (isIPv4Address(sAddr)) {
                             IPInfo info = new IPInfo();
                             info.addr = addr;
                             info.intf = intf;
-                            info.ip = addr;
+                            info.ip = sAddr;
                             info.ip_hex = InetAddress_to_hex(addr);
                             info.netmask_hex = netmask_to_hex(
                                     intf.getInterfaceAddresses().get(0).getNetworkPrefixLength());
@@ -304,7 +304,7 @@ public class WifiManagerStub extends BinderInvocationStub {
         return null;
     }
 
-    private static boolean isIpv4Address(String input) {
+    private static boolean isIPv4Address(String input) {
         Pattern ipv4Pattern = Pattern.compile(
                 "^(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)){3}$");
         return ipv4Pattern.matcher(input).matches();

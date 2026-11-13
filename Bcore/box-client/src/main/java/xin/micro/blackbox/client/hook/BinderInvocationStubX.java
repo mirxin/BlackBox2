@@ -499,7 +499,7 @@ public abstract class BinderInvocationStubX implements IInjectHook {
     }
 
     protected void replaceSystemService(String name, IBinder binder) {
-        Map<String, IBinder> services = ServiceManager.cache.get();
+        Map<String, IBinder> services = ServiceManager.sCache.get();
         if (services == null) {
             Log.w(TAG, "ServiceManager.sCache is null, cannot replace " + name);
             return;

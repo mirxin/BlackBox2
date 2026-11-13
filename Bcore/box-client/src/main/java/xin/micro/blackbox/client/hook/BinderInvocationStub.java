@@ -113,6 +113,6 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     }
 
     protected void replaceSystemService(String name, IBinder binder) {
-        ServiceManager.cache.get().put(name, binder);
+        ServiceManager.sCache.get().put(name, binder);
     }
 }

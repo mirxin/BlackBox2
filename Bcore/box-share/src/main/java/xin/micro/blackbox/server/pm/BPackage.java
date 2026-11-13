@@ -133,26 +133,29 @@ public class BPackage implements Parcelable {
         }
 
         this.requestedPermissions = aPackage.requestedPermissions;
+        // aPackage is the hidden android.content.pm.PackageParser.Package stub: its field names
+        // are fixed by the ROM and MUST keep the m* prefix (AGENTS.md java naming rule 5).
+        // Only BPackage's own fields (this.*) follow the camelCase convention.
         if (BuildCompat.isPie()) {
-            this.signingDetails = new SigningDetails(aPackage.signingDetails);
+            this.signingDetails = new SigningDetails(aPackage.mSigningDetails);
             this.signatures = this.signingDetails.signatures != null
                     ? this.signingDetails.signatures
-                    : aPackage.signatures;
+                    : aPackage.mSignatures;
         } else {
-            this.signatures = aPackage.signatures;
+            this.signatures = aPackage.mSignatures;
         }
-        this.appMetaData = aPackage.appMetaData;
-        // this.extras = new BPackageSettings((PackageSetting) aPackage.extras);
+        this.appMetaData = aPackage.mAppMetaData;
+        // this.extras = new BPackageSettings((PackageSetting) aPackage.mExtras);
         this.packageName = aPackage.packageName;
-        this.preferredOrder = aPackage.preferredOrder;
-        this.sharedUserId = aPackage.sharedUserId;
+        this.preferredOrder = aPackage.mPreferredOrder;
+        this.sharedUserId = aPackage.mSharedUserId;
         this.usesLibraries = aPackage.usesLibraries;
         this.usesOptionalLibraries = aPackage.usesOptionalLibraries;
-        this.versionCode = aPackage.versionCode;
+        this.versionCode = aPackage.mVersionCode;
         this.applicationInfo = aPackage.applicationInfo;
-        this.versionName = aPackage.versionName;
+        this.versionName = aPackage.mVersionName;
         this.baseCodePath = aPackage.baseCodePath;
-        this.sharedUserLabel = aPackage.sharedUserLabel;
+        this.sharedUserLabel = aPackage.mSharedUserLabel;
         this.configPreferences = aPackage.configPreferences;
         this.reqFeatures = aPackage.reqFeatures;
     }

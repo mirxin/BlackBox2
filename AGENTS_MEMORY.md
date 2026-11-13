@@ -841,6 +841,10 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
   vfork 安全）/ `apply_redirect`（std::string，**禁止 vfork**）。`AtPath::original` 不能删 ——
   `storage` 为空时 `path()` 返回它。
 - 映射规则只有两份真源：`redirect_map.cpp` 与 `PathRedirect.java`。**改一边必须改另一边**。
+- `/data/app/~~` 下有两类路径必须按**真实**路径打开，不能进虚拟树：①`base.apk` / `split_*.apk`
+  （`isRealApkName` / `is_real_apk_name`，访客的 dex 就是它们）；②`<apk目录>/oat` 整层
+  （`isRealOatPath` / `is_real_oat_path`，见下一节）。两者都在 `map_guest_path` 里同一个
+  `strncmp(path, "/data/app/~~", 12)` 分支上放行，判断顺序在 `belongs_to_host` 之后。
 - `hooks_temp.cpp`：mktemp 家族模板在 libc 内部被反复重试，必须**进入 libc 前**换成真实路径；
   调用后用 `commit()` **等长**拷回调用方模板缓冲（缓冲长度未知，绝不能整串覆盖）。
 - `hooks_mnt.cpp`：mount 的 source 与 quotactl 的 special **只在绝对路径时**才映射（"none"/tmpfs/设备名不是路径）。
@@ -865,6 +869,51 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
   会被丢弃（bionic `getenv` 取第一个匹配项，不丢旧值会盖住新值）。`build_exec_env` 返回 nullptr 表示
   溢出/不可用，调用方沿用原 envp 并记一条 `env-overflow` 轨迹。
 - 失败轨迹：`<internal_prefix>/exec_trace.log`，限 200 行（`kTraceLineLimit`），只用 `write(2)`。
+
+### 4.3.1 访客的 AOT / vdex 复用（`/data/app/~~*/oat`）
+
+**背景**：BlackBox 让访客直接用真实 APK 当 dex location，ART 会沿
+`OatFileAssistant::DexLocationToOdexFilename` 推产物位置 = `<apk目录>/oat/<isa>/<base>.odex`
+（vdex 同目录同名）。以前这些路径被重定向映射进虚拟树 → ENOENT → ART 退化读 APK 内 dex，
+**每次都纯解释执行**。现在两侧放行 `<apk目录>/oat`，拿回系统安装期已经做好的产物。
+
+能拿到什么（按优先级回落，全部由 ART 自己决定，无需 Java 干预）：
+1. **executable odex**（有编译代码）。条件是 class loader context（CLC）匹配。
+2. **vdex-only**（`OatFileBackedByVdex::Open`，`IsBackedByVdexOnly()==true`）：没有编译代码，但含
+   **已验证的 class status + quickened 指令 + type lookup 表**，dex 从 vdex 直接 mmap，
+   省掉运行期 verify 和 APK 解压。CLC 检查对它**直接放行**，所以是确定性收益。
+3. 都不可用 → 退回读 APK（也就是改动前的行为），无副作用。
+
+`GetBestInfo` 的回落链（`oat_file_assistant.cc:678-720`）：apk 目录不可写（app 对
+`/data/app/~~x` 确实不可写）→ `oat_` → `odex_` → `vdex_for_oat_` → `vdex_for_odex_`。
+所以**不需要刻意隐藏 `.odex`**，CLC 不匹配时 ART 自己就会落到 `base.vdex`。
+
+**CLC 为什么会不匹配**（决定能否吃到编译代码，不是本改动的必要收益）：
+- 安装期 dex2oat 写入的 CLC（`DexoptUtils.getClassLoaderContexts`）只有「本 apk + uses-library + 父链」。
+- 打开 base.apk 那一刻该 loader 的 `dex_path_list == nullptr`，运行期 CLC 就是 `PCL[]`
+  → 与安装期一致，**能匹配**。访客的 parent 是 `BootClassLoader`（`ApplicationLoaders.getClassLoader`
+  里 `baseParent = getSystemClassLoader().getParent()`，`LoadedApk` 建的时候 `mBaseClassLoader == null`），
+  不贡献节点，也不影响匹配。
+- 破坏条件只有两个，都会让 CLC 多一节 → `kOatContextOutOfDate`：
+  ① `ApplicationInfo.sharedLibraryFiles` 里出现 `.apk`（`LoadedApk.makePaths` 把它插到
+  outZipPaths **最前面**，base.apk 不再是第一个打开的 dex）——`SystemLibraryCompat.injectSystemLibraries`
+  对 targetSdk<28 或声明 uses-library 的应用会这么做；
+  ② `SystemLibraryCompat.ensureApacheHttpLoaded` 反射改 `ClassLoader.parent`（多一节父链）。
+  二者都是条件触发，普通应用不触发。
+
+**可执行性**：`/data/app/**` 不是 `LocationIsTrusted`，但普通 vapp 的
+`only_use_system_oat_files_` 为 false（只有 `ProcessList` 对 embedded-dex 应用、或
+privileged+OOB 应用才置 `ONLY_USE_SYSTEM_OAT_FILES`），所以 oat 可以按 executable 打开。
+
+**验证办法**：`GuestOatProbe`（`box-client/.../hook/env/GuestOatProbe.java`，在
+`BClient.handleBindApplication` 里 `ensureApacheHttpLoaded` 之后调用）打 `GuestOatProbe` 标签：
+- `oat dir .../oat/arm64 readable=... entries=N` + 每个文件 size：产物在不在、权位够不够读。
+- `status <apk> -> ...`：`DexFile.getDexFileStatus` 的输出。**注意它传 `context=nullptr`，
+  CLC 校验被跳过，报 `kOatUpToDate` 不代表运行期真用上了。**
+- `mapped <line>` 与 `oat mappings=N`：`/proc/self/maps` 里落在该 oat 目录的映射。
+  **这才是唯一能证明「ART 真的用上了」的证据**：`base.odex` 以 `r-xp` 出现 = 在跑编译代码；
+  只有 `base.vdex` = vdex-only；一条都没有 = 退回读 APK。
+- `CLC risk: ...`：上面两个破坏条件命中时打印。
 
 ### 4.4 `hide/`（反检测的「视图层」）
 
@@ -1649,6 +1698,7 @@ op，所以全部逻辑过 `BuildCompat.isR()`），`MODE_DEFAULT` 才退到 `Co
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。新增诊断 `GuestOatProbe`。详见 §4.3.1 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |
 | 0.9.5-W | `4a759b6` | 进程身份与 link 协议 v4：`ClientConfig` 精简为 6 字段（删 `uid`/`baseVUid`/`token`）、新增 `parentVpid`（vapp 主进程 -1，子孙从 `CHILD_VPID_START` 独立池分配、只进 `pidsSelfLocked`、`onClientGone` 回收）、link 协议 v3→v4（`isChild` + 7 字段 `ClientInfo` + `ChildResolver`/`ClientGone`）、移除 `libvat_native` 针对性对抗（删 probes 桶、hide 掩码 8→7 位）、删掉全部 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量。详见 §4.7/§4.8/§5.7G |
 | 0.9.4-W | `da3ea37` | 结构调整：`server/link/` 分包（`ILinkManager.aidl`/`BLinkManagerService`/`LinkNative`/`LinkEncapsulation`）、删 `GuestExitReport`、根 `doc/` → `docs/doc/`、新增 `docs/new-struct.md` |
