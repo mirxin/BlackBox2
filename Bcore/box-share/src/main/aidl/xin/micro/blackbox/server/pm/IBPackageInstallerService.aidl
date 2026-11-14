@@ -1,7 +1,7 @@
 // IBPackageInstallerService.aidl
 package xin.micro.blackbox.server.pm;
 
-import xin.micro.blackbox.server.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageSettings;
 import xin.micro.blackbox.entity.pm.InstallOption;
 
 // Declare any non-default types here with import statements

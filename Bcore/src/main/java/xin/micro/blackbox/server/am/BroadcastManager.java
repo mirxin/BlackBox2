@@ -18,12 +18,14 @@ import java.util.Set;
 
 import xin.micro.blackbox.client.stub.StubBroadcastReceiver;
 import xin.micro.blackbox.entity.am.PendingResultData;
-import xin.micro.blackbox.server.pm.BPackage;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.server.pm.BPackageSettings;
 import xin.micro.blackbox.server.pm.PackageMonitor;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
+
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
+import xin.micro.blackbox.entity.pm.BPackage;
 
 /**
  * Created by BlackBox on 2022/2/28.

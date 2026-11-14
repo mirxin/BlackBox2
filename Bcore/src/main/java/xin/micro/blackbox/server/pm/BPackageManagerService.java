@@ -46,6 +46,9 @@ import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.ObjectsCompat;
 import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
+import xin.micro.blackbox.entity.pm.BPackage;
 /**
  * Created by Milk on 4/1/21.
  * * ∧＿∧
@@ -140,7 +143,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ResolveInfo> queryIntentServices(Intent intent, long flags, int userId) {
-        final String resolvedType = intent.resolveTypeIfNeeded(BlackBoxCore.getInstance().getContext().getContentResolver());
+        final String resolvedType = intent.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver());
         return this.queryIntentServicesInternal(intent, resolvedType, flags, userId);
     }
 

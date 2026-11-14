@@ -1,5 +1,5 @@
 // BPackageSettings.aidl
-package xin.micro.blackbox.server.pm;
+package xin.micro.blackbox.entity.pm;
 
 // Declare any non-default types here with import statements
 

@@ -1,4 +1,4 @@
-package xin.micro.blackbox.server.pm;
+package xin.micro.blackbox.entity.pm;
 
 import android.os.Parcel;
 import android.os.Parcelable;

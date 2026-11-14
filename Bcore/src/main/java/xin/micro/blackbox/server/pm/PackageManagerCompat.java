@@ -33,6 +33,9 @@ import xin.micro.blackbox.utils.ArrayUtils;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
+import xin.micro.blackbox.entity.pm.BPackage;
 
 /**
  * Created by Milk on 4/15/21.

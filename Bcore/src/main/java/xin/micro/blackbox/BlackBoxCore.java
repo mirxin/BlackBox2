@@ -59,28 +59,20 @@ import xin.micro.blackbox.utils.SystemLibraryCompat;
 public class BlackBoxCore {
 
     public static final String TAG = "BlackBoxCore";
-    private static BlackBoxCore instance = new BlackBoxCore();
+    private static final BlackBoxCore INSTANCE = new BlackBoxCore();
     private Context context;
 
     // @Deprecated
     public static BlackBoxCore get() {
-        return instance;
+        return INSTANCE;
     }
 
     public static BlackBoxCore getInstance() {
-        return instance;
+        return INSTANCE;
     }
 
     public static PackageManager getPackageManager() {
-        return instance.context.getPackageManager();
-    }
-
-    public static String getHostPkg() {
-        return instance.getHostPackageName();
-    }
-
-    public Context getContext() {
-        return instance.context;
+        return INSTANCE.context.getPackageManager();
     }
 
     public static Object mainThread() {
@@ -154,42 +146,19 @@ public class BlackBoxCore {
 
         if (this.processType == ProcessType.Main) {
             initJarEnv();
-            // 插件的同步/加载已经在 ProcessCore.init() 里按进程类型做完了
-            // （主进程顺便把「安装目录 → 虚拟树缓存」同步一遍）。
         }
 
-        // 服务端进程 :black 承载所有 BlackBox binder 服务（AMS/PMS/...）。
-        // 它必须始终保持前台，否则会落进 cached bucket 被 Android 11+ 的
-        // Cached Apps Freezer 冻结，guest 的每次 bindService/resolveService 都会变成
-        // "Transaction failed because process frozen" -> DeadObjectException。
-        //
-        // 这里让“所有”进程都尝试拉起守护服务：
-        //  - Main/BAppClient 进程被拉起时通常处于前台，可以合法 startForegroundService，
-        //    不受 Android 12+ 后台启动前台服务限制；:black 进程会被顺带创建；
-        //  - Server 进程自己再确保一次（它可能是被后台的 BindProvider 访问创建的，
-        //    这一次可能被限制，但前两种进程里的调用会兜住）。
-        //
-        // 注意：必须放在下面的 HookManager.init() 之前执行。虚拟 AMS 一旦安装，
-        // guest 进程里的 bindService() 会被 ActivityManagerStub 接管并改写成
-        // “绑定虚拟服务”，这里的 keep-alive 绑定就会失效。
+        // every process try start DaemonService
         DaemonService.start(this.context);
         if (this.processType != ProcessType.Server) {
-            // 第二条保险：用 BIND_IMPORTANT 绑住服务端，把 :black 的 oom_adj
-            // 抬到 PERCEPTIBLE，即使前台服务被 ROM 限制也不会被 Freezer 冻结。
             DaemonService.keepAlive(this.context);
-        } else {
-            // 服务进程是唯一持有 native link 注册表的地方，尽早把监听建好：之后任何被
-            // libvmpreload 注入的进程（含没有 ART 的 ls / sh）连上来就能直接注册上，
-            // 不必等一次性初始化。失败（库未加载 / bind 不到抽象地址）只打日志，
-            // 不影响进程启动。
+        }
+
+        if (this.processType == ProcessType.Server) {
             LinkEncapsulation.init();
         }
 
         if (this.processType == ProcessType.BAppClient) {
-            // if (processName.endsWith("p0")) {
-            // android.os.Debug.waitForDebugger();
-            // }
-            // android.os.Debug.waitForDebugger();
             ClientMain.getInstance().init();
             HookManager.get().init();
         }
@@ -198,13 +167,9 @@ public class BlackBoxCore {
     // Core: 副初始化
     // MainActivity onCreate时调用
     public void doCreate() {
-        // fix contentProvider
         if (isVirtualProcess()) {
             ContentProviderDelegate.init();
         }
-        // 仅 Main 进程在这里重试：Main 没有安装虚拟 AMS Hook，startForegroundService
-        // 走的是真实系统；BAppClient 里的 startService 会被 ActivityManagerStub 改写，
-        // 守护服务的拉起已经在 doAttachBaseContext()（Hook 安装前）完成了。
         if (isMainProcess()) {
             DaemonService.start(this.context);
         }
@@ -255,7 +220,8 @@ public class BlackBoxCore {
     }
 
     public InstallResult installPackageAsUser(Uri apk, int userId) {
-        return BPackageManager.get().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(),
+        return BPackageManager.get().installPackageAsUser(apk.toString(),
+                InstallOption.installByStorage().makeUriFile(),
                 userId);
     }
 

@@ -13,6 +13,10 @@ import java.util.Locale;
 import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.utils.Slog;
 
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
+import xin.micro.blackbox.entity.pm.BPackage;
+
 /**
  * 拆分 APK（App Bundle 的 split APK）支持。
  * <p>

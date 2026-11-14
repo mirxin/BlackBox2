@@ -20,6 +20,10 @@ import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.PackageParserCompat;
 
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
+import xin.micro.blackbox.entity.pm.BPackage;
+
 /**
  * Created by Milk on 4/13/21.
  * * ∧＿∧

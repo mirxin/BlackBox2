@@ -54,6 +54,7 @@ import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.pm.PackageMonitor;
 import xin.micro.blackbox.server.user.BUserHandle;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 import xin.micro.blackbox.utils.Slog;
 
@@ -86,7 +87,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
   }
 
   private BAccountManagerService() {
-    context = BlackBoxCore.getInstance().getContext();
+    context = ProcessCore.getInstance().getContext();
     pms = BPackageManagerService.get();
   }
 

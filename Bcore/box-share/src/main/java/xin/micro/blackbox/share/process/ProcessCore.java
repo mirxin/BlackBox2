@@ -13,9 +13,9 @@ import xin.micro.blackbox.utils.Slog;
 //Micro
 //底层文件 不应依赖其他文件
 public class ProcessCore {
-    public static final ProcessCore INSTANCE = new ProcessCore();
+    private static final ProcessCore INSTANCE = new ProcessCore();
     private ProcessType type;
-    private Context selfContext;
+    private Context context;
     private Thread.UncaughtExceptionHandler exceptionHandler;
 
     private ProcessCore() {
@@ -23,12 +23,12 @@ public class ProcessCore {
     }
 
     public void init(Context context) {
-        this.selfContext = context;
-        String processName = getProcessName(this.selfContext);
+        this.context = context;
+        String processName = getProcessName(this.context);
 
         if (processName.equals(this.getHostPackageName())) {
             type = ProcessType.Main;//主线程
-        } else if (processName.endsWith(this.selfContext.getString(R.string.black_box_service_name))) {
+        } else if (processName.endsWith(this.context.getString(R.string.black_box_service_name))) {
             type = ProcessType.Server;//服务进程
         } else {
             type = ProcessType.BAppClient;//虚拟APP
@@ -38,8 +38,8 @@ public class ProcessCore {
         // 插件加载点：按本进程的 ProcessType 只加载对应入口（见 PluginManager）。
         // 必须放在这里而不是各进程的初始化代码里 —— 主进程 / 服务进程 / 虚拟应用进程
         // 三种流程的共同点只有 ProcessCore.init()。loadPlugins 内部用
-        // BEnvironmentX.PrivateRoot.Cache，那个路径依赖 selfContext，所以只能在
-        // selfContext/type 都就绪之后调用。
+        // BEnvironmentX.PrivateRoot.Cache，那个路径依赖 context，所以只能在
+        // context/type 都就绪之后调用。
         loadPlugins(context);
     }
 
@@ -69,7 +69,7 @@ public class ProcessCore {
     }
 
     public Context getContext() {
-        return selfContext;
+        return context;
     }
 
     private static String getProcessName(Context context) {
@@ -89,7 +89,7 @@ public class ProcessCore {
     }
 
     public String getHostPackageName() {
-        return selfContext.getPackageName();//xin.micro.blackbox ?
+        return context.getPackageName();//xin.micro.blackbox ?
     }
 
     public boolean isVirtualProcess() {

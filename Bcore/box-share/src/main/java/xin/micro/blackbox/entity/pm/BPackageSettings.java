@@ -1,4 +1,4 @@
-package xin.micro.blackbox.server.pm;
+package xin.micro.blackbox.entity.pm;
 
 import android.os.Parcel;
 import android.os.Parcelable;
@@ -132,7 +132,8 @@ public class BPackageSettings implements Parcelable {
         }
     }
 
-    protected BPackageSettings(Parcel in) {
+    //protected
+    public BPackageSettings(Parcel in) {
         this.pkg = in.readParcelable(BPackage.class.getClassLoader());
         this.appId = in.readInt();
         this.installOption = in.readParcelable(InstallOption.class.getClassLoader());
