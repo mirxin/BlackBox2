@@ -185,6 +185,7 @@ add_library(vmcore SHARED
         lsplant/lsplant-loader.cpp
         lsplant/lsplant-helper.cpp
         lsplant/lsplant-bridge.cpp
+        lsplant/lsplant-unhook-guard.cpp
 )
 
 

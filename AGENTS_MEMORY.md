@@ -1695,6 +1695,29 @@ callingPackage，**改成宿主包名会停用/吊销宿主自己（不可逆）
 hook 查找，`afterHook` 与 hook 内部异常的兜底都会丢；hook 抛异常时按 AIDL 约定 `reply.writeException()`，
 **不要**转发一份 `data`（那时指针已在末尾或已被消费，对端会解出全零参数）。
 
+**N. lsplant `UnHook` 在 java-debuggable 运行时 SIGSEGV（debug 构建专属）**
+`Bcore/lib-lsplant/lsplant-6.4-331-standalone.aar` 是上游 1dc6ef5（模块化 + NDK r30）之后的构建产物，
+**已含 `05289b5 Fix IsBackup`，只缺 `06bd341 Fix UnHook erasing the backup before it is encoded`**，
+而 maven/git tag 顶到 v6.4，没有任何含该修复的发行版 —— 升级依赖无解。
+崩溃机理：宿主是 debuggable 包 → 访客进程 ART 在 `Runtime::Start` 里把 `JniIdType` 定成 `kIndices`
+（`CanSetJniIdType()` 只认 `kSwapablePointer`，**运行期改不回去**）→ lsplant `UnHook` 里那行裸
+`env->FromReflectedMethod(reflected_backup)` 走 `JniIdManager::EncodeMethodId(ArtMethod*)` →
+`EncodeGenericId` 用 `GetIdOffset(t->GetDeclaringClass(), …)` 算下标再取数组（无越界检查）。
+backup 是 DexBuilder 现造类里复制出来的 ArtMethod 副本、不在任何方法表里，下标越界 →
+`#00 JniIdManager::EncodeGenericId<ArtMethod>` / `#04 liblsplant.so (lsplant::v2::UnHook+728)`。
+lsplant 自己的对策是 hook `EncodeGenericId` 把 backup 换回 target（`IsBackup()`），但 v6.4 的 `UnHook`
+**先**从 `hooked_methods_` 删掉 backup 注册、**后**才做这次编码 → `IsBackup()` 必然落空。
+修法（`jni/lsplant/lsplant-unhook-guard.{h,cpp}`，`lsplant-bridge.cpp` 里 hook/unhook 前后包一层）：
+Java 字段 `java.lang.reflect.Executable#artMethod`(`J`) 与 ART 的 `mirror::Executable::art_method_`
+**是同一块存储**，`ArtMethod::FromReflectedMethod` 就是读它。于是 Hook 成功时按 target 的 ArtMethod
+指针登记 backup 的全局引用，`UnHook` 前把 backup 对象的 `artMethod` 临时改成 target 的指针（编码结果与
+上游 06bd341 修复后逐比特一致），`UnHook` 后无条件还原（老 `HookHandle.invokeOriginal` 仍可用），
+仅成功时注销登记。**用 `UsesOpaqueIds()` 探测：指针模式直接短路不动行为**（判据 `env->FromReflectedMethod
+!= 字段值`），日志 tag `LSPlantGuard` 打印 `JNI id type: opaque|pointer`。
+**不要**改成「桥接层自己 Dobby hook `JniIdManager::EncodeMethodId` + 自建映射」：要在 libart 里多装一层
+inline hook，而 `EncodeGenericId` 已被 lsplant 自己 hook，风险与收益不成比例（试过，已回退）。
+同一方法只能有一条 LSPlant hook（§3.7），所以登记表按 ArtMethod 指针一对一即可。
+
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
 MT 管理器这类 App 会因此禁用整个文件管理功能。落点（全部只在 `isVirtualProcess()` 内生效）：
@@ -1894,6 +1917,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N |
 | 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.cpp` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.cpp` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
 | 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |

@@ -2,6 +2,8 @@
 #include <android/log.h>
 #include <lsplant.hpp>
 
+#include "lsplant-unhook-guard.h"
+
 #define LOG_TAG "LSPlantBridge"
 
 // 本文件是 xin.micro.blackbox.lsplant.LSPlantHook 的 JNI 入口。
@@ -11,6 +13,9 @@
 // 所以下面几个入口同时服务普通方法和构造方法，不需要额外区分类型，
 // 也不需要新增 JNI 符号。构造方法在 lsplant 内部通过 ArtMethod::IsConstructor()
 // 识别，生成的 hooker 是 void 实例方法，回调返回值会被丢弃。
+//
+// UnHook 前后包了一层 lsplant_unhook_guard：v6.4 的 lsplant 在 java-debuggable
+// 运行时（opaque JNI id）做 unhook 会 SIGSEGV，细节见 lsplant-unhook-guard.h。
 
 extern "C" {
 
@@ -26,7 +31,12 @@ Java_xin_micro_blackbox_lsplant_LSPlantHook_native_1hookMethod(JNIEnv *env,
     }
 
     // target 可以是 Method，也可以是 Constructor
-    return lsplant::Hook(env, target, hooker_object, callback_method);
+    jobject backup = lsplant::Hook(env, target, hooker_object, callback_method);
+    if (backup != nullptr) {
+        // 记下 target -> backup，UnHook 时需要靠它把 ART 的编码引回 target。
+        lsplant_unhook_guard::Record(env, target, backup);
+    }
+    return backup;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -39,7 +49,10 @@ Java_xin_micro_blackbox_lsplant_LSPlantHook_native_1unhookMethod(JNIEnv *env,
     }
 
     // target 可以是 Method，也可以是 Constructor
-    return lsplant::UnHook(env, target);
+    const auto redirect = lsplant_unhook_guard::BeforeUnhook(env, target);
+    const bool result = lsplant::UnHook(env, target);
+    lsplant_unhook_guard::AfterUnhook(env, redirect, result);
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL
