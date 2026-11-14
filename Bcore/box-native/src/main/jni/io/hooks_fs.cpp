@@ -24,7 +24,6 @@ int hooked_remove(const char *pathname) {
 }
 
 int hooked_rename(const char *oldpath, const char *newpath) {
-    // 两次 apply_redirect_buf 各占一个环形槽，互不覆盖。
     const char *old_final = apply_redirect_buf(oldpath);
     const char *new_final = apply_redirect_buf(newpath);
     return dispatch(pick_original(g_rename), sys_rename, old_final, new_final);

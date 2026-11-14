@@ -14,8 +14,7 @@
 namespace box::hook {
 namespace {
 
-// 入口补丁记录：槽里存「地址 | 标记」。两种标记都意味着该地址不能再当原始实现发布。
-// 函数入口至少 4 字节对齐，低 2 位用来放标记。
+// 槽里存「地址 | 标记」，低 2 位空闲（入口至少 4 字节对齐）；两种标记都表示不能再当原始实现发布。
 enum class EntryMark : uintptr_t {
     kNone = 0,
     kOurs = 1,
@@ -27,7 +26,7 @@ constexpr size_t kEntryProbeLimit = 64;
 constexpr uintptr_t kEntryAddressMask = ~static_cast<uintptr_t>(3);
 
 std::atomic<uintptr_t> g_entries[kEntryCapacity];
-// 单调：一旦有地址没能记住就 false，此后「不在表里」不能证明没改过。
+// 单调：一旦有地址没记住就 false，此后「不在表里」不能证明没改过。
 std::atomic<bool> g_entry_record_complete{true};
 
 size_t entry_slot(const void *target) noexcept {
@@ -91,13 +90,11 @@ bool target_may_be_rewritten(const void *target) noexcept {
            !g_entry_record_complete.load(std::memory_order_acquire);
 }
 
-// 调用方必须已持有 PatchGuard：capture → 补丁 → restore 必须整体串行。
 InlineOutcome patch_inline_entry(const HookInstall &request) noexcept {
     InlineOutcome outcome = InlineOutcome::kFailed;
 
     if constexpr (config::kInlineFramework == config::InlineFramework::kShadowhook) {
-        // ShadowHook 把入口页改成 rwxp 且从不还原：按 16 字节（补丁上限，最多跨 2 页）
-        // 算范围，成败都要按原权限改回去。
+        // ShadowHook 把入口页改成 rwxp 且从不还原：按 16 字节（最多跨 2 页）记权限，成败都改回去。
         box::syscall_hook::CodePageProtection pages[2] = {};
         const size_t page_count = box::syscall_hook::capture_code_pages(
                 reinterpret_cast<uintptr_t>(request.target), 16, pages, 2);
@@ -130,7 +127,6 @@ InlineOutcome patch_inline_once(const HookInstall &request) noexcept {
             break;
     }
 
-    // 锁只包 inline 腿：它是唯一改写代码页权限的腿。
     box::syscall_hook::PatchGuard guard;
 
     // 拿到锁后必须重查：并发线程可能刚在锁内补过同一入口，再补会写坏 trampoline。
@@ -152,11 +148,9 @@ bool install_inline_leg(const HookInstall &request) noexcept {
            outcome == InlineOutcome::kAlreadyHooked;
 }
 
-// 登记成功即等价于「已加载 ELF 的 GOT 改过、之后加载的由后端自己补」。
 bool install_plt_leg(const HookInstall &request) noexcept {
     HookInstall plt_request = request;
     if (target_may_be_rewritten(request.target)) {
-        // 入口已跳到替换实现：再发布 dlsym 地址，转发就跳回自己。
         plt_request.publish = nullptr;
     }
 
@@ -210,7 +204,7 @@ bool install(const HookInstall &request) noexcept {
         return install_inline_leg(request);
     }
 
-    // PLT 优先且不与 inline 叠加：PLT 登记任务即报成功，再补 inline 会重复拦截。
+    // PLT 优先且不与 inline 叠加：登记成功即报成功，再补 inline 会重复拦截。
     if constexpr (uses_plt_hook()) {
         if (install_plt_leg(request)) {
             return true;

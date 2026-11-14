@@ -11,7 +11,6 @@
 
 namespace box::io {
 
-// 十进制写出，负数按 0，总以 '\0' 结尾。
 inline void format_decimal(int value, char *out, size_t capacity) {
     if (out == nullptr || capacity == 0) {
         return;
@@ -41,9 +40,7 @@ inline const char *base_name(const char *path) {
     return slash != nullptr ? slash + 1 : path;
 }
 
-// 原地折叠 "//"、"."、".."，空绝对路径规范成 "/"。
-// 必须原地：hook 可能跑在很小的线程栈上，开不出 PATH_MAX 临时数组。写指针始终不超
-// 读指针，所以边读边写安全；区间重叠，搬迁用 memmove。
+// 原地折叠 "//"、"."、".."，空绝对路径规范成 "/"（hook 线程栈可能很小，不能另开缓冲）；写指针不超读指针，搬迁用 memmove。
 inline void normalize_path_in_place(char *path) {
     if (path == nullptr) {
         return;
@@ -93,7 +90,6 @@ inline void normalize_path_in_place(char *path) {
     path[out] = '\0';
 }
 
-// 定长写入器：越界即 ok=false，绝不写穿。capacity 含结尾 '\0'。
 struct FixedBuffer {
     char *buffer;
     size_t capacity;
@@ -140,8 +136,7 @@ struct FixedBuffer {
     }
 };
 
-// 必须走裸 syscall：libc 的 pread 正是 crc 内存读 hook 的目标，检查可执行文件时
-// 不能重入它。
+// 走裸 syscall：libc 的 pread 正是 crc 内存读 hook 的目标，检查可执行文件时不能重入。
 inline bool pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     char *out = static_cast<char *>(buffer);
     size_t done = 0;

@@ -3,7 +3,6 @@
 
 #include "io_types.h"
 
-// 所有 hook 本体声明，实现按类别拆到 hooks_*.cpp。
 namespace box::io {
 
 int hooked_open(const char *pathname, int flags, ...);
@@ -117,9 +116,8 @@ int hooked_removexattr(const char *pathname, const char *name);
 int hooked_lremovexattr(const char *pathname, const char *name);
 int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
 
-// execv/execvp/execl*/fexecve 与 posix_spawn 最终都走 execve。
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
-// 安装 hook 前调一次：定位 shim、发布快照（execve 在 vfork 子进程里不能分配/取锁）。
+// 装 hook 前调一次：定位 shim、发布快照（execve 在 vfork 子进程里不能分配/取锁）。
 void prepare_exec_hook();
 
 }  // namespace box::io

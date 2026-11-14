@@ -14,7 +14,6 @@
 namespace box::io {
 namespace {
 
-// 超长时置空串，避免调用方读到未初始化缓冲。
 void copy_string(char *out, size_t capacity, const char *value) {
     if (out == nullptr || capacity == 0) {
         return;
@@ -27,7 +26,7 @@ void copy_string(char *out, size_t capacity, const char *value) {
     memcpy(out, value, length + 1);
 }
 
-// 两块 PATH_MAX 缓冲放线程局部：所有 io hook 都间接走到这里，而 hook 线程栈可能很小。
+// 线程局部：所有 io hook 都间接走到这里，而 hook 线程栈可能很小。
 struct ResolveScratch {
     char base[PATH_MAX];
     char real[PATH_MAX];
@@ -35,7 +34,6 @@ struct ResolveScratch {
 
 thread_local ResolveScratch g_resolve_scratch;
 
-// 把 cwd 或 /proc/self/fd 的目标还原成 guest 视角的逻辑路径。
 bool reverse_base_into(const char *raw, char *out, size_t out_size) {
     if (reverse_redirect_into(raw, out, out_size)) {
         return true;
@@ -84,7 +82,6 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
             return false;
         }
         real[length] = '\0';
-        // 已删除的文件不能当相对路径基准。
         constexpr char kDeletedSuffix[] = " (deleted)";
         const size_t suffix_length = sizeof(kDeletedSuffix) - 1;
         const size_t real_length = static_cast<size_t>(length);

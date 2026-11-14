@@ -14,7 +14,6 @@
 #include "syscall_util.h"
 #include "view_filter.h"
 
-// 老 NDK 头里不一定有 SYS_getdents64（arm64 一直是 61）。
 #ifndef SYS_getdents64
 #ifdef __NR_getdents64
 #define SYS_getdents64 __NR_getdents64
@@ -31,8 +30,7 @@ using DirentCompare = int (*)(const struct dirent **, const struct dirent **);
 
 }  // namespace
 
-// 压缩后可能一条不剩（某一批全是镜像文件），那不是 EOF：内核返回前已推进目录偏移，
-// 再发一次就有后面的条目，直接返回 0 会让调用方以为目录到此为止。
+// 一批全被隐藏不是 EOF（内核已推进目录偏移）；补读用尽才当 EOF，否则调用方会提前结束枚举。
 ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
     for (int attempt = 0; attempt <= kDirentFilterRetries; ++attempt) {
         ssize_t result;
@@ -49,18 +47,15 @@ ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
             return static_cast<ssize_t>(kept);
         }
     }
-    // 补读用尽当成 EOF：真实目录不可能连续这么多批全是镜像文件。
     return 0;
 }
 
 namespace {
 
-// qsort 回调与 scandir 的 compar 签名不同，强转是未定义行为。compar 放线程局部槽，
-// 由转发函数取出条目指针再调。
+// qsort 回调与 compar 签名不同，强转是 UB：compar 放线程局部，由转发函数取条目指针。
 thread_local DirentCompare g_pending_compar = nullptr;
 
 int dirent_compare_thunk(const void *left, const void *right) {
-    // qsort 传入「指向数组元素」的指针，元素类型是 struct dirent*。
     const struct dirent *left_entry =
             *static_cast<struct dirent *const *>(const_cast<void *>(left));
     const struct dirent *right_entry =
@@ -68,14 +63,13 @@ int dirent_compare_thunk(const void *left, const void *right) {
     return g_pending_compar(&left_entry, &right_entry);
 }
 
-// 无 trampoline 时的 scandir：裸 syscall + fdopendir/readdir。不能调 opendir（已 hook，会重入）。
+// 无 trampoline：裸 syscall + fdopendir/readdir，不能调已 hook 的 opendir。
 int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
                DirentFilter filter, DirentCompare compar) {
     if (name_list == nullptr) {
         errno = EINVAL;
         return -1;
     }
-    // 失败时调用方不应看到未初始化指针。
     *name_list = nullptr;
 
     const int fd = sys_openat(dirfd, pathname, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
@@ -117,7 +111,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
             entries = resized;
             capacity = grown;
         }
-        // readdir 的缓冲区会被下次调用覆盖，按 d_reclen 复制。
+        // readdir 缓冲会被下次调用覆盖，必须复制。
         const size_t length = (entry->d_reclen + 3) & ~static_cast<size_t>(3);
         auto *copy = static_cast<struct dirent *>(malloc(length));
         if (copy == nullptr) {
@@ -129,7 +123,6 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
         entries[count++] = copy;
     }
 
-    // closedir 会覆盖 errno。
     const int saved_errno = result != 0 ? errno : 0;
     closedir(dir);
 
@@ -153,7 +146,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
 
 }  // namespace
 
-// opendir 也出现在 posix_spawn 的文件动作里，走零分配版本。
+// 也出现在 posix_spawn 的文件动作里：零分配。
 DIR *hooked_opendir(const char *pathname) {
     const char *final_path = apply_redirect_buf(pathname);
 

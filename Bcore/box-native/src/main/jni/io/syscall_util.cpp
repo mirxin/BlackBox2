@@ -9,7 +9,6 @@
 namespace box::io {
 namespace {
 
-// 内核塞进 statfs->f_flags 的私有标志位，bionic 不对上层暴露。
 constexpr unsigned long kStatfsValidFlag = 0x0020;
 
 }  // namespace
@@ -51,7 +50,6 @@ int sys_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
     return static_cast<int>(syscall(SYS_statx, dirfd, pathname, flags, mask, buf));
 }
 
-// bionic 在返回前清掉私有 ST_VALID 位，这里保持一致。
 int sys_statfs(const char *pathname, struct statfs *buf) {
     if (syscall(SYS_statfs, pathname, buf) != 0) {
         return -1;
@@ -100,7 +98,6 @@ int sys_remove(const char *pathname) {
     if (sys_unlink(pathname) == 0) {
         return 0;
     }
-    // 只在 EISDIR 时按目录重试，否则会把 EACCES/ENOENT 覆盖成 ENOTDIR。
     if (errno != EISDIR) {
         return -1;
     }
@@ -181,7 +178,6 @@ int sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     return static_cast<int>(syscall(SYS_fchmodat, dirfd, pathname, mode, flags));
 }
 
-// arm64 没有 chown/lchown 系统调用，bionic 也只经 fchownat 实现。
 int sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
                  int flags) {
     return static_cast<int>(
@@ -281,12 +277,10 @@ int sys_chdir(const char *pathname) {
 
 char *sys_getcwd(char *buf, size_t size) {
     if (buf == nullptr) {
-        // 同 bionic：size 为 0 时按 PATH_MAX 分配。
         if (size == 0) {
             size = 4096;
         }
-        // 内核把路径硬限在 PATH_MAX 内，更大的 size 只可能来自坏参数（如 -1），
-        // 按上限截断避免 malloc 几十 GB。
+        // 路径硬限在 PATH_MAX 内：更大的 size 只可能来自坏参数，按上限截断避免 malloc 几十 GB。
         constexpr size_t kMaxGetcwdAllocation = 1u << 20;
         if (size > kMaxGetcwdAllocation) {
             size = kMaxGetcwdAllocation;

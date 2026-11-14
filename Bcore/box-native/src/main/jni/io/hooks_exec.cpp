@@ -18,8 +18,7 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 内核看不到虚拟根，且 shebang 解释器、DT_RUNPATH、访客 ELF 的 SELinux 执行权限都必须
-// 在进内核前补齐。execve 常跑在 vfork 子进程里，所以只碰原子量、.bss 与裸 syscall。
+// 内核看不到虚拟根：shebang 解释器、DT_RUNPATH、访客 ELF 的 SELinux 权限都得在进内核前补齐；execve 常在 vfork 子进程里，故只碰原子量、.bss 与裸 syscall。
 namespace box::io {
 namespace {
 
@@ -115,7 +114,6 @@ int exec_final(const char *path, char *const argv[], char *const envp[]) {
     return -1;
 }
 
-// 返回 false 表示超出 kMaxArgv，调用方回退原 argv。
 bool build_argv(const ExecFileInfo &info, const char *program,
                 const char *interpreter, bool expand_script, bool load_is_guest,
                 char *const argv[], const char **program_to_load) {
@@ -139,7 +137,7 @@ bool build_argv(const ExecFileInfo &info, const char *program,
         source[argc++] = argv[i];
     }
 
-    // 程序看到的 argv 仍是 [PROGRAM, ARGS...]，linker64 只是被插到最前面。
+    // 程序看到的 argv 仍是 [PROGRAM, ARGS...]：linker64 只插在最前。
     if (load_is_guest) {
         if (argc + 2 >= kMaxArgv) {
             return false;
@@ -188,13 +186,11 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         return sys_execve(pathname, argv, envp);
     }
 
-    // g_argv 是进程级共享的，抢不到就放弃改写。
     if (g_argv_busy.exchange(true, std::memory_order_acquire)) {
         errno = entry_errno;
         return sys_execve(pathname, argv, envp);
     }
 
-    // 成功的 execve 不返回，标志必须在 syscall 之前清。
     auto finish = [](const char *target, char *const final_argv[],
                      char *const final_envp[], int saved_errno) -> int {
         g_argv_busy.store(false, std::memory_order_release);
@@ -221,7 +217,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         interpreter_is_elf = is_elf_file_fast(interpreter);
     }
 
-    // 解释器或脚本在虚拟树里，内核执行不了，shebang 必须自己展开。
+    // 解释器或脚本在虚拟树里内核执行不了：shebang 必须自己展开。
     const bool expand_script =
             is_script && interpreter != nullptr && (program_is_guest || interpreter_is_guest);
 
@@ -245,8 +241,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_argv = g_argv.final_argv;
     }
 
-    // 访客目标要带 hook 才能看见虚拟路径；虚拟进程 exec 系统程序时，子孙进程没有
-    // LD_PRELOAD，只能靠 BOX_VPID 让构造函数重新取回 clientconfig。
+    // 虚拟进程 exec 系统程序时子孙没有 LD_PRELOAD，只能靠 BOX_VPID 让构造函数重新取回 clientconfig。
     const RedirectSnapshot *snapshot = redirect_snapshot();
     const bool virtual_process =
             snapshot != nullptr && snapshot->internal_prefix[0] != '\0';

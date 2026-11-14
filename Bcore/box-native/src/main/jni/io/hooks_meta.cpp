@@ -13,7 +13,6 @@
 namespace box::io {
 namespace {
 
-// 内核只有 utimensat 一个入口，其余时间戳接口都折算到它。
 bool timeval_to_timespec(const struct timeval *source, struct timespec *target) {
     if (source == nullptr) {
         return true;
@@ -109,7 +108,6 @@ int hooked_utimensat(int dirfd, const char *pathname,
                     flags);
 }
 
-// truncate 与 truncate64 是独立符号，任一槽已发布就用它。
 int hooked_truncate(const char *pathname, off64_t length) {
     const char *final_path = apply_redirect_buf(pathname);
     return dispatch(pick_original(g_truncate, g_truncate_legacy), sys_truncate,

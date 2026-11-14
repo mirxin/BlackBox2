@@ -3,8 +3,7 @@
 
 #include <stddef.h>
 
-// exec 文件格式探测：shebang 决定 argv 展开，ELF 决定是否用系统链接器代跑，
-// DT_RUNPATH 要转成 LD_LIBRARY_PATH。可能跑在 vfork 子进程里，只用栈缓冲与 sys_*。
+// exec 文件格式探测：shebang 决定 argv 展开，ELF 决定是否用 linker64 代跑，DT_RUNPATH 转成 LD_LIBRARY_PATH。
 namespace box::io {
 
 enum class ExecFileKind {
@@ -19,13 +18,11 @@ struct ExecFileInfo {
     char argument[256] = {};
 };
 
-// 只读文件首部完成分类；interpreter/argument 超长时截断。
 void inspect_exec_file(const char *path, ExecFileInfo &info);
 
-// 便捷判断：文件是否是 ELF（不分配内存）。
 bool is_elf_file_fast(const char *path);
 
-// 读 DT_RUNPATH（优先）或 DT_RPATH 原串（':' 分隔未拆分），返回写入长度，无则 0。
+// 读 DT_RUNPATH（优先）或 DT_RPATH 原串（':' 未拆分），返回写入长度，无则 0。
 size_t read_elf_runpath_into(const char *path, char *out, size_t capacity);
 
 }  // namespace box::io

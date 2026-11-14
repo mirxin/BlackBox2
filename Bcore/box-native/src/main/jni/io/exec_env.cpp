@@ -10,9 +10,7 @@
 #include "syscall_util.h"
 #include "vm_vpid.h"
 
-// 访客靠 LD_PRELOAD 的 shim、LD_LIBRARY_PATH 的 shim 目录、以及 shim 凭 BOX_VPID 取回的
-// clientconfig 获得虚拟化；前缀 / user id / 包名一律由 service 按 vpid 下发。
-// 缓冲全放 .bss：execve 可能由 vfork 子进程在调用线程的栈上执行。
+// 访客靠 shim(LD_PRELOAD) + shim 目录(LD_LIBRARY_PATH) + BOX_VPID 取回 clientconfig；前缀/user id/包名由 service 下发，缓冲全放 .bss（execve 可能在 vfork 子进程里）。
 namespace box::io {
 namespace {
 
@@ -20,7 +18,6 @@ constexpr size_t kMaxEnv = 512;
 constexpr size_t kEnvCapacity = kMaxEnv - 1;  // 留一格给结尾 nullptr
 constexpr size_t kLibraryPathCapacity = 8192;
 constexpr size_t kPreloadCapacity = 4096;
-// BOX_VPID + LD_LIBRARY_PATH + LD_PRELOAD，再留余量。
 constexpr size_t kInjectedEnvEntries = 4;
 
 struct EnvScratch {
@@ -55,7 +52,7 @@ bool is_blank(char value) {
            value == '\r';
 }
 
-// 按空白/冒号切分后全等比较：libvmpreload.so 是 libvmpreload.so.bak 的子串。
+// 切分后全等比较：libvmpreload.so 是 libvmpreload.so.bak 的子串。
 bool preload_list_has(const char *list, const char *entry) {
     if (list == nullptr || entry == nullptr || entry[0] == '\0') {
         return false;
@@ -136,7 +133,7 @@ struct ColonList {
     }
 };
 
-// 有改写即返回 true；超长或写满返回 false（半成品路径表比原表更危险）。
+// 超长或写满返回 false：半成品路径表比原表更危险。
 bool map_path_list_into(const char *value, char separator, char *out, size_t capacity,
                         const ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
@@ -174,7 +171,6 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
     return writer.ok && changed;
 }
 
-// LD_PRELOAD 允许空白或冒号分隔，改写后统一用空格拼接。
 bool map_preload_list_into(const char *value, char *out, size_t capacity,
                           const ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
@@ -236,7 +232,6 @@ void append_colon_items(ColonList &list, const char *value) {
     }
 }
 
-// 系统链接器只认 LD_LIBRARY_PATH，DT_RUNPATH 的目录要并进去。
 bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
     if (!read_elf_runpath_into(request.guest_elf, g_env_scratch.runpath,
                                sizeof(g_env_scratch.runpath))) {
@@ -266,7 +261,6 @@ bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
     return changed;
 }
 
-// <prefix>/bin 下的程序，库通常在 <prefix>/lib。
 bool append_sibling_lib(ExecEnvRequest const &request, ColonList &list) {
     const char *slash = strrchr(request.guest_elf, '/');
     if (slash == nullptr) {
@@ -338,7 +332,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
                     map_preload_list_into(equals + 1, s.mapped_preload,
                                           sizeof(s.mapped_preload), request.shim);
             FixedBuffer writer{ld_preload, sizeof(ld_preload)};
-            // 未改写时保留调用方原始写法，避免无谓差异。
             if (!writer.append(changed ? s.mapped_preload : equals + 1)) {
                 return nullptr;
             }
@@ -347,7 +340,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         }
     }
 
-    // 无条件下发：访客可能已经删掉 LD_LIBRARY_PATH。
     if (library_list.length != 0) {
         has_ld_library_path = true;
         env_changed = true;
@@ -356,7 +348,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return nullptr;
     }
 
-    // 追加到末尾：访客自己的库优先。
     if (request.inject_guest && request.shim != nullptr &&
         request.shim->library[0] != '\0') {
         library_list.add(request.shim->directory);
@@ -404,7 +395,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         const size_t name_length =
                 equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
 
-        // 丢掉旧 BOX_VPID：getenv 取第一个匹配项，遗留值会盖住新写的。
         if (request.inject_guest && equals != nullptr &&
             entry_name_is(entry, name_length, box::kVpidEnvName)) {
             continue;
@@ -427,7 +417,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         if (env_count + kInjectedEnvEntries > kEnvCapacity) {
             overflow = true;
         } else {
-            // 唯一的引导变量。vpid 为 -1 时不下发，子进程按非虚拟进程处理。
+            // 唯一引导变量：vpid 为 -1 时不下发，子进程按非虚拟进程处理。
             const int vpid = config != nullptr ? config->vpid : box::kVpidUnknown;
             if (vpid >= 0) {
                 FixedBuffer writer{s.box_vpid_entry, sizeof(s.box_vpid_entry)};

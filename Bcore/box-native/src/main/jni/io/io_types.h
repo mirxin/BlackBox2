@@ -12,8 +12,7 @@
 #include <time.h>
 #include <utime.h>
 
-// 被 hook 的 libc 函数原型。libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/
-// __getcwd）在 arm64 不导出，不要放进安装表。
+// 被 hook 的 libc 函数原型。libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/__getcwd）在 arm64 不导出。
 namespace box::io {
 
 using OpenFunc = int (*)(const char *, int, ...);
@@ -42,8 +41,6 @@ using ScandirFunc = int (*)(const char *, struct dirent ***,
 using ScandiratFunc = int (*)(int, const char *, struct dirent ***,
                               int (*)(const struct dirent *),
                               int (*)(const struct dirent **, const struct dirent **));
-// readdir/opendir/scandir 底下都落到这里：前三个只决定「打开哪个目录」，
-// 「目录里有哪些条目」只有 getdents64 能管（见 view_filter.h 的 DirentHideFilter）。
 using Getdents64Func = ssize_t (*)(int, void *, size_t);
 
 using LinkFunc = int (*)(const char *, const char *);
@@ -84,7 +81,6 @@ using FchmodFunc = int (*)(int, mode_t);
 using FchmodatFunc = int (*)(int, const char *, mode_t, int);
 using RealpathFunc = char *(*)(const char *, char *);
 
-// 模板在 libc 内部按 O_EXCL 冲突反复重试，必须进 libc 之前就换成真实路径。
 using MkstempFunc = int (*)(char *);
 using MkostempFunc = int (*)(char *, int);
 using MkstempsFunc = int (*)(char *, int);

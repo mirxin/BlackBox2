@@ -19,8 +19,7 @@ bool contains_address(const std::vector<void *> &addresses, const void *target) 
     return false;
 }
 
-// hook_raw 的落点。PLT 长期任务之后每次加载新 ELF 都会再回调，那时调用方的 out 可能
-// 已失效，故 sink 故意不释放；回调在任意 linker 线程，written 必须原子。
+// sink 故意不释放：PLT 长期任务会在之后每次加载 ELF 时回调，那时调用方的 out 早已失效。
 struct RawSink {
     dobby_dummy_func_t *out = nullptr;
     std::atomic<bool> written{false};
@@ -63,15 +62,13 @@ Installer::Resolved Installer::resolve(const char *name) {
     resolved.address = target;
 
     if constexpr (!uses_plt_hook()) {
-        // 纯 inline：同一地址只能补一次。arm64 上 *64 变体常与基础符号同址，重复补丁
-        // 必然失败。
+        // 纯 inline：同一地址只能补一次（arm64 上 *64 变体常与基础符号同址）。
         if (contains_address(seen_, target)) {
             return {};
         }
         seen_.push_back(target);
     } else {
-        // 有 PLT 腿时不能按地址去重：别名在调用者 ELF 里是不同的 GOT 槽。inline 侧
-        // 重复补由 hook_backend 自己记录。
+        // 有 PLT 腿时不能按地址去重：别名在调用者 ELF 里是不同的 GOT 槽；inline 重复由 hook_backend 记录。
         if (!contains_address(seen_, target)) {
             seen_.push_back(target);
         }
@@ -130,7 +127,6 @@ bool Installer::hook_raw(const char *name, dobby_dummy_func_t replacement,
         force_inline,
     };
     if (!box::hook::install(request)) {
-        // 安装失败后这条 sink 不会再被回调。
         delete sink;
         return false;
     }

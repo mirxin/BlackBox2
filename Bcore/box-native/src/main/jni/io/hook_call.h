@@ -3,11 +3,9 @@
 
 #include "hook/hook_slot.h"
 
-// 每个 hook 只有两个落点：已发布的 trampoline，或裸 syscall。
 namespace box::io {
 
-// 取第一个已发布的 trampoline：arm64 上 *64 别名可能落在不同地址，安装器去重后
-// 只发布其中一个槽。
+// 取第一个已发布的槽：arm64 上 *64 别名可能不同址，安装器去重后只发布其中一个。
 template <typename Fn>
 inline Fn pick_original(const box::hook::HookSlot<Fn> &slot) {
     return slot.get();
@@ -21,7 +19,6 @@ inline Fn pick_original(const box::hook::HookSlot<Fn> &first, const Rest &...res
     return pick_original<Fn>(rest...);
 }
 
-// 安装窗口内 trampoline 可能还没发布，此时退回裸 syscall。
 template <typename Fn, typename Fallback, typename... Args>
 inline auto dispatch(Fn original, Fallback fallback, Args... args)
         -> decltype(fallback(args...)) {

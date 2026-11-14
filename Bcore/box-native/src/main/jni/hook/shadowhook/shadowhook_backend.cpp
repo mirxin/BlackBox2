@@ -17,8 +17,7 @@ namespace {
 std::once_flag g_init_once;
 std::atomic<bool> g_ready{false};
 
-// 只有「首次加载」才会触发 shadowhook 内部的 linker soinfo 布局扫描；提前 dlopen 会让
-// constructors_called 变成非 0，扫描必然失败。故仅在 init 报错 12 后探测。
+// 只有首次加载才触发 linker soinfo 扫描：提前 dlopen 会让 constructors_called 非 0 而失败，故仅在 init 报 12 后探测。
 constexpr char kProbeLibraryName[] = "libshadowhook_nothing.so";
 
 bool probe_library_loadable() {
@@ -67,13 +66,12 @@ void log_hook_failure(const char *symbol, int error_number) {
 
 bool shadowhook_prepare() noexcept {
     std::call_once(g_init_once, [] {
-        // 诊断日志走 init 参数：init 内部会用该参数覆盖全局优先级，事后再 set 会被冲掉。
+        // 诊断日志走 init 参数：init 内部会用该参数覆盖全局优先级，事后 set 会被冲掉。
         const bool previous_debuggable = shadowhook_get_debuggable();
         const int status = shadowhook_init(SHADOWHOOK_MODE_MULTI, true);
         shadowhook_set_debuggable(previous_debuggable);
 
         if (status != 0) {
-            // AAR 未导出 shadowhook_get_init_errno()，init 错误即当前 errno。
             const int error_number = shadowhook_get_errno();
             LOGE("hook backend: shadowhook_init failed: %d - %s", error_number,
                  shadowhook_to_errmsg(error_number));
@@ -130,7 +128,7 @@ InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
     if (stub == nullptr) {
         const int error_number = shadowhook_get_errno();
         log_hook_failure(request.symbol, error_number);
-        // 入口已存在代理，但不能证明是何人所为：交给分发器按「已被他人改写」降级。
+        // 入口已有代理但不能证明是何人所为：交给分发器按「已被他人改写」降级。
         if (error_number == SHADOWHOOK_ERRNO_HOOK_DUP ||
             error_number == SHADOWHOOK_ERRNO_DUP ||
             error_number == SHADOWHOOK_ERRNO_HOOK_MULTI_DUP ||

@@ -12,7 +12,6 @@
 #ifndef AT_EMPTY_PATH
 #define AT_EMPTY_PATH 0x1000
 #endif
-// io/syscall_util.h 没封装 fstat；老 NDK 头里不一定有 SYS_fstat（arm64 一直是 80）。
 #ifndef SYS_fstat
 #ifdef __NR_fstat
 #define SYS_fstat __NR_fstat
@@ -24,7 +23,7 @@
 namespace box::io {
 namespace {
 
-// 检测方可以自己拼出镜像路径直接 stat，按路径查身份这一侧也要盖住。
+// 按路径查身份这一侧也要盖住：检测方可以自己拼镜像路径直接 stat。
 inline const char *view_path(const char *path) {
     const char *mapped = filter_path_view(path);
     return mapped != nullptr ? mapped : path;
@@ -60,7 +59,7 @@ int hooked_lstat(const char *pathname, struct stat *buf) {
     return sys_fstatat(AT_FDCWD, final_path, buf, AT_SYMLINK_NOFOLLOW);
 }
 
-// 按 fd 查身份的三个入口：open → fstat → 比大小/inode 是最廉价的穿透手法。
+// open → fstat → 比大小/inode 是最廉价的穿透手法。
 int hooked_fstat(int fd, struct stat *buf) {
     int result;
     if (auto original = pick_original(g_fstat, g_fstat64)) {
@@ -107,7 +106,6 @@ int hooked_statvfs(const char *pathname, struct statvfs *buf) {
     return dispatch(pick_original(g_statvfs, g_statvfs64), sys_statvfs, final_path, buf);
 }
 
-// pathconf 没有裸 syscall 可降级，trampoline 缺失时只能报 ENOSYS。
 long hooked_pathconf(const char *pathname, int name) {
     const char *final_path = view_path(apply_redirect_buf(pathname));
     if (auto original = pick_original(g_pathconf)) {

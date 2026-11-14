@@ -8,12 +8,11 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 路径直接进内核，中间没有 open/stat 可拦截，必须自己映射。
-// 都不在热点路径上，因此用 std::string 存映射结果。
+// 路径直接进内核，没有 open/stat 可拦截，必须自己映射；不在热点路径，用 std::string。
 namespace box::io {
 namespace {
 
-// "none"/"tmpfs" 这类伪设备名不是路径，只映射绝对路径。
+// 伪设备名（none/tmpfs）不是路径：只映射绝对路径。
 const char *redirect_absolute_only(const char *path, std::string &storage) {
     if (path == nullptr || path[0] != '/') {
         return path;

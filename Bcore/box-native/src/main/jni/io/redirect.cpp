@@ -11,7 +11,6 @@
 #include "path_util.h"
 #include "redirect_map.h"
 
-// 配置发布、快照读取，以及给 hook 用的零分配路径缓冲。映射规则在 redirect_map.cpp。
 namespace box::io {
 namespace {
 
@@ -25,8 +24,7 @@ std::string g_config_external;
 std::string g_config_host;
 std::atomic<const RedirectSnapshot *> g_snapshot{nullptr};
 
-// 每线程 kPathSlots 个 PATH_MAX 槽，循环取用（apply_redirect_buf 占 1 槽，
-// redirect_at_path_buf 占 2 槽）。槽位会被后续调用覆盖。
+// 每线程 kPathSlots 个槽循环取用（apply_redirect_buf 占 1 槽，redirect_at_path_buf 占 2 槽）。
 struct PathArena {
     char slots[kPathSlots][PATH_MAX];
     size_t next = 0;
@@ -58,7 +56,7 @@ void copy_trimmed(char *out, size_t capacity, const std::string &value) {
     out[length] = '\0';
 }
 
-// 每次发布一份新快照，旧的不释放（vfork 子进程可能还在读）。
+// 每次发布新快照，旧的不释放：vfork 子进程可能还在读。
 void publish_snapshot_locked() {
     auto *snapshot = new RedirectSnapshot{};
     snapshot->user_id = g_config_user_id < 0 ? 0 : g_config_user_id;
@@ -71,7 +69,7 @@ void publish_snapshot_locked() {
     g_snapshot.store(snapshot, std::memory_order_release);
 }
 
-// 相对路径先解析成 guest 视角的绝对路径；已是绝对路径时原样返回。
+// 相对路径先解析成 guest 视角绝对路径；已是绝对路径时原样返回。
 const char *resolve_absolute(const char *path, char *buffer) {
     if (path[0] == '/') {
         return path;
@@ -82,7 +80,7 @@ const char *resolve_absolute(const char *path, char *buffer) {
     return resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : nullptr;
 }
 
-// 映射结果写进 out；未命中返回 nullptr。相对路径即使未命中也会归一成绝对路径。
+// 命中写 out；未命中返回 nullptr（相对路径仍归一成绝对路径）。
 const char *redirect_path(char *out, size_t out_size, const char *path,
                           const RedirectSnapshot *config) {
     thread_local char resolved[PATH_MAX];
@@ -171,7 +169,6 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     if (path == nullptr || out == nullptr || out_size == 0) {
         return path;
     }
-    // 每条退出路径都保证 out 是空串或完整结果。
     out[0] = '\0';
     const RedirectSnapshot *config = redirect_snapshot();
     if (config == nullptr) {
@@ -180,7 +177,6 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
 
     const char *result = redirect_path(out, out_size, path, config);
     if (result == nullptr) {
-        // 映射未命中；中途失败时 out 可能留下半截内容，明确清空。
         out[0] = '\0';
         trace_path_map("redirect", path, nullptr);
         return path;
@@ -220,7 +216,7 @@ const char *apply_redirect_buf(const char *path) {
     if (path == nullptr) {
         return path;
     }
-    // 每次占一个新槽：open filter 回调里若再次进入 open，外层路径不会被覆盖。
+    // 每次占新槽：filter 回调里再次进入 open 时外层路径不被覆盖。
     return apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
 }
 
@@ -232,7 +228,7 @@ AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
         return at;
     }
 
-    // full 与 mapped 必须是两块独立缓冲：映射时边读输入边写输出，别名会破坏输入。
+    // full/mapped 必须独立：映射时边读边写，别名会破坏输入。
     char *full = acquire_path_slot();
     char *mapped = acquire_path_slot();
 
@@ -244,7 +240,7 @@ AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
         at.mapped = mapped;
         at.dirfd = AT_FDCWD;
     } else if (full[0] != '\0' && strcmp(full, pathname) != 0) {
-        // 没命中映射，但 full 是解析出的绝对路径：直接下发并归一 dirfd。
+        // 未命中映射但 full 是绝对路径：直接下发并归一 dirfd。
         at.mapped = full;
         at.dirfd = AT_FDCWD;
     }

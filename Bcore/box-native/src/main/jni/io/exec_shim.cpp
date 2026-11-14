@@ -14,8 +14,7 @@
 #include "log.h"
 #include "syscall_util.h"
 
-// 把 libvmpreload.so 落到磁盘真实路径：useLegacyPackaging=false 时原生库只在 APK 内。
-// AGP 按 STORED 写入，解包即按 local header 偏移原样拷贝；压缩条目放弃。
+// useLegacyPackaging=false 时原生库只在 APK 内，必须解包到真实路径才能预加载（AGP 按 STORED 写入，压缩条目放弃）。
 namespace box::io {
 namespace {
 
@@ -23,7 +22,6 @@ constexpr char kShimLibraryName[] = "libvmpreload.so";
 constexpr char kApkEntryMarker[] = "!/";
 constexpr size_t kZipNameCapacity = 512;
 constexpr size_t kZipChunkSize = 4096;
-// EOCD 22 字节 + 最多 65535 字节注释。
 constexpr size_t kZipTailCapacity = 65557;
 
 const char *const kAbiDirectories[] = {
@@ -51,7 +49,6 @@ bool join_path(char *out, size_t capacity, const char *directory, const char *na
     return writer.ok;
 }
 
-// 大小一致且不比 APK 旧。
 bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
     struct stat info {};
     if (sys_fstatat(AT_FDCWD, path, &info, 0) != 0) {
@@ -63,7 +60,7 @@ bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
     return info.st_mtime >= apk_mtime;
 }
 
-// 名单来自 config/framework_config。多列只会被跳过，少列一定会出事。
+// 名单来自 config/framework_config：多列会被跳过，少列一定出事。
 bool zip_entry_is_shim_library(const char *name, size_t length) {
     const size_t count = box::config::shim_library_count();
     for (size_t index = 0; index < count; ++index) {
@@ -80,7 +77,6 @@ bool zip_entry_is_shim_library(const char *name, size_t length) {
     return false;
 }
 
-// 按 local header 偏移拷一条 STORED 条目。
 bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t size,
                        const char *destination) {
     if (method != 0) {
@@ -149,7 +145,6 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         sys_unlink(temporary);
         return false;
     }
-    // 0500：只读 + 可执行。
     sys_chmod(temporary, 0500);
     if (sys_renameat(AT_FDCWD, temporary, AT_FDCWD, destination) != 0) {
         sys_unlink(temporary);
@@ -158,7 +153,6 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     return true;
 }
 
-// 至少解出 shim 本体才算成功。
 bool materialize_shim(const char *apk_path, const char *shim_dir) {
     if (sys_mkdir(shim_dir, 0700) != 0 && errno != EEXIST) {
         return false;
@@ -186,7 +180,6 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
         return false;
     }
 
-    // 从尾往前找 EOCD：注释里可能出现同样的魔数，取最后一个。
     size_t eocd = static_cast<size_t>(-1);
     for (size_t i = tail_length; i >= 22; --i) {
         if (zip_u32(tail + i - 22) == 0x06054b50u) {
@@ -248,7 +241,6 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
     return has_shim;
 }
 
-// 要求 directory/libvmpreload.so 真实存在。
 bool adopt_shim_dir(const char *directory, ShimPaths *out) {
     char path[PATH_MAX];
     if (!join_path(path, sizeof(path), directory, kShimLibraryName)) {
@@ -272,7 +264,6 @@ bool adopt_shim_dir(const char *directory, ShimPaths *out) {
     return true;
 }
 
-// /proc/self/cmdline 形如 "<包名>[:<进程名后缀>]"。
 bool current_package_name(char *out, size_t capacity) {
     const int fd = sys_open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) {
@@ -299,7 +290,6 @@ bool current_package_name(char *out, size_t capacity) {
     return true;
 }
 
-// 包名不含 '-'，从最后一个 '-' 截断是安全的。
 bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     const char *slash = strrchr(apk_path, '/');
     if (slash == nullptr) {
@@ -325,7 +315,7 @@ bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     return true;
 }
 
-// <宿主私有目录>/files/.shim，必须是宿主真实目录：注入的 LD_PRELOAD 指向它。
+// <宿主私有目录>/files/.shim：注入的 LD_PRELOAD 指向它，必须是宿主真实路径。
 bool resolve_shim_root(char *out, size_t capacity, const char *apk_path) {
     char package[256];
     if (!current_package_name(package, sizeof(package)) &&
@@ -408,7 +398,7 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
         return;
     }
 
-    // 失败时退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
+    // 退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
     if (adopt_shim_dir(shim_root, out)) {
         return;
     }

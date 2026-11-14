@@ -10,7 +10,7 @@
 #include "io_util.h"
 #include "syscall_util.h"
 
-// 全部走 sys_*，避免在 execve hook 内部再次触发 open/stat/pread 重定向与递归。
+// 全走 sys_*：在 execve hook 内不能再触发 open/stat/pread 重定向与递归。
 namespace box::io {
 namespace {
 
@@ -29,7 +29,6 @@ void copy_cstr_truncated(const char *source, size_t length, char *destination,
     destination[count] = '\0';
 }
 
-// 从 fd 指定偏移读出 '\0' 结尾的字符串写入 out（截断）。
 size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capacity) {
     if (capacity == 0) {
         return 0;
@@ -102,7 +101,6 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
     copy_cstr_truncated(start, static_cast<size_t>(cursor - start),
                         info.interpreter, sizeof(info.interpreter));
 
-    // shebang 只允许一个可选参数（内核语义）。
     while (*cursor == ' ' || *cursor == '\t') {
         ++cursor;
     }
@@ -157,7 +155,6 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
         header.e_ident[EI_DATA] == ELFDATA2LSB &&
         header.e_phoff != 0 && header.e_phnum > 0 &&
         header.e_phentsize == sizeof(Elf64_Phdr)) {
-        // 段表最多记 kMaxLoadSegments 个 PT_LOAD，避免在 vfork 子进程里爆栈。
         constexpr size_t kMaxLoadSegments = 16;
         Elf64_Phdr loads[kMaxLoadSegments];
         size_t load_count = 0;
@@ -186,7 +183,6 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
             uint64_t runpath_offset = 0;
             uint64_t rpath_offset = 0;
 
-            // 逐条读 .dynamic 到 DT_NULL；上限防止异常文件死循环。
             const uint64_t max_entries = dynamic_size / sizeof(Elf64_Dyn);
             for (uint64_t i = 0; i < max_entries && i < 1024; ++i) {
                 Elf64_Dyn entry;
@@ -208,7 +204,6 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
                 }
             }
 
-            // DT_RUNPATH 优先于 DT_RPATH（链接器语义）。
             const uint64_t name_offset =
                 runpath_offset != 0 ? runpath_offset : rpath_offset;
             if (string_table != 0 && name_offset != 0) {

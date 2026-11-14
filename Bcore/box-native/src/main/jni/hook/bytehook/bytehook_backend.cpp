@@ -20,11 +20,10 @@ namespace {
 std::once_flag g_init_once;
 std::atomic<bool> g_ready{false};
 
-// 长期任务：之后每个新加载的 ELF 都可能回调，记录必须活到进程结束。
 struct TaskRecord {
     const char *symbol = nullptr;
     std::atomic<size_t> patched{0};
-    // 放行的候选调用者数：区分「还没有 so 引用该符号」与「有候选却一个 GOT 都没改」。
+    // 候选调用者数：区分「还没有 so 引用该符号」与「有候选却零改写」。
     std::atomic<size_t> candidates{0};
 };
 
@@ -63,24 +62,22 @@ bool caller_allowed(const char *caller_path_name, void *arg) {
 
 bool ensure_initialized() {
     std::call_once(g_init_once, [] {
-        // ByteHook 的 dl-init 监视建立在 ShadowHook 的 linker 模块上。
         if (!shadowhook_prepare()) {
             LOGE("hook backend: shadowhook_init failed; PLT hook disabled");
             return;
         }
 
-        // MANUAL：GOT 槽直接写 new_func。AUTOMATIC 要求替换函数自带 BYTEHOOK_STACK_SCOPE()。
+        // MANUAL：GOT 槽直接写 new_func；AUTOMATIC 要求替换函数自带 BYTEHOOK_STACK_SCOPE()。
         const int status = bytehook_init(BYTEHOOK_MODE_MANUAL, /*debug=*/false);
         if (status != BYTEHOOK_STATUS_CODE_OK) {
             LOGE("hook backend: bytehook_init failed: %d", status);
             return;
         }
-        // 别人已按其它模式初始化过：GOT 里是 hub trampoline，继续装会撑爆帧栈。
+        // 别人已按其它模式初始化：GOT 里是 hub trampoline，继续装会撑爆帧栈。
         if (bytehook_get_mode() != BYTEHOOK_MODE_MANUAL) {
             return;
         }
 
-        // 不给自己打补丁：换掉 libvmpreload 的 GOT 等于自己调自己。
         for (size_t i = 0; i < box::config::self_library_count(); ++i) {
             const char *library = box::config::self_library_at(i);
             if (library != nullptr) {
@@ -100,7 +97,6 @@ bytehook_stub_t create_task(TaskRecord *record, const HookInstall &request) {
     }
     void *replacement = reinterpret_cast<void *>(request.replacement);
     if constexpr (config::kPltScopeAll) {
-        // 传 callee：ByteHook 会校验 GOT 旧值确实指向该库导出的同一函数。
         return bytehook_hook_all(request.callee, record->symbol, replacement,
                                  &hooked_callback, record);
     } else {
@@ -133,7 +129,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
 
     bytehook_stub_t stub = create_task(record, request);
 
-    // callee 解析不出导出地址时 ByteHook 会丢掉整个 task：有候选却零改写时去掉 callee 重试。
+    // callee 解析不出导出地址时 ByteHook 会丢掉整个 task：有候选却零改写时去 callee 重试。
     if (stub != nullptr && request.callee != nullptr &&
         record->patched.load(std::memory_order_relaxed) == 0 &&
         record->candidates.load(std::memory_order_relaxed) > 0) {
@@ -159,7 +155,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         *registered = true;
     }
 
-    // 原始实现取调用方 dlsym 的库导出入口：GOT 旧值取决于链接顺序，可能已被他人换成代理。
+    // 原始实现取 dlsym 的库导出入口：GOT 旧值取决于链接顺序，可能已被他人换成代理。
     if (request.publish != nullptr && request.target != nullptr) {
         if (request.target == reinterpret_cast<void *>(request.replacement)) {
             LOGE("hook plt: %s: refusing to publish the replacement itself as the "

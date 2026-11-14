@@ -8,11 +8,9 @@
 #include "syscall_util.h"
 #include "view_filter.h"
 
-// symlink 的绝对目标也要映射，否则内核解析时会跳到真实路径；readlink 结果反向映射。
 namespace box::io {
 namespace {
 
-// 相对目标由内核按链接所在目录解析，不该改。
 const char *redirect_symlink_target_buf(const char *target) {
     if (target == nullptr || target[0] != '/') {
         return target;
@@ -20,7 +18,7 @@ const char *redirect_symlink_target_buf(const char *target) {
     return apply_redirect_buf(target);
 }
 
-// 反向映射 readlink 结果，返回新长度（按 bionic 语义截断、不补 NUL）。缓冲放线程局部。
+// 反向映射 readlink 结果：截断不补 NUL（bionic 语义），缓冲放线程局部。
 ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
     if (n <= 0 || buf == nullptr || static_cast<size_t>(n) >= PATH_MAX ||
         bufsiz == 0) {
@@ -32,7 +30,7 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
     memcpy(target, buf, static_cast<size_t>(n));
     target[n] = '\0';
 
-    // crc 换成镜像文件后 readlink 会读到镜像路径，由过滤器改回模块路径。
+    // crc 的镜像路径由 path_view 过滤器改回模块路径。
     const char *view = filter_path_view(target);
     if (view != nullptr) {
         const size_t view_length = strlen(view);
@@ -54,7 +52,6 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
 }  // namespace
 
 int hooked_link(const char *oldpath, const char *newpath) {
-    // 每次 apply_redirect_buf 各占一个环形槽，两条路径互不覆盖。
     const char *old_final = apply_redirect_buf(oldpath);
     const char *new_final = apply_redirect_buf(newpath);
     return dispatch(pick_original(g_link), sys_link, old_final, new_final);
@@ -95,7 +92,7 @@ ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t buf
     return reverse_readlink_result(n, buf, bufsiz);
 }
 
-// FORTIFY 版：取 buflen 与 bufsiz 的较小值作上限，否则反向映射会写穿调用者缓冲。
+// FORTIFY：上限取 buflen/bufsiz 较小值，否则反向映射会写穿调用者缓冲。
 ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
                             size_t buflen) {
     const char *final_path = apply_redirect_buf(pathname);

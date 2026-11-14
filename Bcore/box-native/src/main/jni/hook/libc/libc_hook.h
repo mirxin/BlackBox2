@@ -7,18 +7,16 @@
 #include "dobby.h"
 #include "hook/hook_slot.h"
 
-// libc 符号 hook 的公共安装器：dlopen/dlsym、同址别名处理、后端选择。
-// 具体 hook 哪些符号是业务策略，放在各模块的表里（io/io_install.cpp、hide/*）。
+// 公共安装器：dlopen/dlsym、同址别名、后端选择；hook 哪些符号由各模块的表决定（io/io_install.cpp、hide/*）。
 namespace box::hook::libc {
 
 struct HookSpec {
     const char *symbol = nullptr;
-    // PLT 后端下会被多次调用（每个被改写的 ELF 一次）。
+    // PLT 后端下按 ELF 重复调用。
     void (*publish)(dobby_dummy_func_t original, void *context) = nullptr;
     dobby_dummy_func_t replacement = nullptr;
     void *context = nullptr;
-    // 即使 PLT 腿开着也只用 inline，用于「调用点在系统库内部、不经过访客 GOT」的符号
-    // （execve、getdents64）。批量表里普遍置位等于退化成全量 inline。
+    // 即使 PLT 腿开着也只用 inline，用于调用点在系统库内部的符号（execve、getdents64）；批量置位等于全量 inline。
     bool force_inline = false;
 };
 
@@ -37,7 +35,7 @@ HookSpec make_hook_spec(const char *symbol, HookedFn replacement, HookSlot<Fn> &
     };
 }
 
-// 非线程安全：由「只安装一次」的安装线程独占使用。析构不撤销 hook、也不 dlclose。
+// 非线程安全：由单次安装线程独占。析构不撤销 hook、也不 dlclose。
 class Installer {
 public:
     explicit Installer(const char *library = "libc.so");
@@ -57,7 +55,6 @@ public:
         return install(&spec, 1) == 1;
     }
 
-    // 原始实现写入 out，不经过 HookSlot，只反映安装当时拿到的值。
     bool hook_raw(const char *name, dobby_dummy_func_t replacement,
                   dobby_dummy_func_t *out, bool force_inline = false);
 

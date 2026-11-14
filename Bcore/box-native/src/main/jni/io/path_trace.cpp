@@ -16,7 +16,6 @@ namespace {
 
 constexpr int kTraceLineLimit = 20000;
 
-// 放 .bss 而非线程局部：纯诊断代码，不值得给每个线程多加十几 KB。
 struct TraceScratch {
     char log_path[PATH_MAX];
     char line[PATH_MAX * 2 + 96];
@@ -53,7 +52,6 @@ int trace_fd() {
     if (opened < 0) {
         return -1;
     }
-    // 并发创建时只保留先发布的 fd，后到的立刻关掉。
     int expected = -1;
     if (g_trace_fd.compare_exchange_strong(expected, opened, std::memory_order_acq_rel,
                                            std::memory_order_acquire)) {
@@ -103,7 +101,7 @@ void trace_path_map(const char *op, const char *from, const char *to) {
     if (g_trace_lines.load(std::memory_order_relaxed) >= kTraceLineLimit) {
         return;
     }
-    // 缓冲是进程共享的：被占用时丢这条记录，绝不等待（vfork 里等会卡死父进程）。
+    // 缓冲进程共享：被占用就丢这条记录，绝不等待（vfork 里等会卡死父进程）。
     if (g_scratch_busy.exchange(true, std::memory_order_acquire)) {
         return;
     }

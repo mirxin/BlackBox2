@@ -23,7 +23,7 @@ bool valid_mode(const char *mode) {
     return false;
 }
 
-// 无 trampoline 时用裸 syscall 复现，必须返回可用的 FILE*（调用方几乎不检查）。
+// 无 trampoline 时用裸 syscall 复现：调用方几乎不检查 FILE* 是否可用。
 FILE *reopen_without_trampoline(const char *pathname, const char *mode, FILE *stream) {
     const int fd = sys_open(pathname, open_flags_from_fopen_mode(mode), 0666);
     if (fd < 0) {
@@ -59,7 +59,7 @@ FILE *reopen_without_trampoline(const char *pathname, const char *mode, FILE *st
 
 }  // namespace
 
-// open 家族常在 vfork 子进程里出现，不能分配内存或取锁，一律走零分配版本。
+// 常在 vfork 子进程里出现：零分配、零加锁。
 int hooked_open(const char *pathname, int flags, ...) {
     va_list args;
     va_start(args, flags);
@@ -81,7 +81,7 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     return dispatch(pick_original(g_openat, g_openat64), sys_openat, at.dirfd, final_path, flags, mode);
 }
 
-// FORTIFY 两参版：<bits/fortify/fcntl.h> 会改写调用目标，不 hook 会绕过重定向。
+// FORTIFY 两参版：不 hook 会被 <bits/fortify/fcntl.h> 绕过重定向。
 int hooked_open_fortify(const char *pathname, int flags) {
     const char *final_path = filter_open_path(apply_redirect_buf(pathname), flags);
     if (auto original = pick_original(g_open_fortify)) {
@@ -125,7 +125,6 @@ FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream) {
     if (!valid_mode(mode)) {
         return nullptr;
     }
-    // pathname 为 nullptr 表示只改 stream 模式，不涉及路径映射。
     if (pathname == nullptr) {
         if (auto original = pick_original(g_freopen, g_freopen64)) {
             return original(nullptr, mode, stream);

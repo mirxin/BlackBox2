@@ -41,8 +41,7 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
 
     dobby_dummy_func_t original = nullptr;
     if (DobbyHook(request.target, request.replacement, &original) != 0) {
-        // 重复 DobbyHook 是最常见的失败；「早已是我们补的」还是「请求有问题」只有
-        // 分发器的入口记录能回答，故一律 kFailed 交给它定性。
+        // 重复 DobbyHook 是最常见失败；是「我们补过」还是「请求有问题」只有分发器的入口记录能定性。
         return InlineOutcome::kFailed;
     }
     if (original == nullptr) {
@@ -50,12 +49,10 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
         return InlineOutcome::kFailed;
     }
     if (original == request.target) {
-        // 入口被原样回填：转发就是跳回自己。
         DobbyDestroy(request.target);
         return InlineOutcome::kHookedByOther;
     }
 
-    // 先发布再算成功：替换函数可能在任何线程立刻被调用。
     if (request.publish != nullptr) {
         request.publish(original, request.context);
     }

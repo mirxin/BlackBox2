@@ -17,7 +17,6 @@ extern HookSlot<FopenFunc> g_fopen;
 extern HookSlot<FreopenFunc> g_freopen;
 extern HookSlot<CreatFunc> g_creat;
 
-// arm64 上 *64 符号与基础符号同址，安装器去重，故两个槽都留。
 extern HookSlot<OpenFunc> g_open64;
 extern HookSlot<OpenAtFunc> g_openat64;
 extern HookSlot<FopenFunc> g_fopen64;
@@ -66,7 +65,6 @@ extern HookSlot<LutimesFunc> g_lutimes;
 extern HookSlot<FutimesatFunc> g_futimesat;
 extern HookSlot<UtimensatFunc> g_utimensat;
 extern HookSlot<TruncateFunc> g_truncate;
-// bionic 在 LP64 把 truncate() __RENAME 成 truncate64()，但 truncate 符号仍在。
 extern HookSlot<TruncateFunc> g_truncate_legacy;
 
 extern HookSlot<UnlinkFunc> g_unlink;

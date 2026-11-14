@@ -8,12 +8,11 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// chdir 映射进虚拟树、getcwd 反向映射：cwd 停在真实目录时相对路径会绕过虚拟化。
-// 两者都是 posix_spawn 的 vfork 文件动作，不能分配内存或取锁，故不走 trampoline。
+// cwd 停在真实目录会让相对路径绕过虚拟化，故 chdir 正向、getcwd 反向；两者都是 posix_spawn 的 vfork 动作，不分配不加锁。
 namespace box::io {
 namespace {
 
-// buf 非空时写回调用者缓冲（不足返回 ERANGE）；为空时替换原函数分配的缓冲。
+// buf 非空写回调用者缓冲（不足 ERANGE），为空则替换内核分配的那块。
 char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
     if (raw == nullptr) {
         return nullptr;
@@ -52,7 +51,6 @@ int hooked_chdir(const char *pathname) {
     const char *final_path = apply_redirect_buf(pathname);
     int result = sys_chdir(final_path);
 
-    // 只有虚拟目录尚未建立（ENOENT）才回退原路径，其它错误如实返回。
     if (result != 0 && errno == ENOENT && final_path != pathname) {
         result = sys_chdir(pathname);
     }

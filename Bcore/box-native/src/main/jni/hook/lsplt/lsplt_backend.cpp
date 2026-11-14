@@ -9,7 +9,6 @@
 #include <string>
 #include <vector>
 
-// AAR 里的 lsplt.hpp 缺 <cstdint> / <vector>，靠上面几个头补齐。
 #include <lsplt.hpp>
 
 #include "hook/self_libraries.h"
@@ -29,7 +28,7 @@ constexpr int kMaxHooks = 256;
 constexpr int kMaxElves = 128;
 constexpr int kBitmapWords = (kMaxHooks + 63) / 64;
 
-// start 变化说明同一 inode 被 dlclose 后重新 dlopen：新映射没有旧补丁，位图必须清零。
+// start 变化 = 同一 inode 被 dlclose 后重新 dlopen：新映射没有旧补丁，位图必须清零。
 struct KnownElf {
     dev_t dev = 0;
     ino_t inode = 0;
@@ -54,7 +53,7 @@ void bit_set(uint64_t *bits, int index) noexcept {
     bits[index / 64] |= uint64_t{1} << (index % 64);
 }
 
-// 只看 offset == 0 的那段：LSPlt 也只在含 ELF 头的那段上找 .rel.plt。
+// 只看 offset == 0：LSPlt 也只在含 ELF 头的那段上找 .rel.plt。
 bool is_target_map(const lsplt::MapInfo &entry) noexcept {
     if (!entry.is_private || (entry.perms & PROT_READ) == 0 || entry.offset != 0 ||
         entry.path.empty() || entry.path[0] == '[') {
@@ -107,8 +106,7 @@ void discover_elves_locked() noexcept {
     }
 }
 
-// LSPlt 的登记队列一次性消费：DoHook 处理完就 erase，与整体提交成败无关。故「交给它了」
-// 与「确认改好了」必须分开记；重登记本身幂等（槽值不等于 callback 才写）。
+// 登记队列一次性消费（DoHook 后即 erase，与成败无关），故「交给它了」与「确认改好了」分开记。
 bool commit_locked() noexcept {
     discover_elves_locked();
 
@@ -158,7 +156,6 @@ bool commit_locked() noexcept {
     return true;
 }
 
-// 返回 -1 表示表满或参数非法。
 int add_hook_locked(const HookInstall &request) noexcept {
     for (int i = 0; i < g_hook_count; ++i) {
         if (g_hooks[i].replacement == reinterpret_cast<void *>(request.replacement) &&
@@ -176,7 +173,6 @@ int add_hook_locked(const HookInstall &request) noexcept {
     return g_hook_count++;
 }
 
-// 跑在 dlopen 返回点的调用方线程上。path 只用来提前挡掉自家库。
 void on_library_loaded(const char *path) noexcept {
     if (path != nullptr && path[0] != '\0') {
         const std::string name = box::syscall_hook::strip_deleted_suffix(path);
@@ -232,7 +228,7 @@ bool lsplt_install(const HookInstall &request, bool *registered) noexcept {
     }
     (void) commit_locked();
 
-    // 原始实现取调用方 dlsym 的导出入口，并兜一层自递归保护。
+    // 原始实现取 dlsym 的导出入口，并兜一层自递归保护。
     if (request.publish != nullptr && request.target != nullptr) {
         if (request.target == reinterpret_cast<void *>(request.replacement)) {
             LOGE("hook lsplt: %s: refusing to publish the replacement itself as the "

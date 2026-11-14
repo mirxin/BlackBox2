@@ -17,8 +17,7 @@ namespace {
 
 box::hook::InstallOnce g_install_once;
 
-// 「哪个符号换成哪个实现、原始实现放哪个槽」是 io 的策略；符号解析、同址去重、
-// 补丁空间检查、trampoline 发布交给 hook/libc 安装器。
+// 这里只管「谁换成谁、原始实现放哪个槽」；符号解析、同址去重、补丁空间检查、trampoline 发布都在 hook/libc。
 const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("open", hooked_open, g_open),
     box::hook::libc::make_hook_spec("openat", hooked_openat, g_openat),
@@ -28,7 +27,6 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("fopen", hooked_fopen, g_fopen),
     box::hook::libc::make_hook_spec("freopen", hooked_freopen, g_freopen),
     box::hook::libc::make_hook_spec("creat", hooked_creat, g_creat),
-    // arm64 上 *64 变体与基础符号同址或只是薄封装，同址项由安装器去重跳过。
     box::hook::libc::make_hook_spec("open64", hooked_open, g_open64),
     box::hook::libc::make_hook_spec("openat64", hooked_openat, g_openat64),
     box::hook::libc::make_hook_spec("fopen64", hooked_fopen, g_fopen64),
@@ -57,7 +55,7 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("scandir64", hooked_scandir, g_scandir64),
     box::hook::libc::make_hook_spec("scandirat", hooked_scandirat, g_scandirat),
     box::hook::libc::make_hook_spec("scandirat64", hooked_scandirat, g_scandirat64),
-    // 隐藏文件只能在这一层：opendir/scandir 只决定打开哪个目录。
+    // 隐藏条目只能在 getdents64 这层：opendir/scandir 只决定打开哪个目录。
     box::hook::libc::make_hook_spec("getdents64", hooked_getdents64, g_getdents64, false),
 
     box::hook::libc::make_hook_spec("link", hooked_link, g_link),
@@ -79,7 +77,7 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("lutimes", hooked_lutimes, g_lutimes),
     box::hook::libc::make_hook_spec("utimensat", hooked_utimensat, g_utimensat),
     box::hook::libc::make_hook_spec("futimesat", hooked_futimesat, g_futimesat),
-    // bionic 用 __RENAME 让调用者引用 truncate64，但 truncate 符号仍在，两个都覆盖。
+    // bionic 用 __RENAME 让调用者引用 truncate64，但 truncate 符号仍在：两个都覆盖。
     box::hook::libc::make_hook_spec("truncate64", hooked_truncate, g_truncate),
     box::hook::libc::make_hook_spec("truncate", hooked_truncate, g_truncate_legacy),
 
@@ -102,7 +100,7 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("fchmodat", hooked_fchmodat, g_fchmodat),
     box::hook::libc::make_hook_spec("realpath", hooked_realpath, g_realpath),
 
-    // 模板在 libc 内部被反复重试，必须一开始就是虚拟路径。
+    // 模板在 libc 内部被反复重试：必须一开始就是虚拟路径。
     box::hook::libc::make_hook_spec("mkstemp", hooked_mkstemp, g_mkstemp),
     box::hook::libc::make_hook_spec("mkostemp", hooked_mkostemp, g_mkostemp),
     box::hook::libc::make_hook_spec("mkstemps", hooked_mkstemps, g_mkstemps),
@@ -123,7 +121,7 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("swapoff", hooked_swapoff, g_swapoff),
     box::hook::libc::make_hook_spec("quotactl", hooked_quotactl, g_quotactl),
 
-    // 相对路径由内核基于 cwd 解析，cwd 不虚拟化就会绕过全部重定向。
+    // 相对路径由内核按 cwd 解析：cwd 不虚拟化就会绕过全部重定向。
     box::hook::libc::make_hook_spec("chdir", hooked_chdir, g_chdir),
     box::hook::libc::make_hook_spec("getcwd", hooked_getcwd, g_getcwd),
     box::hook::libc::make_hook_spec("__getcwd_chk", hooked_getcwd_chk, g_getcwd_chk),
@@ -141,7 +139,6 @@ const box::hook::libc::HookSpec kPathHooks[] = {
     box::hook::libc::make_hook_spec("inotify_add_watch", hooked_inotify_add_watch,
                                     g_inotify_add_watch),
 
-    // execv/execvp/execl*/fexecve 与 posix_spawn 都汇聚到它。
     box::hook::libc::make_hook_spec("execve", hooked_execve, g_execve,
                                     /*force_inline=*/false),
 };
@@ -170,8 +167,7 @@ void init_file_redirect_hooks() {
 }
 
 void preload_init() {
-    // 配置不读环境变量：link（priority=0，先于本模块）已按 vpid 取回 clientconfig
-    // 写入快照，这里只需装 hook。
+    // 配置不读环境变量：link（priority=0）已按 vpid 取回 clientconfig 写入快照。
     init_file_redirect_hooks();
 }
 

@@ -10,13 +10,12 @@
 #include <time.h>
 #include <unistd.h>
 
-// 裸 syscall 降级。这些 libc 函数正被 inline hook：trampoline 未发布时调同名函数会重入。
+// 裸 syscall 降级：这些 libc 函数正被 inline hook，trampoline 未发布时调同名函数会重入。
 namespace box::io {
 
 int sys_open(const char *pathname, int flags, mode_t mode);
 int sys_close(int fd);
 ssize_t sys_read(int fd, void *buf, size_t count);
-// crc 的内存读 hook 拦了 libc 的 pread/pread64，检查可执行文件必须绕开它。
 ssize_t sys_pread(int fd, void *buf, size_t count, off_t offset);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 
@@ -26,7 +25,6 @@ int sys_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
 int sys_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
               struct statx *buf);
 int sys_statfs(const char *pathname, struct statfs *buf);
-// 内核没有 statvfs，由 statfs 转换（同 bionic）。
 int sys_statvfs(const char *pathname, struct statvfs *buf);
 
 ssize_t sys_readlink(const char *pathname, char *buf, size_t bufsiz);
@@ -41,7 +39,6 @@ int sys_renameat2(int olddirfd, const char *oldpath, int newdirfd,
                   const char *newpath, unsigned int flags);
 int sys_mknod(const char *pathname, mode_t mode, dev_t dev);
 int sys_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev);
-// FIFO 即 mknodat 的 S_IFIFO 形式（同 bionic）。
 int sys_mkfifo(const char *pathname, mode_t mode);
 int sys_mkfifoat(int dirfd, const char *pathname, mode_t mode);
 int sys_symlink(const char *target, const char *linkpath);
@@ -80,7 +77,6 @@ int sys_removexattr(const char *pathname, const char *name);
 int sys_lremovexattr(const char *pathname, const char *name);
 int sys_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
 
-// 挂载 / 命名空间 / 配额 / 记账：只能直接下发。
 int sys_mount(const char *source, const char *target, const char *filesystem_type,
               unsigned long flags, const void *data);
 int sys_umount2(const char *target, int flags);
@@ -93,7 +89,6 @@ int sys_quotactl(int cmd, const char *special, int id, void *addr);
 int sys_chdir(const char *pathname);
 char *sys_getcwd(char *buf, size_t size);
 
-// 成功不返回，失败返回 -1 并设 errno。
 int sys_execve(const char *pathname, char *const argv[], char *const envp[]);
 
 }  // namespace box::io

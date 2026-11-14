@@ -732,11 +732,11 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 | 文件 | 内容 |
 |---|---|
 | `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，**单个 `std::atomic<Fn>`**（不再用「bool 已发布 + 指针」两变量，否则读者能读到 available 却拿到空指针）；`publish` 用 CAS 只认第一次（PLT 后端按 ELF 重复回调）；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
-| `hook/hook_once.h` | `InstallOnce`：`begin()`/`finish()`/`done()`/`started()`。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
+| `hook/hook_once.h` | `InstallOnce`：`begin()`（CAS `kIdle`→`kInstalling`）/ `finish()`（`kDone`）。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
 | `hook/hook_config.h` | **唯一的后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选）+ `config::kPltFramework`（`kNone`/`kBytehook`/`kLsplt`）+ `kPltScopeAll` |
 | `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底** |
 | `hook/dobby/dobby_backend.{h,cpp}` | inline 后端 A：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
-| `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
+| `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；新 so 靠 ShadowHook 的 dl-init 监视自动补 |
 | `hook/lsplt/lsplt_backend.{h,cpp}` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev,inode) 定位、没有 dl-init 监视（靠 `syscall_hook::register_library_load_observer()` 重新提交）、忽略 `callee` 与 `backup` |
 | `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单唯一存放点是 `config/framework_config`（宿主下发），被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
@@ -896,7 +896,7 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
 | `io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` + `preload_init()`（不读任何环境变量，配置由 link 提前写进快照） |
 | `io_types.h` / `io_state.{h,cpp}` / `io_hooks.h` | 函数 typedef / 100 个 `HookSlot<T> g_xxx` / `hooked_*` 声明 |
 | `hook_call.h` | `pick_original(slot...)` 取第一个已发布 trampoline；`dispatch(original, fallback, args...)` 统一「有 trampoline 走 trampoline，否则裸 syscall」 |
-| `redirect.h` + `redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、thread_local `PathArena`（8 槽 × PATH_MAX）、`apply_redirect{,_into,_buf}` / `redirect_at_path{,_buf}` / `reverse_redirect_into` / `is_virtual_path` |
+| `redirect.h` + `redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、thread_local `PathArena`（8 槽 × PATH_MAX）、`apply_redirect{,_into,_buf}` / `redirect_at_path_buf` / `reverse_redirect_into` / `is_virtual_path` |
 | `redirect_map.{h,cpp}` | **纯函数**：`map_guest_path` / `path_is_virtual_under` / `reverse_map_path`，与 `box-share/.../PathRedirect.java` 一一对应 |
 | `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
 | `open_filter.{h,cpp}` | crc 用的 open 专属路径替换钩子（只被 open 家族 7 个入口调用） |
