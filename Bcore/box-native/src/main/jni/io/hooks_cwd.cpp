@@ -8,21 +8,17 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 工作目录重定向：cwd 停在真实目录时，相对路径会被内核按真实 cwd 解析而绕过虚拟化，
-// 因此 chdir 映射进虚拟树、getcwd 结果反向映射回逻辑路径。两者都是 posix_spawn 的
-// vfork 文件动作，那里不能分配内存、不能取锁，所以都不走 trampoline。
+// chdir 映射进虚拟树、getcwd 反向映射：cwd 停在真实目录时相对路径会绕过虚拟化。
+// 两者都是 posix_spawn 的 vfork 文件动作，不能分配内存或取锁，故不走 trampoline。
 namespace box::io {
 namespace {
 
-// 把 getcwd 得到的内核路径还原成逻辑路径。
-//   buf != nullptr：写回调用者缓冲，长度不足返回 ERANGE；
-//   buf == nullptr：原函数分配过缓冲，换成本函数分配的。
+// buf 非空时写回调用者缓冲（不足返回 ERANGE）；为空时替换原函数分配的缓冲。
 char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
     if (raw == nullptr) {
         return nullptr;
     }
 
-    // 线程局部而不是栈上：hook 线程栈可能只有几十 KB。
     thread_local char reversed[PATH_MAX];
     if (!reverse_redirect_into(raw, reversed, sizeof(reversed))) {
         return raw;
@@ -56,7 +52,7 @@ int hooked_chdir(const char *pathname) {
     const char *final_path = apply_redirect_buf(pathname);
     int result = sys_chdir(final_path);
 
-    // 只有虚拟目录尚未建立（ENOENT）才回退原始路径，其它错误如实返回。
+    // 只有虚拟目录尚未建立（ENOENT）才回退原路径，其它错误如实返回。
     if (result != 0 && errno == ENOENT && final_path != pathname) {
         result = sys_chdir(pathname);
     }
@@ -67,7 +63,6 @@ char *hooked_getcwd(char *buf, size_t size) {
     return reverse_getcwd_result(sys_getcwd(buf, size), buf, size);
 }
 
-// __getcwd_chk 语义：size 超过对象真实大小 buflen 视为越界。
 char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen) {
     if (size > buflen) {
         errno = ERANGE;

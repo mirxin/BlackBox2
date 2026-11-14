@@ -12,15 +12,14 @@ bool has_room_for_patch(const void *target, size_t patch_size) {
         return false;
     }
     if (self.dli_saddr != target) {
-        return false;  // 不是符号起点，保守放弃
+        return false;
     }
 
-    Dl_info last{};
     const char *last_byte = static_cast<const char *>(target) + patch_size - 1;
+    Dl_info last{};
     if (dladdr(last_byte, &last) == 0 || last.dli_saddr == nullptr) {
         return false;
     }
-    // 补丁最后一个字节仍落在同一符号内才算不越界。
     return last.dli_saddr == self.dli_saddr;
 }
 
@@ -35,31 +34,28 @@ InlineOutcome dobby_install(const HookInstall &request) noexcept {
     }
 
     const size_t patch_size = trampoline_patch_size(
-        request.target, reinterpret_cast<const void *>(request.replacement));
+            request.target, reinterpret_cast<const void *>(request.replacement));
     if (!has_room_for_patch(request.target, patch_size)) {
         return InlineOutcome::kFailed;
     }
 
     dobby_dummy_func_t original = nullptr;
-    const int ret = DobbyHook(request.target, request.replacement, &original);
-    if (ret != 0) {
-        // 同一地址重复 DobbyHook 是这里最常见的失败。究竟是「入口本来就装着我们的
-        // 补丁」还是「这条请求本身有问题」，只有分发器手里的补丁记录能回答，所以一律
-        // 报 kFailed，由 patch_inline_once() 结合入口记录再定性。
+    if (DobbyHook(request.target, request.replacement, &original) != 0) {
+        // 重复 DobbyHook 是最常见的失败；「早已是我们补的」还是「请求有问题」只有
+        // 分发器的入口记录能回答，故一律 kFailed 交给它定性。
         return InlineOutcome::kFailed;
     }
     if (original == nullptr) {
-        // 没有 trampoline 就无法安全回退，撤销补丁让函数恢复原状。
         DobbyDestroy(request.target);
         return InlineOutcome::kFailed;
     }
     if (original == request.target) {
-        // Dobby 把入口本身回填成 original：入口已被改写，转发就是跳回自己。
+        // 入口被原样回填：转发就是跳回自己。
         DobbyDestroy(request.target);
         return InlineOutcome::kHookedByOther;
     }
 
-    // 先发布原始实现再算成功：替换函数可能在任何线程上立刻被调用。
+    // 先发布再算成功：替换函数可能在任何线程立刻被调用。
     if (request.publish != nullptr) {
         request.publish(original, request.context);
     }

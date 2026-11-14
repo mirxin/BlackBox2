@@ -9,7 +9,7 @@
 namespace box::io {
 namespace {
 
-// 内核在 statfs->f_flags 里塞的私有标志位，bionic 不对上层暴露。
+// 内核塞进 statfs->f_flags 的私有标志位，bionic 不对上层暴露。
 constexpr unsigned long kStatfsValidFlag = 0x0020;
 
 }  // namespace
@@ -51,7 +51,7 @@ int sys_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
     return static_cast<int>(syscall(SYS_statx, dirfd, pathname, flags, mask, buf));
 }
 
-// 内核的 f_flags 里带一个私有 ST_VALID 位，bionic 在返回前会清掉，这里保持一致。
+// bionic 在返回前清掉私有 ST_VALID 位，这里保持一致。
 int sys_statfs(const char *pathname, struct statfs *buf) {
     if (syscall(SYS_statfs, pathname, buf) != 0) {
         return -1;
@@ -100,8 +100,7 @@ int sys_remove(const char *pathname) {
     if (sys_unlink(pathname) == 0) {
         return 0;
     }
-    // 与 bionic 一致：只有 unlink 报 EISDIR 时才按目录重试，否则会把 EACCES/ENOENT
-    // 等错误覆盖成 ENOTDIR。
+    // 只在 EISDIR 时按目录重试，否则会把 EACCES/ENOENT 覆盖成 ENOTDIR。
     if (errno != EISDIR) {
         return -1;
     }
@@ -182,7 +181,7 @@ int sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     return static_cast<int>(syscall(SYS_fchmodat, dirfd, pathname, mode, flags));
 }
 
-// arm64 没有 chown/lchown/fchown 系统调用，bionic 本身就只用 fchownat 实现。
+// arm64 没有 chown/lchown 系统调用，bionic 也只经 fchownat 实现。
 int sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
                  int flags) {
     return static_cast<int>(
@@ -282,12 +281,12 @@ int sys_chdir(const char *pathname) {
 
 char *sys_getcwd(char *buf, size_t size) {
     if (buf == nullptr) {
-        // 对齐 bionic：size 为 0 时按 PATH_MAX 分配。
+        // 同 bionic：size 为 0 时按 PATH_MAX 分配。
         if (size == 0) {
             size = 4096;
         }
-        // 内核把路径长度硬限在 PATH_MAX 以内，更大的 size 只可能来自调用方的坏参数
-        // （例如把 -1 当 size）。按上限截断分配，避免一次 malloc 几十 GB 拖进 OOM。
+        // 内核把路径硬限在 PATH_MAX 内，更大的 size 只可能来自坏参数（如 -1），
+        // 按上限截断避免 malloc 几十 GB。
         constexpr size_t kMaxGetcwdAllocation = 1u << 20;
         if (size > kMaxGetcwdAllocation) {
             size = kMaxGetcwdAllocation;

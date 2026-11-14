@@ -8,12 +8,12 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 挂载、chroot、记账、交换、配额：路径直接进内核，中间没有 open/stat 可拦截，
-// 必须自己映射。都不在热点路径上，因此用 std::string 存映射结果。
+// 路径直接进内核，中间没有 open/stat 可拦截，必须自己映射。
+// 都不在热点路径上，因此用 std::string 存映射结果。
 namespace box::io {
 namespace {
 
-// 伪设备名（"none"/"tmpfs"）不是路径，只有绝对路径才映射。
+// "none"/"tmpfs" 这类伪设备名不是路径，只映射绝对路径。
 const char *redirect_absolute_only(const char *path, std::string &storage) {
     if (path == nullptr || path[0] != '/') {
         return path;
@@ -55,7 +55,6 @@ int hooked_chroot(const char *path) {
     return dispatch(pick_original(g_chroot), sys_chroot, final_path);
 }
 
-// acct(nullptr) 是关闭记账，不是路径。
 int hooked_acct(const char *pathname) {
     std::string storage;
     const char *final_path = apply_redirect(pathname, storage);
@@ -74,7 +73,6 @@ int hooked_swapoff(const char *path) {
     return dispatch(pick_original(g_swapoff), sys_swapoff, final_path);
 }
 
-// special 可以是设备路径，也可以是 "none"。
 int hooked_quotactl(int cmd, const char *special, int id, char *addr) {
     std::string storage;
     const char *final_special = redirect_absolute_only(special, storage);

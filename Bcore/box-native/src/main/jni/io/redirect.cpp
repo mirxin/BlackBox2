@@ -11,10 +11,11 @@
 #include "path_util.h"
 #include "redirect_map.h"
 
-// 重定向状态与映射入口。映射规则本身在 redirect_map.cpp（纯函数），这里只负责配置
-// 发布、快照读取，以及给 hook 用的零分配路径缓冲。
+// 配置发布、快照读取，以及给 hook 用的零分配路径缓冲。映射规则在 redirect_map.cpp。
 namespace box::io {
 namespace {
+
+constexpr size_t kPathSlots = 8;
 
 std::mutex g_config_mutex;
 int g_config_user_id = 0;
@@ -24,11 +25,10 @@ std::string g_config_external;
 std::string g_config_host;
 std::atomic<const RedirectSnapshot *> g_snapshot{nullptr};
 
-// 零分配路径槽池：每个线程 8 个 PATH_MAX 槽位，按顺序循环取用
-// （apply_redirect_buf 占 1 槽，redirect_at_path_buf 占 2 槽）。槽位会被后续调用
-// 覆盖，故不能把槽指针跨过一次深层 libc 调用保存（realpath 之类改用 std::string 版）。
+// 每线程 kPathSlots 个 PATH_MAX 槽，循环取用（apply_redirect_buf 占 1 槽，
+// redirect_at_path_buf 占 2 槽）。槽位会被后续调用覆盖。
 struct PathArena {
-    char slots[8][PATH_MAX];
+    char slots[kPathSlots][PATH_MAX];
     size_t next = 0;
 };
 
@@ -36,7 +36,7 @@ thread_local PathArena g_path_arena;
 
 char *acquire_path_slot() {
     char *slot = g_path_arena.slots[g_path_arena.next];
-    g_path_arena.next = (g_path_arena.next + 1) % 8;
+    g_path_arena.next = (g_path_arena.next + 1) % kPathSlots;
     return slot;
 }
 
@@ -71,7 +71,7 @@ void publish_snapshot_locked() {
     g_snapshot.store(snapshot, std::memory_order_release);
 }
 
-// 把相对路径解析成 guest 视角的绝对路径；已在绝对路径时原样返回。
+// 相对路径先解析成 guest 视角的绝对路径；已是绝对路径时原样返回。
 const char *resolve_absolute(const char *path, char *buffer) {
     if (path[0] == '/') {
         return path;
@@ -82,7 +82,7 @@ const char *resolve_absolute(const char *path, char *buffer) {
     return resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : nullptr;
 }
 
-// 映射结果写进 out；未命中时返回 nullptr。相对路径即使未命中也会归一成绝对路径。
+// 映射结果写进 out；未命中返回 nullptr。相对路径即使未命中也会归一成绝对路径。
 const char *redirect_path(char *out, size_t out_size, const char *path,
                           const RedirectSnapshot *config) {
     thread_local char resolved[PATH_MAX];
@@ -156,7 +156,6 @@ const char *apply_redirect(const char *path, std::string &storage) {
         return path;
     }
 
-    // 缓冲放线程局部而不是栈上：apply_redirect 是每个 io hook 的必经之路。
     thread_local char mapped[PATH_MAX];
     const char *result = redirect_path(mapped, sizeof(mapped), path, config);
     if (result == nullptr || strcmp(result, path) == 0) {
@@ -181,7 +180,7 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
 
     const char *result = redirect_path(out, out_size, path, config);
     if (result == nullptr) {
-        // 映射未命中；映射失败时 out 可能留下半截内容，明确清空。
+        // 映射未命中；中途失败时 out 可能留下半截内容，明确清空。
         out[0] = '\0';
         trace_path_map("redirect", path, nullptr);
         return path;
@@ -217,40 +216,11 @@ const char *reverse_redirect_into(const char *path, char *out, size_t out_size) 
     return reverse_map_path(path, *config, out, out_size);
 }
 
-AtPath redirect_at_path(int dirfd, const char *pathname) {
-    AtPath at;
-    at.dirfd = dirfd;
-    at.original = pathname;
-    if (pathname == nullptr) {
-        return at;
-    }
-
-    // 相对路径必须先按 dirfd 解析成 guest 视角的绝对路径，否则内核会基于真实 dirfd
-    // 解析，绕过虚拟根。
-    const std::string full = resolve_at_path(dirfd, pathname);
-    if (full.empty()) {
-        return at;
-    }
-    if (apply_redirect(full.c_str(), at.storage) != full.c_str()) {
-        at.dirfd = AT_FDCWD;
-        return at;
-    }
-
-    // 没命中映射但路径已被解析成绝对路径：保留它并把 dirfd 归一成 AT_FDCWD，保证
-    // 下发的一定是刚解析好的那条路径。
-    if (full != pathname) {
-        at.storage = full;
-        at.dirfd = AT_FDCWD;
-    }
-    return at;
-}
-
 const char *apply_redirect_buf(const char *path) {
     if (path == nullptr) {
         return path;
     }
-    // 每次调用占一个新槽：open 拿到映射结果后还会经过 open filter，回调内部若再次
-    // 进入 open，外层正在用的路径不会被覆盖。
+    // 每次占一个新槽：open filter 回调里若再次进入 open，外层路径不会被覆盖。
     return apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
 }
 
@@ -270,8 +240,7 @@ AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
         return at;
     }
 
-    const char *result = apply_redirect_into(full, mapped, PATH_MAX);
-    if (result == mapped) {
+    if (apply_redirect_into(full, mapped, PATH_MAX) == mapped) {
         at.mapped = mapped;
         at.dirfd = AT_FDCWD;
     } else if (full[0] != '\0' && strcmp(full, pathname) != 0) {

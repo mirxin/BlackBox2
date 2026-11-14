@@ -11,9 +11,14 @@ import android.os.RemoteException;
 import android.text.TextUtils;
 import android.util.Log;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileReader;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -199,34 +204,55 @@ public class BProcessManager {
      * 完全相同（{@code sh} 里再 {@code exec} 一个 {@code sh}），进 {@link #processMap}
      * 会把父进程的具名记录顶掉。
      *
-     * @param parentVpid 父进程的 vpid（native 侧上报，必然属于某个已登记的记录）
+     * @param parentVpid 父进程的 vpid（native 侧上报，必然属于某个已登记的记录；
+     *                   进程 {@code exec} 自己之后上报的会是它自己的 vpid）
      * @param pid        子进程的真实 pid（来自 SO_PEERCRED，内核可信）
-     * @return 新建的记录；父 vpid 查不到或池子已满时返回 null
+     * @return 这条 pid 的子孙记录；确实认不出这个进程、父 vpid 也查不到，或池子已满时返回 null
      */
     public ProcessRecord createChildProcess(int parentVpid, int pid) {
         if (parentVpid < 0 || pid <= 0) {
             return null;
         }
         synchronized (processLock) {
+            sweepDeadChildRecordsLocked();
+            // 同一个真实 pid 已经登记过：能对上身份就原样复用，不再另开一条记录。
+            //
+            // {@code exec} 不改 pid，所以死讯先到、注册后到的次序下平表里还留着原来那条；
+            // 另一种次序下旧连接关上时进程还没退出，{@link #onLinkClientGone} 也会把它留下。
+            // 两种情况下这次注册都来自同一个进程，沿用原记录（连同原来的 vpid 与父 vpid）
+            // 才是对的 —— 重新分配号会让同一个进程在表里出现两条，子进程池也会被每次
+            // {@code exec} 吃掉一格。
+            //
+            // 只有这次上报的父号能对上这条记录才复用：
+            //   * 等于记录自己的 vpid —— exec 之后 {@code BOX_VPID} 已被上一代镜像改写成
+            //     它自己的 vpid，新镜像是把这个号当父号报上来的（日志里满屏的
+            //     {@code parent vpid=100} 全是这种）；
+            //   * 等于记录里登记的父 vpid —— 同一条连接断了又重连。
+            // 对不上说明内核把这个 pid 回收给了另一条进程链，必须换成新记录。
+            ProcessRecord existing = findChildByPidLocked(pid);
+            if (existing != null
+                    && (existing.vpid == parentVpid || existing.parentVpid == parentVpid)) {
+                Slog.d(TAG, "child process pid " + pid + " re-registered as vpid "
+                        + existing.vpid + " (parent vpid=" + existing.parentVpid + ")");
+                return existing;
+            }
             ProcessRecord parent = findByVpidLocked(parentVpid);
             if (parent == null) {
                 Slog.w(TAG, "no process record for the parent vpid " + parentVpid
                         + "; cannot register pid " + pid);
                 return null;
             }
-            // 同一个真实 pid 重新注册（重连 / fork 后换了 vpid）：先摘掉旧的下属记录，
-            // 否则同一个进程会在平表里留下两条，子进程池也会被慢慢吃光。
-            for (ProcessRecord existing : new ArrayList<>(pidsSelfLocked)) {
-                if (!existing.isGuestRoot() && existing.pid == pid) {
-                    Slog.d(TAG, "replace the child record of pid " + pid
-                            + " (old vpid=" + existing.vpid + ")");
-                    pidsSelfLocked.remove(existing);
-                }
-            }
             int vpid = getUsingChildVpidL();
             if (vpid < 0) {
                 Slog.w(TAG, "the child vpid pool is exhausted; cannot register pid " + pid);
                 return null;
+            }
+            // 登记确实能成，才把同 pid 的旧记录换掉：上面任何一步失败时它可能还是唯一
+            // 认得这个进程的凭据，先删掉就再也回不来了。
+            if (existing != null) {
+                Slog.d(TAG, "replace the child record of pid " + pid
+                        + " (old vpid=" + existing.vpid + ")");
+                pidsSelfLocked.remove(existing);
             }
             ProcessRecord child = new ProcessRecord(parent.info, parent.processName,
                     parent.vuid, vpid, parent.callingVuid);
@@ -240,30 +266,138 @@ public class BProcessManager {
         }
     }
 
+    /** 按真实 pid 找一条子孙记录（调用方须持有 {@link #processLock}）。 */
+    private ProcessRecord findChildByPidLocked(int pid) {
+        for (ProcessRecord record : pidsSelfLocked) {
+            if (!record.isGuestRoot() && record.pid == pid) {
+                return record;
+            }
+        }
+        return null;
+    }
+
     /**
-     * link 侧报告某个 pid 的注册已经断开。
+     * 收掉内核里已经不存在的子孙记录（调用方须持有 {@link #processLock}）。
+     *
+     * <p>{@link #onLinkClientGone} 在进程还活着时不能回收记录（那是 {@code exec} 的中途），
+     * 但这样的进程也可能在 socket 关闭之后才真正退出 —— 那时不会再有任何回调，只能靠
+     * 后续的注册 / 断开事件顺手扫一遍，否则记录与 vpid 会一直占着。</p>
+     *
+     * <p>只看子孙记录：虚拟应用主进程的存活由 binder 死亡回调负责，贸然摘掉会让下一次
+     * {@link #startProcessIfNeedLocked} 把一个还活着的 stub 进程再拉起一遍。</p>
+     *
+     * <p>顺带说明为什么这里的读 {@code /proc} 可以放在 {@link #processLock} 里：它只是一次
+     * 内核态读取（不经过 binder、不经过 link socket、也不碰 {@code initLock}），而
+     * §5.7G 那条「锁内不许有慢调用」针对的是同步 binder / provider / socket 往返。
+     * 子孙记录数量级只有个位数，整段成本在微秒级。</p>
+     */
+    private void sweepDeadChildRecordsLocked() {
+        int reclaimed = 0;
+        // 按身份逐个摘：ProcessRecord.equals 是「同值即相等」，用它做批量删除可能把
+        // 另一条恰好同值的记录一起摘掉。
+        for (Iterator<ProcessRecord> it = pidsSelfLocked.iterator(); it.hasNext(); ) {
+            ProcessRecord record = it.next();
+            if (record.isGuestRoot() || isChildProcessAlive(record.pid)) {
+                continue;
+            }
+            it.remove();
+            reclaimed++;
+        }
+        if (reclaimed > 0) {
+            Slog.d(TAG, "reclaimed " + reclaimed + " child record(s) whose process is gone");
+        }
+    }
+
+    /**
+     * 判断一条子孙记录对应的真实进程是否还活着。
+     *
+     * <p>不能借 {@link #isProcessAlive}：它会先在平表里认出这条记录并直接返回 true，
+     * 而这里要问的恰恰是「表里这条记录对应的进程还在不在」。</p>
+     *
+     * <p>只看 {@code /proc/<pid>} 是否存在不够：进程退出时内核先关 fd（link socket 就是
+     * 在那一刻断的），之后才被父进程 {@code wait} 掉；只要没被收尸，{@code /proc} 条目
+     * 就一直留着。所以这里读 {@code /proc/<pid>/stat}，看最后一个 {@code ')'} 之后的
+     * 状态位 —— 僵尸（{@code Z}）与已死（{@code X}）都算不在。</p>
+     */
+    private static boolean isChildProcessAlive(int pid) {
+        if (pid <= 0) {
+            return false;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/stat"))) {
+            String stat = reader.readLine();
+            if (stat == null) {
+                return false;
+            }
+            // 格式为 "pid (comm) state ..."，comm 里可能有空格和括号，只能从最后一个 ')' 数。
+            int end = stat.lastIndexOf(')');
+            if (end < 0 || end + 2 >= stat.length()) {
+                return new File("/proc/" + pid).exists();
+            }
+            char state = stat.charAt(end + 2);
+            return state != 'Z' && state != 'X';
+        } catch (FileNotFoundException e) {
+            return false;
+        } catch (IOException e) {
+            // 读不了不一定是没了（可能是被拦），保守地退回「/proc 条目是否还在」。
+            return new File("/proc/" + pid).exists();
+        }
+    }
+
+    /**
+     * link 侧报告某个 pid 的连接已经断开。
      *
      * <p>子孙进程没有 binder 记录，{@code linkToDeath} 那条路（{@link #onProcessDie}）走不到
      * 它们身上，只能靠 link 的连接关闭事件来回收；否则子进程池会被每一条 {@code sh} 永久
      * 吃掉一格。虚拟应用主进程不在这里处理：它们的生命周期由 binder 死亡回调负责
      * （{@link #onProcessDie}），提前摘掉会让下一次 {@code startProcessIfNeedLocked}
      * 把一个还活着的 stub 进程再拉起一遍。
+     *
+     * <p>但「连接断开」不等于「进程退出」：进程 {@code exec} 自己时，上一代镜像的
+     * link socket 会随 {@code SOCK_CLOEXEC} 关闭，服务端照样读到 EOF 并回调到这里，
+     * 而进程本身活得好好的、几毫秒后就会带着新镜像重新注册。这时把记录摘掉，新镜像
+     * 就再也认不回自己的身份了 —— 它上报的父 vpid 正是刚才被摘掉的那个号
+     * （{@code BOX_VPID} 由上一代镜像按自己的 vpid 写入），于是父记录查不到、注册
+     * 被拒、退避重试、一路白等到 bootstrap 超时，启动期就是这样把主线程拖到被系统
+     * 判定无响应的。
+     *
+     * <p>所以这里只回收**进程确实已经不在**的记录：{@code /proc/<pid>} 还在就说明这是
+     * exec 的中途，记录必须留着等新镜像来复用。真退出之后没有回调可依赖，那份记录由
+     * {@link #createChildProcess} 里的 {@link #sweepDeadChildRecordsLocked} 顺手收掉。
      */
     public void onLinkClientGone(int pid) {
         if (pid <= 0) {
             return;
         }
-        List<ProcessRecord> dropped = new ArrayList<>();
+        // 先看内核再决定摘不摘：exec 会保留 pid 和进程本身，socket 却一定会关；
+        // 真退出时进程要么已经没了、要么停在僵尸态等着被收尸。
+        final boolean alive = isChildProcessAlive(pid);
+        int dropped = 0;
+        boolean kept = false;
         synchronized (processLock) {
-            for (ProcessRecord record : new ArrayList<>(pidsSelfLocked)) {
-                if (!record.isGuestRoot() && record.pid == pid) {
-                    pidsSelfLocked.remove(record);
-                    dropped.add(record);
+            if (alive) {
+                // 进程还在：这条断开只是 exec 中途换镜像，记录必须留着。
+                kept = findChildByPidLocked(pid) != null;
+            } else {
+                // 按身份逐个摘：equals 是同值语义，批量 remove 可能误伤另一条记录。
+                for (Iterator<ProcessRecord> it = pidsSelfLocked.iterator(); it.hasNext(); ) {
+                    ProcessRecord record = it.next();
+                    if (record.isGuestRoot() || record.pid != pid) {
+                        continue;
+                    }
+                    it.remove();
+                    dropped++;
                 }
             }
+            // 这条连接之后才真正退出的进程不会再有回调，顺手把那些记录一并收掉，
+            // 免得它们和各自的 vpid 一直占着表。
+            sweepDeadChildRecordsLocked();
         }
-        if (!dropped.isEmpty()) {
-            Slog.d(TAG, "reclaimed " + dropped.size() + " child record(s) of pid " + pid);
+        if (kept) {
+            Slog.d(TAG, "link of pid " + pid + " dropped while the process is alive"
+                    + " (exec); kept its records");
+        }
+        if (dropped > 0) {
+            Slog.d(TAG, "reclaimed " + dropped + " child record(s) of pid " + pid);
         }
     }
 

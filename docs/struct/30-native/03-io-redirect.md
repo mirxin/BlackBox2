@@ -26,7 +26,7 @@
 | `io/io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` 调用 + `InstallOnce` 幂等入口 |
 | `io/io_types.h`、`io/io_state.{h,cpp}`、`io/io_hooks.h` | 类型定义、配置状态（internal/external prefix、user_id、host_package）、**100 个 `HookSlot<T> g_xxx`** 与 `hooked_*` 声明 |
 | `io/hook_call.h` | `pick_original(...)`（按多个别名槽取第一个已发布的 trampoline）/ `dispatch(original, fallback, ...)`（**有 trampoline 走它，否则退回裸 syscall**） |
-| `io/redirect.h` + `io/redirect.cpp` | 配置与快照发布（`redirect_snapshot()` / `refresh_redirect_snapshot()`）、`thread_local PathArena{char slots[8][PATH_MAX]}`、`apply_redirect` 三兄弟 / `redirect_at_path` / `reverse_redirect_into` / `is_virtual_path` |
+| `io/redirect.h` + `io/redirect.cpp` | 配置与快照发布（`redirect_snapshot()` / `refresh_redirect_snapshot()`）、`thread_local PathArena{char slots[8][PATH_MAX]}`、`apply_redirect` 三兄弟 / `redirect_at_path_buf` / `reverse_redirect_into` / `is_virtual_path` |
 | `io/redirect_map.{h,cpp}` | **纯函数** `map_guest_path` / `path_is_virtual_under` / `reverse_map_path`；与 `Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java` 一一对应 |
 | `io/path_util.cpp` / `io/open_filter.{h,cpp}` | 路径拼接工具；`set_open_path_filter(OpenPathFilter)` 提供「同路径换内容」的挂点（crc 用） |
 | `io/view_filter.{h,cpp}` | 4 个过滤器（`FdStatFilter` / `FdStatxFilter` / `PathViewFilter` / `DirentHideFilter`）+ `kDirentFilterRetries = 8`，crc 视图修正层用 |
@@ -56,7 +56,7 @@ libc 调用方 (访客 so 经 GOT/PLT 进入)
         │  hooked_xxx(path, ...)
         ▼
   ┌───────────────────────────────────────────────────────────┐
-  │ 1. 重定向路径：apply_redirect_*(path) / redirect_at_path() │
+  │ 1. 重定向路径：apply_redirect_*(path) / redirect_at_path_buf()│
   │    查 redirect_snapshot() 快照 + redirect_map 纯函数         │
   │    命中 → 真实路径；未命中 → 原路径                          │
   │ 2. 可选 open_filter / view_filter 修正（crc / 同路径换内容）│

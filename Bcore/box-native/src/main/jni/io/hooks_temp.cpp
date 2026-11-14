@@ -14,21 +14,18 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 临时名字模板：libc 会反复重试同一个模板串，模板必须一开始就是虚拟路径，否则文件
-// 会落在真实 /data/data 或 /sdcard 下。映射后的真实路径与模板不等长，而调用方缓冲
-// 只装得下原模板，所以真实路径放线程局部缓冲，返回前只把随机化的尾部等长拷回。
+// libc 会反复重试同一模板串，模板必须一开始就是虚拟路径。映射后路径更长而调用方缓冲
+// 只装得下原模板，故真实路径放线程局部，返回前只把随机化尾部等长拷回。
 namespace box::io {
 namespace {
 
-// libc 要求模板尾部至少有这么多连续 'X'（bionic mktemp.c 的 MIN_X）。
+// bionic mktemp.c 的 MIN_X：尾部至少这么多连续 'X'。
 constexpr size_t kMinPlaceholders = 6;
-// 与 libc 一致的重试次数上限。
 constexpr int kAttempts = 100;
-// 与 libc 一致的候选字符集。
 constexpr char kTempAlphabet[] =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-// 映射后的模板放线程局部（hook 线程栈可能很小）；重入时放弃映射，透传原模板。
+// 放线程局部（hook 线程栈可能很小）；重入时放弃映射，透传原模板。
 struct TemplateScratch {
     char buffer[PATH_MAX];
     bool in_use = false;
@@ -43,7 +40,7 @@ public:
             return;
         }
 
-        // 随机化区域是后缀之前的连续 'X'；该长度在映射前后不变。
+        // 随机化区域是后缀之前的连续 'X'，长度在映射前后不变。
         const size_t length = strnlen(path_template, PATH_MAX);
         size_t suffix = suffix_length > 0 ? static_cast<size_t>(suffix_length) : 0;
         if (suffix > length) {
@@ -53,7 +50,7 @@ public:
         while (cursor > 0 && path_template[cursor - 1] == 'X') {
             --cursor;
         }
-        // placeholders_ 是连续 'X' 的个数；tail_ 含后缀，用于整段等长回写。
+        // tail_ 含后缀，用于整段等长回写。
         placeholders_ = length - suffix - cursor;
         tail_ = placeholders_ + suffix;
 
@@ -75,10 +72,9 @@ public:
         }
     }
 
-    // 传给 libc 的模板：命中映射时是真实路径，否则仍是调用方缓冲。
+    // 命中映射时是真实路径，否则仍是调用方缓冲。
     char *call_path() { return mapped_ ? buffer_ : original_; }
 
-    // 占位符在 call_path() 里的起始下标与个数。
     bool placeholder_offset(size_t *offset, size_t *count) const {
         if (placeholders_ == 0 || count == nullptr) {
             return false;
@@ -98,7 +94,7 @@ public:
         return true;
     }
 
-    // libc 已把随机字符写进 call_path()，把尾部等长同步回调用方缓冲。
+    // 把 libc 已随机化的尾部等长同步回调用方缓冲。
     void commit() const {
         if (!mapped_ || original_ == nullptr || buffer_ == nullptr || tail_ == 0) {
             return;
@@ -121,8 +117,7 @@ private:
     char *buffer_ = nullptr;
 };
 
-// 随机源：xorshift64，种子取时间 + pid + 线程地址。不用 rand()/random()——它们内部
-// 取锁，而这里可能在 vfork 子进程里执行。
+// xorshift64，种子=时间+pid+线程地址。不能用 rand()：它内部取锁，这里可能在 vfork 子进程。
 unsigned next_random() {
     struct timespec now{};
     syscall(__NR_clock_gettime, CLOCK_MONOTONIC, &now);
@@ -148,7 +143,7 @@ void randomize_placeholders(char *path, size_t offset, size_t count) {
     }
 }
 
-// 走 trampoline：随机化与创建交给 libc，这里只同步尾部。
+// 有 trampoline：随机化与创建交给 libc，这里只同步尾部。
 template <typename Call>
 int temp_file_via_original(char *path_template, int suffix_length, Call call) {
     TemplatePath path(path_template, suffix_length);
@@ -157,7 +152,6 @@ int temp_file_via_original(char *path_template, int suffix_length, Call call) {
     return fd;
 }
 
-// 无 trampoline 时的 mkstemp 降级实现。
 int create_temp_file(char *path_template, int suffix_length, int flags) {
     if (path_template == nullptr) {
         errno = EINVAL;
@@ -186,7 +180,6 @@ int create_temp_file(char *path_template, int suffix_length, int flags) {
     return -1;
 }
 
-// 无 trampoline 时的 mkdtemp 降级实现。
 char *create_temp_directory(char *path_template) {
     if (path_template == nullptr) {
         errno = EINVAL;
@@ -214,7 +207,7 @@ char *create_temp_directory(char *path_template) {
     return nullptr;
 }
 
-// 无 trampoline 时的 mktemp 降级实现：生成一个当前不存在的名字，不创建任何东西。
+// 只生成一个当前不存在的名字，不创建任何东西。
 char *generate_temp_name(char *path_template) {
     if (path_template == nullptr) {
         errno = EINVAL;
@@ -284,7 +277,7 @@ int hooked_mkostemps(char *path_template, int suffix_length, int flags) {
     });
 }
 
-// 契约要求返回传入的模板指针（已就地随机化），不能返回线程局部缓冲。
+// 契约要求返回传入的模板指针。
 char *hooked_mkdtemp(char *path_template) {
     auto original = pick_original(g_mkdtemp);
     if (original == nullptr) {

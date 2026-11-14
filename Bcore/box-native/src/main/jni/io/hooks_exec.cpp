@@ -18,37 +18,22 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// execve hook：把访客路径翻译成真实路径后交给内核。
-//
-// 内核不认识虚拟根，且三处信息在进入 libc 之前就被消费，必须在这里补齐：shebang
-// 解释器路径；DT_RUNPATH/RPATH（链接器直接走 syscall 找库）；访客 ELF 受 SELinux 限制
-// 不能 execute，改用 /system/bin/linker64 代跑。
-//
-// execve 常在 vfork 子进程里执行，因此只用原子读快照、.bss 缓冲和裸 syscall；需要
-// 分配的准备工作都在 prepare_exec_hook() 里完成。
+// 内核看不到虚拟根，且 shebang 解释器、DT_RUNPATH、访客 ELF 的 SELinux 执行权限都必须
+// 在进内核前补齐。execve 常跑在 vfork 子进程里，所以只碰原子量、.bss 与裸 syscall。
 namespace box::io {
 namespace {
 
-// bionic 的 linker64 支持直接调用：linker64 PROGRAM [ARGS...]。本库只构建
-// arm64-v8a，固定用 64 位链接器。
-constexpr char kSystemLinkerPath[] = "/system/bin/linker64";
-
-// argv 定长上限：宁可放弃改写（回退原样 exec）也不越界。
+constexpr char kSystemLinkerPath[] = "/system/bin/linker64";  // linker64 PROGRAM [ARGS]
 constexpr size_t kMaxArgv = 256;
-
-// 失败轨迹最多写这么多行，避免异常情况下写满磁盘。
 constexpr int kTraceLineLimit = 200;
 
 struct ExecState {
-    // 由初始化线程发布，execve 可能在任何线程上读，必须原子。
     std::atomic<bool> ready{false};
 };
 
 ExecState g_state{};
 ShimPaths g_shim{};
 
-// argv 展开工作区：放 .bss 而非栈，execve 可能跑在很小的线程栈上。进程内共享，用
-// g_argv_busy 单飞，并发 exec 时放弃改写。
 struct ArgvScratch {
     char *final_argv[kMaxArgv];
     const char *source[kMaxArgv];
@@ -59,11 +44,9 @@ struct ArgvScratch {
 ArgvScratch g_argv{};
 std::atomic<bool> g_argv_busy{false};
 
-// 失败轨迹的 fd 与已写行数：execve 可能在任何线程上失败，必须是原子的。
 std::atomic<int> g_trace_fd{-1};
 std::atomic<int> g_trace_lines{0};
 
-// 记录一次失败："pid=.. stage=.. errno=.. path=.."。只用 write(2)，不分配内存。
 void trace_exec_failure(const char *stage, int error, const char *path) {
     if (!g_state.ready.load(std::memory_order_acquire)) {
         return;
@@ -77,7 +60,6 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
         if (config == nullptr || config->internal_prefix[0] == '\0') {
             return;
         }
-        // 线程局部缓冲：调用方栈可能只剩几 KB，而并发失败线程不能互相写花。
         thread_local char trace_path[PATH_MAX];
         FixedBuffer path_writer{trace_path, sizeof(trace_path)};
         path_writer.append(config->internal_prefix);
@@ -87,11 +69,9 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
         }
         trace_fd = sys_open(trace_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
         if (trace_fd < 0) {
-            // 记下失败，免得每次 exec 失败都重新 open。
-            g_trace_fd.store(trace_fd, std::memory_order_release);
+            g_trace_fd.store(trace_fd, std::memory_order_release);  // 记住失败，别再 open
             return;
         }
-        // 两个线程同时到这里时只保留先发布的 fd，后者的立刻关掉，否则持续泄漏。
         int expected = -1;
         if (!g_trace_fd.compare_exchange_strong(expected, trace_fd,
                                                 std::memory_order_acq_rel,
@@ -126,7 +106,6 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     }
 }
 
-// 最终下发一律走裸 syscall：trampoline 在安装窗口内可能为空。
 int exec_final(const char *path, char *const argv[], char *const envp[]) {
     errno = 0;
     sys_execve(path, argv, envp);
@@ -136,7 +115,7 @@ int exec_final(const char *path, char *const argv[], char *const envp[]) {
     return -1;
 }
 
-// 组装 shebang 展开/链接器包装后的 argv。返回 false 表示超出上限，调用方回退原 argv。
+// 返回 false 表示超出 kMaxArgv，调用方回退原 argv。
 bool build_argv(const ExecFileInfo &info, const char *program,
                 const char *interpreter, bool expand_script, bool load_is_guest,
                 char *const argv[], const char **program_to_load) {
@@ -144,14 +123,12 @@ bool build_argv(const ExecFileInfo &info, const char *program,
     size_t argc = 0;
 
     if (expand_script) {
-        // 等价于内核的 shebang 展开：argv = [interp, (arg), script, argv[1..]]。
         source[argc++] = interpreter;
         if (info.argument[0] != '\0') {
             source[argc++] = info.argument;
         }
         source[argc++] = program;
     } else {
-        // 直接执行的访客 ELF：argv[0] 由链接器当作要加载的程序。
         source[argc++] = *program_to_load;
     }
 
@@ -162,7 +139,7 @@ bool build_argv(const ExecFileInfo &info, const char *program,
         source[argc++] = argv[i];
     }
 
-    // 访客 ELF 前面插入系统链接器，程序看到的 argv 仍是 [PROGRAM, ARGS...]。
+    // 程序看到的 argv 仍是 [PROGRAM, ARGS...]，linker64 只是被插到最前面。
     if (load_is_guest) {
         if (argc + 2 >= kMaxArgv) {
             return false;
@@ -188,10 +165,8 @@ void prepare_exec_hook() {
         return;
     }
 
-    // 先发布完整快照，保证 hook 上线后读到的是完整配置。
     refresh_redirect_snapshot();
 
-    // dladdr 拿到本库自身路径：实体库直接用，APK 内路径则解包到私有目录。
     Dl_info info{};
     if (dladdr(reinterpret_cast<void *>(&hooked_execve), &info) != 0 &&
         info.dli_fname != nullptr) {
@@ -202,8 +177,7 @@ void prepare_exec_hook() {
 }
 
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {
-    // 下面的探测会改写 errno，失败回退必须让调用方看到内核的真实错误。
-    const int entry_errno = errno;
+    const int entry_errno = errno;  // 下面的探测会改 errno，回退时还原
 
     if (pathname == nullptr) {
         errno = EFAULT;
@@ -214,13 +188,13 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         return sys_execve(pathname, argv, envp);
     }
 
-    // 工作区被占用时退回原样 execve，不踩坏对方的 argv/env。
+    // g_argv 是进程级共享的，抢不到就放弃改写。
     if (g_argv_busy.exchange(true, std::memory_order_acquire)) {
         errno = entry_errno;
         return sys_execve(pathname, argv, envp);
     }
 
-    // 成功的 execve 不会返回，所以标志必须在 syscall 之前清掉。
+    // 成功的 execve 不返回，标志必须在 syscall 之前清。
     auto finish = [](const char *target, char *const final_argv[],
                      char *const final_envp[], int saved_errno) -> int {
         g_argv_busy.store(false, std::memory_order_release);
@@ -228,7 +202,6 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         return exec_final(target, final_argv, final_envp);
     };
 
-    // 1. 程序路径与 shebang 解释器
     const char *program =
             apply_redirect_into(pathname, g_argv.mapped_program, PATH_MAX);
     const bool program_is_guest = is_virtual_path(program);
@@ -248,25 +221,20 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         interpreter_is_elf = is_elf_file_fast(interpreter);
     }
 
-    // 脚本或解释器任一是访客路径就必须自行展开 shebang：内核无法 exec 虚拟路径下的
-    // 解释器，且会被 SELinux 拦住虚拟路径下的脚本。
+    // 解释器或脚本在虚拟树里，内核执行不了，shebang 必须自己展开。
     const bool expand_script =
             is_script && interpreter != nullptr && (program_is_guest || interpreter_is_guest);
 
-    // 真正被加载的文件，以及它是否是虚拟树里的 ELF（需要系统链接器代跑）。
     const char *program_to_load = expand_script ? interpreter : program;
     const bool load_is_guest =
             expand_script ? (interpreter_is_guest && interpreter_is_elf)
                           : (program_is_guest && program_is_elf);
-    // 链接器包装前先记住访客 ELF 本身，RUNPATH 要从它里面读。
     const char *guest_elf = load_is_guest ? program_to_load : nullptr;
 
-    // argv 为空时保持内核原语义（EFAULT），不做包装。
     if (argv == nullptr) {
         return finish(program_to_load, nullptr, envp, entry_errno);
     }
 
-    // 2. argv 展开
     char *const *effective_argv = argv;
     if (expand_script || load_is_guest) {
         if (!build_argv(info, program, interpreter, expand_script, load_is_guest, argv,
@@ -277,22 +245,8 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_argv = g_argv.final_argv;
     }
 
-    // 3. 环境变量：注入 shim 与 BOX_VPID。
-    //
-    // 触发条件有两条，缺一不可：
-    //   a) 要执行的东西在访客路径下（program_is_guest / interpreter_is_guest）：
-    //      这种进程必须带 hook，否则会直接看到虚拟路径而失败；
-    //   b) 本进程自己就是虚拟进程（redirect 快照里有 internal_prefix）。
-    //
-    // (b) 是后加的，对应「vmpreload 要覆盖 vapp 的所有子孙」这条需求：
-    // 虚拟应用是由 zygote fork 出来的，它的环境里**没有** LD_PRELOAD（本库是被
-    // System.loadLibrary 通过 DT_NEEDED 拉进来的），所以它 exec 出来的系统程序
-    // （sh / logcat / grep / toybox……）路径不在虚拟树里，(a) 不会成立 ——
-    // 于是这些进程拿不到 hook，既不会被重定向，也注册不到宿主（正是真机上
-    // 「只显示了 4 个进程」的另一半原因）。
-    // 虚拟进程的子孙一律视为同一条链上的进程：只继承一个 BOX_VPID（子进程凭它向
-    // link service 取回完整 clientconfig），于是 exec 之后构造函数会重新跑一遍模块、
-    // 由 link 的 socket 通道重新注册并按 vpid 拿回目录前缀等配置。
+    // 访客目标要带 hook 才能看见虚拟路径；虚拟进程 exec 系统程序时，子孙进程没有
+    // LD_PRELOAD，只能靠 BOX_VPID 让构造函数重新取回 clientconfig。
     const RedirectSnapshot *snapshot = redirect_snapshot();
     const bool virtual_process =
             snapshot != nullptr && snapshot->internal_prefix[0] != '\0';
@@ -306,7 +260,6 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
     char *const *effective_envp = build_exec_env(request);
     if (effective_envp == nullptr) {
         if (request.inject_guest) {
-            // 注入失败通常是表溢出：沿用原 envp 至少能跑，但要留下轨迹。
             trace_exec_failure("env-overflow", E2BIG, program_to_load);
         }
         effective_envp = envp;

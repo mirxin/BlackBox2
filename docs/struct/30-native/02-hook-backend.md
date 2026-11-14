@@ -17,12 +17,12 @@
 | `hook/hook_config.h` | **唯一后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选，**必配**）+ `config::kPltFramework`（`kNone`/`kBytehook`/`kLsplt`，可选）+ `kPltScopeAll` |
 | `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall) -> bool` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底**。含 `HookInstall` / `InlineOutcome`、配置查询函数、`g_entries` 入口补丁记录 |
 | `hook/dobby/dobby_backend.{h,cpp}` | inline 后端 A：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
-| `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，`call_once`）/ `shadowhook_ready` / `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；按 errno 分类打日志：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
+| `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，`call_once`）/ `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；按 errno 分类打日志：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；靠 ShadowHook 的 dl-init 监视自动覆盖新加载的 so |
 | `hook/lsplt/lsplt_backend.{h,cpp}` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev, inode) 定位目标 ELF，**没有 dl-init 监视**，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交；`callee` 与 `backup` 都忽略 |
 | `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单的**唯一存放点**是 `config/framework_config`（宿主 Link Service 下发），被 `syscall/syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
 | `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")` + `dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装） |
-| `hook/README.md` / `hook/docs.md` | 机制层自带的设计说明（`docs.md` §9/§11/§12 讲 `InlineOutcome` 与 0.8.10 事故） |
+| `hook/README.md` | 机制层定位一句话（设计细节在本文） |
 
 ## 两个独立槽位、四个后端
 
@@ -158,7 +158,7 @@ enum class InlineOutcome { kFailed, kInstalled, kAlreadyHooked, kHookedByOther }
 ## 硬约束 / 陷阱（速查）
 
 - 新增 `.cpp` 必须同步改 `Bcore/box-native/src/main/jni/CMakeLists.txt` 的 `BOX_HOOK_SOURCES`，否则链接期 undefined。
-- 普通符号**只装 PLT**；只有 `force_inline` 与 PLT 整表兜底才走 inline。inline 槽位必须配置（`kNone` = 配置错误，什么都不装）。改 `hook_config.h` 前先读 `hook/docs.md` §9/§11/§12。
+- 普通符号**只装 PLT**；只有 `force_inline` 与 PLT 整表兜底才走 inline。inline 槽位必须配置（`kNone` = 配置错误，什么都不装）。改 `hook_config.h` 前先读本文「两个独立槽位、四个后端」与「`InlineOutcome`」两节。
 - 后端切换只改 `hook_config.h` 常量重编，**不要**加 Gradle 属性 / CMake 缓存变量。
 - 三条腿都不许把「已改写的入口」当原始实现发布（`HookSlot::publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进槽 → 自递归）。
 - `find_package(bytehook)` / `find_package(shadowhook)` / `find_package(lsplt)` 三个都要写；`app/build.gradle` 两条 `pickFirsts.add` 不能删（LSPlt 的 AAR 只带 prefab、没有 `jni/`，不需要第三条）。

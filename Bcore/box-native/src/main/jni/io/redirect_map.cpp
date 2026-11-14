@@ -4,10 +4,8 @@
 
 #include "io_util.h"
 
-// guest 路径到真实路径的映射规则。
-//
-// 与 Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java 一一对应：
-// 两边的映射分支必须同步修改，否则 Java 侧与 native 侧看到的路径不一致。
+// guest 路径 → 真实路径的映射规则，纯函数。
+// 与 Bcore/box-share/.../PathRedirect.java 一一对应，两边的分支必须同步修改。
 namespace box::io {
 namespace {
 
@@ -37,7 +35,7 @@ bool has_boundary(const char *path, const char *prefix) {
     return path[length] == '\0' || path[length] == '/';
 }
 
-// path 严格位于 root 之下（不含 root 本身）；root 为空或 "/" 时不成立。
+// 严格位于 root 之下（不含 root 本身）；root 为空或 "/" 时不成立。
 bool strictly_under(const char *path, const char *root) {
     if (root == nullptr || root[0] == '\0' || strcmp(root, "/") == 0) {
         return false;
@@ -53,7 +51,7 @@ bool under_or_equal(const char *path, const char *root) {
     return has_boundary(path, root);
 }
 
-// prefix 后面紧跟十进制 uid 时返回 uid 之后的位置，否则返回 nullptr。
+// prefix 后紧跟十进制 uid 时返回 uid 之后的位置，否则 nullptr。
 const char *uid_end(const char *path, const char *prefix) {
     const size_t length = strlen(prefix);
     if (strncmp(path, prefix, length) != 0) {
@@ -82,12 +80,8 @@ bool is_real_apk_name(const char *path) {
            strcmp(name + length - 4, ".apk") == 0;
 }
 
-// /data/app/~~<hash>/<包名>-<后缀>/oat 及其下所有内容必须按真实路径打开。
-//
-// ART 从 dex_location 推导 oat/vdex 位置（OatFileAssistant::DexLocationToOdexFilename）：
-//   <apk目录>/oat/<isa>/<base>.odex（vdex 同目录同名）。
-// 系统安装时已为每个应用生成好这些产物。放进虚拟树只会得到 ENOENT，ART 于是退化为直接读
-// APK 里的 dex，丢掉「已验证 + quickened」的 vdex 和编译代码。
+// /data/app/~~<hash>/<包名>-<后缀>/oat 及其下按真实路径打开：ART 由 dex_location 推导出
+// <apk目录>/oat/<isa>/<base>.odex，映射进虚拟树只会 ENOENT，进而丢掉已验证的 vdex。
 // 与 Java 侧 PathRedirect.isRealOatPath 同步修改。
 bool is_real_oat_path(const char *path) {
     constexpr const char kPrefix[] = "/data/app/~~";
@@ -95,22 +89,19 @@ bool is_real_oat_path(const char *path) {
     if (strncmp(path, kPrefix, kPrefixLength) != 0) {
         return false;
     }
-    const char *cursor = path + kPrefixLength;
-    // 第 1 段：hash（到下一个 '/'）
-    cursor = strchr(cursor, '/');
+    // 跳过 hash 段与 <包名>-<后缀> 段，第三段必须正好是 "oat"。
+    const char *cursor = strchr(path + kPrefixLength, '/');
     if (cursor == nullptr) {
         return false;
     }
-    // 第 2 段：<包名>-<后缀>
     cursor = strchr(cursor + 1, '/');
     if (cursor == nullptr) {
         return false;
     }
-    // 第 3 段必须正好是 "oat"
     return has_boundary(cursor, "/oat");
 }
 
-// alias 命中时返回其后的部分（含 '\0' 或 '/'）。
+// alias 命中时返回其后的部分（'\0' 或 '/' 开头），否则 nullptr。
 const char *alias_suffix(const char *path, const char *alias) {
     const size_t length = strlen(alias);
     if (strncmp(path, alias, length) != 0) {
@@ -119,7 +110,7 @@ const char *alias_suffix(const char *path, const char *alias) {
     return path[length] == '\0' || path[length] == '/' ? path + length : nullptr;
 }
 
-// 宿主包自己的目录必须保持真实路径：虚拟根就坐落在宿主数据目录之下。
+// 宿主包自己的目录必须保持真实：虚拟根就坐落在宿主数据目录之下。
 bool belongs_to_host(const char *path, const char *host_package) {
     if (host_package == nullptr || host_package[0] == '\0') {
         return false;
@@ -153,7 +144,7 @@ bool map_guest_path(const char *path, const RedirectSnapshot &config, char *out,
     if (path == nullptr || path[0] != '/' || out == nullptr || out_size == 0) {
         return false;
     }
-    // 已经是虚拟树内的路径，以及宿主从 APK 直接映射的路径，都不再改写。
+    // 已在虚拟树内 / 已是真实路径 / 属于宿主自己 / 必须按真实路径处理的 APK-oat。
     if (strstr(path, kVirtualMarker) != nullptr ||
         strstr(path, kVirtualFilesMarker) != nullptr) {
         return false;
@@ -191,7 +182,7 @@ bool map_guest_path(const char *path, const RedirectSnapshot &config, char *out,
         sink.append(config.internal_prefix);
         sink.append(path);
     } else if (has_internal && has_boundary(path, kDataData)) {
-        // /data/data/<pkg> -> <internal>/data/user/<uid>/<pkg>
+        // /data/data/<pkg> → <internal>/data/user/<uid>/<pkg>
         sink.append(config.internal_prefix);
         sink.append(kDataUser);
         sink.append("/");

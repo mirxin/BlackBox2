@@ -1,7 +1,6 @@
 #include "bytehook_backend.h"
 
 #include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include <atomic>
@@ -9,11 +8,11 @@
 #include <new>
 
 #include <bytehook.h>
-#include <shadowhook.h>
 
-#include "hook/self_libraries.h"
+#include "config/framework_config.h"
 #include "hook/shadowhook/shadowhook_backend.h"
 #include "log.h"
+#include "syscall/syscall_scan.h"
 
 namespace box::hook {
 namespace {
@@ -21,83 +20,16 @@ namespace {
 std::once_flag g_init_once;
 std::atomic<bool> g_ready{false};
 
-// ByteHook 的 hooked 回调是异步的（每个新加载的 ELF 都会再触发一次），回调参数必须
-// 活到进程结束，故这条记录故意不释放。
+// 长期任务：之后每个新加载的 ELF 都可能回调，记录必须活到进程结束。
 struct TaskRecord {
     const char *symbol = nullptr;
-    std::atomic<size_t> patched{0};   // 已成功改写的 GOT 项数量（status == OK 的回调次数）。
-    // 放行的候选调用者数量，用于区分两种 patched == 0：0 表示还没遇到该打补丁的 so
-    // （正常，长期任务后续补上）；>0 表示有候选但一个 GOT 都没改（需重试）。
+    std::atomic<size_t> patched{0};
+    // 放行的候选调用者数：区分「还没有 so 引用该符号」与「有候选却一个 GOT 都没改」。
     std::atomic<size_t> candidates{0};
 };
 
-// 调用者路径是否允许打补丁（只在 kPltScopeAll == false 时使用）。判据与 syscall 模块
-// 的 is_app_so_path() 一致，单独实现一份以保持 hook/ 不反向依赖 syscall/（见
-// syscall/syscall_scan.cpp 的同名逻辑，两边要一起改）。
-bool caller_is_guest_so(const char *path) {
-    if (path == nullptr || path[0] != '/') {
-        return false;
-    }
-
-    // 去掉 " (deleted)" 尾巴：已被替换/删除的映射仍应参与判断。缓冲放 thread_local
-    // 而非栈上：本函数在 linker 的 dlopen 路径里被回调，那条路径可用栈不大。
-    thread_local char normalized[PATH_MAX];
-    const char *deleted = strstr(path, " (deleted)");
-    const size_t keep =
-        deleted != nullptr ? static_cast<size_t>(deleted - path) : strlen(path);
-    if (keep == 0 || keep + 1 > sizeof(normalized)) {
-        return false;
-    }
-    memcpy(normalized, path, keep);
-    normalized[keep] = '\0';
-
-    // 判据与 syscall/syscall_scan.cpp 的 path_has_shared_object_suffix 一致：只接受
-    // foo.so 与 foo.so.N(.N)，".so" 只是文件名一部分的不算（如 libfoo.so.bak）。
-    {
-        const char *dot = strstr(normalized, ".so");
-        if (dot == nullptr) {
-            return false;
-        }
-        const char *cursor = dot + 3;
-        if (*cursor != '\0') {
-            if (*cursor != '.') {
-                return false;
-            }
-            for (++cursor; *cursor != '\0'; ++cursor) {
-                if ((*cursor < '0' || *cursor > '9') && *cursor != '.') {
-                    return false;
-                }
-            }
-        }
-    }
-
-    static const char *const kSystemPrefixes[] = {
-        "/apex/", "/system/", "/system_ext/", "/vendor/", "/product/", "/odm/",
-        "/oem/",  "/bionic/", "/data/asan/", "/data/nativetest/",
-        "/data/nativetest64/", "/data/local/tmp/", "/sbin/", "/bin/", "/lib/",
-        "/lib64/", "/usr/lib/", "/usr/lib64/",
-    };
-    for (const char *prefix : kSystemPrefixes) {
-        if (strncmp(normalized, prefix, strlen(prefix)) == 0) {
-            return false;
-        }
-    }
-
-    // 框架自有目录：插件缓存、虚拟系统镜像、访客 shim。
-    // 名单来自 config/framework_config（宿主可下发，见那里的说明）。
-    if (box::config::is_owned_directory(normalized)) {
-        return false;
-    }
-
-    const char *slash = strrchr(normalized, '/');
-    return !is_self_library(slash != nullptr ? slash + 1 : normalized);
-}
-
-// 把新发布的自家库补登记到 ByteHook 的忽略表。由 config 的发布监听者调用，
-// 运行在发布线程上（service 的注册读线程 / Java 侧下发线程），只做一次入库登记。
 void refresh_self_libraries() {
     if (!g_ready.load(std::memory_order_acquire)) {
-        // 还没初始化：ensure_initialized() 自己会把当时的整份名单登记一遍。
         return;
     }
     for (size_t i = 0; i < box::config::self_library_count(); ++i) {
@@ -109,34 +41,20 @@ void refresh_self_libraries() {
 }
 
 void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
-                     const char *caller_path_name, const char *sym_name,
-                     void * /*new_func*/, void *prev_func, void *arg) {
+                     const char * /*caller_path_name*/, const char * /*sym_name*/,
+                     void * /*new_func*/, void * /*prev_func*/, void *arg) {
     auto *record = static_cast<TaskRecord *>(arg);
-    switch (status_code) {
-        case BYTEHOOK_STATUS_CODE_OK:
-            record->patched.fetch_add(1, std::memory_order_relaxed);
-            // LOGD("hook plt: %s <- %s", sym_name,
-            //      caller_path_name != nullptr ? caller_path_name : "?");
-            break;
-        case BYTEHOOK_STATUS_CODE_ORIG_ADDR:
-            // MANUAL 模式下 ByteHook 在改写 GOT 前把原地址递过来。本项目的原始实现来自
-            // 调用方 dlsym 结果（不依赖链接器次序），这里只记录。
-            // LOGD("hook plt: %s orig=%p from %s", sym_name, prev_func,
-            //      caller_path_name != nullptr ? caller_path_name : "?");
-            break;
-        default:
-            // NOSYM / READ_ELF 是常态（该 ELF 没引用这个符号），bytehook 自己会吞掉。
-            // 其余错误码只说明这个 GOT 槽没改成，长期任务会在下个 ELF 上继续尝试。
-            break;
+    if (status_code == BYTEHOOK_STATUS_CODE_OK) {
+        record->patched.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
 bool caller_allowed(const char *caller_path_name, void *arg) {
     auto *record = static_cast<TaskRecord *>(arg);
     if (caller_path_name == nullptr || caller_path_name[0] == '[') {
-        return false;  // [vdso] / [anon:...]
+        return false;
     }
-    if (!caller_is_guest_so(caller_path_name)) {
+    if (!box::syscall_hook::is_app_so_path(caller_path_name)) {
         return false;
     }
     record->candidates.fetch_add(1, std::memory_order_relaxed);
@@ -145,42 +63,24 @@ bool caller_allowed(const char *caller_path_name, void *arg) {
 
 bool ensure_initialized() {
     std::call_once(g_init_once, [] {
-        // PLT 腿的 debug 日志由 BOX_HOOK_DEBUG 控制，该 env 已在清理依赖时移除，
-        // 此处恒为关闭（生产环境本就该静默，避免冲刷 logcat）。
-        constexpr bool debug = false;
-
-        // 必须先初始化 ShadowHook：ByteHook 用它的 dl-init/dl-fini 回调监视新加载的
-        // ELF，而那些回调只有 sh_linker_init() 挂好 soinfo::call_constructors /
-        // call_destructors 后才会触发，纯 native 场景没人替我们调它。走
-        // shadowhook_prepare() 而非直接 shadowhook_init()：与 inline 后端共用同一个
-        // call_once，谁先调谁完成；ShadowHook 只认第一次 init，重复调用安全。
+        // ByteHook 的 dl-init 监视建立在 ShadowHook 的 linker 模块上。
         if (!shadowhook_prepare()) {
             LOGE("hook backend: shadowhook_init failed; PLT hook disabled");
             return;
         }
 
-        // MANUAL 模式：GOT 槽直接改成 new_func，原始实现经 hooked 回调（ORIG_ADDR）
-        // 交出。AUTOMATIC 转发走 ByteHook 自己的 per-thread 帧栈，要求每个替换函数都
-        // 带 BYTEHOOK_STACK_SCOPE()，与「从 HookSlot 取原始地址转发」不兼容。
-        const int status = bytehook_init(BYTEHOOK_MODE_MANUAL, debug);
+        // MANUAL：GOT 槽直接写 new_func。AUTOMATIC 要求替换函数自带 BYTEHOOK_STACK_SCOPE()。
+        const int status = bytehook_init(BYTEHOOK_MODE_MANUAL, /*debug=*/false);
         if (status != BYTEHOOK_STATUS_CODE_OK) {
             LOGE("hook backend: bytehook_init failed: %d", status);
             return;
         }
+        // 别人已按其它模式初始化过：GOT 里是 hub trampoline，继续装会撑爆帧栈。
         if (bytehook_get_mode() != BYTEHOOK_MODE_MANUAL) {
-            // 进程里已经有人用其它模式初始化过 ByteHook（Java 层或另一个模块）。那种
-            // 模式下 GOT 写的是 hub trampoline，替换函数必须自己压/弹帧栈，继续装只会
-            // 把帧栈撑满，因此在 PLT 侧整体退让。
             return;
         }
 
-        // 永远不要给自己打补丁：ByteHook / ShadowHook 自己也在用 GOT，libvmpreload 是
-        // hook 本体，换掉它的 GOT 等于自己调自己。传 basename 即可：
-        // bh_linker_elf_is_match() 对不含 '/' 的名字用 ends_with 匹配，同一份库解包到
-        // 不同目录都会被忽略。返回 0 才算成功，非 0 都是 IGNORE(25)。
-        //
-        // 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期
-        // 兜底）。运行期新下发的条目由下面的 publish 监听者补登记。
+        // 不给自己打补丁：换掉 libvmpreload 的 GOT 等于自己调自己。
         for (size_t i = 0; i < box::config::self_library_count(); ++i) {
             const char *library = box::config::self_library_at(i);
             if (library != nullptr) {
@@ -189,8 +89,6 @@ bool ensure_initialized() {
         }
 
         g_ready.store(true, std::memory_order_release);
-        // 名单是运行期可下发的：service 之后补进来的自家库也要补一次 ignore，
-        // 否则它会被当成访客 so 打 GOT 补丁。监听者只登记一次，回调里不再回调 Java。
         box::config::set_publish_listener(&refresh_self_libraries);
     });
     return g_ready.load(std::memory_order_acquire);
@@ -202,12 +100,10 @@ bytehook_stub_t create_task(TaskRecord *record, const HookInstall &request) {
     }
     void *replacement = reinterpret_cast<void *>(request.replacement);
     if constexpr (config::kPltScopeAll) {
-        // 全部 ELF：已加载的 + 以后加载的。传 callee 更保险——ByteHook 会校验 GOT 旧值
-        // 确实指向该库导出的同一函数，避免改掉「同名但不是这个库」的槽。
+        // 传 callee：ByteHook 会校验 GOT 旧值确实指向该库导出的同一函数。
         return bytehook_hook_all(request.callee, record->symbol, replacement,
                                  &hooked_callback, record);
     } else {
-        // 只给访客 so 打补丁：长期任务，每个新加载的 ELF 都会过一次 filter。
         return bytehook_hook_partial(&caller_allowed, record, request.callee,
                                      record->symbol, replacement, &hooked_callback,
                                      record);
@@ -215,10 +111,6 @@ bytehook_stub_t create_task(TaskRecord *record, const HookInstall &request) {
 }
 
 }  // namespace
-
-bool bytehook_ready() noexcept {
-    return g_ready.load(std::memory_order_acquire);
-}
 
 bool bytehook_prepare() noexcept {
     return ensure_initialized();
@@ -241,27 +133,22 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
 
     bytehook_stub_t stub = create_task(record, request);
 
-    // 被调用者解析不出导出地址时 ByteHook 会把整个 task 丢掉，现象是「有候选调用者，
-    // 却一个 GOT 都没改」。这时去掉被调用者限定重试一次：符号名仍能定位 GOT 槽，只是
-    // 少了「这个槽确实指向 libc」的校验。
+    // callee 解析不出导出地址时 ByteHook 会丢掉整个 task：有候选却零改写时去掉 callee 重试。
     if (stub != nullptr && request.callee != nullptr &&
         record->patched.load(std::memory_order_relaxed) == 0 &&
         record->candidates.load(std::memory_order_relaxed) > 0) {
         bytehook_unhook(stub);
-
-        // 计数清零，让后面的日志反映重试这一轮的真实结果。
         record->patched.store(0, std::memory_order_relaxed);
         record->candidates.store(0, std::memory_order_relaxed);
 
-        HookInstall retry_request = request;
-        retry_request.callee = nullptr;
-        bytehook_stub_t retry = create_task(record, retry_request);
-        if (retry != nullptr) {
-            stub = retry;
-        } else {
+        HookInstall retry = request;
+        retry.callee = nullptr;
+        bytehook_stub_t retried = create_task(record, retry);
+        if (retried == nullptr) {
             LOGE("hook plt: %s retry failed", request.symbol);
             return 0;
         }
+        stub = retried;
     }
 
     if (stub == nullptr) {
@@ -272,10 +159,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         *registered = true;
     }
 
-    // 原始实现由调用方 dlsym 得到：它就是该库导出的入口，比从 GOT 读旧值更可靠——旧值
-    // 取决于链接器解析顺序，且「同一符号被别的框架先改过」时会指到别人的代理函数。
-    // 调用方在入口可能已被改写时会把 publish 置空（见 hook_backend.cpp 的 install_plt_leg）；
-    // 这里再兜一层：发布结果等于替换实现本身就一定不是原始实现，转发即自递归。
+    // 原始实现取调用方 dlsym 的库导出入口：GOT 旧值取决于链接顺序，可能已被他人换成代理。
     if (request.publish != nullptr && request.target != nullptr) {
         if (request.target == reinterpret_cast<void *>(request.replacement)) {
             LOGE("hook plt: %s: refusing to publish the replacement itself as the "

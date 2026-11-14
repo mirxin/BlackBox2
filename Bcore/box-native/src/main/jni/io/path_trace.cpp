@@ -1,3 +1,5 @@
+#include "path_trace.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -6,18 +8,15 @@
 #include <atomic>
 
 #include "io_util.h"
-#include "path_trace.h"
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 映射轨迹实现。关闭时每条记录只花一次原子读；打开后写
-// <internal_prefix>/path_trace.log，失败也不影响被 hook 的调用。
 namespace box::io {
 namespace {
 
 constexpr int kTraceLineLimit = 20000;
 
-// 缓冲放 .bss 而非线程局部：纯诊断代码，不值得给每个线程多加十几 KB。
+// 放 .bss 而非线程局部：纯诊断代码，不值得给每个线程多加十几 KB。
 struct TraceScratch {
     char log_path[PATH_MAX];
     char line[PATH_MAX * 2 + 96];
@@ -54,7 +53,7 @@ int trace_fd() {
     if (opened < 0) {
         return -1;
     }
-    // 并发创建时只保留先发布的 fd，后到的立刻关掉，避免持续泄漏。
+    // 并发创建时只保留先发布的 fd，后到的立刻关掉。
     int expected = -1;
     if (g_trace_fd.compare_exchange_strong(expected, opened, std::memory_order_acq_rel,
                                            std::memory_order_acquire)) {
@@ -104,12 +103,11 @@ void trace_path_map(const char *op, const char *from, const char *to) {
     if (g_trace_lines.load(std::memory_order_relaxed) >= kTraceLineLimit) {
         return;
     }
-    // 缓冲是进程共享的：被占用时直接丢这条记录，绝不等待。
+    // 缓冲是进程共享的：被占用时丢这条记录，绝不等待（vfork 里等会卡死父进程）。
     if (g_scratch_busy.exchange(true, std::memory_order_acquire)) {
         return;
     }
 
-    // 调用方（可能是 vfork 子进程里的 open）依赖 errno，这里必须原样还回去。
     const int saved_errno = errno;
     write_record(op, from, to);
     errno = saved_errno;

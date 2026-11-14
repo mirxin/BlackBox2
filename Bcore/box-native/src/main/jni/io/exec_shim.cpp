@@ -14,11 +14,8 @@
 #include "log.h"
 #include "syscall_util.h"
 
-// shim 物化：把 libvmpreload.so 及其依赖落到磁盘上的真实路径。
-// useLegacyPackaging=false 时原生库只在 base.apk 内，dladdr() 给出
-// ".../base.apk!/lib/arm64-v8a/libvmpreload.so"，而 LD_PRELOAD 必须是真实路径。
-// AGP 按 STORED（不压缩）写入，所以解包就是按 local header 偏移原样拷贝；遇到压缩
-// 条目直接放弃。
+// 把 libvmpreload.so 落到磁盘真实路径：useLegacyPackaging=false 时原生库只在 APK 内。
+// AGP 按 STORED 写入，解包即按 local header 偏移原样拷贝；压缩条目放弃。
 namespace box::io {
 namespace {
 
@@ -26,7 +23,7 @@ constexpr char kShimLibraryName[] = "libvmpreload.so";
 constexpr char kApkEntryMarker[] = "!/";
 constexpr size_t kZipNameCapacity = 512;
 constexpr size_t kZipChunkSize = 4096;
-// EOCD 固定 22 字节 + 最多 65535 字节注释。
+// EOCD 22 字节 + 最多 65535 字节注释。
 constexpr size_t kZipTailCapacity = 65557;
 
 const char *const kAbiDirectories[] = {
@@ -54,7 +51,7 @@ bool join_path(char *out, size_t capacity, const char *directory, const char *na
     return writer.ok;
 }
 
-// 已解包的库是否仍对应当前 APK：大小一致且不比 APK 旧。
+// 大小一致且不比 APK 旧。
 bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
     struct stat info {};
     if (sys_fstatat(AT_FDCWD, path, &info, 0) != 0) {
@@ -66,11 +63,7 @@ bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
     return info.st_mtime >= apk_mtime;
 }
 
-// 条目名是否是需要解包的原生库（APK 内形如 lib/<abi>/<libname>）。
-//
-// 名单来自 config/framework_config（宿主 Link Service 下发，未下发时用编译期兜底
-// 表）。缺失条目会被跳过（例如静态 STL 时没有 libc++_shared.so），所以多列无害，
-// 但少列一定会出事 —— 见那里 kBootstrapShimLibraries 的注释。
+// 名单来自 config/framework_config。多列只会被跳过，少列一定会出事。
 bool zip_entry_is_shim_library(const char *name, size_t length) {
     const size_t count = box::config::shim_library_count();
     for (size_t index = 0; index < count; ++index) {
@@ -87,7 +80,7 @@ bool zip_entry_is_shim_library(const char *name, size_t length) {
     return false;
 }
 
-// 按 local header 偏移把一条 STORED 条目拷出来。
+// 按 local header 偏移拷一条 STORED 条目。
 bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t size,
                        const char *destination) {
     if (method != 0) {
@@ -104,7 +97,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     const off_t data_offset = static_cast<off_t>(local_offset) + 30 +
                               zip_u16(header + 26) + zip_u16(header + 28);
 
-    // 写临时文件再 rename：目标文件 0500 不可写，直接 O_TRUNC 会 EACCES。
+    // 临时文件 + rename：目标 0500 不可写，直接 O_TRUNC 会 EACCES。
     char temporary[PATH_MAX];
     {
         FixedBuffer writer{temporary, sizeof(temporary)};
@@ -156,7 +149,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         sys_unlink(temporary);
         return false;
     }
-    // 与旧文件保持同样的权限（只读 + 可执行）。
+    // 0500：只读 + 可执行。
     sys_chmod(temporary, 0500);
     if (sys_renameat(AT_FDCWD, temporary, AT_FDCWD, destination) != 0) {
         sys_unlink(temporary);
@@ -165,7 +158,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     return true;
 }
 
-// 遍历 APK 中央目录，把 shim 及其依赖解到 shim_dir；至少解出 shim 本体才算成功。
+// 至少解出 shim 本体才算成功。
 bool materialize_shim(const char *apk_path, const char *shim_dir) {
     if (sys_mkdir(shim_dir, 0700) != 0 && errno != EEXIST) {
         return false;
@@ -193,7 +186,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
         return false;
     }
 
-    // 从尾往前找 EOCD（注释里可能出现同样的魔数，取最后一个才安全）。
+    // 从尾往前找 EOCD：注释里可能出现同样的魔数，取最后一个。
     size_t eocd = static_cast<size_t>(-1);
     for (size_t i = tail_length; i >= 22; --i) {
         if (zip_u32(tail + i - 22) == 0x06054b50u) {
@@ -255,7 +248,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
     return has_shim;
 }
 
-// 采纳 directory 为 shim 目录（要求 directory/libvmpreload.so 真实存在）。
+// 要求 directory/libvmpreload.so 真实存在。
 bool adopt_shim_dir(const char *directory, ShimPaths *out) {
     char path[PATH_MAX];
     if (!join_path(path, sizeof(path), directory, kShimLibraryName)) {
@@ -279,7 +272,7 @@ bool adopt_shim_dir(const char *directory, ShimPaths *out) {
     return true;
 }
 
-// /proc/self/cmdline 是 "<包名>[:<进程名后缀>]"，截到 ':' 之前就是包名。
+// /proc/self/cmdline 形如 "<包名>[:<进程名后缀>]"。
 bool current_package_name(char *out, size_t capacity) {
     const int fd = sys_open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) {
@@ -306,8 +299,7 @@ bool current_package_name(char *out, size_t capacity) {
     return true;
 }
 
-// /data/app/~~hash==/<package>-<suffix>/base.apk 取 <package>。
-// 包名不允许出现 '-'，从最后一个 '-' 截断是安全的。
+// 包名不含 '-'，从最后一个 '-' 截断是安全的。
 bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     const char *slash = strrchr(apk_path, '/');
     if (slash == nullptr) {
@@ -333,8 +325,7 @@ bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     return true;
 }
 
-// shim 落地目录 <宿主私有目录>/files/.shim。必须是宿主真实目录：注入的 LD_PRELOAD
-// 指向它，而宿主包自身路径不会被映射。
+// <宿主私有目录>/files/.shim，必须是宿主真实目录：注入的 LD_PRELOAD 指向它。
 bool resolve_shim_root(char *out, size_t capacity, const char *apk_path) {
     char package[256];
     if (!current_package_name(package, sizeof(package)) &&
@@ -363,7 +354,6 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
     out->library[0] = '\0';
     out->directory[0] = '\0';
 
-    // 1. 本库同目录下有实体 libvmpreload.so（useLegacyPackaging=true）。
     const char *slash = strrchr(self_path, '/');
     if (slash != nullptr) {
         char directory[PATH_MAX];
@@ -382,7 +372,6 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
         return;
     }
 
-    // 2. APK 内路径：先看 nativeLibraryDir，再退化成解包。
     const size_t apk_length = static_cast<size_t>(marker - self_path);
     char apk_path[PATH_MAX];
     if (apk_length + 1 > sizeof(apk_path)) {
@@ -419,7 +408,7 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
         return;
     }
 
-    // 解包失败时退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
+    // 失败时退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
     if (adopt_shim_dir(shim_root, out)) {
         return;
     }

@@ -4,7 +4,6 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 扩展属性与 inotify：路径只作为输入，映射即可。
 namespace box::io {
 
 ssize_t hooked_getxattr(const char *pathname, const char *name, void *value,

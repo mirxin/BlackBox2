@@ -10,8 +10,7 @@
 #include "io_util.h"
 #include "syscall_util.h"
 
-// 全部走 sys_* 等不经过本模块 hook 的入口，避免在 execve hook 内部再次触发
-// open/stat/pread 重定向（也避免 trampoline 尚未发布时的递归）。
+// 全部走 sys_*，避免在 execve hook 内部再次触发 open/stat/pread 重定向与递归。
 namespace box::io {
 namespace {
 

@@ -10,16 +10,9 @@
 #include "syscall_util.h"
 #include "vm_vpid.h"
 
-// execve 的环境变量组装。访客程序靠三样东西获得路径虚拟化：LD_PRELOAD 里的 shim、
-// LD_LIBRARY_PATH 里的 shim 目录，以及 shim 启动时凭 vpid 从宿主 link service 取回的
-// clientconfig。调用方原有的这两个变量里可能写着访客路径，必须先映射成真实路径再下发。
-//
-// 被 exec 的进程只需要知道自己属于哪个虚拟进程槽位（BOX_VPID），目录前缀 / user id /
-// 宿主包名这些配置一律不再通过环境变量传递 —— 它们由 service 按 vpid 下发，见
-// docs/link.md。这样父子之间的引导面只有一个整数，不会出现"旧环境变量没清干净"之类的
-// 错位，也不必为每个虚拟应用各维护一整套变量。
-//
-// 所有缓冲放在 .bss 而不是栈上：execve 可能由 vfork 子进程在调用线程的栈上执行。
+// 访客靠 LD_PRELOAD 的 shim、LD_LIBRARY_PATH 的 shim 目录、以及 shim 凭 BOX_VPID 取回的
+// clientconfig 获得虚拟化；前缀 / user id / 包名一律由 service 按 vpid 下发。
+// 缓冲全放 .bss：execve 可能由 vfork 子进程在调用线程的栈上执行。
 namespace box::io {
 namespace {
 
@@ -27,7 +20,7 @@ constexpr size_t kMaxEnv = 512;
 constexpr size_t kEnvCapacity = kMaxEnv - 1;  // 留一格给结尾 nullptr
 constexpr size_t kLibraryPathCapacity = 8192;
 constexpr size_t kPreloadCapacity = 4096;
-// 注入的条目上限（预留空间判断）：BOX_VPID + LD_LIBRARY_PATH + LD_PRELOAD，再留余量。
+// BOX_VPID + LD_LIBRARY_PATH + LD_PRELOAD，再留余量。
 constexpr size_t kInjectedEnvEntries = 4;
 
 struct EnvScratch {
@@ -46,7 +39,6 @@ struct EnvScratch {
     char ld_preload_entry[kPreloadCapacity + 32];
     char box_vpid_entry[64];
 
-    // 列表逐项映射的中转区，避免每次调用都要一段栈空间。
     char list_item[PATH_MAX];
     char list_mapped[PATH_MAX];
 };
@@ -63,8 +55,7 @@ bool is_blank(char value) {
            value == '\r';
 }
 
-// LD_PRELOAD 列表里是否已有某个完整条目（按空白/冒号分隔、条目全等比较）。
-// 不能用 strstr：libvmpreload.so 是 libvmpreload.so.bak 的子串。
+// 按空白/冒号切分后全等比较：libvmpreload.so 是 libvmpreload.so.bak 的子串。
 bool preload_list_has(const char *list, const char *entry) {
     if (list == nullptr || entry == nullptr || entry[0] == '\0') {
         return false;
@@ -87,7 +78,6 @@ bool preload_list_has(const char *list, const char *entry) {
     return false;
 }
 
-// 定长字符串去重追加器（冒号分隔）。
 struct ColonList {
     char *buffer;
     size_t capacity;
@@ -146,8 +136,7 @@ struct ColonList {
     }
 };
 
-// 逐项映射分隔符分隔的路径列表，有任一项被改写时返回 true。
-// 条目超长或写满时返回 false：半成品路径表比原表更危险。
+// 有改写即返回 true；超长或写满返回 false（半成品路径表比原表更危险）。
 bool map_path_list_into(const char *value, char separator, char *out, size_t capacity,
                         const ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
@@ -159,7 +148,6 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
         const size_t length =
                 (end != nullptr) ? static_cast<size_t>(end - cursor) : strlen(cursor);
 
-        // 超长条目截断后会变成另一个目录，整表放弃比下发垃圾路径安全。
         if (length >= PATH_MAX) {
             return false;
         }
@@ -186,7 +174,7 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
     return writer.ok && changed;
 }
 
-// LD_PRELOAD 允许空白或冒号分隔，改写后统一用空格重新拼接。
+// LD_PRELOAD 允许空白或冒号分隔，改写后统一用空格拼接。
 bool map_preload_list_into(const char *value, char *out, size_t capacity,
                           const ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
@@ -248,7 +236,7 @@ void append_colon_items(ColonList &list, const char *value) {
     }
 }
 
-// 把访客 ELF 的 DT_RUNPATH 目录并进 LD_LIBRARY_PATH（系统链接器只认这个变量）。
+// 系统链接器只认 LD_LIBRARY_PATH，DT_RUNPATH 的目录要并进去。
 bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
     if (!read_elf_runpath_into(request.guest_elf, g_env_scratch.runpath,
                                sizeof(g_env_scratch.runpath))) {
@@ -278,7 +266,7 @@ bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
     return changed;
 }
 
-// 兜底：程序在 <prefix>/bin 下时库通常在 <prefix>/lib。
+// <prefix>/bin 下的程序，库通常在 <prefix>/lib。
 bool append_sibling_lib(ExecEnvRequest const &request, ColonList &list) {
     const char *slash = strrchr(request.guest_elf, '/');
     if (slash == nullptr) {
@@ -321,7 +309,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
 
     ColonList library_list(ld_library_path, sizeof(ld_library_path));
 
-    // RUNPATH 映射后的目录优先。
     if (request.guest_elf != nullptr && append_runpath(request, library_list)) {
         env_changed = true;
     }
@@ -330,7 +317,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         env_changed = true;
     }
 
-    // 调用方已有的 LD_LIBRARY_PATH / LD_PRELOAD 也要整体映射。
     for (size_t i = 0; request.envp != nullptr && request.envp[i] != nullptr; ++i) {
         const char *entry = request.envp[i];
         const char *equals = strchr(entry, '=');
@@ -352,7 +338,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
                     map_preload_list_into(equals + 1, s.mapped_preload,
                                           sizeof(s.mapped_preload), request.shim);
             FixedBuffer writer{ld_preload, sizeof(ld_preload)};
-            // 未改写时保留调用方的原始写法，避免无谓差异。
+            // 未改写时保留调用方原始写法，避免无谓差异。
             if (!writer.append(changed ? s.mapped_preload : equals + 1)) {
                 return nullptr;
             }
@@ -361,7 +347,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         }
     }
 
-    // RUNPATH 目录必须无条件下发：访客自己可能把 LD_LIBRARY_PATH 删掉了。
+    // 无条件下发：访客可能已经删掉 LD_LIBRARY_PATH。
     if (library_list.length != 0) {
         has_ld_library_path = true;
         env_changed = true;
@@ -370,7 +356,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return nullptr;
     }
 
-    // shim 目录追加到 LD_LIBRARY_PATH 末尾：访客自己的库优先。
+    // 追加到末尾：访客自己的库优先。
     if (request.inject_guest && request.shim != nullptr &&
         request.shim->library[0] != '\0') {
         library_list.add(request.shim->directory);
@@ -399,7 +385,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return nullptr;
     }
 
-    // ---- 组装最终 envp ----
     char *(&final_env)[kMaxEnv] = s.final_env;
     size_t env_count = 0;
     bool overflow = false;
@@ -419,8 +404,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         const size_t name_length =
                 equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
 
-        // BOX_VPID 由本模块统一下发，丢掉调用方的旧值：bionic 的 getenv 取的是
-        // 第一个匹配项，调用方若还带着上一代流程遗留的值，会把我们新写的盖住。
+        // 丢掉旧 BOX_VPID：getenv 取第一个匹配项，遗留值会盖住新写的。
         if (request.inject_guest && equals != nullptr &&
             entry_name_is(entry, name_length, box::kVpidEnvName)) {
             continue;
@@ -443,9 +427,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         if (env_count + kInjectedEnvEntries > kEnvCapacity) {
             overflow = true;
         } else {
-            // 唯一的引导变量：子进程凭这个 vpid 向 link service 注册并取回 clientconfig
-            // （目录前缀、user id、宿主包名、vuid、包名、进程名都在里面）。其余 BOX_*
-            // 配置变量一律不再下发。vpid 未知（-1）时不下发，子进程会按"非虚拟进程"处理。
+            // 唯一的引导变量。vpid 为 -1 时不下发，子进程按非虚拟进程处理。
             const int vpid = config != nullptr ? config->vpid : box::kVpidUnknown;
             if (vpid >= 0) {
                 FixedBuffer writer{s.box_vpid_entry, sizeof(s.box_vpid_entry)};
@@ -480,7 +462,6 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         }
     }
 
-    // env_count 恒 <= kEnvCapacity，这一格一定在数组内。
     final_env[env_count] = nullptr;
     return overflow ? nullptr : final_env;
 }

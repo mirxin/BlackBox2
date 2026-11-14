@@ -10,11 +10,10 @@
 #include "redirect.h"
 #include "syscall_util.h"
 
-// 属主、时间戳、截断：只改虚拟树里的元数据。
 namespace box::io {
 namespace {
 
-// 内核只提供 utimensat，其余时间戳接口都折算到它。
+// 内核只有 utimensat 一个入口，其余时间戳接口都折算到它。
 bool timeval_to_timespec(const struct timeval *source, struct timespec *target) {
     if (source == nullptr) {
         return true;
@@ -27,7 +26,6 @@ bool timeval_to_timespec(const struct timeval *source, struct timespec *target) 
     return true;
 }
 
-// times 为 nullptr 时保持 nullptr（表示“取当前时间”）。
 bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
     if (times == nullptr) {
         return true;
@@ -36,7 +34,6 @@ bool convert_pair(const struct timeval times[2], struct timespec out[2]) {
            timeval_to_timespec(&times[1], &out[1]);
 }
 
-// timeval 时间对 + dirfd/路径 -> utimensat。
 int utimes_via_syscall(int dirfd, const char *path, const struct timeval times[2],
                        int flags) {
     struct timespec converted[2];
@@ -112,7 +109,7 @@ int hooked_utimensat(int dirfd, const char *pathname,
                     flags);
 }
 
-// truncate 与 truncate64 是两个独立符号，任一槽已发布就优先用它。
+// truncate 与 truncate64 是独立符号，任一槽已发布就用它。
 int hooked_truncate(const char *pathname, off64_t length) {
     const char *final_path = apply_redirect_buf(pathname);
     return dispatch(pick_original(g_truncate, g_truncate_legacy), sys_truncate,

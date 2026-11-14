@@ -7,10 +7,9 @@
 
 namespace box::io {
 
-// guest 路径到真实路径的映射规则（纯函数，不碰配置状态）。
-// 与 Bcore/box-share/.../PathRedirect.java 一一对应，两边必须同步修改。
+// guest 路径 → 真实路径的映射规则（纯函数）。与 PathRedirect.java 一一对应，同步修改。
 
-// 命中映射时把真实路径写进 out 并返回 true；未命中返回 false（out 内容不可用）。
+// 命中写 out 返回 true；未命中返回 false，out 内容不可用。
 bool map_guest_path(const char *absolute_path, const RedirectSnapshot &config, char *out,
                     size_t out_size);
 

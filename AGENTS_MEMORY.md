@@ -192,7 +192,8 @@ target_compile_definitions(vmcore    PRIVATE _GNU_SOURCE)
 - **vpid 分两个池**：虚拟应用主进程占 `0 .. StubManifest.FREE_COUNT-1` 的 stub 槽位（同时进
   `processMap`，可按 vuid+进程名查）；它 fork / exec 出来的子孙进程从 `StubManifest.CHILD_VPID_START`（100）
   起分配，**只进 `pidsSelfLocked`**（同名不进 `processMap`，否则会顶掉父记录），由
-  `BProcessManager.createChildProcess(parentVpid, pid)` 登记、`onLinkClientGone(pid)` 回收。
+  `BProcessManager.createChildProcess(parentVpid, pid)` 登记、`onLinkClientGone(pid)` 回收 —— **后者只在进程
+  真的没了时才回收**（连接断开 ≠ 进程退出，`exec` 会先关 socket 再换镜像，见 §5.7O）。
 - 初始化顺序（`BlackBoxCore.java`，`doAttachBaseContext`:146 → `doCreate`:200 两段）：
 
   | 行 | 动作 |
@@ -1718,6 +1719,31 @@ Java 字段 `java.lang.reflect.Executable#artMethod`(`J`) 与 ART 的 `mirror::E
 inline hook，而 `EncodeGenericId` 已被 lsplant 自己 hook，风险与收益不成比例（试过，已回退）。
 同一方法只能有一条 LSPlant hook（§3.7），所以登记表按 ArtMethod 指针一对一即可。
 
+**O. 「连接断开」≠「进程退出」：`onLinkClientGone` 不能无条件回收子孙记录**
+症状：启动 vapp 时反复弹宿主「BlackBox64 没有响应 [关闭应用][等待]」，点「等待」几秒后又弹，但 vapp 本身跑起来
+并没有功能性异常。**ANR 的对象其实是访客进程**（AMS 视角属于宿主包名，所以弹窗写 BlackBox64），证据是那一段
+日志里唯一一次 SIGQUIT 落在访客主线程（`JNI [NCCrashHandler] start -1 sig=3`），宿主 UI 主线程全程没卡。
+根因是一条自激链：子进程 `exec` 自己 → 旧镜像的 link socket 随 `SOCK_CLOEXEC` 关闭 → 服务端读到 EOF 照样回调
+`onLinkClientGone(pid)` → 记录被摘掉 → 但 `execve` **保留 pid**，新镜像几百微秒后带着新镜像重连注册，上报的
+父 vpid 是 `BOX_VPID` 里的值，而那个值是**上一代镜像按自己的 vpid 写进去的** → `findByVpidLocked` 查不到（刚被
+自己摘掉）→ 打 `no process record for the parent vpid N; cannot register pid P` 并回 `kErrPermission` →
+客户端 200/400/800/1600/2000ms 退避重试、每轮还多花 800ms request 超时 → 白等到 `kBootstrapWaitMs=3000` 超时，
+`link: clientconfig not received within 3000 ms`。日志里每个 `sh` 子进程生命期恒为 ~3.07s、spawn 间隔 ~3.09s
+**严格串行**，就是这个 3 秒超时（不是有东西在等它，是它自己把启动主线程的时间预算吃光了）。
+判据与落点（`BProcessManager`）：① `onLinkClientGone` 先读内核判断进程是否真没了，**活着就保留记录**（打
+`link of pid N dropped while the process is alive (exec); kept its records`）；② `createChildProcess` 里同一个真实
+pid 已有记录、且上报的父号等于**该记录自己的 vpid** 或**该记录登记的父 vpid** 时，直接复用原记录（打
+`child process pid P re-registered as vpid N`），不再另分配号 —— 这一条同时堵死了历史上那条自指记录
+（`vpid=100 && parentVpid=100`，成因是老的 replace 分支先摘记录再让 `getUsingChildVpidL()` 又把同一个号发出来）；
+③ 存活判定**必须看 `/proc/<pid>/stat` 的状态位**（`Z`/`X` 算死），只 `File("/proc/<pid>").exists()` 不够：进程
+退出时内核先关 fd（socket 就在那一刻断的）、之后才被父进程 `wait` 掉，没收尸前 `/proc` 条目一直在；
+④ 真退出后不会再有回调，靠 `sweepDeadChildRecordsLocked()` 在后续注册/断开时顺手收记录，否则记录与 vpid 会
+一直占着；⑤ 老的 replace 分支已挪到「父记录与 vpid 都确实拿到之后」，失败路径不再先删后弃。
+**别改回去的写法**：`onLinkClientGone` 里无条件 `pidsSelfLocked.remove`；把 `/proc` 存活判定换成 `isProcessAlive
+(record)`（后者先在平表里认出这条记录就直接返回 true，永远为真）；给 `RedirectSnapshot` 加 `parentVpid` 让
+`exec_env` 下发父号（试过，语义不严谨且要同步 `PathRedirect.java`，已整批回滚）。
+**排查入口**：`grep "reclaimed .* child record(s)\|no process record for the parent vpid"` 成对出现即中。
+
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
 MT 管理器这类 App 会因此禁用整个文件管理功能。落点（全部只在 `isVirtualProcess()` 内生效）：
@@ -1917,7 +1943,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
-| 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N |
+| 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N。**同版另一块 —— 修启动期反复弹「BlackBox64 没有响应」**：ANR 对象是访客进程（唯一一次 SIGQUIT 落在访客主线程），根因是 `exec` 时 link socket 随 `SOCK_CLOEXEC` 关闭、`onLinkClientGone` 把还活着的进程的子孙记录摘掉 → 新镜像上报的父 vpid 正是刚被摘掉的那个号（`BOX_VPID` 由上一代镜像按自己的 vpid 写入）→ 注册被拒、退避重试、白等 3s bootstrap 超时，每个 `sh` 子进程固定 3.07s、严格串行地把启动主线程拖到被系统判无响应；改为「连接断开 ≠ 进程退出」，`onLinkClientGone` 先读 `/proc/<pid>/stat` 状态位（`Z`/`X` 算死）、活着就留记录，`createChildProcess` 里同 pid 且父号对得上时复用原记录，真退出后由 `sweepDeadChildRecordsLocked()` 顺手收。详见 §5.7O |
 | 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.cpp` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.cpp` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
 | 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |

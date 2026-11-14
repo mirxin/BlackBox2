@@ -11,7 +11,7 @@
 
 namespace box::io {
 
-// 把整数写成十进制到定长缓冲区，负数按 0，总以 '\0' 结尾。
+// 十进制写出，负数按 0，总以 '\0' 结尾。
 inline void format_decimal(int value, char *out, size_t capacity) {
     if (out == nullptr || capacity == 0) {
         return;
@@ -33,7 +33,6 @@ inline void format_decimal(int value, char *out, size_t capacity) {
     out[written] = '\0';
 }
 
-// 取路径最后一段；nullptr 原样返回。
 inline const char *base_name(const char *path) {
     if (path == nullptr) {
         return nullptr;
@@ -42,10 +41,9 @@ inline const char *base_name(const char *path) {
     return slash != nullptr ? slash + 1 : path;
 }
 
-// 原地折叠 '//'、'.'、'..'，空绝对路径规范成 "/"。
-//
-// 必须原地：hook 可能跑在很小的线程栈上，不能再开 PATH_MAX 临时数组。写指针始终
-// 不超过读指针，所以边读边写安全；区间重叠，拷贝用 memmove。
+// 原地折叠 "//"、"."、".."，空绝对路径规范成 "/"。
+// 必须原地：hook 可能跑在很小的线程栈上，开不出 PATH_MAX 临时数组。写指针始终不超
+// 读指针，所以边读边写安全；区间重叠，搬迁用 memmove。
 inline void normalize_path_in_place(char *path) {
     if (path == nullptr) {
         return;
@@ -95,7 +93,7 @@ inline void normalize_path_in_place(char *path) {
     path[out] = '\0';
 }
 
-// 定长写入器：越界即置 ok=false，绝不写穿缓冲区。capacity 含结尾 '\0'。
+// 定长写入器：越界即 ok=false，绝不写穿。capacity 含结尾 '\0'。
 struct FixedBuffer {
     char *buffer;
     size_t capacity;
@@ -142,9 +140,8 @@ struct FixedBuffer {
     }
 };
 
-// 从 fd 的 offset 处读满 count 字节，EOF 或出错返回 false。必须走裸 syscall：
-// inline 配置下 libc 的 pread/pread64 是 crc 内存读 hook 的目标，execve 检查可执行
-// 文件的路径里不能重入它们。
+// 必须走裸 syscall：libc 的 pread 正是 crc 内存读 hook 的目标，检查可执行文件时
+// 不能重入它。
 inline bool pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     char *out = static_cast<char *>(buffer);
     size_t done = 0;

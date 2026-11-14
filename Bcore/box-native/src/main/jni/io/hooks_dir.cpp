@@ -14,7 +14,7 @@
 #include "syscall_util.h"
 #include "view_filter.h"
 
-// 老 NDK 的 sys/syscall.h 里不一定有 SYS_getdents64（arm64 上它一直是 61）。
+// 老 NDK 头里不一定有 SYS_getdents64（arm64 一直是 61）。
 #ifndef SYS_getdents64
 #ifdef __NR_getdents64
 #define SYS_getdents64 __NR_getdents64
@@ -23,8 +23,6 @@
 #endif
 #endif
 
-// 目录枚举：opendir/scandir 的路径映射到虚拟目录，使 readdir 得到的目录项与后续
-// open/stat 的重定向视图一致。
 namespace box::io {
 namespace {
 
@@ -33,12 +31,8 @@ using DirentCompare = int (*)(const struct dirent **, const struct dirent **);
 
 }  // namespace
 
-// getdents64 是 readdir 的实际后端，也是“目录里能看到哪些条目”的最后一道关口。
-// 解析与原地压缩都在 view_filter.cpp（raw svc 层的 gate 也要用同一套布局）。
-//
-// 压缩后可能一条都不剩（某一批恰好全是镜像容器文件），那不是 EOF：内核在返回前已
-// 推进目录偏移，再发一次就能拿到后面的条目。直接返回 0 会让调用方以为目录到此为止，
-// 应用自己看到的目录就少了一截——少了应用自己的文件是 bug，比不隐藏更容易被察觉。
+// 压缩后可能一条不剩（某一批全是镜像文件），那不是 EOF：内核返回前已推进目录偏移，
+// 再发一次就有后面的条目，直接返回 0 会让调用方以为目录到此为止。
 ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
     for (int attempt = 0; attempt <= kDirentFilterRetries; ++attempt) {
         ssize_t result;
@@ -55,19 +49,18 @@ ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
             return static_cast<ssize_t>(kept);
         }
     }
-    // 补读次数用尽：当成 EOF 收工，绝不无限循环。真实目录不可能连续这么多批全是
-    // 镜像文件，走到这里说明是异常输入（比如 fd 不可继续读）。
+    // 补读用尽当成 EOF：真实目录不可能连续这么多批全是镜像文件。
     return 0;
 }
 
 namespace {
 
-// qsort 回调无法直接转发到 scandir 的 compar（签名不同，强转是未定义行为）。把
-// compar 放进线程局部槽，由转发函数取出条目指针再调用。
+// qsort 回调与 scandir 的 compar 签名不同，强转是未定义行为。compar 放线程局部槽，
+// 由转发函数取出条目指针再调。
 thread_local DirentCompare g_pending_compar = nullptr;
 
 int dirent_compare_thunk(const void *left, const void *right) {
-    // qsort 传入的是"指向数组元素"的指针，元素类型是 struct dirent*。
+    // qsort 传入「指向数组元素」的指针，元素类型是 struct dirent*。
     const struct dirent *left_entry =
             *static_cast<struct dirent *const *>(const_cast<void *>(left));
     const struct dirent *right_entry =
@@ -75,8 +68,7 @@ int dirent_compare_thunk(const void *left, const void *right) {
     return g_pending_compar(&left_entry, &right_entry);
 }
 
-// 无 trampoline 时的 scandir：只用裸 syscall + fdopendir/readdir，不能调 opendir
-// （它自己已被 hook，会重入）。
+// 无 trampoline 时的 scandir：裸 syscall + fdopendir/readdir。不能调 opendir（已 hook，会重入）。
 int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
                DirentFilter filter, DirentCompare compar) {
     if (name_list == nullptr) {
@@ -137,7 +129,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
         entries[count++] = copy;
     }
 
-    // closedir 会覆盖 errno，先存下真正的错误码。
+    // closedir 会覆盖 errno。
     const int saved_errno = result != 0 ? errno : 0;
     closedir(dir);
 
@@ -161,7 +153,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
 
 }  // namespace
 
-// opendir 也会出现在 posix_spawn 的文件动作里，走零分配版本。
+// opendir 也出现在 posix_spawn 的文件动作里，走零分配版本。
 DIR *hooked_opendir(const char *pathname) {
     const char *final_path = apply_redirect_buf(pathname);
 

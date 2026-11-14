@@ -30,9 +30,8 @@ int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
                     flags);
 }
 
-// realpath 的返回值要反向映射，否则会把虚拟根路径泄露给上层。不能用
-// apply_redirect_buf：bionic 的 realpath 逐组件调用已被 hook 的 lstat/readlink，
-// 线程局部槽会被内部调用覆盖。
+// 必须用 std::string 版：bionic realpath 逐组件调用已被 hook 的 lstat/readlink，
+// 会覆盖线程局部槽。
 char *hooked_realpath(const char *path, char *resolved) {
     auto original = pick_original(g_realpath);
     if (original == nullptr) {

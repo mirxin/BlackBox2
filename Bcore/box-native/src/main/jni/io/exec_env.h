@@ -5,9 +5,8 @@
 
 namespace box::io {
 
-// 组装 execve 的 envp：把调用方环境里指向访客路径的条目映射到真实路径，并按需注入
-// LD_PRELOAD / LD_LIBRARY_PATH 与唯一的引导变量 BOX_VPID（子进程凭它向 link service
-// 取回 clientconfig）。目录前缀 / user id / 宿主包名等配置不再走环境变量。
+// 组装 execve 的 envp：调用方条目里的访客路径映射成真实路径，并按需注入 LD_PRELOAD /
+// LD_LIBRARY_PATH 与唯一的引导变量 BOX_VPID（子进程凭它取回 clientconfig）。
 struct ExecEnvRequest {
     char *const *envp;   // 调用方 envp，可为 nullptr
     const char *guest_elf;  // 要加载的访客 ELF，可为 nullptr
