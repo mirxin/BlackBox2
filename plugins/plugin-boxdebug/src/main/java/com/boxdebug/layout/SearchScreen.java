@@ -19,8 +19,9 @@ import com.boxdebug.core.Storage;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
-/** 搜索页：按 PackageName.ClassName 精确查类，列出方法和字段。 */
+/** 搜索页：按 PackageName.ClassName 精确查类，列出方法和字段；可切到方法过滤模式。 */
 public final class SearchScreen implements Screen {
 
     private final Context context;
@@ -31,12 +32,26 @@ public final class SearchScreen implements Screen {
     private final LinearLayout root;
     private final EditText input;
     private final TextView followButton;
+    private final TextView modeButton;
     private final TextView status;
     private final MemberAdapter adapter;
 
     private ClassSearch.Result current;
+    /** false = 类搜索（输入完整类名）；true = 在已加载的类里按方法名过滤。 */
+    private boolean methodMode;
 
-    private final Storage.Listener storageListener = this::refreshFollow;
+    private final Storage.Listener storageListener = new Storage.Listener() {
+        @Override
+        public void onFollowedClassesChanged() {
+            refreshFollow();
+        }
+
+        @Override
+        public void onStoredMethodsChanged() {
+            // 方法收藏状态会显示在副标题上，刷新一下列表。
+            adapter.notifyDataSetChanged();
+        }
+    };
 
     public SearchScreen(Context context, Storage storage, ClassSearch classSearch,
                         ScreenHost host) {
@@ -75,15 +90,35 @@ public final class SearchScreen implements Screen {
         searchButton.setMinHeight(Ui.dp(context, 44));
         row.addView(searchButton, searchParams);
 
-        followButton = Ui.button(context, "关注");
-        followButton.setMinHeight(Ui.dp(context, 44));
-        LinearLayout.LayoutParams followParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 44));
-        followParams.leftMargin = Ui.dp(context, 8);
-        row.addView(followButton, followParams);
-
         root.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 第二行：左「关注」，右「→ 方法搜索」。四个控件挤一行在竖屏会被压成细条。
+        LinearLayout actionRow = new LinearLayout(context);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        followButton = Ui.button(context, "关注");
+        followButton.setMinHeight(Ui.dp(context, 38));
+        actionRow.addView(followButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 38)));
+
+        // 中间弹簧，把模式切换推到右侧。
+        actionRow.addView(new View(context), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        // 右侧：类搜索 / 方法搜索 切换。方法模式在当前类里按方法名过滤。
+        modeButton = Ui.button(context, "→ 方法搜索");
+        modeButton.setMinHeight(Ui.dp(context, 38));
+        LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 38));
+        modeParams.leftMargin = Ui.dp(context, 8);
+        actionRow.addView(modeButton, modeParams);
+
+        LinearLayout.LayoutParams actionRowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionRowParams.topMargin = Ui.dp(context, 8);
+        root.addView(actionRow, actionRowParams);
 
         View divider = Ui.divider(context);
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
@@ -117,14 +152,25 @@ public final class SearchScreen implements Screen {
         root.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        searchButton.setOnClickListener(view -> performSearch(input.getText().toString()));
+        searchButton.setOnClickListener(view -> {
+            if (methodMode && current != null) {
+                filterMethods(input.getText().toString());
+            } else {
+                performSearch(input.getText().toString());
+            }
+        });
         input.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                performSearch(input.getText().toString());
+                if (methodMode && current != null) {
+                    filterMethods(input.getText().toString());
+                } else {
+                    performSearch(input.getText().toString());
+                }
                 return true;
             }
             return false;
         });
+        modeButton.setOnClickListener(view -> setMethodMode(!methodMode));
         followButton.setOnClickListener(view -> {
             if (current == null) {
                 return;
@@ -138,9 +184,73 @@ public final class SearchScreen implements Screen {
     }
 
     public void searchFor(String fullName) {
+        // 从收藏页跳过来一定是要看类，先把模式切回类搜索。
+        if (methodMode) {
+            methodMode = false;
+            applyModeChrome();
+        }
         input.setText(fullName);
         input.setSelection(input.getText().length());
         performSearch(fullName);
+    }
+
+    /** 类搜索 / 方法过滤 两种模式切换。 */
+    private void setMethodMode(boolean enabled) {
+        if (methodMode == enabled) {
+            return;
+        }
+        methodMode = enabled;
+        applyModeChrome();
+        if (enabled) {
+            if (current == null) {
+                adapter.setItems(new ArrayList<>());
+                status.setText("已切到方法搜索：先搜一个类，再按方法名过滤");
+            } else {
+                input.setText("");
+                filterMethods("");
+            }
+        } else if (current != null) {
+            adapter.setItems(current.members);
+            status.setText(statusText(current.methodCount + " 个方法"));
+        } else {
+            status.setText("输入 PackageName.ClassName");
+        }
+    }
+
+    private void applyModeChrome() {
+        // 按钮文字写「点了会切到哪」，比只写当前模式更不容易点错。
+        modeButton.setText(methodMode ? "→ 类搜索" : "→ 方法搜索");
+        input.setHint(methodMode ? "方法名关键字（在当前类里过滤）" : "PackageName.ClassName");
+    }
+
+    /** 在当前类里按方法名 / 签名过滤方法，不重新查 dex。 */
+    private void filterMethods(String keyword) {
+        hideKeyboard();
+        if (current == null) {
+            status.setText("先搜索一个类，再按方法名过滤");
+            adapter.setItems(new ArrayList<>());
+            return;
+        }
+        String needle = keyword == null ? "" : keyword.trim().toLowerCase(Locale.US);
+        List<ClassSearch.Member> matched = new ArrayList<>();
+        for (ClassSearch.Member member : current.members) {
+            if (!member.method) {
+                continue;
+            }
+            if (needle.isEmpty()
+                    || member.title.toLowerCase(Locale.US).contains(needle)
+                    || member.fullSignature.toLowerCase(Locale.US).contains(needle)) {
+                matched.add(member);
+            }
+        }
+        adapter.setItems(matched);
+        status.setText(statusText(needle.isEmpty()
+                ? current.methodCount + " 个方法"
+                : "匹配 " + matched.size() + " / " + current.methodCount + " 个方法"));
+    }
+
+    private String statusText(String suffix) {
+        return (current == null ? "" : current.fullName + "   ") + suffix;
     }
 
     private void performSearch(String raw) {
@@ -161,12 +271,18 @@ public final class SearchScreen implements Screen {
                 return;
             }
             current = result;
-            adapter.setItems(result.members);
             status.setText(result.fullName + "   方法 " + result.methodCount
                     + " / 字段 " + result.fieldCount);
             followButton.setEnabled(true);
             followButton.setAlpha(1f);
             refreshFollow();
+            if (methodMode) {
+                // 方法模式下先清空关键字，把该类的方法全列出来。
+                input.setText("");
+                filterMethods("");
+            } else {
+                adapter.setItems(result.members);
+            }
         });
     }
 
@@ -199,6 +315,7 @@ public final class SearchScreen implements Screen {
     @Override
     public void onShown() {
         refreshFollow();
+        applyModeChrome();
     }
 
     private final class MemberAdapter extends BaseAdapter {
@@ -275,8 +392,26 @@ public final class SearchScreen implements Screen {
             ClassSearch.Member member = getItem(position);
             holder.badge.setText(member.method ? "M" : "F");
             holder.title.setText(member.title);
-            holder.subtitle.setText(member.subtitle);
+            holder.subtitle.setText(decorate(member));
             return convertView;
+        }
+
+        /** 副标题后面带上持久化状态，不用点进详情就能看出哪些方法已经收藏 / 会自动恢复。 */
+        private String decorate(ClassSearch.Member member) {
+            if (member == null) {
+                return "";
+            }
+            if (!member.method) {
+                return member.subtitle;
+            }
+            String descriptor = member.methodData.getDescriptor();
+            StringBuilder suffix = new StringBuilder();
+            if (storage.isAutoHook(descriptor)) {
+                suffix.append(" · 自动恢复");
+            } else if (storage.isMethodFavorite(descriptor)) {
+                suffix.append(" · 已收藏");
+            }
+            return suffix.length() == 0 ? member.subtitle : member.subtitle + suffix;
         }
     }
 

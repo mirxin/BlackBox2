@@ -64,6 +64,12 @@ public final class HookRecord {
         }
     }
 
+    public void clearCalls() {
+        synchronized (calls) {
+            calls.clear();
+        }
+    }
+
     public int getCallCount() {
         synchronized (calls) {
             return calls.size();

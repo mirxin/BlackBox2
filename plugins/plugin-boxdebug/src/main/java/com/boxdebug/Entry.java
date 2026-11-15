@@ -17,12 +17,21 @@ import xin.micro.blackbox.share.plugins.PluginEvent;
 public final class Entry implements BlackBoxPlugin {
     private static final String TAG = "BoxDebug";
 
+    /** 插件安装目录，native 库和 dex 在这里，插件升级会被重建。 */
     private File pluginDir;
+    /** 插件的持久化目录，插件升级不会清空，收藏和内存记录都落在这里。 */
+    private File dataDir;
 
     @Override
     public boolean onLoad(PluginApi api) {
         this.pluginDir = api.getPluginDir();
-        Log.i(TAG, "BoxDebug plugin loaded from " + pluginDir);
+        // getPluginDir() 在每次插件升级时会被整个删掉，收藏的类 / 方法不能放那儿。
+        this.dataDir = api.getPluginDataDir();
+        if (dataDir == null) {
+            dataDir = pluginDir;
+            Log.w(TAG, "getPluginDataDir() unavailable, falling back to plugin dir");
+        }
+        Log.i(TAG, "BoxDebug plugin loaded, lib=" + pluginDir + ", data=" + dataDir);
         return true;
     }
 
@@ -39,6 +48,11 @@ public final class Entry implements BlackBoxPlugin {
             Log.w(TAG, "AFTER_APPLICATION_CREATE without Application, skip");
             return;
         }
-        DebugSession.install(application, pluginDir);
+        // args[1] 是访客进程名，多进程应用靠它区分彼此。
+        String packageName = args.length > 0 && args[0] instanceof String
+                ? (String) args[0] : application.getPackageName();
+        String processName = args.length > 1 && args[1] instanceof String
+                ? (String) args[1] : packageName;
+        DebugSession.install(application, pluginDir, dataDir, packageName, processName);
     }
 }

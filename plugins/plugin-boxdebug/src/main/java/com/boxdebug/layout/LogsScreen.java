@@ -24,6 +24,9 @@ import java.util.List;
 /** 日志页：已 Hook 方法 -> 调用记录 -> 参数与调用堆栈。 */
 public final class LogsScreen implements Screen {
 
+    /** 调用记录列表里参数预览的字符上限。 */
+    private static final int PREVIEW_LENGTH = 120;
+
     private enum Mode {
         METHODS, CALLS
     }
@@ -115,10 +118,10 @@ public final class LogsScreen implements Screen {
             } else {
                 CallEntry entry = callAdapter.getItem(position);
                 if (entry != null) {
-                    host.showInfo("调用堆栈", "参数: " + entry.argsText
-                            + "\n线程: " + entry.threadName
-                            + "\n时间: " + entry.timeText
-                            + "\n\n" + entry.stackText);
+                    host.showInfo("调用详情", "参数\n" + entry.argsText
+                            + "\n\n线程  " + entry.threadName
+                            + "\n时间  " + entry.timeText
+                            + "\n\n调用堆栈\n" + entry.stackText);
                 }
             }
         });
@@ -265,7 +268,45 @@ public final class LogsScreen implements Screen {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             CallEntry entry = getItem(position);
-            return rowView(entry.timeText + "   Called", entry.threadName, "C");
+            return rowView(entry.timeText + "   Called", preview(entry), "C");
+        }
+
+        /**
+         * 列表行里放一行参数预览：把 {@link com.boxdebug.core.ArgsFormatter} 打出来的完整参数
+         * 压成单行，太长就截断。要看全文点进去有「调用详情」。
+         */
+        private String preview(CallEntry entry) {
+            String args = single(entry.argsText);
+            if (args.isEmpty()) {
+                return single(entry.threadName);
+            }
+            if (args.length() > PREVIEW_LENGTH) {
+                args = args.substring(0, PREVIEW_LENGTH) + "…";
+            }
+            return args + "  ·  " + single(entry.threadName);
+        }
+
+        /** 换行 / 制表符在单行 TextView 里会撑坏排版，统一压成空格。 */
+        private String single(String text) {
+            if (text == null || text.isEmpty()) {
+                return "";
+            }
+            StringBuilder builder = new StringBuilder(text.length());
+            boolean lastSpace = false;
+            for (int i = 0; i < text.length(); i++) {
+                char value = text.charAt(i);
+                boolean space = value == '\n' || value == '\r' || value == '\t';
+                if (space) {
+                    if (!lastSpace) {
+                        builder.append(' ');
+                        lastSpace = true;
+                    }
+                } else {
+                    builder.append(value);
+                    lastSpace = false;
+                }
+            }
+            return builder.toString().trim();
         }
     }
 

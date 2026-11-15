@@ -29,9 +29,11 @@ public final class DetailSheet extends FrameLayout implements Sheet {
     private final String hookKey;
 
     private final TextView followButton;
+    private final TextView favoriteButton;
     private final TextView hookButton;
     private final TextView hookStatus;
     private final HookRegistry.Listener hookListener;
+    private final Storage.Listener storageListener;
     private boolean closed;
 
     public DetailSheet(Context context, Storage storage, HookRegistry hooks,
@@ -129,12 +131,24 @@ public final class DetailSheet extends FrameLayout implements Sheet {
         footer.addView(followButton, weighted(context, 1f));
 
         if (methodData != null) {
+            // 方法级别的收藏：只收藏不 Hook，方便下次启动后从收藏页找回来再决定。
+            favoriteButton = Ui.button(context, "");
+            favoriteButton.setOnClickListener(view -> {
+                storage.toggleMethodFavorite(methodData);
+                refreshFavorite();
+                refreshHook();
+            });
+            LinearLayout.LayoutParams favoriteParams = weighted(context, 1f);
+            favoriteParams.leftMargin = Ui.dp(context, 8);
+            footer.addView(favoriteButton, favoriteParams);
+
             hookButton = Ui.primaryButton(context, "Hook");
             hookButton.setOnClickListener(view -> hookOrUnhook());
             LinearLayout.LayoutParams params = weighted(context, 1f);
             params.leftMargin = Ui.dp(context, 8);
             footer.addView(hookButton, params);
         } else {
+            favoriteButton = null;
             hookButton = null;
         }
         card.addView(footer, new LinearLayout.LayoutParams(
@@ -151,7 +165,21 @@ public final class DetailSheet extends FrameLayout implements Sheet {
             }
         };
         hooks.addListener(hookListener);
+        storageListener = new Storage.Listener() {
+            @Override
+            public void onFollowedClassesChanged() {
+                refreshFollow();
+            }
+
+            @Override
+            public void onStoredMethodsChanged() {
+                refreshFavorite();
+                refreshHook();
+            }
+        };
+        storage.addListener(storageListener);
         refreshFollow();
+        refreshFavorite();
         refreshHook();
     }
 
@@ -178,6 +206,14 @@ public final class DetailSheet extends FrameLayout implements Sheet {
         refreshHook();
     }
 
+    private void refreshFavorite() {
+        if (favoriteButton == null || hookKey == null) {
+            return;
+        }
+        boolean favorite = storage.isMethodFavorite(hookKey);
+        favoriteButton.setText(favorite ? "取消收藏" : "收藏方法");
+    }
+
     private void refreshFollow() {
         boolean followed = storage.isFollowed(className);
         followButton.setText(followed ? "取消关注" : "关注类");
@@ -188,7 +224,16 @@ public final class DetailSheet extends FrameLayout implements Sheet {
             return;
         }
         boolean hooked = hooks.isHooked(hookKey);
-        hookStatus.setText(hooked ? "已 Hook，可在日志页查看调用" : "未 Hook");
+        boolean autoHook = storage.isAutoHook(hookKey);
+        String status;
+        if (hooked) {
+            status = autoHook
+                    ? "已 Hook，下次启动自动恢复；可在日志页查看调用"
+                    : "已 Hook，可在日志页查看调用";
+        } else {
+            status = autoHook ? "未 Hook（下次启动会尝试恢复）" : "未 Hook";
+        }
+        hookStatus.setText(status);
         hookButton.setText(hooked ? "取消 Hook" : "Hook");
         if (hooked) {
             hookButton.setTextColor(Ui.TEXT);
@@ -231,6 +276,7 @@ public final class DetailSheet extends FrameLayout implements Sheet {
         }
         closed = true;
         hooks.removeListener(hookListener);
+        storage.removeListener(storageListener);
         if (getParent() instanceof ViewGroup) {
             ((ViewGroup) getParent()).removeView(this);
         }

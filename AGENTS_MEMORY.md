@@ -1898,6 +1898,84 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 `$NDK/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++`
 加 `-fsyntax-only -std=c++17 -I. -IDobby-latest/include` 快速过语法（`.S` 用 clang `-c`）。
 
+### 5.12 plugin-boxdebug 多进程选一 / 完整参数 / 跨启动收藏（`0.9.6-W`）
+三件事一起做的（`boxplugin.json` versionCode → **5**）：
+
+1. **同一时刻只有一个 Debug**。访客应用跑多进程时，以前每个进程都建一套浮窗 + 状态文件。
+   **不能用 `ActivityManager.getRunningAppProcesses()` 枚举兄弟进程** —— 宿主
+   `ActivityManagerStub` 会把整组访客进程换掉，看到的是假的。改成文件注册表：
+   `core/ProcessRegistry.java` 定时往 `getPluginDataDir()/peers/<pid>-<startedAt>.json`
+   写心跳（`ProcessPeer`，> 6s `STALE_MILLIS` 无心跳即判死并删除），`target.json` 记唯一调试目标
+   （`{instance, chosen, by, updatedAt}`）。
+   **选举规则必须是所有进程各算各的也得同一结果**（`compareRank`：主进程优先 → startedAt 小 →
+   pid 小 → instanceId 字典序）；早期写法是「没有 target 就认领自己」，两个进程同时启动会写出
+   两个目标 = 两个 Debug，已废弃。选举前还要求进程表**连续 `REQUIRED_STABLE_TICKS`(=1) 轮不变**
+   （`stableTicks` + `signature(peers)`）：两个进程几乎同时起来时第一轮可能各自只看到自己。
+   收敛阶段心跳用 `FAST_HEARTBEAT_MILLIS=350L`，`settled`（自己是 target 或场上只有自己）后
+   退回 `HEARTBEAT_MILLIS=1500L`。`choicePending = 本进程是 target && 存活进程 >1 &&
+   !chosen`，只有 target 进程弹 `layout/ProcessPickerSheet`（多选会变成两个浮窗），选完
+   `chosen=true`，其余进程安静待命。`DebugOverlay.showProcessPicker()` 返回 boolean：
+   没有悬浮窗权限且 Activity 还没 resume 时挂不上浮窗，**返回 false 并把 onDismiss 存进
+   `pendingPickerDismiss`**，`onActivityResumed` 里 `retryPendingPicker()` 重试——应用冷启动时
+   插件常比 Activity 早起来，一次失败就放弃的话用户永远看不到选择器。
+   `DebugOverlay` 通过 `DebugPanel.setProcessPickerDelegate(...)` 把 `showProcessPicker` 注入面板，
+   顶栏徽标与设置页的「选择调试进程」都走同一个 picker 实例，不会再叠出第二个。`DebugSession` 拆成两段：
+   构造函数只建组件，
+   `activate()` 才 `volumeKeyWatcher.start()` + 恢复 Hook + 弹选择器，`deactivate()` 里
+   `overlay.hide()` + `volumeKeyWatcher.stop()` + `hooks.suspendAll()`（卸 Hook 但**保留**
+   Storage 里的自动 Hook 记录）。顶栏新增 processBadge（`com.game:remote` 缩成 `remote`，
+   点一下重选）。
+
+2. **参数完整显示**。`core/ArgsFormatter.java` 原来对任何非基本类型返回 `Object?`、String 只留
+   80 字符，是用户抱怨的根因。现在：CharSequence 原样（上限 `MAX_ARG_LENGTH=4000`）、
+   数组 / Collection / Map 递归展开（`MAX_DEPTH=3`、`MAX_ELEMENTS=64`）、其他走 `toString()`
+   失败退 `类名@hash(toString 失败: X)`、`IdentityHashMap` 挡自引用、整条上限
+   `MAX_TOTAL_LENGTH=12000`；每个参数带 `[i] ` 前缀。`LogsScreen` 调用行副标题改成参数预览
+   （压单行 + 120 字符），点进去「调用详情」看全文。
+
+3. **跨启动保存**。`Entry.onLoad` 从 `api.getPluginDir()` 改为 **`api.getPluginDataDir()`**
+   —— 前者在插件升级时会被整个删掉，这就是「收藏跨版本丢失」的根因。新增
+   `core/StoredMethod.java`（className/methodName/descriptor/returnTypeName/paramTypeNames/
+   constructor + `favorite` / `autoHook` 两个**独立**标记），`Storage` 新增
+   `KEY_METHODS="methods"`。`HookRegistry.hook()` 成功即 `storage.setAutoHook(md, true)`，
+   `unhook()` 则置 false（用户主动取消别下次又挂回来）；`restoreStoredHooks()` 在
+   `activate()` 时用 `ClassSearch.findMethod(className, descriptor, cb)` 从 dex 找回
+   `MethodData` 再挂（`findMethod` 故意不走 `parse()` 的系统包过滤——用户明确收藏过的类
+   就算在框架包里也允许恢复）。`DetailSheet` footer 变三个按钮（关注类 / **收藏方法** / Hook）。
+   **取消收藏只清 favorite 位**（`Storage.setMethodFavorite(String,boolean)`），不能用
+   `removeStoredMethod`，否则会把同一个方法的自动 Hook 记录一起删掉。
+   多进程共用一份 state 文件，所以 `Storage.reloadIfModified()`（比 `lastModified` + 内容指纹）
+   在 `activate()` 和每次音量+ 打开浮窗前各对一次，避免切换调试目标后被旧快照覆盖。
+
+### 5.13 plugin-boxdebug 默认 Java 空间 / 收藏页快捷按钮 / 横屏侧栏 / 方法搜索
+接着 §5.12 的第二批小改动（`boxplugin.json` versionCode 仍为 5）：
+
+1. **默认空间改成 Java**。`Storage` 字段初值 `space = SPACE_JAVA`，`load()` 里
+   `optInt(KEY_SPACE, SPACE_JAVA)`——类搜索 / 方法 Hook 是最常用入口，老用户已经存过
+   `space` 的不受影响（只有缺这个键的新文件才会走默认）。
+2. **收藏页行内快捷按钮**（`layout/FavoritesScreen.java`；最初做成
+   `setOnItemLongClickListener` 长按，用户明确要求「不再用长按事件 改为按钮 这样更清晰」，
+   已改）：类行在原「取消关注」前插入 `Ui.smallButton("搜索")` → `host.openClassSearch(className)`；
+   方法行在 `!hooked` 时插入 `Ui.smallButton("Hook")` → `hookMethod(StoredMethod)`（hooked
+   时不出这个按钮，让位给原有的「取消 Hook」）。`hookMethod` 先判 `hooks.isHooked(descriptor)`
+   （已挂就只提示，不重复 hook），否则 `classSearch.findMethod(className, descriptor, cb)`
+   找回 `MethodData` 后 `hooks.hook()`；成功/失败都用 `host.showInfo(...)` 反馈（插件内不引入
+   Toast，保持 UI 依赖只有自己那套 `Sheet`）。按钮之间用 `rightMargin = Ui.dp(context, 6)` 隔开。
+3. **横屏工具栏挪到左侧**（`layout/DebugPanel.java`）：布局骨架是 main(垂直) → `topBar`(46dp)
+   + `body`(weight 1)；`body` 里竖屏放 `navBar`(50dp，水平) + `navDivider` + `content`，
+   横屏改成 `navBar`(46dp 宽，**垂直排列**，4 个 tab 各 weight 1) + 竖直 `navDivider` + `content`。
+   `applyOrientation(boolean)` 会 `body.removeAllViews()` + `navBar.removeAllViews()` 后按新方向
+   重建，并把 `currentTab` 置 -1 再 `showTab(active)` 强制重建内容。触发点三个：构造末尾、
+   `onConfigurationChanged`、**`onSizeChanged`**（浮窗挂在 Activity 层时不一定收到
+   `onConfigurationChanged`，用 `width > height` 兜底）。横屏时竖向只有 ~400dp，两行工具栏会把
+   列表挤没，所以必须侧移。
+4. **类搜索页的「→ 方法搜索」模式**（`layout/SearchScreen.java`）：第一行 input + 「搜索」，
+   第二行 `actionRow` = 「关注」+ 弹簧 `View`(weight 1) + 右侧 `modeButton`。`methodMode` 打开后
+   搜索按钮变成在当前 `current` 类里按方法名过滤（`filterMethods(keyword)` 只保留
+   `member.method`，匹配 `title` / `fullSignature` 的 toLowerCase contains），状态行显示
+   `匹配 N / 总数 个方法`；四个控件挤一行在竖屏会被压成细条，所以拆两行。`searchFor(String)`
+   （从收藏页跳转进来）会强制关掉方法模式，保证先看到类。
+
 ---
 
 ## 6. 无害日志噪音（别当 bug 查）
@@ -1998,6 +2076,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 | 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N。**同版另一块 —— 修启动期反复弹「BlackBox64 没有响应」**：ANR 对象是访客进程（唯一一次 SIGQUIT 落在访客主线程），根因是 `exec` 时 link socket 随 `SOCK_CLOEXEC` 关闭、`onLinkClientGone` 把还活着的进程的子孙记录摘掉 → 新镜像上报的父 vpid 正是刚被摘掉的那个号（`BOX_VPID` 由上一代镜像按自己的 vpid 写入）→ 注册被拒、退避重试、白等 3s bootstrap 超时，每个 `sh` 子进程固定 3.07s、严格串行地把启动主线程拖到被系统判无响应；改为「连接断开 ≠ 进程退出」，`onLinkClientGone` 先读 `/proc/<pid>/stat` 状态位（`Z`/`X` 算死）、活着就留记录，`createChildProcess` 里同 pid 且父号对得上时复用原记录，真退出后由 `sweepDeadChildRecordsLocked()` 顺手收。详见 §5.7O |
 | 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.cpp` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.cpp` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
 | 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.cpp::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |
+| 0.9.6-W（插件） | — | **plugin-boxdebug 三项升级**（`boxplugin.json` versionCode → 5）：①**同一时刻只有一个 Debug** —— 访客多进程时用文件注册表（`core/ProcessRegistry`，`plugin-data/boxdebug/peers/` 心跳 + `target.json`）选举唯一调试目标，多进程时 target 进程弹 `ProcessPickerSheet` 让用户手动选，其余进程待命；**不能用 `am.getRunningAppProcesses()`**（宿主 `ActivityManagerStub` 会改写）。②**javaHook 参数完整显示** —— `core/ArgsFormatter` 删掉 `Object?`，数组/集合/Map 递归展开、其他走 `toString()`，单参 4000 / 整条 12000 字符上限。③**收藏的类与方法跨启动保存** —— `Entry` 改用 `getPluginDataDir()`（`getPluginDir()` 升级即删，是丢收藏的根因），新增 `core/StoredMethod` + `Storage.KEY_METHODS`，Hook 成功即写「自动 Hook」、启动时 `ClassSearch.findMethod` 找回 `MethodData` 再挂。④**默认 Java 空间**（`Storage` 初值与 `load()` 缺省值都改 `SPACE_JAVA`）＋**收藏页行内按钮**（类行「搜索」→ 搜这个类，方法行「Hook」→ 直接挂 Hook，`FavoritesScreen.hookMethod`，反馈走 `host.showInfo`）＋**横屏工具栏移到左侧**（`DebugPanel.applyOrientation`，`onConfigurationChanged`/`onSizeChanged` 双触发）＋**搜索页「→ 方法搜索」**（`SearchScreen.methodMode` 在当前类里按方法名过滤）。详见 §5.12 / §5.13 |
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |
 | 0.9.5-W | `4a759b6` | 进程身份与 link 协议 v4：`ClientConfig` 精简为 6 字段（删 `uid`/`baseVUid`/`token`）、新增 `parentVpid`（vapp 主进程 -1，子孙从 `CHILD_VPID_START` 独立池分配、只进 `pidsSelfLocked`、`onClientGone` 回收）、link 协议 v3→v4（`isChild` + 7 字段 `ClientInfo` + `ChildResolver`/`ClientGone`）、移除 `libvat_native` 针对性对抗（删 probes 桶、hide 掩码 8→7 位）、删掉全部 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量。详见 §4.7/§4.8/§5.7G |
 | 0.9.4-W | `da3ea37` | 结构调整：`server/link/` 分包（`ILinkManager.aidl`/`BLinkManagerService`/`LinkNative`/`LinkEncapsulation`）、删 `GuestExitReport`、根 `doc/` → `docs/doc/`、新增 `docs/new-struct.md` |

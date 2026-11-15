@@ -41,4 +41,7 @@ public interface ScreenHost {
 
     /** 跳到 Native 内存页并定位到一个地址。 */
     void openMemory(long address, ValueType type);
+
+    /** 弹出进程选择器，让用户手动挑选唯一的调试目标。 */
+    void showProcessPicker(Runnable onDone);
 }

@@ -42,6 +42,11 @@ public final class ClassSearch {
         void onResult(Result result, String error);
     }
 
+    /** 按描述符找回单个方法，供跨启动恢复 Hook 使用。 */
+    public interface MethodCallback {
+        void onResult(MethodData methodData, String error);
+    }
+
     public static final class Member {
         public final boolean method;
         public final MethodData methodData;
@@ -135,6 +140,48 @@ public final class ClassSearch {
                 postError(requestId, callback, "搜索失败: " + shortMessage(error));
             }
         });
+    }
+
+    /**
+     * 按「类全名 + 方法描述符」找回一个方法。
+     *
+     * <p>跨启动恢复收藏 / 自动 Hook 的时候手里只有磁盘上的描述符，需要重新拿回 DexKit 的
+     * {@link MethodData} 才能 Hook。这里故意不走 {@link #parse} 的系统包过滤——用户明确收藏过的
+     * 类即使落在框架包里也允许恢复。</p>
+     */
+    public void findMethod(String className, String descriptor, MethodCallback callback) {
+        executor.execute(() -> {
+            try {
+                if (className == null || className.isEmpty()
+                        || descriptor == null || descriptor.isEmpty()) {
+                    postMethod(callback, null, "缺少类名或描述符");
+                    return;
+                }
+                DexKitBridge dexKit = getBridge();
+                ClassData classData = dexKit.getClassData(className);
+                if (classData == null) {
+                    postMethod(callback, null, "没有找到类 " + className);
+                    return;
+                }
+                for (MethodData methodData : classData.getMethods()) {
+                    if (descriptor.equals(methodData.getDescriptor())) {
+                        postMethod(callback, methodData, null);
+                        return;
+                    }
+                }
+                postMethod(callback, null, "类 " + className + " 里没有 " + descriptor);
+            } catch (Throwable error) {
+                Log.w(TAG, "find method failed", error);
+                postMethod(callback, null, "恢复失败: " + shortMessage(error));
+            }
+        });
+    }
+
+    private void postMethod(MethodCallback callback, MethodData methodData, String error) {
+        if (callback == null) {
+            return;
+        }
+        mainHandler.post(() -> callback.onResult(methodData, error));
     }
 
     private Result buildResult(Parsed parsed, ClassData classData) {
