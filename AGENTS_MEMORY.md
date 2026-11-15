@@ -1123,6 +1123,19 @@ lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）�
 `prop_info*` 交给调用方，所以只有 `read_callback` 已接管时才这么做；直接读结构体字段的调用方会看到
 伪造结构里的内容（类型混淆面）。两项分别由 `kHideFakeProp` / `kHideFakeBuild` 门控。
 
+- **值复制的字节数必须复刻 bionic**：`__system_property_get(name, value)` **没有长度参数**，调用方
+  缓冲区开多大全由「真实值多长」隐含决定，bionic 只写 `strlen+1`（不补齐、属性不存在只写 1 字节）。
+  所以 `copy_value` 里**不许用 `strncpy`**（它会补齐到满 `dest_size`），只能 `strnlen` + `memcpy` + 单 NUL。
+  写满 92 字节会直接写穿调用方那个小栈数组 → `F libc : stack corruption detected (-fstack-protector)`
+  → SIGABRT，而且崩溃点落在**调用方**的 canary 校验上、栈里没有我们的帧。详见 §5.7P。
+- **`FakeProp` 的字段偏移必须与 bionic `prop_info` 对齐**（`serial` 4 字节 → `value[92]` → `name[]`，
+  `used` 放最后），并用 `static_assert` 钉住；`serial` 要用 bionic 的编码 `valuelen << 24`，
+  不要写死常量。原因同上：表项会被当成 `prop_info*` 交出去。
+- 伪造值的长度应与真实机型同量级（默认表最长 8 字节 = `SM-F9560`）；塞明显更长的值会重新
+  引入上面那类崩溃。`set_fake_property` 只有 `kMaxFakeValueLength`（92）这个硬上限，**没有**
+  也不会去和真实值比长度 —— 默认表是在 `do_install()` 里、hook 装好之前就写进去的，那时
+  `g_get` 还是空，任何「比真实值长」的检查在启动路径上都不会触发，属于假诊断。
+
 **初始化顺序（`hide_init.cpp::preload_init`）**：`apply_hide_environment()` → map hider（仅当
 `MapsFilter|MapsMerge`）→ fake_prop（`kHideFakeProp`）→ `own_library_dir()` → phdr hider（仅当
 `ModuleDisguise`）→ memory hider（`kHideMemoryReplace`，否则直接 return）。每一步都打 `LOGI` 说明
@@ -1743,6 +1756,45 @@ pid 已有记录、且上报的父号等于**该记录自己的 vpid** 或**该�
 (record)`（后者先在平表里认出这条记录就直接返回 true，永远为真）；给 `RedirectSnapshot` 加 `parentVpid` 让
 `exec_env` 下发父号（试过，语义不严谨且要同步 `PathRedirect.java`，已整批回滚）。
 **排查入口**：`grep "reclaimed .* child record(s)\|no process record for the parent vpid"` 成对出现即中。
+
+**P. `fake_prop` 的值复制必须复刻 bionic，`strncpy` 的补齐语义会写穿调用方栈**
+症状：网易 Minecraft PE（`com.netease.x19`）/易盾壳（`com.netease.android.protect.StubApp`）在
+`attachBaseContext` 里 `System.loadLibrary("androidmainruns")` 加载自家 dex2c 加固 so，so 内
+`JNI_OnLoad` 打一句 `I [Dex2c] : ** start check dbg.....` 之后立刻 `F libc : stack corruption
+detected (-fstack-protector)` → `Fatal signal 6 (SIGABRT)`，`Abort message: 'stack corruption
+detected (-fstack-protector)'`。tombstone 里 `#00 abort / #01 __stack_chk_fail / #02-#04` 全在**访客自己的
+so**（SELinux 下不可读），`#05 art::JavaVMExt::LoadNativeLibrary` —— 崩溃帧完全落不到框架里，
+所以第一直觉会误判成「网易壳的自我校验/反调试触发」（本项目 §5.2 就有一条同类误判）。
+根因在 `hide/fake_prop.cpp` 的 `copy_value`，原先写：
+`strncpy(dest, value, dest_size - 1); dest[dest_size - 1] = '\0';`
+`strncpy` 是**补齐**语义：src 短于 n 时把剩下字节全填 0，于是**无论值多长都必然写满 `dest_size`
+（= `PROP_VALUE_MAX` = 92）字节**。而 bionic 从不补齐 ——
+`SystemProperties::ReadMutablePropertyValue` 是 `memcpy(value, pi->value, len + 1)`，只写
+strlen+1；属性不存在时 `SystemProperties::Get` 只写 `value[0] = 0`（1 字节）。
+关键在于 `__system_property_get(const char* name, char* value)` **没有长度参数**，调用方缓冲区
+开多大完全由「真实值有多长」隐含决定，现实里大量调用点（加固壳检测代码、老 SDK）用很小的栈数组，
+在真机上永远不溢出。我们一次命中就写 92 字节 = 几十字节的栈溢出，canary 校验点在**调用方**函数
+返回处，所以我们自己的帧早就退栈了，栈里什么都看不到。
+修法：严格复刻 bionic 只写 strlen(value)+1、永不清零补齐（`copy_value` 改为
+`strnlen` + `memcpy` + 单个 NUL，并返回实际写入长度，供 `hooked_get`/`hooked_read` 当返回值用）。
+**同一条约束另一面**：伪造值应与真实机型同量级。默认表（`ro.product.brand=samsung`、
+`ro.product.model=SM-F9560`、`ro.product.device=q6q`、`ro.product.manufacturer=samsung`）的字节数
+都不超过真机 Samsung 会报出的长度，所以任何能在真机 SM-F9560 上正常工作的调用方在这里也不会溢出；
+往表里塞明显更长的值会重新引入这类崩溃；`set_fake_property` 只挡住 `>= 92`（`kMaxFakeValueLength`），
+不去和真实值比长度 —— 默认表在 hook 装好前就写入，那时无法问真实值。
+**同一版顺带修的布局问题**：`FakeProp` 原先是 `{ used, name[128], value[92] }`，而 `info_for_name`
+会把表项地址当 `prop_info*` 交出去（`hooked_find`），任何绕开我们 hook 的读者（例如自己
+`dlsym("__system_property_serial")`、或按结构体偏移读字段的检测代码）都会按 bionic 布局
+（`serial` 4 字节 → `value[PROP_VALUE_MAX]` → `name[]` 柔性成员，`sizeof(prop_info)==96`）解引用它，
+读到的是别人字段的字节 → 长度解成天文数字 / `strlen` 越界。现已把字段顺序改成与 bionic 逐项对齐并用
+`static_assert` 钉住（`offsetof(FakeProp, value) == sizeof(uint32_t)`、
+`offsetof(FakeProp, name) == sizeof(uint32_t) + PROP_VALUE_MAX`），`used` 挪到 `name` 之后。
+serial 也改成 bionic 的编码 `valuelen << 24`（`SERIAL_VALUE_LEN(serial) = serial >> 24`、最低位是
+dirty 标志），替代原来写死的 `kFakeSerial = 1` —— 固定值会让按 bionic 语义解长度的读者算出错误长度。
+**别改回去的写法**：`copy_value` 里用 `strncpy`/`memset` 补满整个 `dest_size`；把 `used` 放回结构体
+开头；给 `FakeProp` 加字段但不加 `static_assert` 守住偏移；恢复 `kFakeSerial` 固定值。
+**排查入口**：日志里 `fake_prop: served <name> (<n> bytes)`（`log_served` 只记前 8 次命中，定位完成后
+可整段删除）与崩溃时间点对齐；`grep "stack corruption detected"` 但没有框架帧时优先怀疑这条。
 
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
