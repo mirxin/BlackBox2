@@ -1,34 +1,25 @@
 #pragma once
 
 #include <jni.h>
-#include <cstddef>
 
-#include <functional>
-#include <string>
+namespace box {
 
-#include <lsplant.hpp>  // 你项目中 lsplant 的头
+// LSPlant 的初始化门面。
+//
+// 负责从进程里已加载的 libart.so（含 .gnu_debugdata 里的 xz 符号表）解析 ART 符号，
+// 把调用方提供的 inline hook 后端组装成 lsplant::InitInfo 并执行 lsplant::Init。
+//
+// 本目录编译进 vmcore target（prefix_vmcore.h 提供 <jni.h>），不依赖 hook / io / hide /
+// syscall / crc / link / config / exec / common 里的任何符号。
+class LsplantHelper {
+public:
+    // 返回原函数地址（同时作为 unhook 的 target），失败返回 nullptr。
+    typedef void *(*InlineHooker)(void *target, void *replacement);
+    typedef bool (*InlineUnhooker)(void *target);
 
-namespace lsplant_helper {
+    // generated_class_name / generated_source_name 不能为空（lsplant 生成的桩类名）。
+    static bool Init(JNIEnv *env, InlineHooker inline_hooker, InlineUnhooker inline_unhooker,
+                     const char *generated_class_name, const char *generated_source_name);
+};
 
-// Inline hooker / unhooker 类型
-using InlineHooker = void *(*)(void *target, void *replacement);
-using InlineUnhooker = bool (*)(void *target);
-
-// 构造 lsplant::InitInfo（含 art 符号解析、inline hooker、unhooker）
-lsplant::InitInfo MakeInitInfo(
-    InlineHooker inline_hooker,
-    InlineUnhooker inline_unhooker,
-    const char *generated_class_name = "LsplantGenerated",
-    const char *generated_source_name = "LsplantGeneratedSource");
-
-// 直接用当前进程的 libart 初始化 LSPlant（会调用 MakeInitInfo 并执行 lsplant::Init）
-bool Init(JNIEnv *env,
-          InlineHooker inline_hooker,
-          InlineUnhooker inline_unhooker,
-          const char *generated_class_name = "LsplantGenerated",
-          const char *generated_source_name = "LsplantGeneratedSource");
-
-// 清除 libart 符号缓存（调试/重载场景使用）
-void ClearArtCache();
-
-}  // namespace lsplant_helper
+}  // namespace box

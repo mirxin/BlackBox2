@@ -14,7 +14,7 @@
 | 文档 | 主题 | 何时查 |
 |---|---|---|
 | [01-directory-map.md](./01-directory-map.md) | 完整目录地图 + 源码规模表 + Gradle 模块→源码→产物表 + 产物/历史副本忽略清单 | 想定位「某个目录/模块是干什么的」「哪些目录是噪音别去 grep」 |
-| [02-glossary.md](./02-glossary.md) | 全项目术语表（进程与角色 / Java Hook / Native 机制 / link 通道 / 插件 / 构建），按主题分组 | 读源码撞见 `BinderInvocationStubX`、`HookSlot`、`SO_PEERCRED`、`force_inline` 等不认识的词 |
+| [02-glossary.md](./02-glossary.md) | 全项目术语表（进程与角色 / Java Hook / Native 机制 / link 通道 / 插件 / 构建），按主题分组 | 读源码撞见 `BinderInvocationStubX`、`Hook::Slot`、`SO_PEERCRED`、`force_inline` 等不认识的词 |
 | [03-doc-index.md](./03-doc-index.md) | 一张可查表：本套 `docs/struct/` 全系列 + 仓库既有设计文档 + 分角色阅读路径建议 | 想找「讲某主题的那篇文档」或给新人排阅读顺序 |
 
 ---

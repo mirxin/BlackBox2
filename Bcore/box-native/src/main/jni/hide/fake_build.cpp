@@ -1,9 +1,8 @@
-#include "fake_build.h"
+#include "hide/hide.h"
 
-#include "hide/hide_policy.h"
-#include "../log.h"
+#include "log.h"
 
-namespace box::hide {
+namespace box {
 namespace {
 
 struct BuildOverride {
@@ -24,13 +23,10 @@ constexpr BuildOverride kBuildOverrides[] = {
 
 }  // namespace
 
-bool apply_fake_build(JNIEnv *env) {
+// JNI 的 SetStatic*Field 不受 final 限制，也不需要反射的 hidden API 豁免。
+bool Hide::apply_fake_build(JNIEnv *env) {
     if (env == nullptr) {
         return false;
-    }
-    if (!hide_feature_enabled(kHideFakeBuild)) {
-        LOGI("fake_build: disabled by hide policy");
-        return true;
     }
 
     // JNI 的类名必须使用斜杠形式（package/Class），点号会被 CheckJNI 判为非法类名而 abort。
@@ -65,14 +61,12 @@ bool apply_fake_build(JNIEnv *env) {
             continue;
         }
 
-        // JNI 的 SetStatic*Field 不受 final 限制，也不需要反射的 hidden API 豁免。
         env->SetStaticObjectField(build, field, value);
         env->DeleteLocalRef(value);
-        // LOGI("fake_build: Build.%s = %s", entry.field, entry.value);
     }
 
     env->DeleteLocalRef(build);
     return all_applied;
 }
 
-}  // namespace box::hide
+}  // namespace box

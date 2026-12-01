@@ -8,14 +8,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "redirect.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
 // 模板必须一开始就是虚拟路径；真实路径更长，故放线程局部，返回前只等长拷回随机化尾部。
-namespace box::io {
+namespace box {
 namespace {
 
 constexpr size_t kMinPlaceholders = 6;
@@ -56,7 +53,7 @@ public:
         g_template_scratch.in_use = true;
         owns_scratch_ = true;
         buffer_ = g_template_scratch.buffer;
-        mapped_ = apply_redirect_into(path_template, buffer_, PATH_MAX) == buffer_;
+        mapped_ = Io::apply_redirect_into(path_template, buffer_, PATH_MAX) == buffer_;
     }
 
     TemplatePath(const TemplatePath &) = delete;
@@ -98,8 +95,7 @@ public:
         if (tail_ > original_length || tail_ > mapped_length) {
             return;
         }
-        memcpy(original_ + original_length - tail_,
-               buffer_ + mapped_length - tail_, tail_);
+        memcpy(original_ + original_length - tail_, buffer_ + mapped_length - tail_, tail_);
     }
 
 private:
@@ -135,14 +131,6 @@ void randomize_placeholders(char *path, size_t offset, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         path[offset + i] = kTempAlphabet[next_random() % (sizeof(kTempAlphabet) - 1)];
     }
-}
-
-template <typename Call>
-int temp_file_via_original(char *path_template, int suffix_length, Call call) {
-    TemplatePath path(path_template, suffix_length);
-    const int fd = call(path.call_path());
-    path.commit();
-    return fd;
 }
 
 int create_temp_file(char *path_template, int suffix_length, int flags) {
@@ -231,46 +219,55 @@ char *generate_temp_name(char *path_template) {
 }  // namespace
 
 // *64 与基础符号同址，安装器只发布其中一个，两个槽都查。
-int hooked_mkstemp(char *path_template) {
-    auto original = pick_original(g_mkstemp, g_mkstemp64);
+int Io::hooked_mkstemp(char *path_template) {
+    MkstempFunc original = reinterpret_cast<MkstempFunc>(Hook::slot_get2(g_mkstemp, g_mkstemp64));
     if (original == nullptr) {
         return create_temp_file(path_template, 0, O_RDWR);
     }
-    return temp_file_via_original(path_template, 0,
-                                  [&](char *path) { return original(path); });
+    TemplatePath path(path_template, 0);
+    const int fd = original(path.call_path());
+    path.commit();
+    return fd;
 }
 
-int hooked_mkostemp(char *path_template, int flags) {
-    auto original = pick_original(g_mkostemp, g_mkostemp64);
+int Io::hooked_mkostemp(char *path_template, int flags) {
+    MkostempFunc original =
+            reinterpret_cast<MkostempFunc>(Hook::slot_get2(g_mkostemp, g_mkostemp64));
     if (original == nullptr) {
         return create_temp_file(path_template, 0, flags);
     }
-    return temp_file_via_original(
-            path_template, 0, [&](char *path) { return original(path, flags); });
+    TemplatePath path(path_template, 0);
+    const int fd = original(path.call_path(), flags);
+    path.commit();
+    return fd;
 }
 
-int hooked_mkstemps(char *path_template, int suffix_length) {
-    auto original = pick_original(g_mkstemps, g_mkstemps64);
+int Io::hooked_mkstemps(char *path_template, int suffix_length) {
+    MkstempsFunc original =
+            reinterpret_cast<MkstempsFunc>(Hook::slot_get2(g_mkstemps, g_mkstemps64));
     if (original == nullptr) {
         return create_temp_file(path_template, suffix_length, O_RDWR);
     }
-    return temp_file_via_original(path_template, suffix_length, [&](char *path) {
-        return original(path, suffix_length);
-    });
+    TemplatePath path(path_template, suffix_length);
+    const int fd = original(path.call_path(), suffix_length);
+    path.commit();
+    return fd;
 }
 
-int hooked_mkostemps(char *path_template, int suffix_length, int flags) {
-    auto original = pick_original(g_mkostemps, g_mkostemps64);
+int Io::hooked_mkostemps(char *path_template, int suffix_length, int flags) {
+    MkostempsFunc original =
+            reinterpret_cast<MkostempsFunc>(Hook::slot_get2(g_mkostemps, g_mkostemps64));
     if (original == nullptr) {
         return create_temp_file(path_template, suffix_length, flags);
     }
-    return temp_file_via_original(path_template, suffix_length, [&](char *path) {
-        return original(path, suffix_length, flags);
-    });
+    TemplatePath path(path_template, suffix_length);
+    const int fd = original(path.call_path(), suffix_length, flags);
+    path.commit();
+    return fd;
 }
 
-char *hooked_mkdtemp(char *path_template) {
-    auto original = pick_original(g_mkdtemp);
+char *Io::hooked_mkdtemp(char *path_template) {
+    MkdtempFunc original = reinterpret_cast<MkdtempFunc>(Hook::slot_get(g_mkdtemp));
     if (original == nullptr) {
         return create_temp_directory(path_template);
     }
@@ -280,8 +277,8 @@ char *hooked_mkdtemp(char *path_template) {
     return created ? path_template : nullptr;
 }
 
-char *hooked_mktemp(char *path_template) {
-    auto original = pick_original(g_mktemp);
+char *Io::hooked_mktemp(char *path_template) {
+    MktempFunc original = reinterpret_cast<MktempFunc>(Hook::slot_get(g_mktemp));
     if (original == nullptr) {
         return generate_temp_name(path_template);
     }
@@ -291,4 +288,4 @@ char *hooked_mktemp(char *path_template) {
     return created ? path_template : nullptr;
 }
 
-}  // namespace box::io
+}  // namespace box

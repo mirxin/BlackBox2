@@ -1,17 +1,17 @@
-#include "view_filter.h"
+#include "io/io.h"
 
 #include <string.h>
 
 #include <atomic>
 #include <cstddef>
 
-namespace box::io {
+namespace box {
 namespace {
 
-std::atomic<FdStatFilter> g_fd_stat_filter{nullptr};
-std::atomic<FdStatxFilter> g_fd_statx_filter{nullptr};
-std::atomic<PathViewFilter> g_path_view_filter{nullptr};
-std::atomic<DirentHideFilter> g_dirent_hide_filter{nullptr};
+std::atomic<Io::FdStatFilter> g_fd_stat_filter{nullptr};
+std::atomic<Io::FdStatxFilter> g_fd_statx_filter{nullptr};
+std::atomic<Io::PathViewFilter> g_path_view_filter{nullptr};
+std::atomic<Io::DirentHideFilter> g_dirent_hide_filter{nullptr};
 
 // 内核 linux_dirent64 布局（不能用 bionic 的 struct dirent：d_name 偏移不同）。
 struct Dirent64Header {
@@ -29,25 +29,34 @@ static_assert(offsetof(Dirent64Header, d_type) + sizeof(unsigned char) ==
                       kDirent64NameOffset,
               "d_name immediately follows d_type");
 
+bool dirent_hidden(const char *name) {
+    if (name == nullptr) {
+        return false;
+    }
+    const Io::DirentHideFilter filter =
+            g_dirent_hide_filter.load(std::memory_order_acquire);
+    return filter != nullptr && filter(name);
+}
+
 }  // namespace
 
-void set_fd_stat_filter(FdStatFilter filter) {
+void Io::set_fd_stat_filter(FdStatFilter filter) {
     g_fd_stat_filter.store(filter, std::memory_order_release);
 }
 
-void set_fd_statx_filter(FdStatxFilter filter) {
+void Io::set_fd_statx_filter(FdStatxFilter filter) {
     g_fd_statx_filter.store(filter, std::memory_order_release);
 }
 
-void set_path_view_filter(PathViewFilter filter) {
+void Io::set_path_view_filter(PathViewFilter filter) {
     g_path_view_filter.store(filter, std::memory_order_release);
 }
 
-void set_dirent_hide_filter(DirentHideFilter filter) {
+void Io::set_dirent_hide_filter(DirentHideFilter filter) {
     g_dirent_hide_filter.store(filter, std::memory_order_release);
 }
 
-bool filter_fd_stat(int fd, struct stat *info) {
+bool Io::filter_fd_stat(int fd, struct stat *info) {
     if (info == nullptr) {
         return false;
     }
@@ -55,7 +64,7 @@ bool filter_fd_stat(int fd, struct stat *info) {
     return filter != nullptr && filter(fd, info);
 }
 
-bool filter_fd_statx(int fd, struct statx *info) {
+bool Io::filter_fd_statx(int fd, struct statx *info) {
     if (info == nullptr) {
         return false;
     }
@@ -63,7 +72,7 @@ bool filter_fd_statx(int fd, struct statx *info) {
     return filter != nullptr && filter(fd, info);
 }
 
-const char *filter_path_view(const char *path) {
+const char *Io::filter_path_view(const char *path) {
     if (path == nullptr) {
         return nullptr;
     }
@@ -71,15 +80,7 @@ const char *filter_path_view(const char *path) {
     return filter != nullptr ? filter(path) : nullptr;
 }
 
-bool dirent_hidden(const char *name) {
-    if (name == nullptr) {
-        return false;
-    }
-    const DirentHideFilter filter = g_dirent_hide_filter.load(std::memory_order_acquire);
-    return filter != nullptr && filter(name);
-}
-
-size_t filter_dirent_buffer(void *buffer, size_t length) {
+size_t Io::filter_dirent_buffer(void *buffer, size_t length) {
     if (buffer == nullptr || length < kDirent64MinRecord) {
         return length;
     }
@@ -87,13 +88,14 @@ size_t filter_dirent_buffer(void *buffer, size_t length) {
         return length;
     }
 
-    auto *base = static_cast<char *>(buffer);
+    char *base = static_cast<char *>(buffer);
     size_t read_offset = 0;
     size_t write_offset = 0;
     bool removed_any = false;
 
     while (read_offset + kDirent64MinRecord <= length) {
-        const auto *header = reinterpret_cast<const Dirent64Header *>(base + read_offset);
+        const Dirent64Header *header =
+                reinterpret_cast<const Dirent64Header *>(base + read_offset);
         const size_t record = static_cast<size_t>(header->d_reclen);
         if (record < kDirent64MinRecord || read_offset + record > length) {
             return removed_any ? write_offset : length;
@@ -127,4 +129,4 @@ size_t filter_dirent_buffer(void *buffer, size_t length) {
     return removed_any ? write_offset : length;
 }
 
-}  // namespace box::io
+}  // namespace box

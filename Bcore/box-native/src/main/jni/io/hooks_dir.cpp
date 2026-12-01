@@ -1,18 +1,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
-#include <unistd.h>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "redirect.h"
-#include "syscall_util.h"
-#include "view_filter.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
 #ifndef SYS_getdents64
 #ifdef __NR_getdents64
@@ -22,35 +16,11 @@
 #endif
 #endif
 
-namespace box::io {
+namespace box {
 namespace {
 
 using DirentFilter = int (*)(const struct dirent *);
 using DirentCompare = int (*)(const struct dirent **, const struct dirent **);
-
-}  // namespace
-
-// 一批全被隐藏不是 EOF（内核已推进目录偏移）；补读用尽才当 EOF，否则调用方会提前结束枚举。
-ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
-    for (int attempt = 0; attempt <= kDirentFilterRetries; ++attempt) {
-        ssize_t result;
-        if (auto original = pick_original(g_getdents64)) {
-            result = original(fd, dirp, count);
-        } else {
-            result = static_cast<ssize_t>(syscall(SYS_getdents64, fd, dirp, count));
-        }
-        if (result <= 0) {
-            return result;
-        }
-        const size_t kept = filter_dirent_buffer(dirp, static_cast<size_t>(result));
-        if (kept != 0) {
-            return static_cast<ssize_t>(kept);
-        }
-    }
-    return 0;
-}
-
-namespace {
 
 // qsort 回调与 compar 签名不同，强转是 UB：compar 放线程局部，由转发函数取条目指针。
 thread_local DirentCompare g_pending_compar = nullptr;
@@ -101,7 +71,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
         }
         if (count == capacity) {
             const size_t grown = capacity == 0 ? 32 : capacity * 2;
-            auto **resized = static_cast<struct dirent **>(
+            struct dirent **resized = static_cast<struct dirent **>(
                     realloc(entries, grown * sizeof(*entries)));
             if (resized == nullptr) {
                 result = -1;
@@ -113,7 +83,7 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
         }
         // readdir 缓冲会被下次调用覆盖，必须复制。
         const size_t length = (entry->d_reclen + 3) & ~static_cast<size_t>(3);
-        auto *copy = static_cast<struct dirent *>(malloc(length));
+        struct dirent *copy = static_cast<struct dirent *>(malloc(length));
         if (copy == nullptr) {
             result = -1;
             errno = ENOMEM;
@@ -146,15 +116,36 @@ int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
 
 }  // namespace
 
-// 也出现在 posix_spawn 的文件动作里：零分配。
-DIR *hooked_opendir(const char *pathname) {
-    const char *final_path = apply_redirect_buf(pathname);
+// 一批全被隐藏不是 EOF（内核已推进目录偏移）；补读用尽才当 EOF，否则调用方会提前结束枚举。
+ssize_t Io::hooked_getdents64(int fd, void *dirp, size_t count) {
+    Getdents64Func original = reinterpret_cast<Getdents64Func>(Hook::slot_get(g_getdents64));
 
-    if (auto original = pick_original(g_opendir)) {
-        return original(final_path);
+    for (int attempt = 0; attempt <= kDirentFilterRetries; ++attempt) {
+        const ssize_t result =
+                original != nullptr
+                        ? original(fd, dirp, count)
+                        : static_cast<ssize_t>(syscall(SYS_getdents64, fd, dirp, count));
+        if (result <= 0) {
+            return result;
+        }
+        const size_t kept = filter_dirent_buffer(dirp, static_cast<size_t>(result));
+        if (kept != 0) {
+            return static_cast<ssize_t>(kept);
+        }
+    }
+    return 0;
+}
+
+// 也出现在 posix_spawn 的文件动作里：零分配。
+DIR *Io::hooked_opendir(const char *pathname) {
+    const char *path = apply_redirect_buf(pathname);
+
+    OpendirFunc original = reinterpret_cast<OpendirFunc>(Hook::slot_get(g_opendir));
+    if (original != nullptr) {
+        return original(path);
     }
 
-    const int fd = sys_open(final_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    const int fd = sys_open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if (fd < 0) {
         return nullptr;
     }
@@ -165,24 +156,27 @@ DIR *hooked_opendir(const char *pathname) {
     return dir;
 }
 
-int hooked_scandir(const char *pathname, struct dirent ***name_list,
-                   DirentFilter filter, DirentCompare compar) {
-    const char *final_path = apply_redirect_buf(pathname);
+int Io::hooked_scandir(const char *pathname, struct dirent ***name_list,
+                       DirentFilter filter, DirentCompare compar) {
+    const char *path = apply_redirect_buf(pathname);
 
-    if (auto original = pick_original(g_scandir, g_scandir64)) {
-        return original(final_path, name_list, filter, compar);
+    ScandirFunc original = reinterpret_cast<ScandirFunc>(Hook::slot_get2(g_scandir, g_scandir64));
+    if (original != nullptr) {
+        return original(path, name_list, filter, compar);
     }
-    return scandir_at(AT_FDCWD, final_path, name_list, filter, compar);
+    return scandir_at(AT_FDCWD, path, name_list, filter, compar);
 }
 
-int hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
-                     DirentFilter filter, DirentCompare compar) {
+int Io::hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
+                         DirentFilter filter, DirentCompare compar) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
 
-    if (auto original = pick_original(g_scandirat, g_scandirat64)) {
+    ScandiratFunc original =
+            reinterpret_cast<ScandiratFunc>(Hook::slot_get2(g_scandirat, g_scandirat64));
+    if (original != nullptr) {
         return original(at.dirfd, at.path(), name_list, filter, compar);
     }
     return scandir_at(at.dirfd, at.path(), name_list, filter, compar);
 }
 
-}  // namespace box::io
+}  // namespace box

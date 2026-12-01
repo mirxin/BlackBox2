@@ -1,7 +1,6 @@
 #include "lsplant-helper.h"
 
 #include <android/log.h>
-#include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -9,410 +8,254 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <cctype>
+#include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
-#include <functional>
-#include <map>
-#include <memory>
 #include <mutex>
-#include <string>
 #include <string_view>
-#include <vector>
+
+#include <lsplant.hpp>
+
 #if defined(LSPLANT_HELPER_HAS_XZ)
 #include <lzma.h>
 #endif
 
-namespace lsplant_helper {
+#define LOG_TAG "LSPlant"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
+namespace box {
 namespace {
 
-// ============================================================
-// Logging
-// ============================================================
-static constexpr const char *kTag = "LSPlant";
+// libart.so 里的符号名不一定 NUL 结尾（resolver 拿到的是 std::string_view），
+// 模块内部统一用「指针 + 长度」传递，避免为每个名字分配一份副本。
+struct Slice {
+    const char *data;
+    size_t size;
+};
 
-// #define LSPLANT_HELPER_DEBUG // uncomment to enable log print
-
-#if defined(LSPLANT_HELPER_DEBUG)
-
-#define LOGI(fmt, ...) \
-    __android_log_print(ANDROID_LOG_INFO, kTag, fmt, ##__VA_ARGS__)
-
-#define LOGD(fmt, ...) \
-    __android_log_print(ANDROID_LOG_DEBUG, kTag, fmt, ##__VA_ARGS__)
-
-#define LOGW(fmt, ...) \
-    __android_log_print(ANDROID_LOG_WARN, kTag, fmt, ##__VA_ARGS__)
-
-#define LOGE(fmt, ...) \
-    __android_log_print(ANDROID_LOG_ERROR, kTag, fmt, ##__VA_ARGS__)
-#else
-
-#define LOGI(fmt, ...) ((void)0)
-#define LOGD(fmt, ...) ((void)0)
-#define LOGW(fmt, ...) ((void)0)
-#define LOGE(fmt, ...) ((void)0)
-
-#endif  // LSPLANT_HELPER_DEBUG
-
-
-// ============================================================
-// Utility
-// ============================================================
-
-static std::string Basename(std::string_view path)
+Slice SliceOf(const char *text)
 {
-    const size_t pos = path.find_last_of('/');
-    if (pos == std::string_view::npos)
-        return std::string(path);
-
-    return std::string(path.substr(pos + 1));
+    Slice slice;
+    slice.data = text;
+    slice.size = strlen(text);
+    return slice;
 }
 
-template <typename T>
-static T PtrOffset(void *base, ptrdiff_t offset)
+bool SliceEquals(Slice slice, Slice other)
 {
-    return reinterpret_cast<T>(
-        reinterpret_cast<uintptr_t>(base) +
-        static_cast<uintptr_t>(offset)
-    );
+    return slice.size == other.size && memcmp(slice.data, other.data, slice.size) == 0;
 }
 
-template <typename T>
-static T PtrOffsetConst(const void *base, ptrdiff_t offset)
+bool SliceHasPrefix(Slice text, Slice prefix)
 {
-    return reinterpret_cast<T>(
-        reinterpret_cast<uintptr_t>(base) +
-        static_cast<uintptr_t>(offset)
-    );
+    return text.size >= prefix.size && memcmp(text.data, prefix.data, prefix.size) == 0;
 }
 
-// ============================================================
-// ELF Image
-// ============================================================
+// text 为 NUL 结尾，needle 可含任意字节；返回首次出现的位置，找不到返回 nullptr。
+const char *FindSlice(const char *text, Slice needle)
+{
+    const size_t text_size = strlen(text);
+    if (needle.size == 0) return text;
+    if (needle.size > text_size) return nullptr;
+    const char *last = text + text_size - needle.size;
+    for (const char *cursor = text; cursor <= last; ++cursor) {
+        if (memcmp(cursor, needle.data, needle.size) == 0) return cursor;
+    }
+    return nullptr;
+}
 
+char *DupString(const char *text, size_t size)
+{
+    char *copy = static_cast<char *>(malloc(size + 1));
+    if (copy == nullptr) return nullptr;
+    memcpy(copy, text, size);
+    copy[size] = '\0';
+    return copy;
+}
+
+// ===========================================================================
+// ELF 镜像：定位已加载的 so，mmap 出来解析动/静态符号表（含 .gnu_debugdata）
+// ===========================================================================
 class ElfImage {
 public:
-    explicit ElfImage(std::string_view wanted_name)
-        : wanted_name_(wanted_name)
-    {
-        LOGD("ElfImage: searching for '%.*s'",
-             static_cast<int>(wanted_name_.size()),
-             wanted_name_.data());
-
-        if (!FindInLinker()) {
-            LOGE("ElfImage: module '%.*s' not found",
-                 static_cast<int>(wanted_name_.size()),
-                 wanted_name_.data());
-            return;
-        }
-
-        if (!MapFile()) {
-            LOGE("ElfImage: failed to mmap '%s'",
-                 path_.c_str());
-            return;
-        }
-
-        if (!ParseMainELF()) {
-            LOGE("ElfImage: failed to parse '%s'",
-                 path_.c_str());
-            return;
-        }
-
-        valid_ = true;
-
-        LOGI("ElfImage: parsed %zu symbols from %s",
-             symbol_count_,
-             path_.c_str());
-    }
+    ElfImage() = default;
 
     ~ElfImage()
     {
         UnmapFile();
+        free(debugdata_);
+        free(path_);
     }
 
-    bool IsValid() const
+    ElfImage(const ElfImage &) = delete;
+    ElfImage &operator=(const ElfImage &) = delete;
+
+    // wanted_name 是文件名（libart.so），不是路径。
+    bool Load(const char *wanted_name)
     {
-        return valid_;
-    }
-
-    // --------------------------------------------------------
-    // Exact symbol
-    // --------------------------------------------------------
-
-    void *GetSymbol(std::string_view name) const
-    {
-        // First: dynamic symbol table
-        if (void *addr = LookupDynsym(name)) {
-            return addr;
-        }
-
-        // Second: normal symbol table
-        if (void *addr = LookupSymtab(name)) {
-            return addr;
-        }
-
-        // Third: debugdata symbol table
-        if (void *addr = LookupDebugSymtab(name)) {
-            return addr;
-        }
-
-        return nullptr;
-    }
-
-    // --------------------------------------------------------
-    // Prefix symbol
-    // --------------------------------------------------------
-
-    void *GetSymbolPrefix(std::string_view prefix) const
-    {
-        if (void *addr = LookupSymtabPrefix(prefix)) {
-            return addr;
-        }
-
-        if (void *addr = LookupDebugSymtabPrefix(prefix)) {
-            return addr;
-        }
-
-        // dynsym fallback
-        if (void *addr = LookupDynsymPrefix(prefix)) {
-            return addr;
-        }
-
-        return nullptr;
-    }
-
-    size_t SymbolCount() const
-    {
-        return symbol_count_;
-    }
-
-    void DumpSymbolStats() const
-    {
-        LOGI(
-            "ElfImage: symbol stats "
-            "dynsym=%zu symtab=%zu debug_symtab=%zu",
-            dynsym_count_,
-            symtab_count_,
-            debug_symtab_count_
-        );
-    }
-
-private:
-    // ========================================================
-    // Module discovery
-    // ========================================================
-
-    struct LinkerInfo {
-        std::string_view wanted;   // 新增：要查找的模块名
-        std::string path;
-        uintptr_t base = 0;
-        bool found = false;
-    };
-
-    static int LinkerCallback(
-        struct dl_phdr_info *info,
-        size_t,
-        void *data
-    )
-    {
-        auto *query = static_cast<LinkerInfo *>(data);
-
-        if (!info)
-            return 0;
-
-        if (!info->dlpi_name || info->dlpi_name[0] == '\0') {
-            return 0;
-        }
-
-        std::string_view path(info->dlpi_name);
-
-        if (path.find(query->wanted) == std::string_view::npos) {
-            return 0;
-        }
-
-        const ElfW(Phdr) *first_load = nullptr;
-
-        for (int i = 0; i < info->dlpi_phnum; ++i) {
-            const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
-
-            if (ph->p_type != PT_LOAD)
-                continue;
-
-            if (!first_load || ph->p_vaddr < first_load->p_vaddr) {
-                first_load = ph;
-            }
-        }
-
-        if (!first_load)
-            return 0;
-
-        /*
-         * Important:
-         *
-         * dlpi_addr is normally the ELF load bias.
-         *
-         * However, the first PT_LOAD does not necessarily
-         * have p_vaddr == p_offset.
-         *
-         * Therefore:
-         *
-         * base = dlpi_addr + p_vaddr - p_offset
-         */
-
-        uintptr_t base =
-            static_cast<uintptr_t>(info->dlpi_addr) +
-            static_cast<uintptr_t>(first_load->p_vaddr) -
-            static_cast<uintptr_t>(first_load->p_offset);
-
-        query->path = path;
-        query->base = base;
-        query->found = true;
-
-        const std::string base_name = Basename(path);
-
-        if (base_name == query->wanted)
-            return 1;
-
-        return 0;
-    }
-
-    bool FindInLinker()
-    {
-        LinkerInfo info;
-
-        info.wanted = wanted_name_;
-
-        dl_iterate_phdr(&LinkerCallback, &info);
-
-        if (!info.found)
+        if (!FindInLinker(wanted_name)) {
+            LOGE("ElfImage: module '%s' not found", wanted_name);
             return false;
-
-        path_ = std::move(info.path);
-        base_ = reinterpret_cast<uintptr_t>(info.base);
-
-        LOGD(
-            "ElfImage: linker reports %s at %p",
-            path_.c_str(),
-            reinterpret_cast<void *>(base_)
-        );
-
+        }
+        if (!MapFile()) {
+            LOGE("ElfImage: failed to mmap '%s'", path_);
+            return false;
+        }
+        if (!ParseMainELF()) {
+            LOGE("ElfImage: failed to parse '%s'", path_);
+            return false;
+        }
         return true;
     }
 
-    // ========================================================
+    void *GetSymbol(Slice name) const
+    {
+        void *address = LookupDynsym(name);
+        if (address != nullptr) return address;
+        address = LookupSymtab(name);
+        if (address != nullptr) return address;
+        return LookupDebugSymtab(name);
+    }
+
+    void *GetSymbolPrefix(Slice prefix) const
+    {
+        void *address = LookupSymtabPrefix(prefix);
+        if (address != nullptr) return address;
+        address = LookupDebugSymtabPrefix(prefix);
+        if (address != nullptr) return address;
+        return LookupDynsymPrefix(prefix);
+    }
+
+private:
+    // -----------------------------------------------------------------------
+    // 模块定位
+    // -----------------------------------------------------------------------
+
+    struct LinkerQuery {
+        Slice wanted;
+        char *path;
+        uintptr_t base;
+        bool found;
+    };
+
+    static int LinkerCallback(struct dl_phdr_info *info, size_t, void *data)
+    {
+        LinkerQuery *query = static_cast<LinkerQuery *>(data);
+        if (info == nullptr || info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') {
+            return 0;
+        }
+        if (FindSlice(info->dlpi_name, query->wanted) == nullptr) return 0;
+
+        const ElfW(Phdr) *first_load = nullptr;
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+            const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+            if (ph->p_type != PT_LOAD) continue;
+            if (first_load == nullptr || ph->p_vaddr < first_load->p_vaddr) first_load = ph;
+        }
+        if (first_load == nullptr) return 0;
+
+        // dlpi_addr 是装载基址，但首个 PT_LOAD 的 p_vaddr 未必等于 p_offset，
+        // 所以 base = dlpi_addr + p_vaddr - p_offset。
+        char *path = DupString(info->dlpi_name, strlen(info->dlpi_name));
+        if (path == nullptr) return 0;
+
+        free(query->path);
+        query->path = path;
+        query->base = static_cast<uintptr_t>(info->dlpi_addr) +
+                      static_cast<uintptr_t>(first_load->p_vaddr) -
+                      static_cast<uintptr_t>(first_load->p_offset);
+        query->found = true;
+
+        const char *base_name = strrchr(info->dlpi_name, '/');
+        base_name = base_name != nullptr ? base_name + 1 : info->dlpi_name;
+        // 同名模块优先返回，否则继续遍历（两者都接受时保留最后一个）。
+        return SliceEquals(SliceOf(base_name), query->wanted) ? 1 : 0;
+    }
+
+    bool FindInLinker(const char *wanted_name)
+    {
+        LinkerQuery query;
+        query.wanted = SliceOf(wanted_name);
+        query.path = nullptr;
+        query.base = 0;
+        query.found = false;
+
+        dl_iterate_phdr(&LinkerCallback, &query);
+
+        if (!query.found) {
+            free(query.path);
+            return false;
+        }
+        path_ = query.path;
+        base_ = query.base;
+        return true;
+    }
+
+    // -----------------------------------------------------------------------
     // mmap
-    // ========================================================
+    // -----------------------------------------------------------------------
 
     bool MapFile()
     {
-        int fd = open(path_.c_str(), O_RDONLY | O_CLOEXEC);
-
+        const int fd = open(path_, O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
-            LOGE(
-                "ElfImage: open(%s) failed: %s",
-                path_.c_str(),
-                strerror(errno)
-            );
+            LOGE("ElfImage: open(%s) failed: %s", path_, strerror(errno));
             return false;
         }
 
-        struct stat st {};
-
+        struct stat st;
         if (fstat(fd, &st) != 0) {
-            LOGE(
-                "ElfImage: fstat(%s) failed: %s",
-                path_.c_str(),
-                strerror(errno)
-            );
+            LOGE("ElfImage: fstat(%s) failed: %s", path_, strerror(errno));
             close(fd);
             return false;
         }
-
         if (st.st_size <= 0) {
-            LOGE(
-                "ElfImage: invalid file size: %lld",
-                static_cast<long long>(st.st_size)
-            );
+            LOGE("ElfImage: invalid file size: %lld", static_cast<long long>(st.st_size));
             close(fd);
             return false;
         }
 
         file_size_ = static_cast<size_t>(st.st_size);
-
-        void *mapped = mmap(
-            nullptr,
-            file_size_,
-            PROT_READ,
-            MAP_PRIVATE,
-            fd,
-            0
-        );
-
+        void *mapped = mmap(nullptr, file_size_, PROT_READ, MAP_PRIVATE, fd, 0);
         close(fd);
-
         if (mapped == MAP_FAILED) {
-            LOGE(
-                "ElfImage: mmap failed: %s",
-                strerror(errno)
-            );
-            file_map_ = nullptr;
+            LOGE("ElfImage: mmap failed: %s", strerror(errno));
             file_size_ = 0;
             return false;
         }
 
         file_map_ = mapped;
-
         return true;
     }
 
     void UnmapFile()
     {
-        if (file_map_) {
-            munmap(file_map_, file_size_);
-            file_map_ = nullptr;
-            file_size_ = 0;
-        }
+        if (file_map_ == nullptr) return;
+        munmap(file_map_, file_size_);
+        file_map_ = nullptr;
+        file_size_ = 0;
     }
 
-    // ========================================================
-    // ELF validation
-    // ========================================================
+    // -----------------------------------------------------------------------
+    // ELF 校验 / 解析
+    // -----------------------------------------------------------------------
 
-    bool ValidateELF(
-        const void *data,
-        size_t size
-    ) const
+    static bool ValidateELF(const void *data, size_t size)
     {
-        if (!data || size < sizeof(ElfW(Ehdr))) {
-            return false;
-        }
+        if (data == nullptr || size < sizeof(ElfW(Ehdr))) return false;
 
-        const auto *ehdr = static_cast<const ElfW(Ehdr) *>(data);
-
-        if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) {
-            return false;
-        }
-
+        const ElfW(Ehdr) *ehdr = static_cast<const ElfW(Ehdr) *>(data);
+        if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) return false;
 #if __LP64__
-        if (ehdr->e_ident[EI_CLASS] != ELFCLASS64)
-            return false;
+        if (ehdr->e_ident[EI_CLASS] != ELFCLASS64) return false;
 #else
-        if (ehdr->e_ident[EI_CLASS] != ELFCLASS32)
-            return false;
+        if (ehdr->e_ident[EI_CLASS] != ELFCLASS32) return false;
 #endif
-
-        if (ehdr->e_ident[EI_DATA] != ELFDATA2LSB)
-            return false;
-
+        if (ehdr->e_ident[EI_DATA] != ELFDATA2LSB) return false;
         return true;
     }
-
-    // ========================================================
-    // Main ELF parser
-    // ========================================================
 
     bool ParseMainELF()
     {
@@ -420,662 +263,380 @@ private:
             LOGE("ElfImage: invalid ELF");
             return false;
         }
-
         main_header_ = static_cast<const ElfW(Ehdr) *>(file_map_);
+        if (!ParseHeaders(main_header_, file_map_, file_size_, false)) return false;
 
-        if (!ParseHeaders(main_header_, file_map_, file_size_, false)) {
-            return false;
-        }
-
-        /*
-         * .gnu_debugdata is a compressed ELF containing
-         * the stripped symbol table.
-         *
-         * We detect it here.
-         */
-
+        // .gnu_debugdata 是 xz 压缩的裸 ELF，只含被 strip 掉的符号表。
         FindGnuDebugData();
-
-        /*
-         * We deliberately do NOT silently pretend that
-         * a fuzzy candidate is the requested symbol.
-         */
-
-        if (debugdata_offset_ && debugdata_size_) {
-            LOGI(
-                "ElfImage: .gnu_debugdata found "
-                "offset=0x%llx size=%zu",
-                static_cast<unsigned long long>(debugdata_offset_),
-                debugdata_size_
-            );
-
-            /*
-             * Decompression is intentionally separated.
-             *
-             * Android's kernel xz decoder is not part of
-             * the normal NDK ABI, so this function is a
-             * safe hook point for the Vector xz implementation.
-             */
-
+        if (debugdata_offset_ != 0 && debugdata_size_ != 0) {
             if (!DecompressGnuDebugData()) {
-                LOGW(
-                    "ElfImage: failed to decompress "
-                    ".gnu_debugdata"
-                );
-            } else {
-                LOGI(
-                    "ElfImage: .gnu_debugdata parsed"
-                );
+                LOGW("ElfImage: failed to decompress .gnu_debugdata");
             }
         }
-
         return true;
     }
 
-    // ========================================================
-    // Parse section headers
-    // ========================================================
-
-    bool ParseHeaders(
-        const ElfW(Ehdr) *header,
-        const void *image,
-        size_t image_size,
-        bool debug
-    )
+    bool ParseHeaders(const ElfW(Ehdr) *header, const void *image, size_t image_size, bool debug)
     {
-        if (!header || !image)
-            return false;
+        if (header == nullptr || image == nullptr) return false;
+        if (header->e_shoff == 0 || header->e_shnum == 0) return false;
 
-        if (header->e_shoff == 0 || header->e_shnum == 0) {
-            return false;
-        }
-
-        const size_t sh_table_size =
-            static_cast<size_t>(header->e_shnum) *
-            static_cast<size_t>(header->e_shentsize);
-
+        const size_t sh_table_size = static_cast<size_t>(header->e_shnum) *
+                                     static_cast<size_t>(header->e_shentsize);
         if (static_cast<uint64_t>(header->e_shoff) + sh_table_size > image_size) {
-            LOGE(
-                "ElfImage: section header table out of range"
-            );
+            LOGE("ElfImage: section header table out of range");
             return false;
         }
 
-        const auto *sections = reinterpret_cast<const ElfW(Shdr) *>(
-            reinterpret_cast<uintptr_t>(image) + header->e_shoff
-        );
+        const uintptr_t image_address = reinterpret_cast<uintptr_t>(image);
+        const ElfW(Shdr) *sections =
+                reinterpret_cast<const ElfW(Shdr) *>(image_address + header->e_shoff);
 
-        if (header->e_shstrndx >= header->e_shnum)
-            return false;
+        if (header->e_shstrndx >= header->e_shnum) return false;
+        const ElfW(Shdr) &shstr = sections[header->e_shstrndx];
+        if (static_cast<uint64_t>(shstr.sh_offset) + shstr.sh_size > image_size) return false;
 
-        const auto &shstr = sections[header->e_shstrndx];
-
-        if (static_cast<uint64_t>(shstr.sh_offset) + shstr.sh_size > image_size) {
-            return false;
-        }
-
-        const char *section_strings = reinterpret_cast<const char *>(
-            reinterpret_cast<uintptr_t>(image) + shstr.sh_offset
-        );
+        const char *section_strings =
+                reinterpret_cast<const char *>(image_address + shstr.sh_offset);
 
         for (size_t i = 0; i < header->e_shnum; ++i) {
             const ElfW(Shdr) &sh = sections[i];
-
-            if (static_cast<uint64_t>(sh.sh_offset) + sh.sh_size > image_size) {
-                continue;
-            }
+            if (static_cast<uint64_t>(sh.sh_offset) + sh.sh_size > image_size) continue;
 
             const char *name = section_strings + sh.sh_name;
+            const uintptr_t section_address = image_address + sh.sh_offset;
 
             switch (sh.sh_type) {
-                case SHT_DYNSYM: {
-                    if (!debug && !dynsym_) {
-                        dynsym_ = reinterpret_cast<const ElfW(Sym) *>(
-                            reinterpret_cast<uintptr_t>(image) + sh.sh_offset
-                        );
-
-                        dynsym_count_ = sh.sh_size / sh.sh_entsize;
-
-                        const size_t link = sh.sh_link;
-
-                        if (link < header->e_shnum) {
-                            const auto &str = sections[link];
-
-                            dynstr_ = reinterpret_cast<const char *>(
-                                reinterpret_cast<uintptr_t>(image) + str.sh_offset
-                            );
-                        }
+                case SHT_DYNSYM:
+                    if (debug || dynsym_ != nullptr) break;
+                    dynsym_ = reinterpret_cast<const ElfW(Sym) *>(section_address);
+                    dynsym_count_ = sh.sh_size / sh.sh_entsize;
+                    if (sh.sh_link < header->e_shnum) {
+                        const ElfW(Shdr) &str = sections[sh.sh_link];
+                        dynstr_ = reinterpret_cast<const char *>(image_address + str.sh_offset);
                     }
-
                     break;
-                }
 
-                case SHT_SYMTAB: {
-                    if (!debug && strcmp(name, ".symtab") == 0) {
-                        symtab_ = reinterpret_cast<const ElfW(Sym) *>(
-                            reinterpret_cast<uintptr_t>(image) + sh.sh_offset
-                        );
-
+                case SHT_SYMTAB:
+                    if (strcmp(name, ".symtab") != 0) break;
+                    if (!debug) {
+                        symtab_ = reinterpret_cast<const ElfW(Sym) *>(section_address);
                         symtab_count_ = sh.sh_size / sh.sh_entsize;
-
-                        const size_t link = sh.sh_link;
-
-                        if (link < header->e_shnum) {
-                            const auto &str = sections[link];
-
-                            symtab_str_ = reinterpret_cast<const char *>(
-                                reinterpret_cast<uintptr_t>(image) + str.sh_offset
-                            );
+                        if (sh.sh_link < header->e_shnum) {
+                            const ElfW(Shdr) &str = sections[sh.sh_link];
+                            symtab_str_ = reinterpret_cast<const char *>(image_address +
+                                                                        str.sh_offset);
                         }
-                    }
-
-                    if (debug && strcmp(name, ".symtab") == 0) {
-                        debug_symtab_ = reinterpret_cast<const ElfW(Sym) *>(
-                            reinterpret_cast<uintptr_t>(image) + sh.sh_offset
-                        );
-
+                    } else {
+                        debug_symtab_ = reinterpret_cast<const ElfW(Sym) *>(section_address);
                         debug_symtab_count_ = sh.sh_size / sh.sh_entsize;
-
-                        const size_t link = sh.sh_link;
-
-                        if (link < header->e_shnum) {
-                            const auto &str = sections[link];
-
-                            debug_symtab_str_ = reinterpret_cast<const char *>(
-                                reinterpret_cast<uintptr_t>(image) + str.sh_offset
-                            );
+                        if (sh.sh_link < header->e_shnum) {
+                            const ElfW(Shdr) &str = sections[sh.sh_link];
+                            debug_symtab_str_ =
+                                    reinterpret_cast<const char *>(image_address + str.sh_offset);
                         }
                     }
-
                     break;
-                }
 
-                case SHT_HASH: {
-                    if (!debug && !elf_hash_) {
-                        const auto *data = reinterpret_cast<const uint32_t *>(
-                            reinterpret_cast<uintptr_t>(image) + sh.sh_offset
-                        );
-
-                        elf_hash_buckets_ = data[0];
-                        elf_hash_chains_ = data[1];
-                        elf_hash_data_ = data + 2;
-                    }
-
+                case SHT_HASH:
+                    if (debug || elf_hash_ != nullptr) break;
+                    elf_hash_ = reinterpret_cast<const uint32_t *>(section_address);
+                    elf_hash_buckets_ = elf_hash_[0];
+                    elf_hash_data_ = elf_hash_ + 2;
                     break;
-                }
 
                 case SHT_GNU_HASH: {
-                    if (!debug && !gnu_hash_) {
-                        const auto *data = reinterpret_cast<const uint32_t *>(
-                            reinterpret_cast<uintptr_t>(image) + sh.sh_offset
-                        );
-
-                        gnu_hash_buckets_ = data[0];
-                        gnu_hash_symndx_ = data[1];
-                        gnu_hash_bloom_size_ = data[2];
-                        gnu_hash_shift_ = data[3];
-
-                        const size_t word_size = sizeof(ElfW(Addr));
-
-                        gnu_hash_bloom_ = reinterpret_cast<const ElfW(Addr) *>(data + 4);
-
-                        gnu_hash_bucket_ = reinterpret_cast<const uint32_t *>(
+                    if (debug || gnu_hash_) break;
+                    const uint32_t *data = reinterpret_cast<const uint32_t *>(section_address);
+                    gnu_hash_buckets_ = data[0];
+                    gnu_hash_symndx_ = data[1];
+                    gnu_hash_bloom_size_ = data[2];
+                    gnu_hash_shift_ = data[3];
+                    gnu_hash_bloom_ = reinterpret_cast<const ElfW(Addr) *>(data + 4);
+                    gnu_hash_bucket_ = reinterpret_cast<const uint32_t *>(
                             reinterpret_cast<uintptr_t>(gnu_hash_bloom_) +
-                            gnu_hash_bloom_size_ * word_size
-                        );
-
-                        gnu_hash_chain_ = gnu_hash_bucket_ + gnu_hash_buckets_;
-
-                        gnu_hash_ = true;
-                    }
-
+                            gnu_hash_bloom_size_ * sizeof(ElfW(Addr)));
+                    gnu_hash_chain_ = gnu_hash_bucket_ + gnu_hash_buckets_;
+                    gnu_hash_ = true;
                     break;
                 }
 
-                case SHT_PROGBITS: {
-                    if (!debug && !bias_valid_ &&
-                        (sh.sh_flags & SHF_ALLOC) && sh.sh_addr != 0) {
-                        bias_ =
-                            static_cast<uintptr_t>(sh.sh_addr) -
+                case SHT_PROGBITS:
+                    if (debug || bias_valid_ || (sh.sh_flags & SHF_ALLOC) == 0) break;
+                    if (sh.sh_addr == 0) break;
+                    bias_ = static_cast<uintptr_t>(sh.sh_addr) -
                             static_cast<uintptr_t>(sh.sh_offset);
-
-                        bias_valid_ = true;
-                    }
-
+                    bias_valid_ = true;
                     break;
-                }
 
                 default:
                     break;
             }
         }
-
         return true;
     }
 
-    // ========================================================
-    // Find .gnu_debugdata
-    // ========================================================
-
     void FindGnuDebugData()
     {
-        if (!main_header_)
-            return;
+        if (main_header_ == nullptr) return;
 
-        const auto *sections = PtrOffsetConst<const ElfW(Shdr) *>(
-            file_map_,
-            main_header_->e_shoff
-        );
-
-        const auto &shstr = sections[main_header_->e_shstrndx];
-
-        const char *names = PtrOffsetConst<const char *>(
-            file_map_,
-            shstr.sh_offset
-        );
+        const uintptr_t file_address = reinterpret_cast<uintptr_t>(file_map_);
+        const ElfW(Shdr) *sections =
+                reinterpret_cast<const ElfW(Shdr) *>(file_address + main_header_->e_shoff);
+        const ElfW(Shdr) &shstr = sections[main_header_->e_shstrndx];
+        const char *names = reinterpret_cast<const char *>(file_address + shstr.sh_offset);
 
         for (size_t i = 0; i < main_header_->e_shnum; ++i) {
-            const auto &sh = sections[i];
-
-            const char *name = names + sh.sh_name;
-
-            if (strcmp(name, ".gnu_debugdata") == 0) {
-                debugdata_offset_ = sh.sh_offset;
-                debugdata_size_ = sh.sh_size;
-                return;
-            }
+            const ElfW(Shdr) &sh = sections[i];
+            if (strcmp(names + sh.sh_name, ".gnu_debugdata") != 0) continue;
+            debugdata_offset_ = sh.sh_offset;
+            debugdata_size_ = sh.sh_size;
+            return;
         }
     }
 
-    // ========================================================
-    // GNU debugdata
-    // ========================================================
-
     bool DecompressGnuDebugData()
     {
-        /*
-         * IMPORTANT:
-         *
-         * .gnu_debugdata is XZ compressed.
-         *
-         * Vector uses the Linux kernel xz decoder
-         * (<linux/xz.h>) and links the required decoder
-         * implementation into its native library.
-         *
-         * We don't fake this part.
-         *
-         * If you already copied Vector's xz decoder,
-         * connect it here.
-         */
-
 #if defined(LSPLANT_HELPER_HAS_XZ)
         return DecompressGnuDebugDataXZ();
 #else
-        LOGW(
-            "ElfImage: .gnu_debugdata exists but "
-            "XZ decoder is not compiled in"
-        );
+        LOGW("ElfImage: .gnu_debugdata exists but XZ decoder is not compiled in");
         return false;
 #endif
     }
 
 #if defined(LSPLANT_HELPER_HAS_XZ)
-    bool DecompressGnuDebugDataXZ();
+    bool DecompressGnuDebugDataXZ()
+    {
+        if (file_map_ == nullptr || debugdata_size_ == 0) return false;
+
+        const size_t capacity = debugdata_size_ * 10;
+        uint8_t *out = static_cast<uint8_t *>(malloc(capacity));
+        if (out == nullptr) return false;
+
+        lzma_stream stream = LZMA_STREAM_INIT;
+        if (lzma_stream_decoder(&stream, UINT64_MAX, 0) != LZMA_OK) {
+            LOGE("ElfImage: lzma_stream_decoder init failed");
+            free(out);
+            return false;
+        }
+
+        stream.next_in = static_cast<const uint8_t *>(file_map_) + debugdata_offset_;
+        stream.avail_in = debugdata_size_;
+        stream.next_out = out;
+        stream.avail_out = capacity;
+
+        const lzma_ret ret = lzma_code(&stream, LZMA_FINISH);
+        const size_t produced = capacity - stream.avail_out;
+        lzma_end(&stream);
+
+        if (ret != LZMA_STREAM_END) {
+            LOGE("ElfImage: xz decompress failed, ret=%d", ret);
+            free(out);
+            return false;
+        }
+        if (!ValidateELF(out, produced)) {
+            LOGE("ElfImage: decompressed data is not a valid ELF");
+            free(out);
+            return false;
+        }
+
+        debugdata_ = out;
+        debugdata_len_ = produced;
+        return ParseHeaders(reinterpret_cast<const ElfW(Ehdr) *>(debugdata_), debugdata_,
+                            debugdata_len_, true);
+    }
 #endif
 
-    // ========================================================
-    // ELF hash
-    // ========================================================
+    // -----------------------------------------------------------------------
+    // 哈希
+    // -----------------------------------------------------------------------
 
-    static uint32_t ElfHash(std::string_view name)
+    static uint32_t ElfHash(Slice name)
     {
-        uint32_t h = 0;
-        uint32_t g = 0;
-
-        for (unsigned char c : name) {
-            h = (h << 4) + c;
-            g = h & 0xf0000000;
-
-            if (g)
-                h ^= g >> 24;
-
-            h &= ~g;
+        uint32_t hash = 0;
+        for (size_t i = 0; i < name.size; ++i) {
+            const unsigned char c = static_cast<unsigned char>(name.data[i]);
+            hash = (hash << 4) + c;
+            const uint32_t high = hash & 0xf0000000;
+            if (high != 0) hash ^= high >> 24;
+            hash &= ~high;
         }
-
-        return h;
+        return hash;
     }
 
-    // ========================================================
-    // GNU hash
-    // ========================================================
-
-    static uint32_t GnuHash(std::string_view name)
+    static uint32_t GnuHash(Slice name)
     {
-        uint32_t h = 5381;
-
-        for (unsigned char c : name) {
-            h = h * 33 + c;
+        uint32_t hash = 5381;
+        for (size_t i = 0; i < name.size; ++i) {
+            hash = hash * 33 + static_cast<unsigned char>(name.data[i]);
         }
-
-        return h;
+        return hash;
     }
 
-    // ========================================================
+    // -----------------------------------------------------------------------
     // dynsym
-    // ========================================================
+    // -----------------------------------------------------------------------
 
-    void *LookupDynsym(std::string_view name) const
+    // 先走 GNU hash，再走传统 ELF hash；两者都只做精确匹配。
+    void *LookupDynsymHash(Slice name) const
     {
-        if (!dynsym_ || !dynstr_ || dynsym_count_ == 0) {
-            return nullptr;
-        }
-
-        /*
-         * GNU hash
-         */
-
         if (gnu_hash_) {
             const uint32_t hash = GnuHash(name);
-
-            constexpr size_t bits = sizeof(ElfW(Addr)) * 8;
-
-            const ElfW(Addr) bloom = gnu_hash_bloom_[
-                (hash / bits) % gnu_hash_bloom_size_
-            ];
-
-            const ElfW(Addr) mask =
-                (static_cast<ElfW(Addr)>(1) << (hash % bits)) |
-                (static_cast<ElfW(Addr)>(1) << ((hash >> gnu_hash_shift_) % bits));
-
-            if ((bloom & mask) != mask)
-                goto elf_hash;
-
-            uint32_t index = gnu_hash_bucket_[
-                hash % gnu_hash_buckets_
-            ];
-
-            if (index >= gnu_hash_symndx_) {
-                while (index < dynsym_count_) {
-                    const uint32_t chain = gnu_hash_chain_[
-                        index - gnu_hash_symndx_
-                    ];
-
+            const size_t bits = sizeof(ElfW(Addr)) * 8;
+            const ElfW(Addr) bloom = gnu_hash_bloom_[(hash / bits) % gnu_hash_bloom_size_];
+            const ElfW(Addr) mask = (static_cast<ElfW(Addr)>(1) << (hash % bits)) |
+                                    (static_cast<ElfW(Addr)>(1) << ((hash >> gnu_hash_shift_) %
+                                                                   bits));
+            if ((bloom & mask) == mask) {
+                uint32_t index = gnu_hash_bucket_[hash % gnu_hash_buckets_];
+                while (index >= gnu_hash_symndx_ && index < dynsym_count_) {
+                    const uint32_t chain = gnu_hash_chain_[index - gnu_hash_symndx_];
                     if (((chain ^ hash) >> 1) == 0) {
-                        const char *sym_name = dynstr_ + dynsym_[index].st_name;
-
-                        if (strcmp(sym_name, std::string(name).c_str()) == 0) {
+                        const char *symbol_name = dynstr_ + dynsym_[index].st_name;
+                        if (SliceEquals(SliceOf(symbol_name), name)) {
                             return SymbolAddress(dynsym_[index].st_value);
                         }
                     }
-
-                    if (chain & 1)
-                        break;
-
+                    if (chain & 1) break;
                     ++index;
                 }
             }
         }
 
-    elf_hash:
-
-        /*
-         * Traditional ELF hash
-         */
-
-        if (elf_hash_ && elf_hash_data_) {
+        if (elf_hash_ != nullptr && elf_hash_data_ != nullptr) {
             const uint32_t hash = ElfHash(name);
-
-            uint32_t index = elf_hash_data_[
-                hash % elf_hash_buckets_
-            ];
-
+            uint32_t index = elf_hash_data_[hash % elf_hash_buckets_];
             while (index != 0 && index < dynsym_count_) {
-                const ElfW(Sym) &sym = dynsym_[index];
-
-                const char *sym_name = dynstr_ + sym.st_name;
-
-                if (strcmp(sym_name, std::string(name).c_str()) == 0) {
-                    return SymbolAddress(sym.st_value);
+                const ElfW(Sym) &symbol = dynsym_[index];
+                const char *symbol_name = dynstr_ + symbol.st_name;
+                if (SliceEquals(SliceOf(symbol_name), name)) {
+                    return SymbolAddress(symbol.st_value);
                 }
-
                 index = elf_hash_data_[elf_hash_buckets_ + index];
             }
         }
-
-        /*
-         * Final dynsym linear fallback.
-         *
-         * This is intentionally exact matching only.
-         */
-
-        for (size_t i = 0; i < dynsym_count_; ++i) {
-            const ElfW(Sym) &sym = dynsym_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const char *sym_name = dynstr_ + sym.st_name;
-
-            if (name == sym_name) {
-                return SymbolAddress(sym.st_value);
-            }
-        }
-
         return nullptr;
     }
 
-    void *LookupDynsymPrefix(std::string_view prefix) const
+    void *LookupDynsym(Slice name) const
     {
-        if (!dynsym_ || !dynstr_)
-            return nullptr;
+        if (dynsym_ == nullptr || dynstr_ == nullptr || dynsym_count_ == 0) return nullptr;
+
+        void *address = LookupDynsymHash(name);
+        if (address != nullptr) return address;
 
         for (size_t i = 0; i < dynsym_count_; ++i) {
-            const ElfW(Sym) &sym = dynsym_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const char *name = dynstr_ + sym.st_name;
-
-            std::string_view current(name);
-
-            if (current.size() >= prefix.size() &&
-                current.substr(0, prefix.size()) == prefix) {
-                return SymbolAddress(sym.st_value);
+            const ElfW(Sym) &symbol = dynsym_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            if (SliceEquals(SliceOf(dynstr_ + symbol.st_name), name)) {
+                return SymbolAddress(symbol.st_value);
             }
         }
-
         return nullptr;
     }
 
-    // ========================================================
+    void *LookupDynsymPrefix(Slice prefix) const
+    {
+        if (dynsym_ == nullptr || dynstr_ == nullptr) return nullptr;
+
+        for (size_t i = 0; i < dynsym_count_; ++i) {
+            const ElfW(Sym) &symbol = dynsym_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            const char *name = dynstr_ + symbol.st_name;
+            if (SliceHasPrefix(SliceOf(name), prefix)) return SymbolAddress(symbol.st_value);
+        }
+        return nullptr;
+    }
+
+    // -----------------------------------------------------------------------
     // .symtab
-    // ========================================================
+    // -----------------------------------------------------------------------
 
-    void *LookupSymtab(std::string_view name) const
+    void *LookupSymtab(Slice name) const
     {
-        if (!symtab_ || !symtab_str_)
-            return nullptr;
+        if (symtab_ == nullptr || symtab_str_ == nullptr) return nullptr;
 
         for (size_t i = 0; i < symtab_count_; ++i) {
-            const ElfW(Sym) &sym = symtab_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const unsigned type = ELF_ST_TYPE(sym.st_info);
-
-            if (type != STT_FUNC && type != STT_OBJECT)
-                continue;
-
-            const char *sym_name = symtab_str_ + sym.st_name;
-
-            if (name == sym_name) {
-                return SymbolAddress(sym.st_value);
+            const ElfW(Sym) &symbol = symtab_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            const unsigned type = ELF_ST_TYPE(symbol.st_info);
+            if (type != STT_FUNC && type != STT_OBJECT) continue;
+            if (SliceEquals(SliceOf(symtab_str_ + symbol.st_name), name)) {
+                return SymbolAddress(symbol.st_value);
             }
         }
-
         return nullptr;
     }
 
-    void *LookupSymtabPrefix(std::string_view prefix) const
+    void *LookupSymtabPrefix(Slice prefix) const
     {
-        if (!symtab_ || !symtab_str_)
-            return nullptr;
+        if (symtab_ == nullptr || symtab_str_ == nullptr) return nullptr;
 
-        /*
-         * Exact Vector-style semantics:
-         *
-         * return the first symbol whose name begins
-         * with prefix.
-         */
-
-        const ElfW(Sym) *best = nullptr;
-
+        // 与 Vector 一致：取第一个名字以 prefix 开头且有大小的函数/对象符号。
         for (size_t i = 0; i < symtab_count_; ++i) {
-            const ElfW(Sym) &sym = symtab_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const unsigned type = ELF_ST_TYPE(sym.st_info);
-
-            if (type != STT_FUNC && type != STT_OBJECT)
-                continue;
-
-            if (sym.st_size == 0)
-                continue;
-
-            const char *name = symtab_str_ + sym.st_name;
-
-            std::string_view current(name);
-
-            if (current.size() >= prefix.size() &&
-                current.substr(0, prefix.size()) == prefix) {
-                if (!best)
-                    best = &sym;
-            }
+            const ElfW(Sym) &symbol = symtab_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            const unsigned type = ELF_ST_TYPE(symbol.st_info);
+            if (type != STT_FUNC && type != STT_OBJECT) continue;
+            if (symbol.st_size == 0) continue;
+            if (!SliceHasPrefix(SliceOf(symtab_str_ + symbol.st_name), prefix)) continue;
+            return SymbolAddress(symbol.st_value);
         }
-
-        if (best)
-            return SymbolAddress(best->st_value);
-
         return nullptr;
     }
 
-    // ========================================================
+    // -----------------------------------------------------------------------
     // debug symtab
-    // ========================================================
+    // -----------------------------------------------------------------------
 
-    void *LookupDebugSymtab(std::string_view name) const
+    void *LookupDebugSymtab(Slice name) const
     {
-        if (!debug_symtab_ || !debug_symtab_str_)
-            return nullptr;
+        if (debug_symtab_ == nullptr || debug_symtab_str_ == nullptr) return nullptr;
 
         for (size_t i = 0; i < debug_symtab_count_; ++i) {
-            const ElfW(Sym) &sym = debug_symtab_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const unsigned type = ELF_ST_TYPE(sym.st_info);
-
-            if (type != STT_FUNC && type != STT_OBJECT)
-                continue;
-
-            const char *sym_name = debug_symtab_str_ + sym.st_name;
-
-            if (name == sym_name) {
-                return DebugSymbolAddress(sym.st_value);
+            const ElfW(Sym) &symbol = debug_symtab_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            const unsigned type = ELF_ST_TYPE(symbol.st_info);
+            if (type != STT_FUNC && type != STT_OBJECT) continue;
+            if (SliceEquals(SliceOf(debug_symtab_str_ + symbol.st_name), name)) {
+                return SymbolAddress(symbol.st_value);
             }
         }
-
         return nullptr;
     }
 
-    void *LookupDebugSymtabPrefix(std::string_view prefix) const
+    void *LookupDebugSymtabPrefix(Slice prefix) const
     {
-        if (!debug_symtab_ || !debug_symtab_str_)
-            return nullptr;
+        if (debug_symtab_ == nullptr || debug_symtab_str_ == nullptr) return nullptr;
 
         for (size_t i = 0; i < debug_symtab_count_; ++i) {
-            const ElfW(Sym) &sym = debug_symtab_[i];
-
-            if (sym.st_name == 0 || sym.st_value == 0)
-                continue;
-
-            const unsigned type = ELF_ST_TYPE(sym.st_info);
-
-            if (type != STT_FUNC && type != STT_OBJECT)
-                continue;
-
-            if (sym.st_size == 0)
-                continue;
-
-            const char *name = debug_symtab_str_ + sym.st_name;
-
-            std::string_view current(name);
-
-            if (current.size() >= prefix.size() &&
-                current.substr(0, prefix.size()) == prefix) {
-                return DebugSymbolAddress(sym.st_value);
+            const ElfW(Sym) &symbol = debug_symtab_[i];
+            if (symbol.st_name == 0 || symbol.st_value == 0) continue;
+            const unsigned type = ELF_ST_TYPE(symbol.st_info);
+            if (type != STT_FUNC && type != STT_OBJECT) continue;
+            if (symbol.st_size == 0) continue;
+            if (SliceHasPrefix(SliceOf(debug_symtab_str_ + symbol.st_name), prefix)) {
+                return SymbolAddress(symbol.st_value);
             }
         }
-
         return nullptr;
     }
 
-    // ========================================================
-    // Address calculation
-    // ========================================================
+    // -----------------------------------------------------------------------
+    // 地址换算
+    // -----------------------------------------------------------------------
 
+    // 装载地址 = base + st_value - bias。首个 PT_LOAD 不从文件偏移 0 开始时 bias 才非零。
     void *SymbolAddress(ElfW(Addr) value) const
     {
-        if (value == 0)
-            return nullptr;
-
-        /*
-         * The address in the loaded library is:
-         *
-         *     load_base + symbol_value - ELF_bias
-         *
-         * This is required when the first PT_LOAD does not
-         * start at file offset zero.
-         */
-
+        if (value == 0) return nullptr;
         uintptr_t address = base_ + static_cast<uintptr_t>(value);
-
-        if (bias_valid_) {
-            address -= bias_;
-        }
-
+        if (bias_valid_) address -= bias_;
         return reinterpret_cast<void *>(address);
     }
 
-    void *DebugSymbolAddress(ElfW(Addr) value) const
-    {
-        if (value == 0)
-            return nullptr;
-
-        /*
-         * The debug ELF is only a symbol container.
-         *
-         * Its st_value corresponds to the original
-         * libart ELF virtual address.
-         */
-
-        uintptr_t address = base_ + static_cast<uintptr_t>(value);
-
-        if (bias_valid_) {
-            address -= bias_;
-        }
-
-        return reinterpret_cast<void *>(address);
-    }
-
-private:
-    std::string wanted_name_;
-    std::string path_;
+    char *path_ = nullptr;
     uintptr_t base_ = 0;
 
     void *file_map_ = nullptr;
@@ -1083,42 +644,21 @@ private:
 
     const ElfW(Ehdr) *main_header_ = nullptr;
 
-    // --------------------------------------------------------
-    // dynsym
-    // --------------------------------------------------------
-
     const ElfW(Sym) *dynsym_ = nullptr;
     size_t dynsym_count_ = 0;
     const char *dynstr_ = nullptr;
-
-    // --------------------------------------------------------
-    // symtab
-    // --------------------------------------------------------
 
     const ElfW(Sym) *symtab_ = nullptr;
     size_t symtab_count_ = 0;
     const char *symtab_str_ = nullptr;
 
-    // --------------------------------------------------------
-    // debug symtab
-    // --------------------------------------------------------
-
     const ElfW(Sym) *debug_symtab_ = nullptr;
     size_t debug_symtab_count_ = 0;
     const char *debug_symtab_str_ = nullptr;
 
-    // --------------------------------------------------------
-    // ELF hash
-    // --------------------------------------------------------
-
-    bool elf_hash_ = false;
+    const uint32_t *elf_hash_ = nullptr;
     uint32_t elf_hash_buckets_ = 0;
-    uint32_t elf_hash_chains_ = 0;
     const uint32_t *elf_hash_data_ = nullptr;
-
-    // --------------------------------------------------------
-    // GNU hash
-    // --------------------------------------------------------
 
     bool gnu_hash_ = false;
     uint32_t gnu_hash_buckets_ = 0;
@@ -1129,366 +669,119 @@ private:
     const uint32_t *gnu_hash_bucket_ = nullptr;
     const uint32_t *gnu_hash_chain_ = nullptr;
 
-    // --------------------------------------------------------
-    // Bias
-    // --------------------------------------------------------
-
     uintptr_t bias_ = 0;
     bool bias_valid_ = false;
 
-    // --------------------------------------------------------
-    // GNU debugdata
-    // --------------------------------------------------------
-
     ElfW(Off) debugdata_offset_ = 0;
     size_t debugdata_size_ = 0;
-    std::vector<uint8_t> debugdata_;
+    uint8_t *debugdata_ = nullptr;
+    size_t debugdata_len_ = 0;
 
-    // --------------------------------------------------------
-    // State
-    // --------------------------------------------------------
-
-    bool valid_ = false;
-    size_t symbol_count_ = 0;
-    size_t dynsym_count_cached_ = 0;
-    size_t symtab_count_cached_ = 0;
-    size_t debug_symtab_count_cached_ = 0;
 };
 
-#if defined(LSPLANT_HELPER_HAS_XZ)
+// ===========================================================================
+// libart 符号缓存
+// ===========================================================================
 
-bool ElfImage::DecompressGnuDebugDataXZ()
+std::mutex g_cache_mutex;
+ElfImage *g_cache_image = nullptr;
+bool g_cache_loaded = false;
+
+void EnsureCacheLoaded()
 {
-    if (!file_map_ || debugdata_size_ == 0) {
-        return false;
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    if (g_cache_loaded) return;
+    g_cache_loaded = true;
+
+    ElfImage *image = new ElfImage();
+    if (!image->Load("libart.so")) {
+        LOGE("symbol cache: failed to parse libart");
+        delete image;
+        return;
     }
-
-    size_t capacity = debugdata_size_ * 10;
-    std::vector<uint8_t> out(capacity);
-
-    lzma_stream strm = LZMA_STREAM_INIT;
-    if (lzma_stream_decoder(&strm, UINT64_MAX, 0) != LZMA_OK) {
-        LOGE("ElfImage: lzma_stream_decoder init failed");
-        return false;
-    }
-
-    strm.next_in = static_cast<const uint8_t *>(file_map_) + debugdata_offset_;
-    strm.avail_in = debugdata_size_;
-    strm.next_out = out.data();
-    strm.avail_out = out.size();
-
-    lzma_ret ret = lzma_code(&strm, LZMA_FINISH);
-
-    size_t produced = out.size() - strm.avail_out;
-    lzma_end(&strm);
-
-    if (ret != LZMA_STREAM_END) {
-        LOGE("ElfImage: xz decompress failed, ret=%d", ret);
-        return false;
-    }
-
-    out.resize(produced);
-
-    if (!ValidateELF(out.data(), out.size())) {
-        LOGE("ElfImage: decompressed data is not a valid ELF");
-        return false;
-    }
-
-    debugdata_ = std::move(out);
-
-    return ParseHeaders(
-        reinterpret_cast<const ElfW(Ehdr) *>(debugdata_.data()),
-        debugdata_.data(),
-        debugdata_.size(),
-        true
-    );
+    g_cache_image = image;
 }
 
-#endif
-
-// ============================================================
-// Symbol cache
-// ============================================================
-
-class SymbolCache {
-public:
-    static SymbolCache &Get()
-    {
-        static SymbolCache instance;
-        return instance;
-    }
-
-    void EnsureLoaded()
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (loaded_)
-            return;
-
-        LOGD("SymbolCache: loading libart symbols");
-
-        image_ = std::make_unique<ElfImage>("libart.so");
-
-        if (!image_ || !image_->IsValid()) {
-            LOGE("SymbolCache: failed to parse libart");
-            image_.reset();
-        } else {
-            LOGI("SymbolCache: libart parsed successfully");
-            image_->DumpSymbolStats();
-        }
-
-        loaded_ = true;
-    }
-
-    void *GetSymbol(std::string_view name)
-    {
-        if (!image_)
-            return nullptr;
-
-        return image_->GetSymbol(name);
-    }
-
-    void *GetPrefix(std::string_view prefix)
-    {
-        if (!image_)
-            return nullptr;
-
-        return image_->GetSymbolPrefix(prefix);
-    }
-
-    void Clear()
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        image_.reset();
-        loaded_ = false;
-    }
-
-private:
-    SymbolCache() = default;
-    ~SymbolCache() = default;
-
-    SymbolCache(const SymbolCache &) = delete;
-    SymbolCache &operator=(const SymbolCache &) = delete;
-
-    std::mutex mutex_;
-    std::unique_ptr<ElfImage> image_;
-    bool loaded_ = false;
-};
-
-// ============================================================
-// Public symbol resolver
-// ============================================================
-
-void *ResolveArtSymbol(std::string_view name)
+// 不做模糊匹配：返回一个不相关的 ART 函数会破坏 lsplant 的初始化。
+void *ResolveArtSymbol(Slice name)
 {
-    SymbolCache::Get().EnsureLoaded();
+    EnsureCacheLoaded();
+    if (g_cache_image == nullptr) return nullptr;
 
-    void *address = SymbolCache::Get().GetSymbol(name);
-
-    if (address) {
-        // LOGD(
-        //     "LSPlant: resolved '%.*s' => %p",
-        //     static_cast<int>(name.size()),
-        //     name.data(),
-        //     address
-        // );
-
-        return address;
+    void *address = g_cache_image->GetSymbol(name);
+    if (address == nullptr) {
+        LOGW("LSPlant: unresolved ART symbol '%.*s'", static_cast<int>(name.size), name.data);
     }
-
-    /*
-     * IMPORTANT:
-     *
-     * Do NOT perform fuzzy matching here.
-     *
-     * Returning an unrelated ART function can corrupt
-     * LSPlant's initialization.
-     */
-
-    LOGW(
-        "LSPlant: unresolved ART symbol '%.*s'",
-        static_cast<int>(name.size()),
-        name.data()
-    );
-
-    return nullptr;
+    return address;
 }
 
-void *ResolveArtSymbolPrefix(std::string_view prefix)
+void *ResolveArtSymbolPrefix(Slice prefix)
 {
-    SymbolCache::Get().EnsureLoaded();
+    EnsureCacheLoaded();
+    if (g_cache_image == nullptr) return nullptr;
 
-    void *address = SymbolCache::Get().GetPrefix(prefix);
-
-    if (address) {
-        LOGD(
-            "LSPlant: resolved prefix '%.*s' => %p",
-            static_cast<int>(prefix.size()),
-            prefix.data(),
-            address
-        );
-
-        return address;
+    void *address = g_cache_image->GetSymbolPrefix(prefix);
+    if (address == nullptr) {
+        LOGW("LSPlant: unresolved ART symbol prefix '%.*s'", static_cast<int>(prefix.size),
+             prefix.data);
     }
-
-    LOGW(
-        "LSPlant: unresolved ART symbol prefix '%.*s'",
-        static_cast<int>(prefix.size()),
-        prefix.data()
-    );
-
-    return nullptr;
+    return address;
 }
 
-// ============================================================
-// MakeInitInfo
-// ============================================================
-
-} // anonymous namespace
-
-lsplant::InitInfo MakeInitInfo(
-    InlineHooker inline_hooker,
-    InlineUnhooker inline_unhooker,
-    const char *generated_class_name,
-    const char *generated_source_name
-)
+// lsplant::InitInfo 的 resolver 签名固定为 std::function<void *(std::string_view)>，
+// 这里只做一次 Slice 转换；模块内部其余部分不接触 string_view。
+void *ArtSymbolResolverThunk(std::string_view name)
 {
-    LOGD("LSPlant: MakeInitInfo called");
-
-    lsplant::InitInfo info{};
-
-    // --------------------------------------------------------
-    // Inline hook
-    // --------------------------------------------------------
-
-    info.inline_hooker =
-        [inline_hooker](
-            auto target,
-            auto replacement
-        ) -> void * {
-            if (!inline_hooker)
-                return nullptr;
-
-            return inline_hooker(
-                reinterpret_cast<void *>(target),
-                reinterpret_cast<void *>(replacement)
-            );
-        };
-
-    // --------------------------------------------------------
-    // Inline unhook
-    // --------------------------------------------------------
-
-    info.inline_unhooker =
-        [inline_unhooker](
-            auto target
-        ) -> bool {
-            if (!inline_unhooker)
-                return false;
-
-            return inline_unhooker(
-                reinterpret_cast<void *>(target)
-            );
-        };
-
-    // --------------------------------------------------------
-    // ART symbol resolver
-    // --------------------------------------------------------
-
-    info.art_symbol_resolver =
-        [](
-            std::string_view symbol
-        ) -> void * {
-            return ResolveArtSymbol(symbol);
-        };
-
-    // --------------------------------------------------------
-    // ART prefix resolver
-    // --------------------------------------------------------
-
-    info.art_symbol_prefix_resolver =
-        [](
-            std::string_view prefix
-        ) -> void * {
-            return ResolveArtSymbolPrefix(prefix);
-        };
-
-    // --------------------------------------------------------
-    // Generated Java names
-    // --------------------------------------------------------
-
-    info.generated_class_name =
-        generated_class_name
-            ? generated_class_name
-            : "LsplantGenerated";
-
-    info.generated_source_name =
-        generated_source_name
-            ? generated_source_name
-            : "LsplantGeneratedSource";
-
-    LOGD("LSPlant: MakeInitInfo returned");
-
-    return info;
+    Slice slice;
+    slice.data = name.data();
+    slice.size = name.size();
+    return ResolveArtSymbol(slice);
 }
 
-// ============================================================
-// Init
-// ============================================================
-
-bool Init(
-    JNIEnv *env,
-    InlineHooker inline_hooker,
-    InlineUnhooker inline_unhooker,
-    const char *generated_class_name,
-    const char *generated_source_name
-)
+void *ArtSymbolPrefixResolverThunk(std::string_view prefix)
 {
-    if (!env) {
+    Slice slice;
+    slice.data = prefix.data();
+    slice.size = prefix.size();
+    return ResolveArtSymbolPrefix(slice);
+}
+
+void BuildInitInfo(lsplant::InitInfo *info, LsplantHelper::InlineHooker inline_hooker,
+                   LsplantHelper::InlineUnhooker inline_unhooker,
+                   const char *generated_class_name, const char *generated_source_name)
+{
+    info->inline_hooker = inline_hooker;
+    info->inline_unhooker = inline_unhooker;
+    info->art_symbol_resolver = ArtSymbolResolverThunk;
+    info->art_symbol_prefix_resolver = ArtSymbolPrefixResolverThunk;
+
+    info->generated_class_name = generated_class_name != nullptr ? generated_class_name
+                                                                 : "LsplantGenerated";
+    info->generated_source_name = generated_source_name != nullptr ? generated_source_name
+                                                                   : "LsplantGeneratedSource";
+}
+
+}  // namespace
+
+bool LsplantHelper::Init(JNIEnv *env, InlineHooker inline_hooker, InlineUnhooker inline_unhooker,
+                         const char *generated_class_name, const char *generated_source_name)
+{
+    if (env == nullptr) {
         LOGE("LSPlant: Init called with null JNIEnv");
         return false;
     }
-
-    if (!inline_hooker) {
-        LOGE("LSPlant: Init called with null inline_hooker");
+    if (inline_hooker == nullptr || inline_unhooker == nullptr) {
+        LOGE("LSPlant: Init called without inline hook backend");
         return false;
     }
 
-    if (!inline_unhooker) {
-        LOGE("LSPlant: Init called with null inline_unhooker");
-        return false;
-    }
-
-    LOGI("LSPlant: Init starting");
-
-    lsplant::InitInfo info = MakeInitInfo(
-        inline_hooker,
-        inline_unhooker,
-        generated_class_name,
-        generated_source_name
-    );
+    lsplant::InitInfo info = {};
+    BuildInitInfo(&info, inline_hooker, inline_unhooker, generated_class_name,
+                  generated_source_name);
 
     const bool result = lsplant::Init(env, info);
-
-    if (result) {
-        LOGI("LSPlant: lsplant::Init succeeded");
-    } else {
-        LOGE("LSPlant: lsplant::Init returned failure");
-    }
-
+    if (!result) LOGE("LSPlant: lsplant::Init returned failure");
     return result;
 }
 
-// ============================================================
-// Clear cache
-// ============================================================
-
-void ClearArtCache()
-{
-    LOGI("LSPlant: ClearArtCache called");
-
-    SymbolCache::Get().Clear();
-}
-
-} // namespace lsplant_helper
+}  // namespace box

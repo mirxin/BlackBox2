@@ -14,7 +14,7 @@
 |---|---|---|---|
 | [01-launch-flow.md](./01-launch-flow.md) | 一次 `launchApk` 从宿主 Main 进程到 `:black` 再到 `:pN` 的跨层端到端启动链路，含 `BClient.initProcess` 唯一调用点、Stub 组件存在的原因、ASCII 时序图与关键符号速查表 | 改 Activity/进程启动、Stub 组件、ClientConfig、Hook 安装、Application 绑定的开发者；排查「启动白屏 / ClientConfig 为 null / 进程没起来」的人 | 第一次接触启动链路；要动 `ActivityStack` / `BProcessManager` / `BClient` / `StubContentProvider` 之前 |
 | [02-hard-rules.md](./02-hard-rules.md) | 全项目「必须 / 禁止」硬约束清单（交付、DEVELOPER 三条、Java Proxy、插件三铁律、构建、Native 运行期铁律、已知风险速查），逐条给原因与违反后果 | **所有**要提交代码的开发者，尤其是改 Hook/Proxy、插件、native、CMake、R8、路径映射的人 | **动手改任何代码之前必读**；Code Review 前对照；遇到 SIGABRT / SIGSEGV / SIGBUS / 闪退按图索骥 |
-| [03-config-and-env.md](./03-config-and-env.md) | 构建期配置（gradle.properties、settings.gradle、buildFeatures 矩阵、R8 规则）+ 运行期 22 个 `BOX_*` 环境变量总表 + hide 策略 spec 语法 + exec 链继承 + 运行期其它开关 | 改构建脚本、混淆、hide 策略、环境变量下发、execve 继承、link 通道的开发者；做 A/B 开关调试的人 | 改 `*.gradle` / `*.pro` / `exec_env.cpp` / `hide_policy.cpp` 之前；查某个环境变量作用时 |
+| [03-config-and-env.md](./03-config-and-env.md) | 构建期配置（gradle.properties、settings.gradle、buildFeatures 矩阵、R8 规则）+ 运行期**唯一** `BOX_VPID` 环境变量 + 「hide 没有任何配置项（编译期常量）」+ exec 链继承 + 已删除的运行期开关清单 | 改构建脚本、混淆、环境变量下发、execve 继承、link 通道的开发者；查「某个开关还在不在」的人 | 改 `*.gradle` / `*.pro` / `exec/exec_env.cpp` 之前；查某个环境变量作用时 |
 
 三篇的关系：**01 讲「链路怎么跑」，02 讲「哪些线不能碰」，03 讲「有哪些开关可调」**。01 与 02 偏约束，03 偏配置；改代码前先过 02，再按改动面查 01 或 03。
 

@@ -1,7 +1,7 @@
-#include <android/log.h>
+#ifndef BOX_LOG_H
+#define BOX_LOG_H
 
-#ifndef _LOG_H
-#define _LOG_H
+#include <android/log.h>
 
 #define TAG "VmCore"
 
@@ -11,4 +11,4 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGV(...) __android_log_print(ANDROID_LOG_VERBOSE, TAG, __VA_ARGS__)
 
-#endif
+#endif  // BOX_LOG_H

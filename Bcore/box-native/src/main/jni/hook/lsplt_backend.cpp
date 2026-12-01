@@ -1,4 +1,4 @@
-#include "lsplt_backend.h"
+#include "hook/backends.h"
 
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -11,12 +11,11 @@
 
 #include <lsplt.hpp>
 
-#include "hook/self_libraries.h"
+#include "config/config.h"
 #include "log.h"
-#include "syscall/syscall_hook.h"
-#include "syscall/syscall_scan.h"
+#include "syscall/syscall.h"
 
-namespace box::hook {
+namespace box {
 namespace {
 
 struct PendingHook {
@@ -59,13 +58,13 @@ bool is_target_map(const lsplt::MapInfo &entry) noexcept {
         entry.path.empty() || entry.path[0] == '[') {
         return false;
     }
-    const std::string path = box::syscall_hook::strip_deleted_suffix(entry.path.c_str());
+    const std::string path = Syscall::strip_deleted_suffix(entry.path.c_str());
     const char *slash = strrchr(path.c_str(), '/');
-    if (is_self_library(slash != nullptr ? slash + 1 : path.c_str())) {
+    if (Config::is_self_library(slash != nullptr ? slash + 1 : path.c_str())) {
         return false;
     }
-    if constexpr (!config::kPltScopeAll) {
-        if (!box::syscall_hook::is_app_so_path(path.c_str())) {
+    if constexpr (!Hook::kPltScopeAll) {
+        if (!Syscall::is_app_so_path(path.c_str())) {
             return false;
         }
     }
@@ -156,7 +155,7 @@ bool commit_locked() noexcept {
     return true;
 }
 
-int add_hook_locked(const HookInstall &request) noexcept {
+int add_hook_locked(const Hook::Install &request) noexcept {
     for (int i = 0; i < g_hook_count; ++i) {
         if (g_hooks[i].replacement == reinterpret_cast<void *>(request.replacement) &&
             strcmp(g_hooks[i].symbol, request.symbol) == 0) {
@@ -175,9 +174,9 @@ int add_hook_locked(const HookInstall &request) noexcept {
 
 void on_library_loaded(const char *path) noexcept {
     if (path != nullptr && path[0] != '\0') {
-        const std::string name = box::syscall_hook::strip_deleted_suffix(path);
+        const std::string name = Syscall::strip_deleted_suffix(path);
         const char *slash = strrchr(name.c_str(), '/');
-        if (is_self_library(slash != nullptr ? slash + 1 : name.c_str())) {
+        if (Config::is_self_library(slash != nullptr ? slash + 1 : name.c_str())) {
             return;
         }
     }
@@ -196,7 +195,7 @@ bool ensure_initialized() noexcept {
     if (g_failed) {
         return false;
     }
-    if (!box::syscall_hook::register_library_load_observer(&on_library_loaded)) {
+    if (!Syscall::register_library_load_observer(&on_library_loaded)) {
         LOGE("hook lsplt: unable to register the library load observer");
         g_failed = true;
         return false;
@@ -211,7 +210,7 @@ bool lsplt_prepare() noexcept {
     return ensure_initialized();
 }
 
-bool lsplt_install(const HookInstall &request, bool *registered) noexcept {
+bool lsplt_install(const Hook::Install &request, bool *registered) noexcept {
     if (registered != nullptr) {
         *registered = false;
     }
@@ -242,4 +241,4 @@ bool lsplt_install(const HookInstall &request, bool *registered) noexcept {
     return true;
 }
 
-}  // namespace box::hook
+}  // namespace box

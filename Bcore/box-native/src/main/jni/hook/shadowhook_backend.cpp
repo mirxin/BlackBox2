@@ -1,4 +1,4 @@
-#include "shadowhook_backend.h"
+#include "hook/backends.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -11,7 +11,7 @@
 
 #include "log.h"
 
-namespace box::hook {
+namespace box {
 namespace {
 
 std::once_flag g_init_once;
@@ -108,17 +108,17 @@ bool shadowhook_prepare() noexcept {
     return g_ready.load(std::memory_order_acquire);
 }
 
-InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
+Hook::InlineOutcome shadowhook_install(const Hook::Install &request) noexcept {
     if (request.target == nullptr) {
         LOGE("hook inline: %s: symbol not found", request.symbol);
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
     if (request.replacement == nullptr) {
         LOGE("hook inline: %s: null replacement", request.symbol);
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
     if (!shadowhook_prepare()) {
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
 
     void *original = nullptr;
@@ -133,21 +133,21 @@ InlineOutcome shadowhook_install(const HookInstall &request) noexcept {
             error_number == SHADOWHOOK_ERRNO_DUP ||
             error_number == SHADOWHOOK_ERRNO_HOOK_MULTI_DUP ||
             error_number == SHADOWHOOK_ERRNO_MODE_CONFLICT) {
-            return InlineOutcome::kHookedByOther;
+            return Hook::InlineOutcome::kHookedByOther;
         }
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
     if (original == nullptr || original == request.target) {
         shadowhook_unhook(stub);
-        return original == nullptr ? InlineOutcome::kFailed
-                                   : InlineOutcome::kHookedByOther;
+        return original == nullptr ? Hook::InlineOutcome::kFailed
+                                   : Hook::InlineOutcome::kHookedByOther;
     }
 
     if (request.publish != nullptr) {
         request.publish(reinterpret_cast<dobby_dummy_func_t>(original),
                         request.context);
     }
-    return InlineOutcome::kInstalled;
+    return Hook::InlineOutcome::kInstalled;
 }
 
-}  // namespace box::hook
+}  // namespace box

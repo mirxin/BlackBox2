@@ -12,15 +12,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 #       link/link_service.*   注册表 + 下发 + 反向调用
 #       link/link_ancestry.*  native 子进程的祖先归属（只被 link_service 使用）
 #   * Bcore/box-native/src/main/jni/link/ —— 两端共用，两个 .so 各编一份
-#       link_protocol.h       事务码 / 定长结构 / 上限
-#       link_wire.h           字节流编解码
-#       link_socket.*         socket 通道（两端共用同一实现）
-#       link_shm.*            共享内存数据面
-#       link_registry.*       按 functionId 调对方函数
+#       link/link.h           协议 / socket 传输 / 共享内存数据面 / 函数表
+#       link/link_socket.cpp  socket 通道（两端共用同一实现）
+#       link/link_shm.cpp     共享内存数据面
+#       link/link_registry.cpp 按 functionId 调对方函数
 #     访客侧客户端（link_client.* / link_hidden.*）也在那个目录，只编进
 #     libvmpreload.so，不进本库。
 #
-# 协议文件是纯 header，两个 .so 各编译一次，不存在 ABI 共享问题。
+# link.h 是纯 header，两个 .so 各编译一次，不存在 ABI 共享问题。
 
 set(BOX_NATIVE_JNI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../box-native/src/main/jni)
 
@@ -38,13 +37,10 @@ add_library(bmlink SHARED
 )
 
 target_include_directories(bmlink PRIVATE
-        # 本目录：bmlink.cpp 的 "link/link_service.h"、service 文件之间的
-        # "link/link_ancestry.h" 从这里解析
+        # 本目录：bmlink.cpp 的 "link/link_service.h"、"link/link_ancestry.h" 从这里解析
         ${CMAKE_CURRENT_SOURCE_DIR}
-        # box-native 的 link/ 子目录：两端共用头按 "link_protocol.h" /
-        # "link_wire.h" / "link_socket.h" 这样的裸名互相引用
-        ${BOX_NATIVE_JNI_DIR}/link
-        # box-native 的 jni 根目录：link/ 下的文件按 "log.h" 引用日志头
+        # box-native 的 jni 根目录：两端共用的 "link/link.h" / "config/config.h" /
+        # "log.h" 都从这一层按带目录的名字引用
         ${BOX_NATIVE_JNI_DIR}
 )
 

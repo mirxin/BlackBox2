@@ -1,45 +1,53 @@
-#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <string>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "path_util.h"
-#include "redirect.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
-namespace box::io {
+namespace box {
 
-int hooked_chmod(const char *pathname, mode_t mode) {
-    const char *final_path = apply_redirect_buf(pathname);
-    return dispatch(pick_original(g_chmod), sys_chmod, final_path, mode);
+int Io::hooked_chmod(const char *pathname, mode_t mode) {
+    const char *path = apply_redirect_buf(pathname);
+
+    ChmodFunc original = reinterpret_cast<ChmodFunc>(Hook::slot_get(g_chmod));
+    if (original != nullptr) {
+        return original(path, mode);
+    }
+    return sys_chmod(path, mode);
 }
 
-int hooked_fchmod(int fd, mode_t mode) {
-    return dispatch(pick_original(g_fchmod), sys_fchmod, fd, mode);
+int Io::hooked_fchmod(int fd, mode_t mode) {
+    FchmodFunc original = reinterpret_cast<FchmodFunc>(Hook::slot_get(g_fchmod));
+    if (original != nullptr) {
+        return original(fd, mode);
+    }
+    return sys_fchmod(fd, mode);
 }
 
-int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
+int Io::hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    return dispatch(pick_original(g_fchmodat), sys_fchmodat, at.dirfd, at.path(), mode,
-                    flags);
+
+    FchmodatFunc original = reinterpret_cast<FchmodatFunc>(Hook::slot_get(g_fchmodat));
+    if (original != nullptr) {
+        return original(at.dirfd, at.path(), mode, flags);
+    }
+    return sys_fchmodat(at.dirfd, at.path(), mode, flags);
 }
 
 // 必须用 std::string 版：realpath 逐组件调 lstat/readlink，会覆盖环形槽。
-char *hooked_realpath(const char *path, char *resolved) {
-    auto original = pick_original(g_realpath);
+char *Io::hooked_realpath(const char *path, char *resolved) {
+    RealpathFunc original = reinterpret_cast<RealpathFunc>(Hook::slot_get(g_realpath));
     if (original == nullptr) {
         return fallback_realpath(path, resolved);
     }
 
     std::string storage;
-    const char *final_path = apply_redirect(path, storage);
+    const char *path_final = apply_redirect(path, storage);
 
-    char *result = original(final_path, resolved);
+    char *result = original(path_final, resolved);
     if (result == nullptr) {
         return nullptr;
     }
@@ -64,4 +72,4 @@ char *hooked_realpath(const char *path, char *resolved) {
     return duplicate;
 }
 
-}  // namespace box::io
+}  // namespace box

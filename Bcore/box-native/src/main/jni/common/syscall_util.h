@@ -1,5 +1,5 @@
-#ifndef BOX_IO_SYSCALL_UTIL_H
-#define BOX_IO_SYSCALL_UTIL_H
+#ifndef BOX_COMMON_SYSCALL_UTIL_H
+#define BOX_COMMON_SYSCALL_UTIL_H
 
 #include <errno.h>
 #include <stdint.h>
@@ -10,8 +10,9 @@
 #include <time.h>
 #include <unistd.h>
 
+namespace box {
+
 // 裸 syscall 降级：这些 libc 函数正被 inline hook，trampoline 未发布时调同名函数会重入。
-namespace box::io {
 
 int sys_open(const char *pathname, int flags, mode_t mode);
 int sys_close(int fd);
@@ -33,10 +34,9 @@ int sys_unlink(const char *pathname);
 int sys_unlinkat(int dirfd, const char *pathname, int flags);
 int sys_remove(const char *pathname);
 int sys_rename(const char *oldpath, const char *newpath);
-int sys_renameat(int olddirfd, const char *oldpath, int newdirfd,
-                 const char *newpath);
-int sys_renameat2(int olddirfd, const char *oldpath, int newdirfd,
-                  const char *newpath, unsigned int flags);
+int sys_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
+int sys_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+                  unsigned int flags);
 int sys_mknod(const char *pathname, mode_t mode, dev_t dev);
 int sys_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev);
 int sys_mkfifo(const char *pathname, mode_t mode);
@@ -44,8 +44,8 @@ int sys_mkfifoat(int dirfd, const char *pathname, mode_t mode);
 int sys_symlink(const char *target, const char *linkpath);
 int sys_symlinkat(const char *target, int newdirfd, const char *linkpath);
 int sys_link(const char *oldpath, const char *newpath);
-int sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
-               const char *newpath, int flags);
+int sys_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+               int flags);
 
 int sys_mkdir(const char *pathname, mode_t mode);
 int sys_mkdirat(int dirfd, const char *pathname, mode_t mode);
@@ -57,20 +57,17 @@ int sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
 
 int sys_chown(const char *pathname, uid_t owner, gid_t group);
 int sys_lchown(const char *pathname, uid_t owner, gid_t group);
-int sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
-                 int flags);
+int sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags);
 int sys_truncate(const char *pathname, off64_t length);
-int sys_utimensat(int dirfd, const char *pathname,
-                  const struct timespec times[2], int flags);
+int sys_utimensat(int dirfd, const char *pathname, const struct timespec times[2],
+                  int flags);
 
-ssize_t sys_getxattr(const char *pathname, const char *name, void *value,
-                     size_t size);
-ssize_t sys_lgetxattr(const char *pathname, const char *name, void *value,
-                      size_t size);
-ssize_t sys_setxattr(const char *pathname, const char *name, const void *value,
-                     size_t size, int flags);
-ssize_t sys_lsetxattr(const char *pathname, const char *name, const void *value,
-                      size_t size, int flags);
+ssize_t sys_getxattr(const char *pathname, const char *name, void *value, size_t size);
+ssize_t sys_lgetxattr(const char *pathname, const char *name, void *value, size_t size);
+ssize_t sys_setxattr(const char *pathname, const char *name, const void *value, size_t size,
+                     int flags);
+ssize_t sys_lsetxattr(const char *pathname, const char *name, const void *value, size_t size,
+                      int flags);
 ssize_t sys_listxattr(const char *pathname, char *list, size_t size);
 ssize_t sys_llistxattr(const char *pathname, char *list, size_t size);
 int sys_removexattr(const char *pathname, const char *name);
@@ -91,6 +88,6 @@ char *sys_getcwd(char *buf, size_t size);
 
 int sys_execve(const char *pathname, char *const argv[], char *const envp[]);
 
-}  // namespace box::io
+}  // namespace box
 
-#endif  // BOX_IO_SYSCALL_UTIL_H
+#endif  // BOX_COMMON_SYSCALL_UTIL_H

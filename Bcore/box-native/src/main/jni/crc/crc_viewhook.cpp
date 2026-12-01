@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #endif
 
-#include "crc_viewhook.h"
+#include "crc/crc.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -13,11 +13,8 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <cstring>
 
-#include "crc_image.h"
-#include "crc_snapshot.h"
-#include "io/view_filter.h"
+#include "io/io.h"
 #include "log.h"
 
 // 老内核/老 NDK 头文件里可能没有这些定义。
@@ -33,31 +30,31 @@
 #endif
 #endif
 
-namespace box::crc {
+namespace box {
 namespace {
 
 std::atomic<bool> g_installed{false};
 
-// 「这个 fd 是不是镜像」的确认步骤。readlinkat 要写 path 缓冲，放在线程局部：
-// fstat 是最高频调用之一，不能为它上栈几百字节，也不能加锁。
+// 「这个 fd 是不是镜像」的确认步骤。readlinkat 要写 path 缓冲，放在线程局部：fstat
+// 是最高频调用之一，不能为它上栈几百字节，也不能加锁。
 bool confirm_image_fd(int fd, size_t *module_out) {
     if (fd < 0 || module_out == nullptr) {
         return false;
     }
     thread_local char link[64];
     thread_local char target[PATH_MAX];
-    const int length = snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    int length = snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(link)) {
         return false;
     }
     // 裸 syscall：io 模块的 readlink hook 会做反向映射，这里要的是内核原文。
-    const long count =
-        ::syscall(__NR_readlinkat, AT_FDCWD, link, target, static_cast<long>(sizeof(target) - 1));
+    long count =
+        syscall(__NR_readlinkat, AT_FDCWD, link, target, static_cast<long>(sizeof(target) - 1));
     if (count <= 0) {
         return false;
     }
     target[count] = '\0';
-    const size_t module = module_index_for_image_path(target);
+    size_t module = Crc::module_index_for_image_path(target);
     if (module == SIZE_MAX) {
         return false;
     }
@@ -68,24 +65,24 @@ bool confirm_image_fd(int fd, size_t *module_out) {
 // 先按大小做 O(模块数) 的整数比较。镜像容器大小 = 模块真实大小 + kImageSlackBytes，
 // 这是绝对路径镜像与 memfd 镜像共有的特征，且不需要任何系统调用。
 bool size_matches_container(uint64_t size) {
-    return image_module_size_matches(size, kImageSlackBytes);
+    return Crc::image_module_size_matches(size, Crc::kImageSlackBytes);
 }
 
-// 把真实模块文件的 stat 填进 *info。用裸 syscall 而不是 stat()：stat 自己也在这
-// 条 hook 链上，递归进去只会更慢、更容易出意外。
+// 把真实模块文件的 stat 填进 *info。用裸 syscall 而不是 stat()：stat 自己也在这条
+// hook 链上，递归进去只会更慢、更容易出意外。
 //
-// 路径先拷进线程局部缓冲再用：image_module_at() 给的是活动表内部地址，运行期
-// 追加模块会整体替换表，把那个指针直接交给内核就是在赌发布不会插进来。
+// 路径先拷进线程局部缓冲再用：image_module_at() 给的是活动表内部地址，运行期追加模块
+// 会整体替换表，把那个指针直接交给内核就是在赌发布不会插进来。
 bool read_module_stat(size_t module_index, struct stat *info) {
     if (info == nullptr) {
         return false;
     }
     thread_local char path[PATH_MAX];
-    if (!copy_image_module_path(module_index, path, sizeof(path))) {
+    if (!Crc::copy_image_module_path(module_index, path, sizeof(path))) {
         return false;
     }
     struct stat real {};
-    if (::syscall(__NR_newfstatat, AT_FDCWD, path, &real, 0) != 0) {
+    if (syscall(__NR_newfstatat, AT_FDCWD, path, &real, 0) != 0) {
         return false;
     }
     *info = real;
@@ -98,11 +95,11 @@ bool read_module_statx(size_t module_index, struct statx *info) {
     }
 #ifdef SYS_statx
     thread_local char path[PATH_MAX];
-    if (!copy_image_module_path(module_index, path, sizeof(path))) {
+    if (!Crc::copy_image_module_path(module_index, path, sizeof(path))) {
         return false;
     }
     struct statx real {};
-    if (::syscall(SYS_statx, AT_FDCWD, path, 0, STATX_BASIC_STATS, &real) != 0) {
+    if (syscall(SYS_statx, AT_FDCWD, path, 0, STATX_BASIC_STATS, &real) != 0) {
         return false;
     }
     *info = real;
@@ -118,8 +115,8 @@ bool on_fd_stat(int fd, struct stat *info) {
     if (info == nullptr) {
         return false;
     }
-    // 一级：大小必须正好等于某个镜像容器。绝大多数 fd 在这里就被否掉，
-    // 一次系统调用都不发。
+    // 一级：大小必须正好等于某个镜像容器。绝大多数 fd 在这里就被否掉，一次系统调用
+    // 都不发。
     if (!size_matches_container(static_cast<uint64_t>(info->st_size))) {
         return false;
     }
@@ -148,29 +145,27 @@ bool on_fd_statx(int fd, struct statx *info) {
 
 // 路径视图：镜像路径 -> 真实模块路径。
 //
-// 两个入口共用：readlink 的**结果**（镜像 fd 的链接目标），以及 stat/access 的
-// **输入**路径（检测方枚举目录拿到文件名后自己拼路径来查）。两者都要还原成模块
-// 路径，否则“这个路径指向的文件大小/inode 与 libc 不符”立刻成立。
+// 两个入口共用：readlink 的结果（镜像 fd 的链接目标），以及 stat/access 的输入路径
+// （检测方枚举目录拿到文件名后自己拼路径来查）。两者都要还原成模块路径，否则“这个
+// 路径指向的文件大小/inode 与 libc 不符”立刻成立。
 //
-// 这是每一次 readlink/stat 都要走的路径，所以先做一次极廉价的子串否定。
-//
-// 返回值放在线程局部缓冲里：调用方拿到后是**立刻**下发内核（readlink 拷进调用方
-// 缓冲、stat 直接进内核拷贝），中间不会再有第二次过滤器调用，所以单个缓冲够用；
-// 用缓冲而不是活动表里的指针，是因为运行期追加模块会整体替换表。
+// 返回值放在线程局部缓冲里：调用方拿到后是立刻下发内核（readlink 拷进调用方缓冲、stat
+// 直接进内核拷贝），中间不会再有第二次过滤器调用，所以单个缓冲够用；用缓冲而不是活动
+// 表里的指针，是因为运行期追加模块会整体替换表。
 const char *on_path_view(const char *path) {
     if (path == nullptr) {
         return nullptr;
     }
-    // ".art_cache_" 里包含 '/' 的可能性为零，逐字符否定就够了。
+    // ".art_cache_" 里包含 '/' 的可能性为零，一次子串否定就够了。
     if (path[0] == '\0' || strstr(path, ".art_cache_") == nullptr) {
         return nullptr;
     }
-    const size_t module = module_index_for_image_path(path);
+    size_t module = Crc::module_index_for_image_path(path);
     if (module == SIZE_MAX) {
         return nullptr;
     }
     thread_local char view[PATH_MAX];
-    if (!copy_image_module_path(module, view, sizeof(view))) {
+    if (!Crc::copy_image_module_path(module, view, sizeof(view))) {
         return nullptr;
     }
     return view;
@@ -178,11 +173,11 @@ const char *on_path_view(const char *path) {
 
 // 目录项遮蔽：把镜像容器目录与镜像文件本身从枚举结果里去掉。
 //
-// 前面几个过滤器管的是“某个路径/某个 fd 看起来是什么”，但检测方还有一条完全
-// 不需要知道路径的手段：把应用目录（/data/data/<pkg>/cache、/data/user/0/...）
-// 整个递归枚举一遍，找“不属于这个应用的文件”。镜像文件必然落在某个可写目录里，
-// 而 .art_cache_<pid>_<idx>.bin 这个命名与 .artwork 这个目录名都是极强的特征，
-// 一眼就能认出来。存在性没法用内容伪装，只能在 getdents64 这一层拿掉。
+// 前面的过滤器管的是“某个路径/某个 fd 看起来是什么”，但检测方还有一条完全不需要知道
+// 路径的手段：把应用目录（/data/data/<pkg>/cache、/data/user/0/...）整个递归枚举一遍，
+// 找“不属于这个应用的文件”。镜像文件必然落在某个可写目录里，而
+// .art_cache_<pid>_<idx>.bin 这个命名与 .artwork 这个目录名都是极强的特征，一眼就能认
+// 出来。存在性没法用内容伪装，只能在 getdents64 这一层拿掉。
 //
 // 两个名字都只由 crc 自己产生，不会误伤应用的真实文件。
 bool on_dirent_hide(const char *name) {
@@ -212,15 +207,15 @@ bool on_dirent_hide(const char *name) {
 
 }  // namespace
 
-bool stat_from_module(size_t module_index, struct stat *info) {
+bool Crc::stat_from_module(size_t module_index, struct stat *info) {
     return read_module_stat(module_index, info);
 }
 
-const char *image_view_path(const char *path) {
+const char *Crc::image_view_path(const char *path) {
     return on_path_view(path);
 }
 
-void install_view_filters() {
+void Crc::install_view_filters() {
     if (g_installed.load(std::memory_order_acquire)) {
         return;
     }
@@ -229,17 +224,17 @@ void install_view_filters() {
         return;
     }
 
-    box::io::set_fd_stat_filter(&on_fd_stat);
-    box::io::set_fd_statx_filter(&on_fd_statx);
-    box::io::set_path_view_filter(&on_path_view);
-    box::io::set_dirent_hide_filter(&on_dirent_hide);
+    Io::set_fd_stat_filter(&on_fd_stat);
+    Io::set_fd_statx_filter(&on_fd_statx);
+    Io::set_path_view_filter(&on_path_view);
+    Io::set_dirent_hide_filter(&on_dirent_hide);
 
     g_installed.store(true, std::memory_order_release);
     LOGI("crc: fd view filters installed (fstat, statx, readlink, getdents64)");
 }
 
-bool view_filters_installed() {
+bool Crc::view_filters_installed() {
     return g_installed.load(std::memory_order_acquire);
 }
 
-}  // namespace box::crc
+}  // namespace box

@@ -6,7 +6,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-namespace box::io {
+namespace box {
 namespace {
 
 constexpr unsigned long kStatfsValidFlag = 0x0020;
@@ -309,4 +309,4 @@ int sys_execve(const char *pathname, char *const argv[], char *const envp[]) {
     return static_cast<int>(syscall(SYS_execve, pathname, argv, envp));
 }
 
-}  // namespace box::io
+}  // namespace box

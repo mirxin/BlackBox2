@@ -1,4 +1,4 @@
-#include "redirect.h"
+#include "io/io.h"
 
 #include <string.h>
 
@@ -6,12 +6,9 @@
 #include <mutex>
 #include <string>
 
-#include "io_util.h"
-#include "path_trace.h"
-#include "path_util.h"
-#include "redirect_map.h"
+#include "common/util.h"
 
-namespace box::io {
+namespace box {
 namespace {
 
 constexpr size_t kPathSlots = 8;
@@ -22,7 +19,7 @@ int g_config_vpid = -1;
 std::string g_config_internal;
 std::string g_config_external;
 std::string g_config_host;
-std::atomic<const RedirectSnapshot *> g_snapshot{nullptr};
+std::atomic<const Io::RedirectSnapshot *> g_snapshot{nullptr};
 
 // 每线程 kPathSlots 个槽循环取用（apply_redirect_buf 占 1 槽，redirect_at_path_buf 占 2 槽）。
 struct PathArena {
@@ -58,7 +55,7 @@ void copy_trimmed(char *out, size_t capacity, const std::string &value) {
 
 // 每次发布新快照，旧的不释放：vfork 子进程可能还在读。
 void publish_snapshot_locked() {
-    auto *snapshot = new RedirectSnapshot{};
+    Io::RedirectSnapshot *snapshot = new Io::RedirectSnapshot{};
     snapshot->user_id = g_config_user_id < 0 ? 0 : g_config_user_id;
     snapshot->vpid = g_config_vpid;
     copy_trimmed(snapshot->internal_prefix, sizeof(snapshot->internal_prefix),
@@ -74,78 +71,74 @@ const char *resolve_absolute(const char *path, char *buffer) {
     if (path[0] == '/') {
         return path;
     }
-    if (redirect_snapshot() == nullptr) {
+    if (Io::redirect_snapshot() == nullptr) {
         return nullptr;
     }
-    return resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : nullptr;
+    return Io::resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : nullptr;
 }
 
 // 命中写 out；未命中返回 nullptr（相对路径仍归一成绝对路径）。
 const char *redirect_path(char *out, size_t out_size, const char *path,
-                          const RedirectSnapshot *config) {
+                          const Io::RedirectSnapshot *config) {
     thread_local char resolved[PATH_MAX];
     const char *absolute = resolve_absolute(path, resolved);
     if (absolute == nullptr) {
         return nullptr;
     }
 
-    if (map_guest_path(absolute, *config, out, out_size)) {
-        normalize_path_in_place(out);
+    if (Io::map_guest_path(absolute, *config, out, out_size)) {
+        Util::normalize_path_in_place(out);
         return out;
     }
     if (path[0] == '/') {
         return nullptr;
     }
-    normalize_path_in_place(resolved);
+    Util::normalize_path_in_place(resolved);
     return resolved;
 }
 
 }  // namespace
 
-void set_redirect_user_id(int user_id) {
+void Io::set_redirect_user_id(int user_id) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_user_id = user_id < 0 ? 0 : user_id;
     publish_snapshot_locked();
 }
 
-void set_internal_directory_prefix(const char *prefix) {
+void Io::set_internal_directory_prefix(const char *prefix) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_internal = prefix == nullptr ? "" : prefix;
     publish_snapshot_locked();
 }
 
-void set_external_directory_prefix(const char *prefix) {
+void Io::set_external_directory_prefix(const char *prefix) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_external = prefix == nullptr ? "" : prefix;
     publish_snapshot_locked();
 }
 
-void set_host_package_name(const char *package) {
+void Io::set_host_package_name(const char *package) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_host = package == nullptr ? "" : package;
     publish_snapshot_locked();
 }
 
-void set_vpid(int vpid) {
+void Io::set_vpid(int vpid) {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config_vpid = vpid;
     publish_snapshot_locked();
 }
 
-int redirect_vpid() {
-    return g_config_vpid;
-}
-
-const RedirectSnapshot *redirect_snapshot() {
+const Io::RedirectSnapshot *Io::redirect_snapshot() {
     return g_snapshot.load(std::memory_order_acquire);
 }
 
-void refresh_redirect_snapshot() {
+void Io::refresh_redirect_snapshot() {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     publish_snapshot_locked();
 }
 
-const char *apply_redirect(const char *path, std::string &storage) {
+const char *Io::apply_redirect(const char *path, std::string &storage) {
     if (path == nullptr) {
         return path;
     }
@@ -157,15 +150,13 @@ const char *apply_redirect(const char *path, std::string &storage) {
     thread_local char mapped[PATH_MAX];
     const char *result = redirect_path(mapped, sizeof(mapped), path, config);
     if (result == nullptr || strcmp(result, path) == 0) {
-        trace_path_map("redirect", path, nullptr);
         return path;
     }
     storage.assign(result);
-    trace_path_map("redirect", path, storage.c_str());
     return storage.c_str();
 }
 
-const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
+const char *Io::apply_redirect_into(const char *path, char *out, size_t out_size) {
     if (path == nullptr || out == nullptr || out_size == 0) {
         return path;
     }
@@ -176,35 +167,27 @@ const char *apply_redirect_into(const char *path, char *out, size_t out_size) {
     }
 
     const char *result = redirect_path(out, out_size, path, config);
-    if (result == nullptr) {
+    if (result == nullptr || strcmp(result, path) == 0) {
         out[0] = '\0';
-        trace_path_map("redirect", path, nullptr);
-        return path;
-    }
-    if (strcmp(result, path) == 0) {
-        out[0] = '\0';
-        trace_path_map("redirect", path, nullptr);
         return path;
     }
     const size_t length = strlen(result);
     if (length >= out_size) {
         out[0] = '\0';
-        trace_path_map("redirect-overflow", path, nullptr);
         return path;
     }
     if (result != out) {
         memmove(out, result, length + 1);
     }
-    trace_path_map("redirect", path, out);
     return out;
 }
 
-bool is_virtual_path(const char *path) {
+bool Io::is_virtual_path(const char *path) {
     const RedirectSnapshot *config = redirect_snapshot();
     return config != nullptr && path_is_virtual_under(path, *config);
 }
 
-const char *reverse_redirect_into(const char *path, char *out, size_t out_size) {
+const char *Io::reverse_redirect_into(const char *path, char *out, size_t out_size) {
     const RedirectSnapshot *config = redirect_snapshot();
     if (config == nullptr) {
         return nullptr;
@@ -212,7 +195,7 @@ const char *reverse_redirect_into(const char *path, char *out, size_t out_size) 
     return reverse_map_path(path, *config, out, out_size);
 }
 
-const char *apply_redirect_buf(const char *path) {
+const char *Io::apply_redirect_buf(const char *path) {
     if (path == nullptr) {
         return path;
     }
@@ -220,7 +203,7 @@ const char *apply_redirect_buf(const char *path) {
     return apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
 }
 
-AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
+Io::AtPathView Io::redirect_at_path_buf(int dirfd, const char *pathname) {
     AtPathView at;
     at.dirfd = dirfd;
     at.original = pathname;
@@ -247,4 +230,4 @@ AtPathView redirect_at_path_buf(int dirfd, const char *pathname) {
     return at;
 }
 
-}  // namespace box::io
+}  // namespace box

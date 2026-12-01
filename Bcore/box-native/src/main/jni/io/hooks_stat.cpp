@@ -2,12 +2,8 @@
 #include <fcntl.h>
 #include <sys/syscall.h>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "redirect.h"
-#include "syscall_util.h"
-#include "view_filter.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
 #ifndef AT_EMPTY_PATH
 #define AT_EMPTY_PATH 0x1000
@@ -20,99 +16,130 @@
 #endif
 #endif
 
-namespace box::io {
+namespace box {
 namespace {
 
 // 按路径查身份这一侧也要盖住：检测方可以自己拼镜像路径直接 stat。
-inline const char *view_path(const char *path) {
-    const char *mapped = filter_path_view(path);
+const char *view_path(const char *path) {
+    const char *mapped = Io::filter_path_view(path);
     return mapped != nullptr ? mapped : path;
 }
 
 }  // namespace
 
-int hooked_access(const char *pathname, int mode) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    return dispatch(pick_original(g_access), sys_access, final_path, mode);
+int Io::hooked_access(const char *pathname, int mode) {
+    const char *path = view_path(apply_redirect_buf(pathname));
+
+    AccessFunc original = reinterpret_cast<AccessFunc>(Hook::slot_get(g_access));
+    if (original != nullptr) {
+        return original(path, mode);
+    }
+    return sys_access(path, mode);
 }
 
-int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags) {
+int Io::hooked_faccessat(int dirfd, const char *pathname, int mode, int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    return dispatch(pick_original(g_faccessat), sys_faccessat, at.dirfd,
-                    view_path(at.path()), mode, flags);
+    const char *path = view_path(at.path());
+
+    FaccessatFunc original = reinterpret_cast<FaccessatFunc>(Hook::slot_get(g_faccessat));
+    if (original != nullptr) {
+        return original(at.dirfd, path, mode, flags);
+    }
+    return sys_faccessat(at.dirfd, path, mode, flags);
 }
 
+int Io::hooked_stat(const char *pathname, struct stat *buf) {
+    const char *path = view_path(apply_redirect_buf(pathname));
 
-int hooked_stat(const char *pathname, struct stat *buf) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    if (auto original = pick_original(g_stat, g_stat64)) {
-        return original(final_path, buf);
+    StatFunc original = reinterpret_cast<StatFunc>(Hook::slot_get2(g_stat, g_stat64));
+    if (original != nullptr) {
+        return original(path, buf);
     }
-    return sys_fstatat(AT_FDCWD, final_path, buf, 0);
+    return sys_fstatat(AT_FDCWD, path, buf, 0);
 }
 
-int hooked_lstat(const char *pathname, struct stat *buf) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    if (auto original = pick_original(g_lstat, g_lstat64)) {
-        return original(final_path, buf);
+int Io::hooked_lstat(const char *pathname, struct stat *buf) {
+    const char *path = view_path(apply_redirect_buf(pathname));
+
+    LstatFunc original = reinterpret_cast<LstatFunc>(Hook::slot_get2(g_lstat, g_lstat64));
+    if (original != nullptr) {
+        return original(path, buf);
     }
-    return sys_fstatat(AT_FDCWD, final_path, buf, AT_SYMLINK_NOFOLLOW);
+    return sys_fstatat(AT_FDCWD, path, buf, AT_SYMLINK_NOFOLLOW);
 }
 
 // open → fstat → 比大小/inode 是最廉价的穿透手法。
-int hooked_fstat(int fd, struct stat *buf) {
-    int result;
-    if (auto original = pick_original(g_fstat, g_fstat64)) {
-        result = original(fd, buf);
-    } else {
-        result = static_cast<int>(syscall(SYS_fstat, fd, buf));
-    }
+int Io::hooked_fstat(int fd, struct stat *buf) {
+    FstatFunc original = reinterpret_cast<FstatFunc>(Hook::slot_get2(g_fstat, g_fstat64));
+    const int result = original != nullptr
+                               ? original(fd, buf)
+                               : static_cast<int>(syscall(SYS_fstat, fd, buf));
     if (result == 0) {
         filter_fd_stat(fd, buf);
     }
     return result;
 }
 
-int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
+int Io::hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    const int result = dispatch(pick_original(g_fstatat, g_fstatat64), sys_fstatat,
-                                at.dirfd, view_path(at.path()), buf, flags);
+    const char *path = view_path(at.path());
+
+    FstatatFunc original = reinterpret_cast<FstatatFunc>(Hook::slot_get2(g_fstatat, g_fstatat64));
+    const int result = original != nullptr ? original(at.dirfd, path, buf, flags)
+                                           : sys_fstatat(at.dirfd, path, buf, flags);
+    // AT_EMPTY_PATH 走的是 fd 身份：解析结果必须和 fstat 一样过视图修正。
     if (result == 0 && (flags & AT_EMPTY_PATH) != 0 &&
-        (at.path() == nullptr || at.path()[0] == '\0')) {
+        (path == nullptr || path[0] == '\0')) {
         filter_fd_stat(at.dirfd, buf);
     }
     return result;
 }
 
-int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
-                 struct statx *buf) {
+int Io::hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
+                     struct statx *buf) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    const int result = dispatch(pick_original(g_statx), sys_statx, at.dirfd,
-                                view_path(at.path()), flags, mask, buf);
+    const char *path = view_path(at.path());
+
+    StatxFunc original = reinterpret_cast<StatxFunc>(Hook::slot_get(g_statx));
+    const int result = original != nullptr
+                               ? original(at.dirfd, path, flags, mask, buf)
+                               : sys_statx(at.dirfd, path, flags, mask, buf);
     if (result == 0 && (flags & AT_EMPTY_PATH) != 0 &&
-        (at.path() == nullptr || at.path()[0] == '\0')) {
+        (path == nullptr || path[0] == '\0')) {
         filter_fd_statx(at.dirfd, buf);
     }
     return result;
 }
 
-int hooked_statfs(const char *pathname, struct statfs *buf) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    return dispatch(pick_original(g_statfs, g_statfs64), sys_statfs, final_path, buf);
+int Io::hooked_statfs(const char *pathname, struct statfs *buf) {
+    const char *path = view_path(apply_redirect_buf(pathname));
+
+    StatfsFunc original = reinterpret_cast<StatfsFunc>(Hook::slot_get2(g_statfs, g_statfs64));
+    if (original != nullptr) {
+        return original(path, buf);
+    }
+    return sys_statfs(path, buf);
 }
 
-int hooked_statvfs(const char *pathname, struct statvfs *buf) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    return dispatch(pick_original(g_statvfs, g_statvfs64), sys_statvfs, final_path, buf);
+int Io::hooked_statvfs(const char *pathname, struct statvfs *buf) {
+    const char *path = view_path(apply_redirect_buf(pathname));
+
+    StatvfsFunc original = reinterpret_cast<StatvfsFunc>(Hook::slot_get2(g_statvfs, g_statvfs64));
+    if (original != nullptr) {
+        return original(path, buf);
+    }
+    return sys_statvfs(path, buf);
 }
 
-long hooked_pathconf(const char *pathname, int name) {
-    const char *final_path = view_path(apply_redirect_buf(pathname));
-    if (auto original = pick_original(g_pathconf)) {
-        return original(final_path, name);
+long Io::hooked_pathconf(const char *pathname, int name) {
+    const char *path = view_path(apply_redirect_buf(pathname));
+
+    PathconfFunc original = reinterpret_cast<PathconfFunc>(Hook::slot_get(g_pathconf));
+    if (original != nullptr) {
+        return original(path, name);
     }
     errno = ENOSYS;
     return -1;
 }
 
-}  // namespace box::io
+}  // namespace box

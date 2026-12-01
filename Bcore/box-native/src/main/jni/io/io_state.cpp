@@ -1,117 +1,120 @@
-#include "io_state.h"
+#include "io/io.h"
 
-namespace box::io {
+// 静态数据成员的唯一类外定义：一个槽对应一个被 hook 的函数。
 
-HookSlot<OpenFunc> g_open;
-HookSlot<OpenAtFunc> g_openat;
-HookSlot<OpenFortifyFunc> g_open_fortify;
-HookSlot<OpenAtFortifyFunc> g_openat_fortify;
-HookSlot<FopenFunc> g_fopen;
-HookSlot<FreopenFunc> g_freopen;
-HookSlot<CreatFunc> g_creat;
-HookSlot<OpenFunc> g_open64;
-HookSlot<OpenAtFunc> g_openat64;
-HookSlot<FopenFunc> g_fopen64;
-HookSlot<FreopenFunc> g_freopen64;
-HookSlot<CreatFunc> g_creat64;
+namespace box {
 
-HookSlot<AccessFunc> g_access;
-HookSlot<FaccessatFunc> g_faccessat;
-HookSlot<StatFunc> g_stat;
-HookSlot<LstatFunc> g_lstat;
-HookSlot<FstatatFunc> g_fstatat;
-HookSlot<FstatFunc> g_fstat;
-HookSlot<FstatFunc> g_fstat64;
-HookSlot<StatFunc> g_stat64;
-HookSlot<LstatFunc> g_lstat64;
-HookSlot<FstatatFunc> g_fstatat64;
-HookSlot<StatxFunc> g_statx;
-HookSlot<StatfsFunc> g_statfs;
-HookSlot<StatfsFunc> g_statfs64;
-HookSlot<StatvfsFunc> g_statvfs;
-HookSlot<StatvfsFunc> g_statvfs64;
-HookSlot<PathconfFunc> g_pathconf;
+Hook::Slot Io::g_open;
+Hook::Slot Io::g_openat;
+Hook::Slot Io::g_open_fortify;
+Hook::Slot Io::g_openat_fortify;
+Hook::Slot Io::g_fopen;
+Hook::Slot Io::g_freopen;
+Hook::Slot Io::g_creat;
 
-HookSlot<OpendirFunc> g_opendir;
-HookSlot<ScandirFunc> g_scandir;
-HookSlot<ScandirFunc> g_scandir64;
-HookSlot<ScandiratFunc> g_scandirat;
-HookSlot<ScandiratFunc> g_scandirat64;
-HookSlot<Getdents64Func> g_getdents64;
+Hook::Slot Io::g_open64;
+Hook::Slot Io::g_openat64;
+Hook::Slot Io::g_fopen64;
+Hook::Slot Io::g_freopen64;
+Hook::Slot Io::g_creat64;
 
-HookSlot<LinkFunc> g_link;
-HookSlot<LinkatFunc> g_linkat;
-HookSlot<SymlinkFunc> g_symlink;
-HookSlot<SymlinkatFunc> g_symlinkat;
-HookSlot<ReadlinkFunc> g_readlink;
-HookSlot<ReadlinkatFunc> g_readlinkat;
-HookSlot<ReadlinkChkFunc> g_readlink_chk;
-HookSlot<ReadlinkatChkFunc> g_readlinkat_chk;
+Hook::Slot Io::g_access;
+Hook::Slot Io::g_faccessat;
+Hook::Slot Io::g_stat;
+Hook::Slot Io::g_lstat;
+Hook::Slot Io::g_fstatat;
+Hook::Slot Io::g_fstat;
+Hook::Slot Io::g_fstat64;
+Hook::Slot Io::g_stat64;
+Hook::Slot Io::g_lstat64;
+Hook::Slot Io::g_fstatat64;
+Hook::Slot Io::g_statx;
+Hook::Slot Io::g_statfs;
+Hook::Slot Io::g_statfs64;
+Hook::Slot Io::g_statvfs;
+Hook::Slot Io::g_statvfs64;
+Hook::Slot Io::g_pathconf;
 
-HookSlot<ChownFunc> g_chown;
-HookSlot<LchownFunc> g_lchown;
-HookSlot<FchownatFunc> g_fchownat;
-HookSlot<UtimeFunc> g_utime;
-HookSlot<UtimesFunc> g_utimes;
-HookSlot<LutimesFunc> g_lutimes;
-HookSlot<FutimesatFunc> g_futimesat;
-HookSlot<UtimensatFunc> g_utimensat;
-HookSlot<TruncateFunc> g_truncate;
-HookSlot<TruncateFunc> g_truncate_legacy;
+Hook::Slot Io::g_opendir;
+Hook::Slot Io::g_scandir;
+Hook::Slot Io::g_scandir64;
+Hook::Slot Io::g_scandirat;
+Hook::Slot Io::g_scandirat64;
+Hook::Slot Io::g_getdents64;
 
-HookSlot<UnlinkFunc> g_unlink;
-HookSlot<UnlinkatFunc> g_unlinkat;
-HookSlot<RemoveFunc> g_remove;
-HookSlot<RenameFunc> g_rename;
-HookSlot<RenameatFunc> g_renameat;
-HookSlot<Renameat2Func> g_renameat2;
-HookSlot<MkdirFunc> g_mkdir;
-HookSlot<MkdiratFunc> g_mkdirat;
-HookSlot<RmdirFunc> g_rmdir;
-HookSlot<MknodFunc> g_mknod;
-HookSlot<MknodatFunc> g_mknodat;
-HookSlot<MkfifoFunc> g_mkfifo;
-HookSlot<MkfifoatFunc> g_mkfifoat;
+Hook::Slot Io::g_link;
+Hook::Slot Io::g_linkat;
+Hook::Slot Io::g_symlink;
+Hook::Slot Io::g_symlinkat;
+Hook::Slot Io::g_readlink;
+Hook::Slot Io::g_readlinkat;
+Hook::Slot Io::g_readlink_chk;
+Hook::Slot Io::g_readlinkat_chk;
 
-HookSlot<ChmodFunc> g_chmod;
-HookSlot<FchmodFunc> g_fchmod;
-HookSlot<FchmodatFunc> g_fchmodat;
-HookSlot<RealpathFunc> g_realpath;
+Hook::Slot Io::g_chown;
+Hook::Slot Io::g_lchown;
+Hook::Slot Io::g_fchownat;
+Hook::Slot Io::g_utime;
+Hook::Slot Io::g_utimes;
+Hook::Slot Io::g_lutimes;
+Hook::Slot Io::g_futimesat;
+Hook::Slot Io::g_utimensat;
+Hook::Slot Io::g_truncate;
+Hook::Slot Io::g_truncate_legacy;
 
-HookSlot<MkstempFunc> g_mkstemp;
-HookSlot<MkostempFunc> g_mkostemp;
-HookSlot<MkstempsFunc> g_mkstemps;
-HookSlot<MkostempsFunc> g_mkostemps;
-HookSlot<MkdtempFunc> g_mkdtemp;
-HookSlot<MktempFunc> g_mktemp;
-HookSlot<MkstempFunc> g_mkstemp64;
-HookSlot<MkostempFunc> g_mkostemp64;
-HookSlot<MkstempsFunc> g_mkstemps64;
-HookSlot<MkostempsFunc> g_mkostemps64;
+Hook::Slot Io::g_unlink;
+Hook::Slot Io::g_unlinkat;
+Hook::Slot Io::g_remove;
+Hook::Slot Io::g_rename;
+Hook::Slot Io::g_renameat;
+Hook::Slot Io::g_renameat2;
+Hook::Slot Io::g_mkdir;
+Hook::Slot Io::g_mkdirat;
+Hook::Slot Io::g_rmdir;
+Hook::Slot Io::g_mknod;
+Hook::Slot Io::g_mknodat;
+Hook::Slot Io::g_mkfifo;
+Hook::Slot Io::g_mkfifoat;
 
-HookSlot<MountFunc> g_mount;
-HookSlot<UmountFunc> g_umount;
-HookSlot<Umount2Func> g_umount2;
-HookSlot<ChrootFunc> g_chroot;
-HookSlot<AcctFunc> g_acct;
-HookSlot<SwaponFunc> g_swapon;
-HookSlot<SwapoffFunc> g_swapoff;
-HookSlot<QuotactlFunc> g_quotactl;
+Hook::Slot Io::g_chmod;
+Hook::Slot Io::g_fchmod;
+Hook::Slot Io::g_fchmodat;
+Hook::Slot Io::g_realpath;
 
-HookSlot<ChdirFunc> g_chdir;
-HookSlot<GetcwdFunc> g_getcwd;
-HookSlot<GetcwdChkFunc> g_getcwd_chk;
+Hook::Slot Io::g_mkstemp;
+Hook::Slot Io::g_mkostemp;
+Hook::Slot Io::g_mkstemps;
+Hook::Slot Io::g_mkostemps;
+Hook::Slot Io::g_mkdtemp;
+Hook::Slot Io::g_mktemp;
+Hook::Slot Io::g_mkstemp64;
+Hook::Slot Io::g_mkostemp64;
+Hook::Slot Io::g_mkstemps64;
+Hook::Slot Io::g_mkostemps64;
 
-HookSlot<GetxattrFunc> g_getxattr;
-HookSlot<GetxattrFunc> g_lgetxattr;
-HookSlot<SetxattrFunc> g_setxattr;
-HookSlot<SetxattrFunc> g_lsetxattr;
-HookSlot<ListxattrFunc> g_listxattr;
-HookSlot<ListxattrFunc> g_llistxattr;
-HookSlot<RemovexattrFunc> g_removexattr;
-HookSlot<RemovexattrFunc> g_lremovexattr;
-HookSlot<InotifyAddWatchFunc> g_inotify_add_watch;
+Hook::Slot Io::g_mount;
+Hook::Slot Io::g_umount;
+Hook::Slot Io::g_umount2;
+Hook::Slot Io::g_chroot;
+Hook::Slot Io::g_acct;
+Hook::Slot Io::g_swapon;
+Hook::Slot Io::g_swapoff;
+Hook::Slot Io::g_quotactl;
 
-HookSlot<ExecveFunc> g_execve;
+Hook::Slot Io::g_chdir;
+Hook::Slot Io::g_getcwd;
+Hook::Slot Io::g_getcwd_chk;
 
-}  // namespace box::io
+Hook::Slot Io::g_getxattr;
+Hook::Slot Io::g_lgetxattr;
+Hook::Slot Io::g_setxattr;
+Hook::Slot Io::g_lsetxattr;
+Hook::Slot Io::g_listxattr;
+Hook::Slot Io::g_llistxattr;
+Hook::Slot Io::g_removexattr;
+Hook::Slot Io::g_lremovexattr;
+Hook::Slot Io::g_inotify_add_watch;
+
+Hook::Slot Io::g_execve;
+
+}  // namespace box

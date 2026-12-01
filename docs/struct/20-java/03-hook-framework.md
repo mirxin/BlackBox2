@@ -175,7 +175,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 ```
 
 之后必跟 `Runtime aborting...` → **SIGABRT / SIGSEGV**（第二段栈常在 `libvmpreload.so` 的
-`box::io::hooked_execve`）。日志看起来自相矛盾：明明打印的是正确签名，却报「return type 不匹配」。
+`box::Io::hooked_execve`）。日志看起来自相矛盾：明明打印的是正确签名，却报「return type 不匹配」。
 
 ### 根因（ART 固有行为，不是本项目的 bug）
 

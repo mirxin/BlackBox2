@@ -1,17 +1,14 @@
 #include <limits.h>
-#include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
 
-#include "exec_env.h"
-#include "exec_util.h"
-#include "io_util.h"
-#include "redirect.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "common/util.h"
+#include "exec/exec.h"
+#include "io/io.h"
 #include "vm_vpid.h"
 
-// 访客靠 shim(LD_PRELOAD) + shim 目录(LD_LIBRARY_PATH) + BOX_VPID 取回 clientconfig；前缀/user id/包名由 service 下发，缓冲全放 .bss（execve 可能在 vfork 子进程里）。
-namespace box::io {
+namespace box {
 namespace {
 
 constexpr size_t kMaxEnv = 512;
@@ -20,6 +17,7 @@ constexpr size_t kLibraryPathCapacity = 8192;
 constexpr size_t kPreloadCapacity = 4096;
 constexpr size_t kInjectedEnvEntries = 4;
 
+// 缓冲全放 .bss：execve 可能在 vfork 子进程里执行，不能分配。
 struct EnvScratch {
     char *final_env[kMaxEnv];
     char ld_library_path[kLibraryPathCapacity];
@@ -35,7 +33,6 @@ struct EnvScratch {
     char ld_library_entry[kLibraryPathCapacity + 32];
     char ld_preload_entry[kPreloadCapacity + 32];
     char box_vpid_entry[64];
-
     char list_item[PATH_MAX];
     char list_mapped[PATH_MAX];
 };
@@ -48,8 +45,7 @@ bool entry_name_is(const char *entry, size_t name_length, const char *name) {
 }
 
 bool is_blank(char value) {
-    return value == ':' || value == ' ' || value == '\t' || value == '\n' ||
-           value == '\r';
+    return value == ':' || value == ' ' || value == '\t' || value == '\n' || value == '\r';
 }
 
 // 切分后全等比较：libvmpreload.so 是 libvmpreload.so.bak 的子串。
@@ -135,7 +131,7 @@ struct ColonList {
 
 // 超长或写满返回 false：半成品路径表比原表更危险。
 bool map_path_list_into(const char *value, char separator, char *out, size_t capacity,
-                        const ShimPaths *shim) {
+                        const Exec::ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
     size_t start = 0;
     bool changed = false;
@@ -153,9 +149,8 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
         item[length] = '\0';
 
         const char *mapped = item;
-        if (length != 0 &&
-            !(shim != nullptr && is_shim_directory_path(item, *shim))) {
-            mapped = apply_redirect_into(item, g_env_scratch.list_mapped, PATH_MAX);
+        if (length != 0 && !(shim != nullptr && Exec::is_shim_directory_path(item, *shim))) {
+            mapped = Io::apply_redirect_into(item, g_env_scratch.list_mapped, PATH_MAX);
             if (mapped != item) {
                 changed = true;
             }
@@ -172,7 +167,7 @@ bool map_path_list_into(const char *value, char separator, char *out, size_t cap
 }
 
 bool map_preload_list_into(const char *value, char *out, size_t capacity,
-                          const ShimPaths *shim) {
+                           const Exec::ShimPaths *shim) {
     FixedBuffer writer{out, capacity};
     bool changed = false;
     bool first = true;
@@ -198,8 +193,8 @@ bool map_preload_list_into(const char *value, char *out, size_t capacity,
         item[length] = '\0';
 
         const char *mapped = item;
-        if (!(shim != nullptr && is_shim_directory_path(item, *shim))) {
-            mapped = apply_redirect_into(item, g_env_scratch.list_mapped, PATH_MAX);
+        if (!(shim != nullptr && Exec::is_shim_directory_path(item, *shim))) {
+            mapped = Io::apply_redirect_into(item, g_env_scratch.list_mapped, PATH_MAX);
             if (mapped != item) {
                 changed = true;
             }
@@ -232,9 +227,9 @@ void append_colon_items(ColonList &list, const char *value) {
     }
 }
 
-bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
-    if (!read_elf_runpath_into(request.guest_elf, g_env_scratch.runpath,
-                               sizeof(g_env_scratch.runpath))) {
+bool append_runpath(const Exec::ExecEnvRequest &request, ColonList &list) {
+    if (!Exec::read_elf_runpath_into(request.guest_elf, g_env_scratch.runpath,
+                                     sizeof(g_env_scratch.runpath))) {
         return false;
     }
     bool changed = false;
@@ -246,8 +241,8 @@ bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
         if (length != 0 && length < PATH_MAX) {
             memcpy(g_env_scratch.item, cursor, length);
             g_env_scratch.item[length] = '\0';
-            const char *target = apply_redirect_into(g_env_scratch.item,
-                                                     g_env_scratch.mapped_item, PATH_MAX);
+            const char *target = Io::apply_redirect_into(g_env_scratch.item,
+                                                         g_env_scratch.mapped_item, PATH_MAX);
             if (target != g_env_scratch.item) {
                 list.add(target);
                 changed = true;
@@ -261,7 +256,7 @@ bool append_runpath(ExecEnvRequest const &request, ColonList &list) {
     return changed;
 }
 
-bool append_sibling_lib(ExecEnvRequest const &request, ColonList &list) {
+bool append_sibling_lib(const Exec::ExecEnvRequest &request, ColonList &list) {
     const char *slash = strrchr(request.guest_elf, '/');
     if (slash == nullptr) {
         return false;
@@ -272,7 +267,7 @@ bool append_sibling_lib(ExecEnvRequest const &request, ColonList &list) {
     }
     memcpy(g_env_scratch.directory, request.guest_elf, length);
     g_env_scratch.directory[length] = '\0';
-    if (strcmp(base_name(g_env_scratch.directory), "bin") != 0) {
+    if (strcmp(Util::base_name(g_env_scratch.directory), "bin") != 0) {
         return false;
     }
 
@@ -290,7 +285,7 @@ bool append_sibling_lib(ExecEnvRequest const &request, ColonList &list) {
 
 }  // namespace
 
-char *const *build_exec_env(const ExecEnvRequest &request) {
+char *const *Exec::build_exec_env(const ExecEnvRequest &request) {
     EnvScratch &s = g_env_scratch;
 
     char (&ld_library_path)[kLibraryPathCapacity] = s.ld_library_path;
@@ -320,17 +315,14 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         const size_t name_length = static_cast<size_t>(equals - entry);
 
         if (entry_name_is(entry, name_length, "LD_LIBRARY_PATH")) {
-            const bool changed =
-                    map_path_list_into(equals + 1, ':', s.mapped_library_path,
-                                       sizeof(s.mapped_library_path), request.shim);
-            append_colon_items(library_list,
-                               changed ? s.mapped_library_path : equals + 1);
+            const bool changed = map_path_list_into(equals + 1, ':', s.mapped_library_path,
+                                                    sizeof(s.mapped_library_path), request.shim);
+            append_colon_items(library_list, changed ? s.mapped_library_path : equals + 1);
             has_ld_library_path = true;
             env_changed = env_changed || changed;
         } else if (entry_name_is(entry, name_length, "LD_PRELOAD")) {
-            const bool changed =
-                    map_preload_list_into(equals + 1, s.mapped_preload,
-                                          sizeof(s.mapped_preload), request.shim);
+            const bool changed = map_preload_list_into(equals + 1, s.mapped_preload,
+                                                       sizeof(s.mapped_preload), request.shim);
             FixedBuffer writer{ld_preload, sizeof(ld_preload)};
             if (!writer.append(changed ? s.mapped_preload : equals + 1)) {
                 return nullptr;
@@ -348,8 +340,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         return nullptr;
     }
 
-    if (request.inject_guest && request.shim != nullptr &&
-        request.shim->library[0] != '\0') {
+    if (request.inject_guest && request.shim != nullptr && request.shim->library[0] != '\0') {
         library_list.add(request.shim->directory);
         has_ld_library_path = true;
         if (!library_list.ok) {
@@ -380,23 +371,13 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
     size_t env_count = 0;
     bool overflow = false;
 
-    auto push_env = [&](char *entry) -> bool {
-        if (env_count >= kEnvCapacity) {
-            overflow = true;
-            return false;
-        }
-        final_env[env_count++] = entry;
-        return true;
-    };
-
     for (size_t i = 0; request.envp != nullptr && request.envp[i] != nullptr; ++i) {
         const char *entry = request.envp[i];
         const char *equals = strchr(entry, '=');
-        const size_t name_length =
-                equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
+        const size_t name_length = equals != nullptr ? static_cast<size_t>(equals - entry) : 0;
 
         if (request.inject_guest && equals != nullptr &&
-            entry_name_is(entry, name_length, box::kVpidEnvName)) {
+            entry_name_is(entry, name_length, kVpidEnvName)) {
             continue;
         }
         if (equals != nullptr && has_ld_library_path &&
@@ -407,25 +388,27 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
             entry_name_is(entry, name_length, "LD_PRELOAD")) {
             continue;
         }
-        if (!push_env(const_cast<char *>(entry))) {
+        if (env_count >= kEnvCapacity) {
+            overflow = true;
             break;
         }
+        final_env[env_count++] = const_cast<char *>(entry);
     }
 
     if (!overflow && request.inject_guest) {
-        const RedirectSnapshot *config = redirect_snapshot();
+        const Io::RedirectSnapshot *config = Io::redirect_snapshot();
         if (env_count + kInjectedEnvEntries > kEnvCapacity) {
             overflow = true;
         } else {
-            // 唯一引导变量：vpid 为 -1 时不下发，子进程按非虚拟进程处理。
-            const int vpid = config != nullptr ? config->vpid : box::kVpidUnknown;
+            // vpid 为 -1 时不下发，子进程按非虚拟进程处理。
+            const int vpid = config != nullptr ? config->vpid : kVpidUnknown;
             if (vpid >= 0) {
                 FixedBuffer writer{s.box_vpid_entry, sizeof(s.box_vpid_entry)};
-                writer.append(box::kVpidEnvName);
+                writer.append(kVpidEnvName);
                 writer.append_char('=');
                 writer.append_decimal(vpid);
                 if (writer.ok) {
-                    push_env(s.box_vpid_entry);
+                    final_env[env_count++] = s.box_vpid_entry;
                 }
             }
         }
@@ -436,7 +419,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         writer.append("LD_LIBRARY_PATH=");
         writer.append(ld_library_path);
         if (writer.ok) {
-            push_env(s.ld_library_entry);
+            final_env[env_count++] = s.ld_library_entry;
         } else {
             overflow = true;
         }
@@ -446,7 +429,7 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
         writer.append("LD_PRELOAD=");
         writer.append(ld_preload);
         if (writer.ok) {
-            push_env(s.ld_preload_entry);
+            final_env[env_count++] = s.ld_preload_entry;
         } else {
             overflow = true;
         }
@@ -456,4 +439,4 @@ char *const *build_exec_env(const ExecEnvRequest &request) {
     return overflow ? nullptr : final_env;
 }
 
-}  // namespace box::io
+}  // namespace box

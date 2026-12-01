@@ -1,17 +1,15 @@
-#include "path_util.h"
+#include "io/io.h"
 
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include "io_util.h"
-#include "redirect.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "common/util.h"
 
-namespace box::io {
+namespace box {
 namespace {
 
 void copy_string(char *out, size_t capacity, const char *value) {
@@ -35,7 +33,7 @@ struct ResolveScratch {
 thread_local ResolveScratch g_resolve_scratch;
 
 bool reverse_base_into(const char *raw, char *out, size_t out_size) {
-    if (reverse_redirect_into(raw, out, out_size)) {
+    if (Io::reverse_redirect_into(raw, out, out_size)) {
         return true;
     }
     copy_string(out, out_size, raw);
@@ -46,10 +44,28 @@ bool reverse_base_into(const char *raw, char *out, size_t out_size) {
     return true;
 }
 
+// 拼接 base + '/' + relative，base 为 "/" 时不重复加斜杠。
+bool join_path(const char *base, const char *relative, char *out, size_t out_size) {
+    const size_t base_length = strlen(base);
+    const size_t relative_length = strlen(relative);
+    const bool at_root = base_length == 1 && base[0] == '/';
+    if (base_length + (at_root ? 0 : 1) + relative_length >= out_size) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    memcpy(out, base, base_length);
+    size_t offset = base_length;
+    if (!at_root) {
+        out[offset++] = '/';
+    }
+    memcpy(out + offset, relative, relative_length + 1);
+    return true;
+}
+
 }  // namespace
 
-bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
-                          size_t out_size) {
+bool Io::resolve_at_path_into(int dirfd, const char *pathname, char *out,
+                              size_t out_size) {
     if (pathname == nullptr || out == nullptr || out_size == 0) {
         errno = EINVAL;
         return false;
@@ -95,31 +111,10 @@ bool resolve_at_path_into(int dirfd, const char *pathname, char *out,
     if (!reverse_base_into(real, base, PATH_MAX)) {
         return false;
     }
-
-    const size_t base_length = strlen(base);
-    const bool at_root = base_length == 1 && base[0] == '/';
-    if (base_length + (at_root ? 0 : 1) + path_length >= out_size) {
-        errno = ENAMETOOLONG;
-        return false;
-    }
-    memcpy(out, base, base_length);
-    size_t offset = base_length;
-    if (!at_root) {
-        out[offset++] = '/';
-    }
-    memcpy(out + offset, pathname, path_length + 1);
-    return true;
+    return join_path(base, pathname, out, out_size);
 }
 
-std::string resolve_at_path(int dirfd, const char *pathname) {
-    thread_local char buffer[PATH_MAX];
-    if (!resolve_at_path_into(dirfd, pathname, buffer, sizeof(buffer))) {
-        return std::string();
-    }
-    return std::string(buffer);
-}
-
-int open_flags_from_fopen_mode(const char *mode) {
+int Io::open_flags_from_fopen_mode(const char *mode) {
     if (mode == nullptr || mode[0] == '\0') {
         return O_RDONLY;
     }
@@ -148,7 +143,7 @@ int open_flags_from_fopen_mode(const char *mode) {
     return flags;
 }
 
-char *fallback_realpath(const char *path, char *resolved) {
+char *Io::fallback_realpath(const char *path, char *resolved) {
     if (path == nullptr) {
         errno = EINVAL;
         return nullptr;
@@ -169,22 +164,12 @@ char *fallback_realpath(const char *path, char *resolved) {
                                PATH_MAX)) {
             return nullptr;
         }
-        const size_t base_length = strlen(g_resolve_scratch.base);
-        const size_t path_length = strlen(path);
-        const bool at_root = base_length == 1 && g_resolve_scratch.base[0] == '/';
-        if (base_length + (at_root ? 0 : 1) + path_length >= sizeof(absolute)) {
-            errno = ENAMETOOLONG;
+        if (!join_path(g_resolve_scratch.base, path, absolute, sizeof(absolute))) {
             return nullptr;
         }
-        memcpy(absolute, g_resolve_scratch.base, base_length);
-        size_t offset = base_length;
-        if (!at_root) {
-            absolute[offset++] = '/';
-        }
-        memcpy(absolute + offset, path, path_length + 1);
     }
 
-    normalize_path_in_place(absolute);
+    Util::normalize_path_in_place(absolute);
     if (absolute[0] == '\0') {
         errno = ENOENT;
         return nullptr;
@@ -201,4 +186,4 @@ char *fallback_realpath(const char *path, char *resolved) {
     return strdup(absolute);
 }
 
-}  // namespace box::io
+}  // namespace box

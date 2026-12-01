@@ -2,24 +2,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <atomic>
 
-#include "exec_env.h"
-#include "exec_shim.h"
-#include "exec_util.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "io_util.h"
+#include "common/syscall_util.h"
+#include "common/util.h"
+#include "exec/exec.h"
+#include "io/io.h"
 #include "log.h"
-#include "redirect.h"
-#include "syscall_util.h"
 
-// 内核看不到虚拟根：shebang 解释器、DT_RUNPATH、访客 ELF 的 SELinux 权限都得在进内核前补齐；execve 常在 vfork 子进程里，故只碰原子量、.bss 与裸 syscall。
-namespace box::io {
+// 内核看不到虚拟根：shebang 解释器、DT_RUNPATH、访客 ELF 的 SELinux 权限都得在进内核前
+// 补齐；execve 常在 vfork 子进程里，故只碰原子量、.bss 与裸 syscall。
+namespace box {
 namespace {
 
 constexpr char kSystemLinkerPath[] = "/system/bin/linker64";  // linker64 PROGRAM [ARGS]
@@ -31,7 +27,7 @@ struct ExecState {
 };
 
 ExecState g_state{};
-ShimPaths g_shim{};
+Exec::ShimPaths g_shim{};
 
 struct ArgvScratch {
     char *final_argv[kMaxArgv];
@@ -55,7 +51,7 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     }
     int trace_fd = g_trace_fd.load(std::memory_order_acquire);
     if (trace_fd < 0) {
-        const RedirectSnapshot *config = redirect_snapshot();
+        const Io::RedirectSnapshot *config = Io::redirect_snapshot();
         if (config == nullptr || config->internal_prefix[0] == '\0') {
             return;
         }
@@ -87,12 +83,12 @@ void trace_exec_failure(const char *stage, int error, const char *path) {
     char number[24];
 
     writer.append("pid=");
-    format_decimal(getpid(), number, sizeof(number));
+    Util::format_decimal(getpid(), number, sizeof(number));
     writer.append(number);
     writer.append(" stage=");
     writer.append(stage);
     writer.append(" errno=");
-    format_decimal(error, number, sizeof(number));
+    Util::format_decimal(error, number, sizeof(number));
     writer.append(number);
     writer.append(" path=");
     writer.append(path != nullptr ? path : "(null)");
@@ -114,9 +110,17 @@ int exec_final(const char *path, char *const argv[], char *const envp[]) {
     return -1;
 }
 
-bool build_argv(const ExecFileInfo &info, const char *program,
-                const char *interpreter, bool expand_script, bool load_is_guest,
-                char *const argv[], const char **program_to_load) {
+// 释放 argv 占用标记后落到真正的 execve。
+int finish_exec(const char *target, char *const final_argv[], char *const final_envp[],
+                int saved_errno) {
+    g_argv_busy.store(false, std::memory_order_release);
+    errno = saved_errno;
+    return exec_final(target, final_argv, final_envp);
+}
+
+bool build_argv(const Exec::ExecFileInfo &info, const char *program, const char *interpreter,
+                bool expand_script, bool load_is_guest, char *const argv[],
+                const char **program_to_load) {
     const char *(&source)[kMaxArgv] = g_argv.source;
     size_t argc = 0;
 
@@ -158,23 +162,23 @@ bool build_argv(const ExecFileInfo &info, const char *program,
 
 }  // namespace
 
-void prepare_exec_hook() {
+void Io::prepare_exec_hook() {
     if (g_state.ready.load(std::memory_order_acquire)) {
         return;
     }
 
-    refresh_redirect_snapshot();
+    Io::refresh_redirect_snapshot();
 
     Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(&hooked_execve), &info) != 0 &&
+    if (dladdr(reinterpret_cast<void *>(&Io::hooked_execve), &info) != 0 &&
         info.dli_fname != nullptr) {
-        resolve_guest_shim(info.dli_fname, &g_shim);
+        Exec::resolve_guest_shim(info.dli_fname, &g_shim);
     }
 
     g_state.ready.store(true, std::memory_order_release);
 }
 
-int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {
+int Io::hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {
     const int entry_errno = errno;  // 下面的探测会改 errno，回退时还原
 
     if (pathname == nullptr) {
@@ -191,30 +195,22 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         return sys_execve(pathname, argv, envp);
     }
 
-    auto finish = [](const char *target, char *const final_argv[],
-                     char *const final_envp[], int saved_errno) -> int {
-        g_argv_busy.store(false, std::memory_order_release);
-        errno = saved_errno;
-        return exec_final(target, final_argv, final_envp);
-    };
+    const char *program = Io::apply_redirect_into(pathname, g_argv.mapped_program, PATH_MAX);
+    const bool program_is_guest = Io::is_virtual_path(program);
 
-    const char *program =
-            apply_redirect_into(pathname, g_argv.mapped_program, PATH_MAX);
-    const bool program_is_guest = is_virtual_path(program);
-
-    ExecFileInfo info;
-    inspect_exec_file(program, info);
-    const bool is_script = (info.kind == ExecFileKind::kScript);
-    const bool program_is_elf = (info.kind == ExecFileKind::kElf);
+    Exec::ExecFileInfo info;
+    Exec::inspect_exec_file(program, info);
+    const bool is_script = (info.kind == Exec::ExecFileKind::kScript);
+    const bool program_is_elf = (info.kind == Exec::ExecFileKind::kElf);
 
     const char *interpreter = nullptr;
     bool interpreter_is_guest = false;
     bool interpreter_is_elf = false;
     if (is_script && info.interpreter[0] != '\0') {
-        interpreter = apply_redirect_into(info.interpreter, g_argv.mapped_interpreter,
-                                          PATH_MAX);
-        interpreter_is_guest = is_virtual_path(interpreter);
-        interpreter_is_elf = is_elf_file_fast(interpreter);
+        interpreter =
+                Io::apply_redirect_into(info.interpreter, g_argv.mapped_interpreter, PATH_MAX);
+        interpreter_is_guest = Io::is_virtual_path(interpreter);
+        interpreter_is_elf = Exec::is_elf_file_fast(interpreter);
     }
 
     // 解释器或脚本在虚拟树里内核执行不了：shebang 必须自己展开。
@@ -222,13 +218,12 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
             is_script && interpreter != nullptr && (program_is_guest || interpreter_is_guest);
 
     const char *program_to_load = expand_script ? interpreter : program;
-    const bool load_is_guest =
-            expand_script ? (interpreter_is_guest && interpreter_is_elf)
-                          : (program_is_guest && program_is_elf);
+    const bool load_is_guest = expand_script ? (interpreter_is_guest && interpreter_is_elf)
+                                             : (program_is_guest && program_is_elf);
     const char *guest_elf = load_is_guest ? program_to_load : nullptr;
 
     if (argv == nullptr) {
-        return finish(program_to_load, nullptr, envp, entry_errno);
+        return finish_exec(program_to_load, nullptr, envp, entry_errno);
     }
 
     char *const *effective_argv = argv;
@@ -236,23 +231,23 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         if (!build_argv(info, program, interpreter, expand_script, load_is_guest, argv,
                         &program_to_load)) {
             trace_exec_failure("argv-overflow", E2BIG, program_to_load);
-            return finish(program_to_load, argv, envp, entry_errno);
+            return finish_exec(program_to_load, argv, envp, entry_errno);
         }
         effective_argv = g_argv.final_argv;
     }
 
-    // 虚拟进程 exec 系统程序时子孙没有 LD_PRELOAD，只能靠 BOX_VPID 让构造函数重新取回 clientconfig。
-    const RedirectSnapshot *snapshot = redirect_snapshot();
-    const bool virtual_process =
-            snapshot != nullptr && snapshot->internal_prefix[0] != '\0';
+    // 虚拟进程 exec 系统程序时子孙没有 LD_PRELOAD，只能靠 BOX_VPID 让构造函数重新取回
+    // clientconfig。
+    const Io::RedirectSnapshot *snapshot = Io::redirect_snapshot();
+    const bool virtual_process = snapshot != nullptr && snapshot->internal_prefix[0] != '\0';
 
-    ExecEnvRequest request;
+    Exec::ExecEnvRequest request;
     request.envp = envp;
     request.guest_elf = guest_elf;
     request.inject_guest = program_is_guest || interpreter_is_guest || virtual_process;
     request.shim = &g_shim;
 
-    char *const *effective_envp = build_exec_env(request);
+    char *const *effective_envp = Exec::build_exec_env(request);
     if (effective_envp == nullptr) {
         if (request.inject_guest) {
             trace_exec_failure("env-overflow", E2BIG, program_to_load);
@@ -260,7 +255,7 @@ int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) 
         effective_envp = envp;
     }
 
-    return finish(program_to_load, effective_argv, effective_envp, entry_errno);
+    return finish_exec(program_to_load, effective_argv, effective_envp, entry_errno);
 }
 
-}  // namespace box::io
+}  // namespace box

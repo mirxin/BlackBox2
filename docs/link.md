@@ -83,41 +83,47 @@ graph TD
     A4 -->|"kSockInvoke（反向）"| S5
 ```
 
-同一个进程里，`libvmpreload.so` 提供**客户端**（`Bcore/box-native/src/main/jni/link/` 的 `link_client` 一侧），`libbmlink.so` 提供**服务端**（`Bcore/src/main/jni/link/` 的 `link_service` 一侧）。服务进程自己也是普通应用进程，两个库**可能同时出现在它里面** —— 它们编了同一份 `link_registry` / `link_socket` / `link_shm`（两端共用的源码仍在 box-native），C++ 符号完全同名。一旦同时存在，动态链接器的全局符号解析会让一边的 `register_handler` 落到另一边的函数表上："注册在 A、派发在 B"，表现为函数找不到。
+同一个进程里，`libvmpreload.so` 提供**客户端**（`Bcore/box-native/src/main/jni/link/` 的 `link_client` 一侧），`libbmlink.so` 提供**服务端**（`Bcore/src/main/jni/link/` 的 `link_service` 一侧）。服务进程自己也是普通应用进程，两个库**可能同时出现在它里面** —— 它们编了同一份 `link_registry.cpp` / `link_socket.cpp` / `link_shm.cpp`（两端共用的源码仍在 box-native），C++ 符号完全同名。一旦同时存在，动态链接器的全局符号解析会让一边的 `register_handler` 落到另一边的函数表上："注册在 A、派发在 B"，表现为函数找不到。
 
 所以：
 
-- `libbmlink.so` 用 `-Wl,-Bsymbolic` 链接，让本库内部引用绑定到自己的定义（`Bcore/src/main/jni/CMakeLists.txt:73`）；
-- `link_protocol.h` 里的事务码、上限、`ClientInfo` / `RemoteConfig` 全部是 `constexpr` / POD，没有可变全局符号可以串。
+- `libbmlink.so` 用 `-Wl,-Bsymbolic` 链接，让本库内部引用绑定到自己的定义（`Bcore/src/main/jni/CMakeLists.txt:69`）；
+- `link/link.h` 里的事务码、上限、`ClientInfo` / `RemoteConfig` 全部是 `constexpr` / POD（`class box::Link` 的静态成员），没有可变全局符号可以串。
 
 ## 模块划分
 
 按工作范围分两个目录，不混在一起：service 侧只放在宿主模块，其余（两端共用 + 访客侧）放在 box-native。
 
-**`Bcore/box-native/src/main/jni/link/`（共 12 个文件）**：
+**`Bcore/box-native/src/main/jni/link/`（共 6 个文件，1 个头 + 5 个 `.cpp`）**：
+
+> **重构后只有 `link/link.h` 一个头**：旧的 `link_protocol.h` / `link_wire.h` / `link_shm.h` /
+> `link_socket.h` / `link_registry.h` / `link_hidden.h` / `link_client.h` **已全部并入 `link.h`**，
+> 不要再引用它们。头里是单一 `class box::Link` 的静态成员 + 嵌套类
+> `Link::Wire`（含 `Link::Wire::Writer` / `Link::Wire::Reader`）、`Link::Shm`、`Link::Sock`。
 
 | 文件 | 职责 | 编进 |
 | --- | --- | --- |
-| `link_protocol.h` | 事务码、结果码、`ClientInfo` / `RemoteConfig`、各类上限 | 两个 so |
-| `link_wire.h` | 字节流编解码（`wire::Writer` / `wire::Reader`） | 两个 so |
-| `link_socket.h/.cpp` | AF_UNIX 传输层：连接、消息帧、同步请求、fork 处理 | 两个 so |
-| `link_shm.h/.cpp` | 共享内存数据面（SPSC 环形缓冲） | 两个 so |
-| `link_registry.h/.cpp` | `functionId → handler` 函数表（两端各一份） | 两个 so |
-| `link_hidden.h/.cpp` | 运行期下发的框架名单（发布进 `box::config`，并接管 hide 模块挂点） | 只编进 `libvmpreload.so` |
-| `link_client.h/.cpp` | 客户端端点：`preload_init()` / `client_invoke_service()` | 只编进 `libvmpreload.so` |
+| `link.h` | 事务码 / 结果码 / `ClientInfo` / `RemoteConfig` / 各类上限 / 字节流编解码（`Link::Wire`）/ 共享内存（`Link::Shm`）/ 传输层（`Link::Sock`）/ 函数表（`Link::Handler`）—— 全部在 `class box::Link` 里 | 两个 so |
+| `link_socket.cpp` | AF_UNIX 传输层：连接、消息帧、同步请求、fork 处理 | 两个 so |
+| `link_shm.cpp` | 共享内存数据面（SPSC 环形缓冲） | 两个 so |
+| `link_registry.cpp` | `functionId → handler` 函数表（两端各一份） | 两个 so |
+| `link_hidden.cpp` | 运行期下发的框架名单（发布进 `box::Config`，并接管 hide 模块挂点） | 只编进 `libvmpreload.so` |
+| `link_client.cpp` | 客户端端点：`Link::preload_init()` / `Link::client_invoke_service()` | 只编进 `libvmpreload.so` |
 
 **`Bcore/src/main/jni/link/`（共 4 个文件，service 侧专属）**：
 
 | 文件 | 职责 | 编进 |
 | --- | --- | --- |
-| `link_ancestry.h/.cpp` | 沿 `/proc/<pid>/stat` 的 ppid 链找祖先（只被 `link_service` 用） | 只编进 `libbmlink.so` |
-| `link_service.h/.cpp` | 服务端端点：注册表、下发、反向调用 | 只编进 `libbmlink.so` |
+| `link_ancestry.h/.cpp` | `class box::Ancestry`：沿 `/proc/<pid>/stat` 的 ppid 链找祖先（只被 `LinkService` 用） | 只编进 `libbmlink.so` |
+| `link_service.h/.cpp` | `class box::LinkService`：服务端端点（注册表、下发、反向调用），**全部 static 成员** | 只编进 `libbmlink.so` |
+
+> 旧 `namespace box::link` 与 `namespace box::Link::ancestry` **已不存在**（内层命名空间全部类化）。
 
 链接关系：
 
 - `Bcore/box-native/src/main/jni/CMakeLists.txt` 的 `BOX_LINK_SOURCES` = `link_registry / link_hidden / link_client / link_socket / link_shm`，编进 `libvmpreload.so`。**不含 service 侧源码**：访客进程不需要注册表与祖先归属，也不该把它们打进 shim。
 - `Bcore/src/main/jni/CMakeLists.txt` 的 `bmlink` = `bmlink.cpp` + 本地 `link/link_service.cpp` / `link/link_ancestry.cpp` + 从 box-native 取的 `link_registry / link_socket / link_shm`，`target_link_options(bmlink PRIVATE -Wl,-Bsymbolic)`。用 `-Bsymbolic` 是为了消除与 `libvmpreload.so` 同名符号的串味。
-- `bmlink` 的 `target_include_directories` 同时挂三个根：本模块 `jni/`（`"link/link_service.h"`）、`box-native/.../jni/link/`（共用头的裸名互引）、`box-native/.../jni/`（`"log.h"`）。
+- `bmlink` 的 `target_include_directories` 现在只挂**两个根**：本模块 `jni/`（解析 `"link/link_service.h"`）与 `box-native/.../jni/`（解析 `"link/link.h"` / `"config/config.h"` / `"log.h"`）。**第三个根 `${BOX_NATIVE_JNI_DIR}/link` 已被移除** —— 共用头只剩 `link/link.h` 一份，按带目录名的形式引用即可。
 
 ## 传输层
 
@@ -129,7 +135,7 @@ graph TD
 \0blackbox.link.<uid>
 ```
 
-- `sun_path[0] == '\0'`，其后是名字本体（不含结尾 0），见 `link_socket.cpp:126` 的 `make_address`。
+- `sun_path[0] == '\0'`，其后是名字本体（不含结尾 0），见 `link/link_socket.cpp:116` 的 `make_address`。
 - 名字只由 `getuid()` 拼出来。同一个 uid 下所有进程（宿主、虚拟应用、它们 exec 的 `ls`）天然指向同一个地址，**不需要任何环境变量、不落文件系统、不需要清理残留文件**。
 - 抽象命名空间不会留下 inode，进程退出即消失，所以不存在"上次的 socket 文件还在但没人听"的问题。
 
@@ -151,7 +157,7 @@ graph TD
 
 回复消息统一用 `kReplyCode = 0` + 原 `requestId` 关联。这样**同一条连接上可以并发收发**：既能处理对端发来的请求，也能发出自己的请求。
 
-body 的编码在 `link_wire.h`：全部小端，整数定长，字符串/字节数组带 `int32` 长度前缀（`nullptr` 字符串写成 `-1`，读侧还原成空串）。`Reader` 一旦越界就把 `ok_` 置 false，后续所有调用立即返回 false —— 调用方只需要在最后检查一次。所有长度的上限（`kMaxWireString` / `kMaxPayload` / `kMaxHiddenLibraries` ...）都在读到长度的那一刻先卡住，避免对端用一个巨大长度值让我们预分配。
+body 的编码在 `Link::Wire`（`link/link.h`）里：全部小端，整数定长，字符串/字节数组带 `int32` 长度前缀（`nullptr` 字符串写成 `-1`，读侧还原成空串）。`Reader` 一旦越界就把 `ok_` 置 false，后续所有调用立即返回 false —— 调用方只需要在最后检查一次。所有长度的上限（`kMaxWireString` / `kMaxPayload` / `kMaxHiddenLibraries` ...）都在读到长度的那一刻先卡住，避免对端用一个巨大长度值让我们预分配。
 
 ### 线程模型
 
@@ -339,12 +345,12 @@ graph TD
 
 ```cpp
 // Bcore/box-native/src/main/jni/preload.cpp:85
-register_module("link", &box::link::preload_init, 0);
+Preload::register_module("link", &Link::preload_init, 0);
 ```
 
 `priority = 0` 排在 `hide(100) / io(200) / syscall(300)` **之前**：link 是必须组件，它先凭 `BOX_VPID` 向 service 注册并阻塞到 clientconfig 下发为止；io 的路径重定向配置就来自这里，所以 link 必须先落定。提前到 0 是安全的 —— link 下发隐藏名单时只往 hide 的原子槽里写函数指针，hide 无论何时安装 read hook，读到的都是同一份过滤器。
 
-`preload_init()`（`link_client.cpp:548`）的步骤：
+`Link::preload_init()`（`link/link_client.cpp`）的步骤：
 
 1. 读 `BOX_VPID`（唯一的引导变量）；没有它就不是被 exec 注入的虚拟进程，只回填状态、不注册。
 2. 组装 `seed`：`pid = getpid()`、`vpid = BOX_VPID`、`parentVpid = BOX_VPID`（读到的永远是父进程的号），并以 `report_as_child = true` 注册 —— service 会分配一个新 vpid 回填。
@@ -370,7 +376,7 @@ fork 只复制**调用线程**。子进程里 link 的后台连接线程根本�
 修法：
 
 ```cpp
-// link_socket.cpp:1282
+// link/link_socket.cpp:1116 的 on_fork_child 注册点
 pthread_atfork(nullptr, nullptr, &on_fork_child);
 ```
 
@@ -424,7 +430,7 @@ public static void init() {
 
 调用点在 `BlackBoxCore` 里，位于 `DaemonService.start` 之后、`BAppClient` 的 `ClientMain.init()` 之前；`BLinkManagerService.systemReady()` 还会再调一次（幂等）。
 
-名单不再有第二份：`LinkEncapsulation` 的 `HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` 就是**唯一权威**，native 侧的 `config/framework_config` 只有一份「service 还没连上时」的编译期兜底表（见 [框架名单](#框架名单隐藏--自身--shim--自有目录)）。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
+名单不再有第二份：`LinkEncapsulation` 的 `HIDDEN_LIBRARIES` / `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES` 就是**唯一权威**，native 侧的 `class box::Config`（`config/config.h`）只有一份「service 还没连上时」的编译期兜底表（见 [框架名单](#框架名单隐藏--自身--shim--自有目录)）。之后注册的进程在注册回包里**直接**收到它，不需要额外再推一次。
 
 ### 连接断开
 
@@ -449,7 +455,7 @@ native 侧 `service_quit`（`link_service.cpp:807`，文件在 `Bcore/src/main/j
 
 注意"广播"只是**在循环里逐个单播**，不是让某一条连接上的对端去转发 —— 每条连接只对应一个进程，转发没有意义，也会把不该杀的进程杀掉。
 
-客户端收到后（`link_client.cpp:308` 的 `dispatch`）：
+客户端收到后（`link/link_client.cpp` 的 `dispatch`，`kSockSetHiddenLibraries` 分支从 `:300` 起）：
 
 1. 先写好 `kOk` 回包；
 2. `schedule_quit()`：起一个 detached 线程（64KB 栈），`usleep(100ms)` 后 `kill(getpid(), SIGKILL)`；
@@ -471,7 +477,7 @@ Process.killProcess(pid);   // 没有注册记录时才直杀
 
 ### 框架名单（隐藏 / 自身 / shim / 自有目录）
 
-名单以前散落在四处硬编码（`hook/self_libraries.h` 的 `kSelfLibraries`、`hide/hide_init.cpp`
+名单以前散落在四处硬编码（旧 `hook/self_libraries.h` 的 `kSelfLibraries`（该头已随 `hook/` 扁平化删除，判定改走 `Config::is_self_library()`）、`hide/hide_init.cpp`
 的 `kHiddenLibraries`、`io/exec_shim.cpp` 的 `kShimLibraries`、Java 侧
 `LinkEncapsulation.DEFAULT_HIDDEN_LIBRARIES`），另有三份重复的「框架自有目录」。任何一处漏改都会
 造成两类事故：漏在 self 名单里 → PLT 后端给自己打 GOT 补丁 / syscall 把注入库当访客 so 插桩；
@@ -479,7 +485,7 @@ Process.killProcess(pid);   // 没有注册记录时才直杀
 
 现在**权威名单只有一份**：Java 侧 `LinkEncapsulation`（`HIDDEN_LIBRARIES` /
 `SELF_LIBRARIES` / `SHIM_LIBRARIES` / `OWNED_DIRECTORIES`），在子进程注册时随回包下发，
-native 侧落在 `config/framework_config.{h,cpp}` 的不可变快照里。
+native 侧落在 `class box::Config`（`config/config.h`）的不可变快照里。
 
 | 表 | 内容 | 谁在用 |
 |---|---|---|
@@ -500,9 +506,10 @@ LinkNative.setLibrarySets(hidden, self, shim, directories)  // null 桶 = 不下
    （回包字段是 `i32 hasSets` + `LibrarySets`，见下）；
 2. **`service_set_library_sets`**（`kSockSetLibrarySets`）/ `service_set_hidden_libraries`
    （`kSockSetHiddenLibraries`）：记住并广播给所有已注册进程；
-3. **客户端 `set_library_sets`**：发布进 `box::config`，再接管 hide 的两个挂点 ——
-   - `box::hide::set_maps_line_filter(&maps_line_filter)`：`/proc/self/maps`、`smaps` 的**文本视图**；
-   - `box::hide::set_extra_disguise_matcher(&extra_disguise_matcher)`：`dl_iterate_phdr` 的**枚举视图**。
+3. **客户端 `Link::set_library_sets()`**：发布进 `box::Config`，再接管 hide 的两个挂点 ——
+   - `Hide::set_maps_line_filter(&maps_line_filter)`：`/proc/self/maps`、`smaps` 的**文本视图**；
+   - `Hide::set_extra_disguise_matcher(&extra_disguise_matcher)`：`dl_iterate_phdr` 的**枚举视图**。
+   - 挂完再 `Hide::verify_map_view()` 自检；**失败只 `LOGE`，没有降级开关可拨**（`set_map_hider_enabled` 已删除）。
 
 线上格式：`i32 presence 掩码` + 只对置位的桶写一份 `string[]`（`kLibrarySetHidden` /
 `kLibrarySetSelf` / `kLibrarySetShim` / `kLibrarySetDirectories`）。
@@ -514,7 +521,7 @@ LinkNative.setLibrarySets(hidden, self, shim, directories)  // null 桶 = 不下
 `dl_iterate_phdr` 回调、GOT 过滤、svc 扫描）**无锁、无分配、无系统调用**；发布用
 「整份填好再换指针」，旧快照永不释放（`vfork` 出来的子进程可能还在读它）。
 
-`box::config` 注册了一个发布监听者给 PLT 后端：运行期新增的自家库会补一次
+`Config::set_publish_listener()` 注册了一个发布监听者给 PLT 后端：运行期新增的自家库会补一次
 `bytehook_add_ignore`，否则它会被当成访客 so 打补丁。
 
 hide 模块没装成行过滤器时（`has_map_read_hook()` 为 false），名单仍然被记录下来，但
@@ -534,18 +541,18 @@ native 侧 `service_set_remote_config` 分三步（对应"死锁规避"第 3 条
 客户端 `apply_remote_config`：
 
 ```cpp
-box::io::set_redirect_user_id(...)                 // userId >= 0 时
-box::io::set_internal_directory_prefix(...)        // 非空时
-box::io::set_external_directory_prefix(...)
-box::io::set_host_package_name(...)
-box::io::refresh_redirect_snapshot();              // 让 io 重定向立刻看到新快照
+Io::set_redirect_user_id(...)                 // userId >= 0 时
+Io::set_internal_directory_prefix(...)        // 非空时
+Io::set_external_directory_prefix(...)
+Io::set_host_package_name(...)
+Io::refresh_redirect_snapshot();              // 让 io 重定向立刻看到新快照
 ```
 
 子进程只带 `BOX_VPID`，连上来就能拿到完整 clientconfig（目录前缀 / user id / 宿主包名 / 身份）。ART 进程（zygote fork，没有 `BOX_VPID`）由 Java 侧 `VMCore.native_setVpid(vpid)` 补上同一个入口。
 
 ### 互相调用 native 函数
 
-两端各有一张函数表（`link_registry`，进程私有，不跨进程共享）。跨进程只传 `functionId` + 一段不透明字节，**语义由两侧注册的 handler 自己约定**。
+两端各有一张函数表（`link_registry.cpp`，进程私有，不跨进程共享）。跨进程只传 `functionId` + 一段不透明字节，**语义由两侧注册的 handler 自己约定**。
 
 ```cpp
 // 注册（两端写法一样）
@@ -565,13 +572,13 @@ handler 的硬性要求（因为它跑在对端的 socket 读线程上）：
 
 ```cpp
 // 子进程调服务进程
-box::link::client_invoke_service(function_id, data, size, &reply);
+Link::client_invoke_service(function_id, data, size, &reply);
 
 // 服务进程调子进程
-box::link::service_invoke_client(pid, function_id, data, size, &reply);
+LinkService::service_invoke_client(pid, function_id, data, size, &reply);
 ```
 
-载荷分派规则（`Bcore/box-native/src/main/jni/link/link_client.cpp:154` / `Bcore/src/main/jni/link/link_service.cpp:259`）：
+载荷分派规则（`Bcore/box-native/src/main/jni/link/link_client.cpp` 的 `client_invoke_service` 从 `:145` 起 / `Bcore/src/main/jni/link/link_service.cpp` 的 `dispatch` 从 `:790` 起）：
 
 1. `size > 1024` 且本地 outbox 可用 → `shm::write_record`，消息体里带 `useRegion=1` + `length`。
 2. 否则（小载荷 / 环满 / 建不起共享内存）→ `useRegion=0` + 内联 `byte[]`。此时 `size > 64KB` 直接拒绝。
@@ -589,16 +596,21 @@ constexpr int32_t kFunctionReadConfig = 1;
 bool on_read_config(const uint8_t *data, size_t size, std::vector<uint8_t> *reply)
 {
     // 参数格式由业务自己定；这里假设是空载荷，回两个字串
-    box::link::wire::Writer writer;
+    Link::Wire::Writer writer;
     writer.string("/data/user/0/xin.micro.blackbox/files/virtual");
     writer.string("com.example.host");
     *reply = std::move(writer.data());
     return true;
 }
 
-box::preload::register_module("myfeature", [] {
-    box::link::register_handler(kFunctionReadConfig, &on_read_config);
-}, 600);   // 必须晚于 link(500)：注册表要先被 link 建好
+void my_feature_init()
+{
+    Link::register_handler(kFunctionReadConfig, &on_read_config);
+}
+
+// 回调必须是普通函数指针（InitCallback = void (*)()），不接受 lambda。
+// priority 必须晚于 link(0)：注册表要先被 link 建好。
+Preload::register_module("myfeature", &my_feature_init, 600);
 ```
 
 服务进程侧调用它：
@@ -609,7 +621,7 @@ byte[] reply = LinkEncapsulation.invokeClient(pid, 1, new byte[0]);
 
 反向（子进程调服务进程）则把 `register_handler` 放在 `libbmlink.so` 里、用 `client_invoke_service` 发起。
 
-**注意 `register_module` 的 priority**：`register_handler` 只是往一个 heap-new 的容器里塞条目，容器本身不依赖 link 线程；但如果你在 handler 里又要发 `client_invoke_service`，那就必须等 link 起来 —— 把 priority 排在 500 之后最省事。
+**注意 `Preload::register_module` 的 priority**：`Link::register_handler` 只是往一个 heap-new 的容器里塞条目，容器本身不依赖 link 线程；但如果你在 handler 里又要发 `Link::client_invoke_service`，那就必须等 link 起来 —— **把 priority 排在 0 之后**（link 现在是 `priority=0`，最先注册，其余模块都在它之后）。另外 `InitCallback` 是 `void (*)()`，**不接受 lambda**（本次重构把 lambda 全清了）。
 
 ## Java 层 API
 
@@ -710,7 +722,7 @@ graph TD
 ## 已知限制
 
 - **同 uid 才能互通**：抽象地址只由 uid 推导，跨 uid 的进程（不同用户、工作资料）连不到一起。这是有意的 —— 它同时充当了访问控制。
-- **协议版本靠注册握手校验**：`kProtocolVersion`（`link_protocol.h`，当前 4）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`；v3 的回包把「隐藏名单」升级成 `LibrarySets`；v4 精简 `ClientInfo`（去掉 `uid`/`baseVUid`、加 `parentVpid`）并在注册请求里加 `isChild`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `kRegionCapacity` 也必须同时抬 `kProtocolVersion`（见 `link_shm.h:30` 的注释）。
+- **协议版本靠注册握手校验**：`Link::kProtocolVersion`（`link/link.h:43`，当前 4）随 `kSockRegister` 的首字段上报，服务端不符回 `kErrVersion`。改线格式（v1 的 `hasIdentity+ClientInfo` → v2 的 `version+vpid`、回包追加 `ClientInfo`；v3 的回包把「隐藏名单」升级成 `LibrarySets`；v4 精简 `ClientInfo`（去掉 `uid`/`baseVUid`、加 `parentVpid`）并在注册请求里加 `isChild`）**必须抬这个常量**。共享内存区域头另有一套 `kRegionVersion`：不一致时 `attach()` 失败（`LOGW("link-shm: the peer region does not match this protocol version")`），数据面退回内联，控制面照常工作；改 `Link::Shm::kRegionCapacity` 也必须同时抬 `Link::kProtocolVersion`（见 `link/link.h` 的 `class Shm` 注释）。
 - **`kMaxRegisteredClients = 512`**：超过就拒绝新注册。正常使用远达不到。
 - **单条载荷上限 64KB**：单次函数调用的参数与返回值都受此限制。需要更大就自己分片。
 - **共享内存 256KB / 方向**：环满时 `write_record` 返回 false，调用方退回内联；不会阻塞等待。
@@ -719,7 +731,7 @@ graph TD
 ## 相关文件
 
 - native 源码（两端共用 + 访客侧）：`Bcore/box-native/src/main/jni/link/`
-- native 源码（service 侧专属）：`Bcore/src/main/jni/link/`（`link_service.*` / `link_ancestry.*`）
+- native 源码（service 侧专属）：`Bcore/src/main/jni/link/`（`link_service.*` 的 `class box::LinkService` / `link_ancestry.*` 的 `class box::Ancestry`）
 - 客户端入口：`Bcore/box-native/src/main/jni/preload.cpp`、`io/hooks_exec.cpp`
 - 服务端 JNI：`Bcore/src/main/jni/bmlink.cpp`、`Bcore/src/main/jni/CMakeLists.txt`
 - Java：`Bcore/src/main/java/xin/micro/blackbox/server/link/{LinkNative,LinkEncapsulation,BLinkManagerService}.java`

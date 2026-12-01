@@ -110,7 +110,8 @@ classpath，早于 settings 生效（`build.gradle:19-20` 注释）。`clean` �
 | `project(':Bcore:lib-lsplant')` | AAR（`lsplant-6.4-331-standalone.aar`） | LSPlant，仅供插件使用 |
 | 本地 vendored Dobby | `Bcore/box-native/Dobby-latest` | inline hook / instrumentation，由 CMake 子项目构建 |
 
-> `hook/hook_config.h` 的 `kInlineFramework` / `kPltFramework` 只决定**谁真的下 hook**，
+> `hook/hook.h` 里 `class box::Hook` 的 `static constexpr` 常量 `kInlineFramework` / `kPltFramework`
+> 只决定**谁真的下 hook**（编译期常量，运行期没有开关），
 > 四个库（Dobby / ByteHook / ShadowHook / LSPlt）无条件编译链接进 `libvmpreload.so`
 > （`AGENTS_MEMORY.md` §4.2.1）。当前默认 `kInlineFramework = kDobby` +
 > `kPltFramework = kBytehook`：普通符号走 PLT，`force_inline` 点与 PLT 不可用时走 inline。
@@ -162,7 +163,7 @@ target_compile_definitions(vmcore    PRIVATE _GNU_SOURCE)
   有 15 个 TU 在文件第一行自己 `#define _GNU_SOURCE`（带 `#ifndef` 守卫）。命令行没有
   `-D_GNU_SOURCE` 时，那些 TU 在自己 define 之后进入 GNU 模式，与 PCH 记录的宏状态不符 →
   **clang 静默丢弃 PCH**，编译照常成功、只是完全没加速。
-- PCH 里不要放项目自己的头（`log.h`、`io_state.h` 之类）：改得勤，一改 PCH 失效 = 全量重编。
+- PCH 里不要放项目自己的头（`log.h`、`io/io.h` 之类）：改得勤，一改 PCH 失效 = 全量重编。
 - Dobby 子目录不要加 PCH：vendored 代码 `-std=c++11`，与 vmpreload 的
   `-std=c++20 -fexceptions -frtti` 不兼容。
 

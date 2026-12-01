@@ -13,20 +13,21 @@
 // 只做只读的 /proc 解析：不 fork、不分配大缓冲区。它跑在服务进程的连接读线程上，
 // fork 和 glob 都可能踩到不可重入的坑，而且解析期间不能把整条连接堵住。
 
-#include <cstddef>
 #include <cstdint>
 
-namespace box::link::ancestry
-{
+namespace box {
 
+class Ancestry {
+public:
     // 一个 pid 的父进程。失败返回 -1。
-    int32_t parent_of(int32_t pid);
+    static int32_t parent_of(int32_t pid);
 
     // 从 pid 开始向上找，第一个让 predicate 返回 true 的祖先通过 out_pid 返回。
     // 不包含 pid 自身（自身由调用方先查）。最多向上 32 层，防止 /proc 异常时死循环。
     using Predicate = bool (*)(int32_t pid, void *context);
-    bool find_ancestor(int32_t pid, Predicate predicate, void *context, int32_t *out_pid);
+    static bool find_ancestor(int32_t pid, Predicate predicate, void *context, int32_t *out_pid);
+};
 
-} // namespace box::link::ancestry
+}  // namespace box
 
-#endif // BOX_LINK_LINK_ANCESTRY_H
+#endif  // BOX_LINK_LINK_ANCESTRY_H

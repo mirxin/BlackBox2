@@ -1,16 +1,9 @@
 #include <errno.h>
-#include <fcntl.h>
-#include <sys/time.h>
-#include <time.h>
-#include <utime.h>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "redirect.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
-namespace box::io {
+namespace box {
 namespace {
 
 bool timeval_to_timespec(const struct timeval *source, struct timespec *target) {
@@ -45,73 +38,104 @@ int utimes_via_syscall(int dirfd, const char *path, const struct timeval times[2
 
 }  // namespace
 
-int hooked_chown(const char *pathname, uid_t owner, gid_t group) {
-    const char *final_path = apply_redirect_buf(pathname);
-    return dispatch(pick_original(g_chown), sys_chown, final_path, owner, group);
+int Io::hooked_chown(const char *pathname, uid_t owner, gid_t group) {
+    const char *path = apply_redirect_buf(pathname);
+
+    ChownFunc original = reinterpret_cast<ChownFunc>(Hook::slot_get(g_chown));
+    if (original != nullptr) {
+        return original(path, owner, group);
+    }
+    return sys_chown(path, owner, group);
 }
 
-int hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
-    const char *final_path = apply_redirect_buf(pathname);
-    return dispatch(pick_original(g_lchown), sys_lchown, final_path, owner, group);
+int Io::hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
+    const char *path = apply_redirect_buf(pathname);
+
+    LchownFunc original = reinterpret_cast<LchownFunc>(Hook::slot_get(g_lchown));
+    if (original != nullptr) {
+        return original(path, owner, group);
+    }
+    return sys_lchown(path, owner, group);
 }
 
-int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
-                    int flags) {
+int Io::hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
+                        int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    return dispatch(pick_original(g_fchownat), sys_fchownat, at.dirfd, at.path(), owner,
-                    group, flags);
+
+    FchownatFunc original = reinterpret_cast<FchownatFunc>(Hook::slot_get(g_fchownat));
+    if (original != nullptr) {
+        return original(at.dirfd, at.path(), owner, group, flags);
+    }
+    return sys_fchownat(at.dirfd, at.path(), owner, group, flags);
 }
 
-int hooked_utime(const char *pathname, const struct utimbuf *times) {
-    const char *final_path = apply_redirect_buf(pathname);
-    if (auto original = pick_original(g_utime)) {
-        return original(final_path, times);
+int Io::hooked_utime(const char *pathname, const struct utimbuf *times) {
+    const char *path = apply_redirect_buf(pathname);
+
+    UtimeFunc original = reinterpret_cast<UtimeFunc>(Hook::slot_get(g_utime));
+    if (original != nullptr) {
+        return original(path, times);
     }
     if (times == nullptr) {
-        return sys_utimensat(AT_FDCWD, final_path, nullptr, 0);
+        return sys_utimensat(AT_FDCWD, path, nullptr, 0);
     }
     const struct timespec converted[2] = {
             {times->actime, 0},
             {times->modtime, 0},
     };
-    return sys_utimensat(AT_FDCWD, final_path, converted, 0);
+    return sys_utimensat(AT_FDCWD, path, converted, 0);
 }
 
-int hooked_utimes(const char *pathname, const struct timeval times[2]) {
-    const char *final_path = apply_redirect_buf(pathname);
-    if (auto original = pick_original(g_utimes)) {
-        return original(final_path, times);
+int Io::hooked_utimes(const char *pathname, const struct timeval times[2]) {
+    const char *path = apply_redirect_buf(pathname);
+
+    UtimesFunc original = reinterpret_cast<UtimesFunc>(Hook::slot_get(g_utimes));
+    if (original != nullptr) {
+        return original(path, times);
     }
-    return utimes_via_syscall(AT_FDCWD, final_path, times, 0);
+    return utimes_via_syscall(AT_FDCWD, path, times, 0);
 }
 
-int hooked_lutimes(const char *pathname, const struct timeval times[2]) {
-    const char *final_path = apply_redirect_buf(pathname);
-    if (auto original = pick_original(g_lutimes)) {
-        return original(final_path, times);
+int Io::hooked_lutimes(const char *pathname, const struct timeval times[2]) {
+    const char *path = apply_redirect_buf(pathname);
+
+    LutimesFunc original = reinterpret_cast<LutimesFunc>(Hook::slot_get(g_lutimes));
+    if (original != nullptr) {
+        return original(path, times);
     }
-    return utimes_via_syscall(AT_FDCWD, final_path, times, AT_SYMLINK_NOFOLLOW);
+    return utimes_via_syscall(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW);
 }
 
-int hooked_futimesat(int dirfd, const char *pathname, const struct timeval times[2]) {
+int Io::hooked_futimesat(int dirfd, const char *pathname, const struct timeval times[2]) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    if (auto original = pick_original(g_futimesat)) {
+
+    FutimesatFunc original = reinterpret_cast<FutimesatFunc>(Hook::slot_get(g_futimesat));
+    if (original != nullptr) {
         return original(at.dirfd, at.path(), times);
     }
     return utimes_via_syscall(at.dirfd, at.path(), times, 0);
 }
 
-int hooked_utimensat(int dirfd, const char *pathname,
-                     const struct timespec times[2], int flags) {
+int Io::hooked_utimensat(int dirfd, const char *pathname,
+                         const struct timespec times[2], int flags) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    return dispatch(pick_original(g_utimensat), sys_utimensat, at.dirfd, at.path(), times,
-                    flags);
+
+    UtimensatFunc original = reinterpret_cast<UtimensatFunc>(Hook::slot_get(g_utimensat));
+    if (original != nullptr) {
+        return original(at.dirfd, at.path(), times, flags);
+    }
+    return sys_utimensat(at.dirfd, at.path(), times, flags);
 }
 
-int hooked_truncate(const char *pathname, off64_t length) {
-    const char *final_path = apply_redirect_buf(pathname);
-    return dispatch(pick_original(g_truncate, g_truncate_legacy), sys_truncate,
-                    final_path, length);
+int Io::hooked_truncate(const char *pathname, off64_t length) {
+    const char *path = apply_redirect_buf(pathname);
+
+    TruncateFunc original =
+            reinterpret_cast<TruncateFunc>(Hook::slot_get2(g_truncate, g_truncate_legacy));
+    if (original != nullptr) {
+        return original(path, length);
+    }
+    return sys_truncate(path, length);
 }
 
-}  // namespace box::io
+}  // namespace box

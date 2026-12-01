@@ -29,7 +29,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 50 个目录 + `delegate/` + `fixer/`）、`provider/`、`env/`、`managers/`、`stub/`。**插件 ABI 已不在这里**（搬到 `box-share/plugins/`），只保留事件派发 |
 | `Bcore/box-share/.../share/plugins/` | **插件 ABI**（七类）：`BlackBoxPlugin` / `PluginApi` / `PluginDescriptor` / `PluginEvent` / `PluginManager` / `PluginUiPage` / `PluginHost`；加载点在 `ProcessCore.init()`，见 §3.6 |
 | `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、`server/` 共享接口（26 个 `.aidl`）、`utils`（`ProcessCore`、`BuildCompat`…）、**`plugins/` 插件 ABI**（见上） |
-| `Bcore/box-native/` | native：`src/main/jni/{preload,hook,io,hide,syscall,crc,config,lsplant}` + `vmcore.cpp`；`jni/link/` 只放访客侧 + 两端共用源码（`link_client.*` / `link_hidden.*` / `link_protocol.h` / `link_wire.h` / `link_socket.*` / `link_shm.*` / `link_registry.*`），**service 侧不在这里** |
+| `Bcore/box-native/` | native：`src/main/jni/{config,hook,common,io,exec,hide,syscall,crc,link,lsplant}/` + 根目录 `preload.{cpp,h}` / `vmcore.cpp` / `vm_vpid.h` / `prefix.h` / `prefix_vmcore.h` / `log.h`。**每个子目录只有一个 `<模块>.h`**（`config/config.h`、`hook/hook.h`+`hook/backends.h`、`common/util.h`+`common/syscall_util.h`、`io/io.h`、`exec/exec.h`、`hide/hide.h`、`syscall/syscall.h`、`crc/crc.h`、`link/link.h`、`lsplant/lsplant-helper.h`+`lsplant/lsplant-unhook-guard.h`）。`jni/link/` 只放访客侧 + 两端共用（`link.h` + `link_client/link_hidden/link_registry/link_socket/link_shm.cpp`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
 | `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，**Java space + Native space 双模式，自带 native（Dobby）**，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7） |
@@ -255,7 +255,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 ```
 
 之后必跟 `Runtime aborting...` → SIGABRT / SIGSEGV（第二段栈常在 `libvmpreload.so`
-`box::io::hooked_execve`）。
+`box::Io::hooked_execve`）。
 
 **根因（ART 固有行为，不是我们的 bug）**
 
@@ -700,27 +700,44 @@ JDK 21 的 `--release` / `-source 21` 会让 `java.*` 从 **JDK 的 platform mod
 
 ## 4. native 侧（`Bcore/box-native/src/main/jni/`）
 
-CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCES` / `BOX_IO_SOURCES` /
-`BOX_HIDE_SOURCES` / `BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_LINK_SOURCES` /
-`BOX_PRELOAD_SOURCES` / `BOX_CONFIG_SOURCES`）。**新增 .cpp 必须同步改 CMake，否则链接期 undefined。**
+CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX_CONFIG_SOURCES` / `BOX_HOOK_SOURCES` /
+`BOX_COMMON_SOURCES` / `BOX_IO_SOURCES` / `BOX_EXEC_SOURCES` / `BOX_HIDE_SOURCES` /
+`BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_LINK_SOURCES` / `BOX_PRELOAD_SOURCES`。
+**新增 .cpp 必须同步改 CMake，否则链接期 undefined。**
 
 产物：
-- `libvmpreload.so` = hook + io + hide + syscall + crc + link + config + preload 全量（LD_PRELOAD 进访客原生进程）。
-- `libvmcore.so` = 只有 `vmcore.cpp`（JNI 入口）+ lsplant；通过 `DT_NEEDED` 依赖 vmpreload。
+- `libvmpreload.so` = config + hook + common + io + exec + hide + syscall + crc + link + preload 全量
+  （LD_PRELOAD 进访客原生进程）。
+- `libvmcore.so` = 只有 `vmcore.cpp`（JNI 入口，**4 个 native**）+ `lsplant/` **4 个 cpp**；
+  通过 `DT_NEEDED` 依赖 vmpreload。
+
+**目录形态（本次重构后，改动前必读）**：单一 `namespace box`，**每个子目录只有一个 `<模块>.h`**，
+内层全部是 class + static 成员：`config/config.h`(`Config`)、`hook/hook.h`+`hook/backends.h`(`Hook`)、
+`common/util.h`+`common/syscall_util.h`(`Util` + 自由 `sys_*`)、`io/io.h`(`Io`)、`exec/exec.h`(`Exec`)、
+`hide/hide.h`(`Hide`)、`syscall/syscall.h`(`Syscall`)、`crc/crc.h`(`Crc`)、`link/link.h`(`Link`)、
+`preload.h`(`Preload`)、`lsplant/lsplant-helper.h`+`lsplant/lsplant-unhook-guard.h`(`LsplantHelper` /
+`LsplantUnhookGuard`)；宿主侧 `class box::LinkService` / `class box::Ancestry`。
+根目录另有 `preload.cpp`、`preload.h`、`vmcore.cpp`、`vm_vpid.h`、`log.h`（guard = `BOX_LOG_H`）、
+`prefix.h`、`prefix_vmcore.h`、`CMakeLists.txt`。**`vmcore.hpp` 已删除。**
 
 ### 4.1 preload 框架（`preload.cpp`）
 
-- `register_builtin_modules()` 注册 **4 个模块**，**priority 决定顺序**：
-  `link`=0、`hide`=100、`io`=200、`syscall`=300（`:82-91`）。
+- `register_builtin_modules()`（`preload.cpp:41`）注册 **4 个模块**，**priority 决定顺序**：
+  `link`=0、`hide`=100、`io`=200、`syscall`=300（四行在 `:42-45`）。
+  它是**普通函数，没有 `std::call_once`** —— 幂等靠 `has_run()`（`:35`）在 `registry_mutex()` 锁内检查并置位。
   `link` 排最前是因为 hide / io / syscall 都必须在拿到 clientconfig（目录前缀、隐藏名单）之后才能
   正确初始化；link 下发隐藏名单时只往 hide 的原子槽里写函数指针，hide 无论何时装 read hook 都认这份。
-- **`crc`=400 那行在 `:91` 是注释掉的**（`6f692e0` 起）：crc 代码仍编译进 `libvmpreload.so`
-  （`BOX_CRC_SOURCES` 7 个 .cpp 一个没少），但**不初始化**。要重新启用就取消注释那一行；
-  调试「crc 是否是崩溃主因」也用这一行做二分。
-- `run()`：`InstallOnce` 语义的 `has_run()` 保护 → 按 priority 稳定排序 → 逐个调用。
+- **`crc`=400 那行在源码里彻底不存在**（不是注释，是连注释都没有）：crc 代码仍编译进 `libvmpreload.so`
+  （`BOX_CRC_SOURCES` 7 个 .cpp 一个没少），但**不初始化**。要启用得**新增**
+  `Preload::register_module("crc", &Crc::preload_init, 400);`；调试「crc 是否是崩溃主因」也用这一行做二分。
+- `Preload::run()`（`preload.cpp:74`）：`has_run()` 保护 → `sort_by_priority()`（**手写插入排序**，不是
+  `std::stable_sort`）→ `Hook::log_config()` + `Hook::prepare()`（失败只
+  `LOGW("preload: PLT hook backend unavailable; inline backend (%s) only")`）→ 逐个调用。
+  **没有 `vm_preload_fini()`**（已删除，别找）。
 - 入口 `vm_preload_init()` 是 `__attribute__((constructor))`，**只由 `BOX_VPID`（唯一引导变量）门控**
-  （`is_enabled()` 只读这一个变量，`strtol >= 0` 即启用）。全仓 `getenv` 只剩两处：
-  `preload.cpp` 与 `link/link_client.cpp`，读的都是同一个 `box::kVpidEnvName`。
+  （`Preload::is_enabled()`（`:105`）只读这一个变量，`strtol >= 0` 即启用）。读 `BOX_*` 的 `getenv`
+  只剩两处：`preload.cpp:106` 与 `link/link_client.cpp:418`，读的都是同一个 `box::kVpidEnvName`。
+  **`is_enabled()` 是 env 门，不是能力开关** —— 不要把它和已删除的那些运行期 boolean 开关混为一谈。
 - ⚠️ 代码注释里关于「终止接收者 quit 必须无条件安装」「fatal 模块」的描述是**历史遗留**，
   与实际不符（`fatal/` 目录和 quit 已在 `0.7.66` / `0.7.80-W` 删除）。
 - registry / mutex 放在堆上且**永不析构**：本库被 LD_PRELOAD 进访客进程后，`__cxa_finalize` 在 fork
@@ -731,56 +748,62 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
 
 | 文件 | 内容 |
 |---|---|
-| `hook/hook_slot.h` | `HookSlot<Fn>`：`publish(trampoline)` / `get()`，**单个 `std::atomic<Fn>`**（不再用「bool 已发布 + 指针」两变量，否则读者能读到 available 却拿到空指针）；`publish` 用 CAS 只认第一次（PLT 后端按 ELF 重复回调）；未发布时 `get()` 返回 nullptr，调用方走裸 syscall |
-| `hook/hook_once.h` | `InstallOnce`：`begin()`（CAS `kIdle`→`kInstalling`）/ `finish()`（`kDone`）。区别于 `std::call_once`：允许「正在安装」与「已完成」区分，安装期重入不会死锁 |
-| `hook/hook_config.h` | **唯一的后端开关**：`config::kInlineFramework`（`kNone`/`kDobby`/`kShadowhook` 单选）+ `config::kPltFramework`（`kNone`/`kBytehook`/`kLsplt`）+ `kPltScopeAll` |
-| `hook/hook_backend.{h,cpp}` | **后端分发器**：`install(HookInstall)` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底** |
-| `hook/dobby/dobby_backend.{h,cpp}` | inline 后端 A：`trampoline_patch_size` / `has_room_for_patch` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
-| `hook/shadowhook/shadowhook_backend.{h,cpp}` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
-| `hook/bytehook/bytehook_backend.{h,cpp}` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；新 so 靠 ShadowHook 的 dl-init 监视自动补 |
-| `hook/lsplt/lsplt_backend.{h,cpp}` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev,inode) 定位、没有 dl-init 监视（靠 `syscall_hook::register_library_load_observer()` 重新提交）、忽略 `callee` 与 `backup` |
-| `hook/self_libraries.h` | `is_self_library(basename)` 转发到 `box::config::is_self_library()`：名单唯一存放点是 `config/framework_config`（宿主下发），被 `syscall_scan.cpp` 的 `is_injected_library_name()`、`hide/phdr_hider.cpp` 的 `needs_disguise()`、PLT 腿的 `bytehook_add_ignore` 共用 |
-| `hook/libc/libc_hook.{h,cpp}` | `Installer`：`dlopen("libc.so")`+`dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `HookSpec` 表 |
+| `hook/hook.h` | **唯一的公共头**，`class box::Hook`：`enum class InlineFramework` / `PltFramework`、`kInlineFramework` / `kPltFramework` / `kPltScopeAll`（**编译期常量，运行期没有开关**）、`kMaxSeen=512`、`uses_inline_hook()` / `uses_plt_hook()` / `inline_backend_name()` / `plt_backend_name()`、`struct Slot`（`std::atomic<void *> fn`）、`struct Once`、`struct Install`（7 字段）、`enum class InlineOutcome`、`struct Spec`、`class Installer`、`slot_get` / `slot_get2` / `slot_publish` / `slot_available` / `publish_to_slot` / `make_spec` / `prepare()` / `log_config()` / `install()` |
+| `hook/backends.h` | 四个后端的薄封装声明（`namespace box` 内**自由函数**，不是公共接口）：`dobby_patch_size` / `dobby_has_room` / `dobby_install`、`shadowhook_prepare` / `shadowhook_install`、`bytehook_prepare` / `bytehook_install`、`lsplt_prepare` / `lsplt_install` |
+| `hook/hook_backend.cpp` | **后端分发器**：`Hook::install(Install)` 按 `force_inline` / 常量决定走哪条腿；**PLT 优先、inline 兜底**。内部：`entry_slot()` 哈希（1024 槽、`>>40 & 1023`）、`patch_inline_entry` / `patch_inline_once` / `install_inline_leg` / `install_plt_leg`、`Hook::slot_publish` / `slot_available` / `publish_to_slot` |
+| `hook/dobby_backend.cpp` | inline 后端 A：`dobby_patch_size` / `dobby_has_room` / `dobby_install`（补丁空间检查、无 trampoline 回滚） |
+| `hook/shadowhook_backend.cpp` | inline 后端 B：`shadowhook_prepare`（`shadowhook_init(MULTI)`，call_once）/ `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
+| `hook/bytehook_backend.cpp` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；新 so 靠 ShadowHook 的 dl-init 监视自动补 |
+| `hook/lsplt_backend.cpp` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev,inode) 定位、没有 dl-init 监视（靠 `Syscall::register_library_load_observer()` 重新提交）、忽略 `callee` 与 `backup` |
+| `hook/libc_hook.cpp` | `Hook::Installer` 的实现：`dlopen("libc.so")`+`dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `Hook::Spec` 表 |
+| `hook/README.md` | 后端选型与踩坑笔记 |
+
+> 旧文件 `hook/hook_slot.h` / `hook/hook_once.h` / `hook/hook_config.h` / `hook/hook_backend.h` /
+> `hook/self_libraries.h` / `hook/libc/libc_hook.{h,cpp}` 与 `hook/{dobby,shadowhook,bytehook,lsplt,libc}/`
+> 子目录**全部删除**（本次重构），内容已合并进上面两个头 + 六个平铺 `.cpp`。
+> 「自身库名单」不再有独立包装：判定统一走 `box::Config::is_self_library()`（`config/config.h`）。
 
 #### 4.2.1 hook 后端：两个互相独立的槽位
 
-**没有构建参数**。Dobby / ByteHook / ShadowHook / LSPlt 无条件编译链接进 `libvmpreload.so`，谁真的下 hook 由
-`hook_config.h` 的常量决定（**当前值**：`kInlineFramework = kDobby`(:21)、`kPltFramework = kBytehook`(:36)、
-`kPltScopeAll = true`(:51)）。
+**没有构建参数，也没有运行期开关**。Dobby / ByteHook / ShadowHook / LSPlt 无条件编译链接进 `libvmpreload.so`，
+谁真的下 hook 由 **`hook/hook.h` 里 `class box::Hook` 的 `static constexpr` 常量**决定（**当前值**：
+`Hook::kInlineFramework = InlineFramework::kDobby`（`hook/hook.h:30`）、
+`Hook::kPltFramework = PltFramework::kBytehook`（`:32`）、`Hook::kPltScopeAll = true`（`:35`））。
+旧 `hook/hook_config.h` 已删除 —— 常量搬进 `class Hook`，运行期无法修改。
 
-⚠️ **这三个值改过六次，读任何旧笔记前先看 `hook_config.h` 本身**：`f87b56b`(0.8.7) 初始 `kNone`+`kBytehook`；
+⚠️ **这三个值改过六次，读任何旧笔记前先看 `hook/hook.h` 本身**：`f87b56b`(0.8.7) 初始 `kNone`+`kBytehook`；
 `9afba2c`(0.8.8) → `kDobby`+`kNone`；`23e2ec5`(0.8.9) → `kShadowhook`+`kBytehook`；`6f692e0`(0.8.10) →
 `kNone`+`kBytehook`；`5bc17dc`(0.8.13) → `kDobby`+`kBytehook`；`dfa8b50`(0.8.15) 又把 PLT 试成 `kNone`；
 `6c05ef9`(0.8.20) 起 → **`kDobby`+`kBytehook`（HEAD）**。
-**但有效行为仍是「PLT 优先、inline 兜底」**（`hook_config.h:38-47` 注释写死）：两条腿都配好时 inline
+**但有效行为仍是「PLT 优先、inline 兜底」**（`hook/hook.h` 的 `uses_plt_hook()` / `uses_inline_hook()` 与 `hook_backend.cpp:145` 的 `install_plt_leg()` 顺序共同决定）：两条腿都配好时 inline
 只用于 ① `force_inline` 点 ② PLT 腿不可用（`bytehook_prepare` 失败 / 模式冲突 / 任务登记失败 → 整表
 回退）。普通符号**不会**走 inline。
 
-- **inline 是必配项**：`InlineFramework::kNone` 只作为「`hook_config.h` 被改错」的哨兵 ——
+- **inline 是必配项**：`Hook::InlineFramework::kNone` 只作为「`hook/hook.h` 常量被改错」的哨兵 ——
   `log_backend_config()` 打一条 LOGE，`install()` 直接返回未安装。没有「纯 PLT 配置下 force_inline
   退回 Dobby」这条隐式路径了（`force_inline_framework()` / `force_inline_backend_name()` 已删除）。
 - **为什么 inline 是单选枚举而不是两个 bool**：Dobby 与 ShadowHook 都改写同一函数入口的头几个字节，
   同时开只会互相覆盖（后装的看到入口已是跳转指令，要么失败要么把前者 trampoline 写坏）。
-- `hook_backend.h` 只暴露 `uses_inline_hook()` / `uses_plt_hook()` / `inline_backend_name()` /
+- `hook/hook.h` 的 `class Hook` 只暴露 `uses_inline_hook()` / `uses_plt_hook()` / `inline_backend_name()` /
   `plt_backend_name()`，业务层只读这几个函数（`uses_both_legs()` / `plt_scope_all()` /
   `backend_name()` 已删除）。
 
 **安装判定（`hook_backend.cpp` 的 `install()`，三层扁平、无嵌套）**
 ① 参数校验 → ② `kInlineFramework == kNone` 直接返回未安装 → ③ `force_inline` 走 `install_inline_leg()`
 → ④ 配了 PLT 且 `install_plt_leg()` 返回 true 就返回 → ⑤ 否则 `install_inline_leg()` 兜底。
-`install()` 直接返回 `bool`（true = 该入口已被拦住，不代表原始实现一定已交付）。
+`Hook::install()` 返回 `Hook::InlineOutcome`（`kFailed`/`kInstalled`/`kAlreadyHooked`/`kHookedByOther`，后两者都不算成功）。
 **代价**：libc 内部直接调用（`readdir`→`getdents64`、`system`/`popen`→`execve`）与 dlsym 函数指针
 不再被自动覆盖，必须由调用方标 `force_inline`。
 两条腿**不会**在同一次安装里都落地；将来若要改，顺序上必须 **inline 先行、且 PLT 不得发布 dlsym 入口**：
-`HookSlot::publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进槽 → 自递归。
+`Hook::slot_publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进槽 → 自递归。
 
-**`force_inline` 的使用点（PLT 腿覆盖不到）**：`syscall/hooks/mprotect.cpp:158`（授可执行权限的调用
-可能来自任何 ELF）、`hide/phdr_hider.cpp:183`（`dl_iterate_phdr`）与 `:216`
-（`__loader_dl_iterate_phdr`，`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。
+**`force_inline` 的使用点（PLT 腿覆盖不到）**：`syscall/mprotect.cpp:141`（`Hook::Install` 字面量，授可执行权限
+的调用可能来自任何 ELF）、`hide/phdr_hider.cpp:164`（`Installer::hook("dl_iterate_phdr", ..., /*force_inline=*/true)`）
+与 `hide/phdr_hider.cpp:196`（`Hook::Install` 字面量 `__loader_dl_iterate_phdr`，`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。
 落地成功时**不能**把 dlsym 地址当原始实现发布（入口已被改成跳替换实现 → 无限递归）。
 
-⚠️ **`io/io_install.cpp` 里现在一条 `force_inline` 都没有**：`getdents64`(:70) 与 `execve`(:165) 都是
-`false`（`6f692e0` 改的；`hook_config.h:46` 的注释仍把这两个当 `force_inline` 的例子，已过期）。后果：`readdir` → `getdents64` 与 `system`/`popen` → `execve` 的 libc 内部
+⚠️ **`io/io_install.cpp` 里现在一条 `force_inline` 都没有**：`const Hook::Spec kPathHooks[]`（`:11`，100 条 `Hook::make_spec`）里 `getdents64` 与 `execve` 都是
+`false`（`6f692e0` 改的；`hook/hook.h` 的 `struct Install` 注释里的旧例子已过期）。后果：`readdir` → `getdents64` 与 `system`/`popen` → `execve` 的 libc 内部
 直接调用**不再被自动覆盖**，只有访客 so 走 GOT 的调用会被拦。原因是纯 PLT 配置下走 inline 会把 libc
 代码页改成 rwxp（§5.7A），代价与收益不对称。恢复时改回 `true`，但要同时确认
 `restore_code_pages_strict()` 生效。
@@ -800,7 +823,7 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
   `kForeign` 覆盖。`patch_inline_once()` 命中 `kOurs` → `kAlreadyHooked`，命中 `kForeign` →
   `kHookedByOther`（不再重写别人的 trampoline）。
   理由：「这个入口补过没有」**不能**从配置推断 —— 纯 PLT 配置下 `force_inline` 点仍会用 Dobby 真补几个
-  地址；反过来 `libc::Installer::resolve()` 的「同地址别名」只是「别重复打补丁」的提示。两者混淆的后果：
+  地址；反过来 `Hook::Installer::resolve()`（`hook/libc_hook.cpp:36`）的「同地址别名」只是「别重复打补丁」的提示。两者混淆的后果：
   把补过的判成没补 → 再补一次（DUP/代理链）；把没补的判成补过 → 把 dlsym 入口当原始实现发布 →
   转发跳回自己 → 无限递归。
 - **为什么从「64 槽定长数组」改成哈希（0.8.10 事故）**：旧版 64 槽 + `g_inline_patch_reserved` 计数器，
@@ -810,11 +833,11 @@ CMake 里源文件是**显式列举**的（`CMakeLists.txt` 的 `BOX_HOOK_SOURCE
   现在的降级：探测链用尽时 `g_entry_record_complete.store(false)`（单调不可逆），
   此后 `target_may_be_rewritten()` 恒为 true（不发布原始实现，转发退回裸 syscall）。
   **不要再加回「记满就静默 return」**——那正是那次崩溃的成因。
-- **`HookInstall::inline_already_installed` 已删除**：它只能表达「这是别名」，表达不了「上次真的补成功了」，
-  据此跳过会让失败过的补丁永不重试。现在 `patch_inline_once()` 只在 `lookup_entry() == kOurs` 时跳过；
-  `libc::Installer::Resolved` 只剩 `address` 一个字段。
+- **`Hook::Install` 的 `inline_already_installed` 字段已删除**：它只能表达「这是别名」，表达不了「上次真的补成功了」，
+  据此跳过会让失败过的补丁永不重试。现在 `patch_inline_once()`（`hook/hook_backend.cpp:114`）只在
+  `entry_slot() == kMarkOurs` 时跳过；`Hook::Installer::resolve()` 的结果只剩地址一个字段。
 
-**`InlineOutcome`：把「装没装上」和「入口是不是原始字节」分开**（`hook_backend.h`）
+**`InlineOutcome`：把「装没装上」和「入口是不是原始字节」分开**（`Hook::InlineOutcome`，`hook/hook.h:111`）
 `kFailed`（入口仍是原始字节）/ `kInstalled`（本次补上、已发布原始实现）/ `kAlreadyHooked`（入口已是
 改写状态、链上是我们自己）/ `kHookedByOther`（入口已改写但不是我们改的）。
 `kHookedByOther` **不算成功**：替换实现根本不会被执行（`install_inline_leg()` 只认前两者）。
@@ -827,8 +850,8 @@ ShadowHook 的 `HOOK_DUP`/`DUP`/`HOOK_MULTI_DUP`/`MODE_CONFLICT` 与「`orig_add
 Dobby 的 `original == request.target` → `DobbyDestroy` + `kHookedByOther`；`bytehook_install()` 兜底
 拒绝 `target == replacement` 的发布。
 
-**为什么不做成构建参数**：四个库都无条件编译链接，`hook_config.h` 只决定哪条腿真下 hook；
-`io/exec_shim` 的解包清单同理不参数化（来自宿主下发的 `box::config` shim 表）。参数化后 Gradle 属性与
+**为什么不做成构建参数**：四个库都无条件编译链接，`class box::Hook` 的编译期常量只决定哪条腿真下 hook；
+`exec/exec_shim.cpp` 的解包清单同理不参数化（来自宿主下发的 `Config` shim 表）。参数化后 Gradle 属性与
 CMake 缓存一旦不同步就是「链接了却没解包」/「解包了却没链接」，只在访客进程炸（`exit 127`），
 排查成本远高于收益。
 
@@ -857,24 +880,24 @@ CMake 缓存一旦不同步就是「链接了却没解包」/「解包了却没�
 - **新增任何注入库时只改一处**：`Bcore/src/main/java/xin/micro/blackbox/server/link/LinkEncapsulation.java`
   的四份名单 —— `HIDDEN_LIBRARIES`（短名）/ `SELF_LIBRARIES`（so 全名）/ `SHIM_LIBRARIES`（so 全名，
   exec 解包到 `/files/.shim/`）/ `OWNED_DIRECTORIES`（目录子串）。它们在子进程注册时随回包下发，
-  native 侧统一落在 `config/framework_config.{h,cpp}`（§4.7）。`libbytehook.so` 的 `DT_NEEDED` 含
+  native 侧统一落在 `class box::Config`（`config/config.h`，§4.7）。`libbytehook.so` 的 `DT_NEEDED` 含
   `libshadowhook.so`，两个必须落在同一目录，否则访客 `LD_PRELOAD` 解析依赖失败 → `exit 127`。
 
 **为什么 MANUAL 而不是 AUTOMATIC（ByteHook）**：AUTOMATIC 下 GOT 里写的是 hub trampoline，每个替换函数
 必须 `BYTEHOOK_STACK_SCOPE()` + `BYTEHOOK_CALL_PREV` 走它自己的 per-thread 帧栈（上限 16 帧），
-与「从 `HookSlot` 取原始地址转发」的模型不兼容，帧栈满就 abort。MANUAL 下 GOT 直接写 `new_func`，
+与「从 `Hook::Slot` 取原始地址转发」的模型不兼容，帧栈满就 abort。MANUAL 下 GOT 直接写 `new_func`，
 `get_prev_func`/`pop_stack` 会 abort，原始实现只能从 hooked 回调（`status_code == ORIG_ADDR`）拿 ——
 本实现改用**调用方 dlsym 的结果**，更可靠（GOT 旧值取决于链接器解析顺序，还可能被别的框架先改过）。
 
 **为什么 ShadowHook inline 固定 MULTI 模式**：SHARED（默认）要求每个替换函数返回前执行
 `SHADOWHOOK_POP_STACK()`/`SHADOWHOOK_STACK_SCOPE()` 清理 per-thread 帧栈；本项目的 `hooked_*` 统一通过
-`HookSlot` 取原始地址转发（`io/hook_call.h` 的 `pick_original`/`dispatch`），不调这些宏 —— 漏调的后果是
+`Hook::slot_get()` / `Hook::slot_get2()` 取原始地址转发（`io/hook_call.h` 的 `pick_original`/`dispatch` 已随该头一起删除），不调这些宏 —— 漏调的后果是
 **替换实现只生效一次**，之后 hub 判定重入并直接走真实函数，**静默失效**，比直接报错更难查。
-MULTI 不要求清栈、能与其它框架共存，代价是不再自动防循环递归（本项目本来就用 `HookSlot` 转发，
+MULTI 不要求清栈、能与其它框架共存，代价是不再自动防循环递归（本项目本来就用 `Hook::Slot` 转发，
 不依赖它的重入保护）。UNIQUE 不用：同一地址只能 hook 一次、不能与 shared/multi 共存，在「别人也可能
 hook」的宿主进程里太容易 `MODE_CONFLICT`。
 - **`shadowhook_init` 只认第一次**：同进程重复调用直接返回第一次的结果。所以 ByteHook 后端（需要
-  ShadowHook 的 dl-init 监视）与 shadowhook inline 后端共用 `box::hook::shadowhook_prepare()` 的同一个
+  ShadowHook 的 dl-init 监视）与 shadowhook inline 后端共用 `box::shadowhook_prepare()`（`hook/backends.h`）的同一个
   `call_once`。安装时**显式**带 `SHADOWHOOK_HOOK_WITH_MULTI_MODE`，即使有人先把默认模式 init 成 SHARED，
   我们仍走 MULTI。安装成功后 `orig_addr` 为空说明代理链没建立（转发会打到替换实现自己身上 → 无限递归），
   此时立刻 `shadowhook_unhook(stub)` 回滚并返回失败。
@@ -884,30 +907,31 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
 `bh_task_check_pre_hook` 在「callee 名字解析不到导出地址」时会把整个 task 丢掉（一个 GOT 都不改），
 所以后端在「有候选调用者但 0 修改」时会去掉 callee 限定重试一次。
 
-### 4.3 `io/` 路径重定向（24 个 .cpp / 16 个 .h / 100 个 libc 符号）
+### 4.3 `io/` 路径重定向（1 个头 `io/io.h` + 18 个 `.cpp` / 100 个 libc 符号）
 
-入口：`io_hook.h` 的 `init_file_redirect_hooks()` / `preload_init()`；装表在
-`io_install.cpp:23` 的 `const HookSpec kPathHooks[]`（**100 条 `make_hook_spec`**），
-`install_all_hooks()`(:168) 交给 `libc::Installer::install()`，`preload_init()` 在 `:192`。
+> 本次重构后 `io/` **只有一个公共头 `io/io.h`**（449 行，`class box::Io`）：旧的 `io_types.h` /
+> `io_state.h` / `redirect.h` / `redirect_map.h` / `path_util.h` / `open_filter.h` / `view_filter.h` /
+> `io_hooks.h` / `io_hook.h` / `hook_call.h` / `path_trace.{h,cpp}` **全部并入或删除**。
+> `exec_*` / `hooks_exec.cpp` 已拆到 `exec/`；`syscall_util.{h,cpp}` 搬到 `common/`；`io_util.h` 改名 `common/util.h`。
+> **path tracing 特性整体移除**（`Io::set_path_trace_enabled` + `trace_path_map` 一起删除，`io/` 不再有任何运行期调试开关）。
+
+入口：`io/io.h` 的 `Io::init_file_redirect_hooks()`（`:442`）/ `Io::preload_init()`（`:445`）；装表在
+`io/io_install.cpp:11` 的 `const Hook::Spec kPathHooks[]`（**100 条 `Hook::make_spec`**），
+`install_all_hooks()` 在 `:227`，`prepare_exec_hook()` 调用在 `:242`，`Io::preload_init()` 在 `:247`。
 
 | 文件 | 责任 |
 |---|---|
-| `io_hook.h` | 公共入口 `init_file_redirect_hooks()` / `preload_init()` |
-| `io_install.cpp` | 100 项 `kPathHooks[]` + `Installer` + `preload_init()`（不读任何环境变量，配置由 link 提前写进快照） |
-| `io_types.h` / `io_state.{h,cpp}` / `io_hooks.h` | 函数 typedef / 100 个 `HookSlot<T> g_xxx` / `hooked_*` 声明 |
-| `hook_call.h` | `pick_original(slot...)` 取第一个已发布 trampoline；`dispatch(original, fallback, args...)` 统一「有 trampoline 走 trampoline，否则裸 syscall」 |
-| `redirect.h` + `redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、thread_local `PathArena`（8 槽 × PATH_MAX）、`apply_redirect{,_into,_buf}` / `redirect_at_path_buf` / `reverse_redirect_into` / `is_virtual_path` |
-| `redirect_map.{h,cpp}` | **纯函数**：`map_guest_path` / `path_is_virtual_under` / `reverse_map_path`，与 `box-share/.../PathRedirect.java` 一一对应 |
-| `path_util.{h,cpp}` | `resolve_at_path_into`（dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath` |
-| `open_filter.{h,cpp}` | crc 用的 open 专属路径替换钩子（只被 open 家族 7 个入口调用） |
-| `view_filter.{h,cpp}` | crc 用的 fd/路径身份修正（§4.6）；唯一注册者是 crc |
-| `path_trace.{h,cpp}` | 诊断：代码调 `set_path_trace_enabled(true)` 打开，写 `<internal_prefix>/path_trace.log`；关闭时零开销（一次原子读），`.bss` 缓冲靠 `g_scratch_busy` 单飞 |
-| `syscall_util.{h,cpp}` | ~55 个 `sys_*` 裸 syscall 兜底 |
-| `exec_util.{h,cpp}` | shebang / ELF 魔数 / `DT_RUNPATH` 探测 |
-| `exec_shim.{h,cpp}` | `resolve_guest_shim`：定位或从 APK 解包 `libvmpreload.so`，产出 `ShimPaths{library,directory}` |
-| `exec_env.{h,cpp}` | `build_exec_env(ExecEnvRequest)`：RUNPATH→`LD_LIBRARY_PATH`、映射调用方 `LD_*`、注入 `BOX_*`，返回最终 envp |
-| `hooks_exec.cpp` | `prepare_exec_hook()` + `hooked_execve` 编排 + argv 展开 + 失败轨迹 |
-| `hooks_{open,stat,dir,link,meta,fs,perm,temp,mnt,cwd,xattr}.cpp` | 各类 libc 包装，统一「映射 → dispatch」两行式 |
+| `io/io.h` | **唯一公共头**，`class box::Io`：~60 个函数指针 typedef、`struct RedirectSnapshot`（`:242`）、`struct AtPathView`（`:259`）、5 个 filter typedef（`OpenPathFilter` `:299` / `FdStatFilter` `:306` / `FdStatxFilter` `:307` / `PathViewFilter` `:309` / `DirentHideFilter` `:311`）、**101 个 `static Hook::Slot g_xxx` 槽声明**、全部 `hooked_*` 声明（自 `:327`）、`kDirentFilterRetries = 8`（`:325`）、`init_file_redirect_hooks()` / `preload_init()` |
+| `io/io_install.cpp` | 100 项 `kPathHooks[]`（`:11`）+ `install_all_hooks()`（`:227`）+ `Io::preload_init()`（`:247`）（不读任何环境变量，配置由 link 提前写进快照）。**全文 0 处 `force_inline`** |
+| `io/io_state.cpp` | **101 个 `Hook::Slot Io::g_xxx` 的定义**（不是 `HookSlot<T>` 模板了） |
+| `io/redirect.cpp` | 配置与快照发布（`kPathHooks` 之外的唯一可变状态）、`thread_local PathArena`（`:25`/`:30`，8 槽 × PATH_MAX）、`apply_redirect`（`:141`）/ `apply_redirect_into`（`:159`）/ `apply_redirect_buf`（`:198`）/ `redirect_at_path_buf`（`:206`）/ `reverse_redirect_into` / `is_virtual_path` |
+| `io/redirect_map.cpp` | **纯函数**：`Io::map_guest_path`（`:161`）/ `path_is_virtual_under`（`:237`）/ `reverse_map_path`（`:245`），与 `box-share/.../PathRedirect.java` 一一对应 |
+| `io/path_util.cpp` | `Io::resolve_at_path_into`（`:67`，dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath`（`:146`） |
+| `io/open_filter.cpp` | crc 用的 open 专属路径替换钩子（只被 open 家族 7 个入口调用） |
+| `io/view_filter.cpp` | crc 用的 fd/路径身份修正（§4.6）；唯一注册者是 crc |
+| `io/hooks_{open,stat,dir,link,meta,fs,perm,temp,mnt,cwd,xattr}.cpp` | 11 个文件，各类 libc 包装。**每个 hook 本体统一三行**：`Hook::slot_get(g_xxx)`（别名取 `slot_get2(g_xxx, g_xxx64)`）→ `if (original != nullptr) return original(...)` → 裸 `sys_xxx` 兜底。`io/hook_call.h` 的 `pick_original` / `dispatch` 已删除，~84 处调用点各写各的 |
+
+**已搬出 `io/` 的东西**：`exec/`（`exec_util` / `exec_shim` / `exec_env` / `hooks_exec`）、`common/syscall_util.{h,cpp}`、`common/util.h`（原 `io_util.h`）。
 
 **arm64 符号可用性（踩过，必读）**
 - `libc.map.txt` 里标 `# arm x86` 的符号在 arm64 **不导出**（`generate-version-script.py` 的
@@ -1046,100 +1070,121 @@ privileged+OOB 应用才置 `ONLY_USE_SYSTEM_OAT_FILES`），所以 oat 可以�
 文件后备）的动作都属于「破坏性隐藏」，默认关闭 —— 这类动作会让所有按 maps 工作的扫描器
 （GameGuardian 扫 A 内存、Frida 枚举模块、Unity 的 allocator 自检）看到**自相矛盾**的地址空间。
 
-**策略层 `hide_policy.{h,cpp}`（所有 hide 行为的唯一开关）**：7 个位，`uint32_t` 掩码。
+**策略：编译期常量，运行期没有开关（本次重构）**
 
-| 位 | 名称 | 默认 | 作用 |
-|---|---|---|---|
-| `1u<<0` | `kHideMapsFilter` | **开** | maps 行过滤（隐藏 lib 名单，link 下发） |
-| `1u<<1` | `kHideMapsMerge` | **关** | 相邻 VMA 合并（改写分区拓扑） |
-| `1u<<2` | `kHideMapsCrossProcess` | **关** | 对 `/proc/<pid>/maps`（非 self）也过滤 |
-| `1u<<3` | `kHideMemoryReplace` | **关** | 内存段换匿名页（`mremap` 覆盖活映射） |
-| `1u<<4` | `kHideModuleDisguise` | **开** | `dl_iterate_phdr` 把路径改成 `/apex/...` |
-| `1u<<5` | `kHideFakeProp` | **开** | 6 个 `__system_property_*` 伪造 |
-| `1u<<6` | `kHideFakeBuild` | **开** | JNI 覆写 `android.os.Build.*` |
+`hide/hide_policy.{h,cpp}` **已删除**，整套 7 位掩码与策略机一起消失：`kHideMapsFilter` / `kHideMapsMerge` /
+`kHideMapsCrossProcess` / `kHideMemoryReplace` / `kHideModuleDisguise` / `kHideFakeProp` / `kHideFakeBuild`、
+`kDefaultHideFeatures` / `kMinimalHideFeatures` / `kHideAllFeatures`、`std::atomic<uint32_t> g_features`、
+`normalize()` 两条不变量、`apply_hide_environment()`、`hide_features()` / `set_hide_features()` /
+`hide_feature_enabled()` / `hide_features_to_string()`，以及 JNI `VMCore.native_setHideFeatures(int)` /
+`native_getHideFeatures()` 与 `vmcore.cpp` 的 `Java_..._native_1setHideFeatures` / `..._native_1getHideFeatures`
+**全部删除**。`hide/hide.h` 现在是唯一的公共头（`class box::Hide`），能力集合无条件生效：
 
-- `kHideAllFeatures`（全 7 位）；`kMinimalHideFeatures = kHideMapsFilter`；
-  `kDefaultHideFeatures = MapsFilter|ModuleDisguise|FakeProp|FakeBuild`（**不含 cross-process**：
-  读别人进程 maps 的基本只有内存扫描器，动它等于直接打 GameGuardian 的要害）。
-- `normalize()` 强制两条不变量：**没有 maps-filter 就没有 merge/mem-replace**；**开 merge 必带 cross-process**。
-- **只有一个入口**：`set_hide_features(uint32_t)`（JNI `VMCore.native_setHideFeatures` → link service 按 vpid 下发）。
-  `apply_hide_environment()` 只落定编译期默认策略，不读任何环境变量；名字/别名表、spec 解析器、
-  `parse_hide_features` / `hide_feature_name` 已随 env 依赖一起删除。`hide_features_to_string()` 只用于日志。
-- 运行期入口：`VMCore.native_setHideFeatures(int)` / `VMCore.native_getHideFeatures()`（JNI → `set_hide_features`，
-  改完立刻重跑自检）。已装上的 hook **不会卸载**，关掉只是让回调里不再改写。
+| 能力 | 落地文件 | 可关闭？ |
+|---|---|---|
+| `/proc/self/maps` 行过滤（隐藏 lib 名单，link 下发） | `hide/map_hider.cpp` | 否 |
+| `dl_iterate_phdr` 伪装（只换 `dlpi_name`，不动 `dlpi_addr` / `dlpi_phdr`） | `hide/phdr_hider.cpp` | 否 |
+| 系统属性取值伪造（3 个入口） | `hide/fake_prop.cpp` | 否 |
+| `android.os.Build.*` 覆写 | `hide/fake_build.cpp`（JNI `native_fakeBuild()`） | 否 |
 
-**`map_hider`**：hook libc `read`（+ `close`/`lseek` 维护 fd 缓存），对 `/proc/self/maps`、
-`/proc/self/task/<tid>/maps`、`/proc/<pid>/maps` 的**读取结果**做行过滤 / 相邻 VMA 合并。
-对外挂点：`set_maps_line_filter` / `set_read_sink`（crc 用）/ `set_fd_close_sink` / `has_map_read_hook` /
-`has_fd_close_hook` / `verify_map_view` / `set_map_hider_enabled`。
+**已永久移除、不要重新引入**（不是「默认关」，是代码不存在了）：
+- 相邻 VMA 合并（旧 `kHideMapsMerge`）—— 改写分区拓扑，检测方一眼看出；
+- 内存段换匿名页（旧 `kHideMemoryReplace`，即整个 `hide/memory_hider.{h,cpp}`）—— 与 linker `link_map` 记账脱钩、不可 `dlclose`，实测长期 `replaced 0`，纯风险无收益；
+- 跨进程过滤（旧 `kHideMapsCrossProcess`）—— 读别人进程 maps 的基本只有内存扫描器。
+
+**同理被删掉的运行期开关**（别再找）：`Hide::set_map_hider_enabled(bool)`、`Io::set_path_trace_enabled`、
+`Syscall::set_all_executive_mem_syscall_hook` / `is_all_executive_mem_syscall_hook_enabled` /
+`set_exec_mem_hook_installer` / `ExecMemHookInstaller` / `box_vm_set_all_executive_mem_*`、
+`Crc::file_redirect_enabled()`。**唯一幸存的是 `Preload::is_enabled()`** —— 它是 `BOX_VPID` 的 env 门，
+不是能力开关。
+
+**`map_hider`**（`hide/map_hider.cpp`，846 行）：hook libc `read`（+ `close`/`lseek` 维护 fd 缓存），对
+`/proc/self/maps`、`/proc/self/task/<tid>/maps`、`/proc/<pid>/maps` 的**读取结果**做**行过滤**（只删行）。
+对外挂点（全在 `class box::Hide`）：`set_maps_line_filter` / `set_read_sink`（crc 用）/ `set_fd_close_sink` /
+`has_map_read_hook` / `has_fd_close_hook` / `verify_map_view` / `int install_map_hider()`。
+**没有 `set_map_hider_enabled`** —— 它和依赖它的整套 drain 机制（`drain_or_passthrough` / `collapse_output` /
+`flush_pending_by_policy` / `drop_pending` / `pending_raw` / `flush_pending_verbatim`）已随 VMA 合并一起删除。
+装不上时只 `LOGW("hide preload: map hider unavailable (0 hooks); maps stays unfiltered")` 降级。
 - 过滤器在 read **热路径**上 → 必须无锁、不阻塞、不可再调 libc `read`。
 - **fail-open 是硬要求**：`handle_line` 包在 `handle_line_guarded` 的 try/catch 里，转换失败就把该 fd
   标成 `broken` 并把原始字节原样交回（`mark_broken` 只 `LOGW` 一次）。宁可漏隐藏，也不能让调用方
   少拿到字节 —— 少字节会让解析器读半行/错位的 maps。
-- **关掉之后也要把欠的字节交完**：`g_enabled == false` 不能直接 `passthrough_read` —— 那条 fd 的
-  `out`/`raw` 里可能还压着已从内核读走、尚未交给调用方的字节，直接透传会让这些字节永久缺失。
-  改走 `drain_or_passthrough()`：锁外 `classify_fd` 确认 fd 还是同一种 maps 文件（防 dup2/close_range
-  换掉后的残留文本污染上层数据）→ 锁内 `collapse_output()`（`flush_pending_verbatim` + 把 `raw` 尾巴
-  并进 `out`）→ 吐出剩余字节。交完后**只 CAS 清自己那一格、不 delete**：别的线程可能已取到这个裸指针
+- **释放 stream 只 CAS 清自己那一格、不 delete**（`release_stream`，`:326`）：别的线程可能已取到这个裸指针
   在锁外读 `stream->smaps`，立即释放就是 use-after-free。
 - **`read` 里任何分支都不许返回 0 冒充 EOF**：`hooked_read` 中「读内核期间 fd 被回收」的分支原本
   `return 0`，等于把刚读到的 chunk 吞掉并告诉调用方文件结束，扫描器会把只读了一半的 maps 当完整文件
   —— 现在改成把 chunk 原样 `memcpy` 出去。同理 `out.erase` 包了 try/catch（失败就 `clear()`，字节已拷出去）。
-- 被丢弃的行同样要 `flush_pending()`：否则 pending 会留到后面某行才 flush，**输出顺序**就和内核不一致。
-  （`can_merge()` 要求 `next.start == previous.end`，跨空洞合并本来就不可能 —— 不要把它当理由。）
-- **`pending_raw` 是合并条目的原文回流**：`MapsStream::pending_raw` 累积参与当前合并条目的每一行
-  （过滤之后的版本）。合并被策略关掉而某条流里还压着 pending 时，`pending.prefix` 是首行前缀（起始地址）、
-  `pending.end` 已是末行结束地址，拼起来就是内核里不存在的区间。所以收尾必须走
-  `flush_pending_by_policy()`（merge 开 → `flush_pending()`；merge 关 → `flush_pending_verbatim()` 逐行吐原文）。
-  凡是「重置这条流」的地方都必须调 `drop_pending()`（清 `has_pending` + `pending_raw`），当前 5 处：
-  `handle_line_guarded` catch、`process_lines` final catch、`reset_stream`、`hooked_read` 的
-  kernel_position 不一致重置、`hooked_read` append 失败。
-- 快路径：行过滤器为 null、未开 merge、且该 fd 无转换状态时直接 `passthrough_read`，一次 `readlinkat` 都不做。
+- 快路径（`hooked_read`，`:433`，判据在 `:445-451`）：行过滤器为 null、`g_read_sink` 为 null、且该 fd 无转换状态时直接 `passthrough_read`，一次 `readlinkat` 都不做。
 - 锁序铁律（注释里写死，别动）：`classify_fd` 用裸 `readlinkat`；`lookup_stream` 不取锁；向内核发 `read`
   必须在锁外；`release_stream` 的 `delete` 在锁外。否则 ART CMC GC 的 userfaultfd 缺页路径锁序反转
   → `userfaultfd: MOVE ioctl seems unsupported` + SIGBUS。
 - **`verify_map_view()` 自检**：三份快照 —— 原始（hook 外 `syscall(__NR_read)`）→ hook 视图 → 原始。
   **invariant：hook 视图里的每个 `start-end` token 必须在那两份原始快照里出现过**（被隐藏的行可以不出现，
   但不许凭空多出）。用两份是因为 maps 是活视图，两次读取之间随时有 mmap/munmap，只看一份会把新加载的
-  模块误判成伪造区间。只在「两份都没有」时才 `LOGE` 并返回 false。开启 merge 时自动跳过（merge 的设计
-  就是改拓扑）。read 不到 maps 视为环境限制 → 返回 true。
-  调用点：`link/link_hidden.cpp` 的 `set_hidden_libraries()`（行过滤器刚生效、第一次真正改写视图时）→
-  失败则 `set_map_hider_enabled(false)` 并 `LOGE`；`VMCore.native_setHideFeatures()` 改完策略后同样重跑。
-
-**`memory_hider`**：把本库目录下的注入库（遍历 `box::config` 的 hidden 表，默认 8 项：vmcore / vmpreload /
-lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）的内存映射替换为匿名映射
-（`mmap` 匿名 + memcpy + `mprotect` + `mremap(MREMAP_FIXED)`）。**默认关闭**：它让文件后备的 exec/data 段
-变成匿名页，对扫描器就是「凭空多出的 A 区间」，并且与 linker 的 link_map 记账脱钩（不可 dlclose）。
-实测长期 `replaced 0`，纯风险无收益。
+  模块误判成伪造区间。只在「两份都没有」时才 `LOGE` 并返回 false。read 不到 maps 视为环境限制 → 返回 true。
+  （merge 已删除，原来「开 merge 就跳过自检」的分支已随之一并移除。）
+  调用点：**①自动** —— `Hide::install_map_hider()`（`:762`）装完 read/close/lseek 三个 hook 后自己跑一次
+  `verify_map_view_impl()`（`:693`），失败只 `LOGE("map hider: self-check failed; memory view is inconsistent")`；
+  **②外部** —— `link/link_hidden.cpp:78` 的 `apply_published()` 在发布新名单后调包了 try/catch 的
+  `Hide::verify_map_view()`（`:815`），失败只 `LOGE`，**没有降级开关可拨**。
 
 **`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口的 `b`
 解目标），对**外部回调**隐藏本库目录与 `/virtual/cache|system`、`/files/.shim/` 下的模块；框架自己的
 回调（`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so。
 `filtered_callback` 传给回调的 `size` 必须是**复制后的大小**（对方头文件更新会导致回调读越界）。
-`kHideModuleDisguise` 关 → 直接 `bridge->callback(info, size, data)` 不碰 `dlpi_name`。
+**没有开关了**：伪装无条件生效（旧 `kHideModuleDisguise` 关掉时不碰 `dlpi_name` 的分支已删除）。
+安装：`Hook::Installer installer("libc.so")`（`:160`）→ `installer.hook("dl_iterate_phdr", &hooked_iterate, g_original, /*force_inline=*/true)`（`:164`）；
+失败退路 `dlsym(RTLD_DEFAULT, "__loader_dl_iterate_phdr")` / `dlopen("ld-android.so")` / 从 libc 入口 `decode_branch_target`，
+再走 `Hook::Install{"__loader_dl_iterate_phdr", "ld-android.so", target, &hooked_iterate, &Hook::publish_to_slot, &g_original, /*force_inline=*/true}`（`:189-197`）→ `Hook::install(request)`（`:198`）；
+全失败只 `LOGW("hide: hook dl_iterate_phdr failed; module list stays visible")`。
 
-**`fake_prop` / `fake_build`**：hook 属性读取入口 + JNI `SetStaticObjectField` 覆写
-`android.os.Build.BRAND/MODEL/DEVICE`（JNI 写 final 字段合法）。`hooked_find` 会把**自己造出的**
-`prop_info*` 交给调用方，所以只有 `read_callback` 已接管时才这么做；直接读结构体字段的调用方会看到
-伪造结构里的内容（类型混淆面）。两项分别由 `kHideFakeProp` / `kHideFakeBuild` 门控。
+**`fake_prop` / `fake_build`**：hook 属性**取值**入口 + JNI `SetStaticObjectField` 覆写
+`android.os.Build.BRAND/MODEL/DEVICE`（JNI 写 final 字段合法）。**两项都无条件生效**（旧 `kHideFakeProp` /
+`kHideFakeBuild` 门控已删除）。`fake_build.cpp` 的默认表：`BRAND`/`MANUFACTURER` = `samsung`、
+`MODEL` = `SM-F9560`、`PRODUCT`/`DEVICE`/`BOARD` = `q6q`、`HARDWARE` = `qcom`；入口 `Hide::apply_fake_build(JNIEnv*)`（`:27`）。
+
+`fake_prop` 只 hook 三个**取值**入口，且**不接管 `__system_property_find`、不自造 `prop_info`**：
+`__system_property_get`、`__system_property_read`（读接口，`name` 可传 null 时靠原始
+`read_callback` 现问名字）、`__system_property_read_callback`（套一层回调按名字替换，serial 原样透传）。
+`find` / `serial` / `wait` / `foreach` / `find_nth` **一律不动**，交出去的永远是真正的 `prop_info`。
+理由（这是两轮崩溃后的最终结论，别再改回去）：把表项当 `prop_info*` 返回是类型混淆面 ——
+`__system_property_serial` 在本机**根本装不上**（Dobby 要 16 字节补丁空间，日志是
+`skip __system_property_serial: function too small for a 16-byte patch (would clobber neighbour)`），
+所以任何绕过我们 hook 去读那个假结构体的调用方都会按 bionic 布局解析别人的字节；`wait` 更糟，
+它把 `&pi->serial` 交给 `__futex_wait`，对非共享内存地址等是纯死等。
+代价是已知盲区：`foreach`/`find_nth` 遍历仍看到真实值（只「看到真机型」，不会崩）。
 
 - **值复制的字节数必须复刻 bionic**：`__system_property_get(name, value)` **没有长度参数**，调用方
   缓冲区开多大全由「真实值多长」隐含决定，bionic 只写 `strlen+1`（不补齐、属性不存在只写 1 字节）。
   所以 `copy_value` 里**不许用 `strncpy`**（它会补齐到满 `dest_size`），只能 `strnlen` + `memcpy` + 单 NUL。
   写满 92 字节会直接写穿调用方那个小栈数组 → `F libc : stack corruption detected (-fstack-protector)`
   → SIGABRT，而且崩溃点落在**调用方**的 canary 校验上、栈里没有我们的帧。详见 §5.7P。
-- **`FakeProp` 的字段偏移必须与 bionic `prop_info` 对齐**（`serial` 4 字节 → `value[92]` → `name[]`，
-  `used` 放最后），并用 `static_assert` 钉住；`serial` 要用 bionic 的编码 `valuelen << 24`，
-  不要写死常量。原因同上：表项会被当成 `prop_info*` 交出去。
+- **读路径无锁**：`FakeProp` 用 `version` 做 seqlock 标记（奇数 = 正在改写），读者一次都不碰
+  `writer_mutex()`。这不是性能优化而是正确性要求 —— fork 后子进程只带走一条线程（锁若被别的线程
+  持有则永远解不开），信号处理/ART 崩溃路径打断的很可能就是持锁线程（同线程重复加 `std::mutex`
+  是 UB，实测自死锁）。表项地址固定、定长数组，读者只可能读到「旧值」或「写一半的值」，不会越界。
+- **hook 体内不许打日志**：liblog 判级别时自己就读系统属性，等于递归回调；trampoline 还没发布时
+  递归是无界的（爆栈）。所有 LOGx 只在 `set_fake_property`/`do_install` 里、且**一律在锁外**。
 - 伪造值的长度应与真实机型同量级（默认表最长 8 字节 = `SM-F9560`）；塞明显更长的值会重新
   引入上面那类崩溃。`set_fake_property` 只有 `kMaxFakeValueLength`（92）这个硬上限，**没有**
   也不会去和真实值比长度 —— 默认表是在 `do_install()` 里、hook 装好之前就写进去的，那时
   `g_get` 还是空，任何「比真实值长」的检查在启动路径上都不会触发，属于假诊断。
 
-**初始化顺序（`hide_init.cpp::preload_init`）**：`apply_hide_environment()` → map hider（仅当
-`MapsFilter|MapsMerge`）→ fake_prop（`kHideFakeProp`）→ `own_library_dir()` → phdr hider（仅当
-`ModuleDisguise`）→ memory hider（`kHideMemoryReplace`，否则直接 return）。每一步都打 `LOGI` 说明
-「做了什么 / 被策略跳过」，方便对日志二分。
+**初始化顺序（`hide/hide_init.cpp` 的 `Hide::preload_init()`）—— 只剩三步，全是无条件**：
+
+```
+install_map_hider()        ① hook read/close/lseek + 末尾自动 verify_map_view_impl()
+                            0 个 hook 时 LOGW("hide preload: map hider unavailable (0 hooks); maps stays unfiltered")
+        ▼
+install_fake_prop_hooks()  ② 三个取值入口
+        ▼
+own_library_dir()          ③ dladdr 求本库目录（rfind('/')）
+        ▼
+install_phdr_hider(dir)    ④ dl_iterate_phdr 伪装
+```
+
+没有 `apply_hide_environment()`、没有 memory hider、没有任何策略门控 —— 每一步都必然执行，
+日志只反映「装成功 / 装失败」，不再有「被策略跳过」。
 
 ### 4.5 `syscall/`（应用 SO 里的 `svc #0` 观察点）
 
@@ -1171,34 +1216,48 @@ lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）�
 - 读内存**一律** `read_self_memory`（raw `process_vm_readv`；不用 libc 版本，因为 crc hook 了它）。
 - 扫描 fail-closed：`scan_memory_range` 要求区间无空洞、可读、（默认）可执行，否则一个站点都不扫；
   内部按 64KB 分块读，`kScanLookBehind=64` 字节供跨块 x8 回溯。
-- 排除目录由 `is_framework_owned_directory()`（`syscall_scan.cpp:123`）按**目录**判定：
+- 排除目录由 `Syscall::is_framework_owned_directory()`（`syscall/syscall_scan.cpp:109`）按**目录**判定：
   `/virtual/cache/`（插件解包目录）、`/virtual/system/`、`/files/.shim/`。按目录而不是文件名
   （插件名由用户自定，可能与访客 so 重名）。⚠️ 曾为对抗某个检测器给 `/virtual/cache/` 开过例外，
   **已按要求整段撤销**；框架目录不扫描是既定行为。副作用：检测 so 若落在框架虚拟化目录里就不会被插桩。
-- 观察者表 `kMaxSvcObservers = 16`（`syscall_hook.h:38`）；位图 `kSyscallMaskBits = 512`（`:39`）。
+- 观察者表 `Syscall::kMaxSvcObservers = 16`（`syscall/syscall.h:57`）；位图 `kSyscallMaskBits = 512`（`:58`）；库里加载观察者 `kMaxLibraryLoadObservers = 4`（`:59`）；编译期常量 `kAllExecutiveMemSyscallHook = true`（`:63`）。
   表满时 `register_svc_observer` 返回 false 并 LOGW。
 - 模块正常时**完全静默**：只保留 LOGE 与真正的异常 LOGW（Dobby 安装失败、区间不可读不可执行、
   visitor 未注册、worker 超时、request 无匹配 so 等）。排障要看流程日志时用
   `git show d89ec25:.../syscall_hook.cpp`（`0.7.95` 之前带诊断日志）。
 - **代价**：被插桩的 svc 站点每次多一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询。当前默认
-  配置下**没有消费者**（open 日志已删除、crc 默认不注册），实际开销为零；只有运行期调
-  `set_all_executive_mem_syscall_hook(true)` 之后才需要怀疑这里。
-- `mprotect` 的 **libc inline hook 默认不装**（`hooks/mprotect.cpp` 的 `install_mprotect_hook`:122、
-  `force_inline=true` 安装点 `:158`、`on_mprotect_syscall`:171；`:74` 处按
-  `is_all_executive_mem_syscall_hook_enabled()` 门控）。要装必须运行期调
-  `box_vm_set_all_executive_mem_syscall_hook(true)`，由 `set_exec_mem_hook_installer` 回调补装。
-  **不要改回无条件安装**：`DobbyHook(mprotect)` 在一次运行里能成功、下一次就以地址 0 调 mprotect 崩在
-  `DobbyCodePatch+208`；而默认配置下这个 hook **没有任何消费者**（收益为 0）。
-- `hooks/open.cpp`：**整个文件已删除**（`0.8.24`），没有空壳残留。它曾登记 `__NR_openat`/`__NR_openat2`
+  配置下**没有消费者**（open 日志已删除、crc 默认不注册），实际开销为零。
+  ⚠️ 但 `mprotect` 那条是例外：`Syscall::Hooks::install_hooks()`（`syscall/hooks.cpp:12`）会无条件
+  `mark_syscall_intercepted(__NR_mprotect)` —— 那是编译期常量 `Syscall::kAllExecutiveMemSyscallHook = true`
+  的固定行为（见下条）。
+- `mprotect` 的 libc inline hook **现在是无条件安装的**（本次重构把策略改成编译期常量）：
+  `Syscall::Hooks::install_hooks()`（`syscall/hooks.cpp:12`）开头是 `if constexpr (!Syscall::kAllExecutiveMemSyscallHook) return;`
+  然后 `mark_syscall_intercepted(__NR_mprotect)` + `install_mprotect_hook()`；
+  `Syscall::Hooks::install_mprotect_hook()` 在 `syscall/mprotect.cpp:103`，`force_inline=true` 的
+  `Hook::Install` 字面量在 `:134-142`，`Hook::install(request)` 在 `:143`，`on_mprotect_syscall` 在 `:154`，
+  `scan_before_exec_grant()` 在 `:29`（同样有 `if constexpr (!kAllExecutiveMemSyscallHook) return;`）。
+  **旧的那一整套运行期开关全部删除**：`Syscall::set_all_executive_mem_syscall_hook` /
+  `is_all_executive_mem_syscall_hook_enabled` / `set_exec_mem_hook_installer` / `ExecMemHookInstaller` /
+  `box_vm_set_all_executive_mem_syscall_hook` / `box_vm_is_all_executive_mem_syscall_hook_enabled`。
+  **历史坑仍要记住**：`DobbyHook(mprotect)` 在某些机型上「一次运行成功、下一次以地址 0 调 mprotect 崩在
+  `DobbyCodePatch+208`」，所以 `install_mprotect_hook()` 里保留了 `Hook::slot_available` 幂等检查 +
+  `dlsym(RTLD_DEFAULT, "mprotect")` + `query_memory_range` 校验可执行，三条任一不满足就只 LOGW 不装。
+  要关掉得改 `syscall/syscall.h:63` 的常量重编，不要指望运行期 API。
+- `syscall/hooks/open.cpp`：**整个文件已删除**（`0.8.24`，连带 `syscall/hooks/` 子目录一起没了），没有空壳残留。它曾登记 `__NR_openat`/`__NR_openat2`
   的 svc 观察者并打印 `open: openat at 0x...`；会为打印给应用 SO 的 openat 站点插桩（破坏完整性校验 /
   AOB 扫描），已整体移除。**不要重新加回来，也不要改成 hook libc `open`**：后者会影响 bionic 的命名空间
   解析，且与 io 的重定向打架。
 
 ### 4.6 `crc/`（对抗 libc/art 完整性校验）
 
-> **当前状态：未注册**（`preload.cpp:91` 的 `register_module("crc", ...)` 是注释）。crc 代码仍编进
-> `libvmpreload.so`，默认不初始化。想二分「是不是 crc 惹的祸」→ 就是这一行；历史上 `BOX_CRC_DISABLE=1`
-> 已随 env 精简移除。
+> **当前状态：未注册 —— 而且源码里连注释行都没有**。`preload.cpp:41` 的 `register_builtin_modules()`
+> 只注册 `link`(0) / `hide`(100) / `io`(200) / `syscall`(300) 四个；`crc` 那一行**彻底不存在**（不是注释）。
+> crc 代码仍完整编进 `libvmpreload.so`（`BOX_CRC_SOURCES` 7 个 `.cpp` 一个不少），默认不初始化。
+> **要启用**：在 `register_builtin_modules()` 里新增
+> `Preload::register_module("crc", &Crc::preload_init, 400);`（400 最合适：它依赖 hide 的 `read` hook
+> 与 io/syscall 的既有 hook 布局）。历史上 `BOX_CRC_DISABLE=1` 已随 env 精简移除；
+> `Crc::file_redirect_enabled()` 这个运行期查询函数也已删除。
+> **头文件只有 `crc/crc.h` 一个**（269 行，`class box::Crc`）—— 旧的 7 个 `crc_*.h` 已合并。
 
 检测方套路：从 maps 找模块基址 → 读内存算 CRC →（或用 raw svc 读磁盘文件）→ 与磁盘逐字节比。
 
@@ -1213,7 +1272,7 @@ lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）�
 | 镜像容器就绪 | 读到 P | 不改写，就是 P |
 | 容器建不起来（memfd + 临时文件都失败） | 读到 D | 改写内存读数为 D |
 
-判据是 `image_container_active()`（`crc_snapshot.h`），`sanitize_memory` 与 `touches_image` 共用它。
+判据是 `Crc::image_container_active()`（声明 `crc/crc.h:173`，实现 `crc_snapshot.cpp:721`），`Crc::sanitize_memory`（`crc_image.cpp:945`）与 `Crc::touches_image`（`:916`）共用它。
 **新代码若要判定「要不要伪装内存」，必须走这个函数。**
 
 **四条通道（按检出力从强到弱）**
@@ -1269,7 +1328,7 @@ lzma / dobby / lsplant / bytehook / shadowhook / shadowhook_nothing / lsplt）�
     `kMaxPatchedSites = 256`，site 表从尾部往前扫（新站点总在尾部）。
 - 已注册 8 个 svc 观察者：`mprotect`、`pkey_mprotect`、`openat`、`openat2`、`newfstatat`、`fstat`、`statx`
   （`crc_svcbridge` 7 + `crc_filehook` 1）。gate 还直连处理 `__NR_getdents64`（补读循环 +
-  `io::filter_dirent_buffer`）。`syscall_hook.h` 注释里的「crc 7」是约数。
+  `Io::filter_dirent_buffer`）。`syscall/syscall.h` 里的 `kMaxSvcObservers = 16` 是硬上限。
 - `crc_filehook` 的 `match_module()` 只对 `via_map_files` 走 `newfstatat`，普通路径靠 basename + 精确路径
   两级判定（有意的省 syscall 设计，别顺手改）。相对路径先读 `readlink("/proc/self/fd/<dirfd>")`
   （去 ` (deleted)`）拼绝对路径；`AT_FDCWD` 的相对路径不处理。
@@ -1343,7 +1402,10 @@ Java → native 调用（毫秒到秒级），比轮询确定得多。
 `ConfigResolver`（`LinkEncapsulation.resolveConfig` → `BEnvironmentX` + `ProcessCore`）当场算。
 客户端**不需要**任何 Java 侧代码，也不需要环境变量。
 
-**协议（`link_protocol.h`，`kProtocolVersion = 4`、`kRootParentVpid = -1`）**
+**协议（`link/link.h`，`class box::Link` 的静态常量：`kProtocolVersion = 4`（`:43`）、`kRootParentVpid = -1`（`:46`）、`enum SockCode`（`:49`）、`enum ResultCode`（`:84`））**
+> 旧 `link_protocol.h` / `link_wire.h` / `link_shm.h` / `link_socket.h` / `link_registry.h` /
+> `link_hidden.h` / `link_client.h` **已全部并入 `link/link.h`**（本次重构）；嵌套类型名是
+> `Link::Wire`（含 `Link::Wire::Writer` / `Link::Wire::Reader`）、`Link::Shm`、`Link::Sock`。
 - `kSockReply=0`（回复专用，方向由发起方决定，不是「客户端码/服务端码」）
 - `kSockRegister=1`：in `i32 version, i32 vpid, i32 isChild`；out `i32 result, ClientInfo, i32 hasSets,
   RemoteConfig, [LibrarySets]`。`isChild=0` 报自己的 vpid，`isChild=1` 报**父进程**的 vpid，service 现分配。
@@ -1351,40 +1413,47 @@ Java → native 调用（毫秒到秒级），比轮询确定得多。
   `kSockSetClientConfig=7`、`kSockAttachRegion=8`（`SCM_RIGHTS` 传共享内存 fd）、`kSockSetLibrarySets=9`。
 - 注册即隐含 keep-alive：**没有 unregister / pull-config 这类码**，连接断了就等于注销，配置总在注册回包里给全。
 
-**`link_registry`**：`register_handler(functionId, Handler)` / `dispatch_handler`，
-`Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`。**dispatch 时不持锁调 handler**
+**`link_registry`**（`link/link_registry.cpp`）：`Link::register_handler(functionId, handler)`（`:43`）/ `Link::dispatch_handler`（`:58`），
+`Link::Handler = bool(*)(const uint8_t*, size_t, std::vector<uint8_t>*)`（`link/link.h:602`）。**dispatch 时不持锁调 handler**
 （handler 内部再注册会自锁）。载荷超 `kMaxPayload=64KB` 回 `kErrTooLarge` 并回空数组，**不截断**。
 
-**框架名单（`box::config`，`config/framework_config.{h,cpp}`）**：四份表 —— `hidden`（短名）/ `self`
-（so 全名）/ `shim`（so 全名）/ `directories`（目录子串），`kMaxLibraries=64`(:38) /
-`kMaxDirectories=16`(:39)。**权威来源是 Java 侧 `LinkEncapsulation`**，经注册回包与 `kSockSetLibrarySets`
+**框架名单（`class box::Config`，`config/config.h` + `config/config.cpp`）**：四份表 —— `hidden`（短名）/ `self`
+（so 全名）/ `shim`（so 全名）/ `directories`（目录子串），`kMaxLibraries=64` / `kMaxDirectories=16`。
+> 旧 `config/framework_config.{h,cpp}` **已改名 `config/config.{h,cpp}`**；`hook/self_libraries.h` 已删，
+> 判定统一走 `Config::is_self_library()`。**权威来源是 Java 侧 `LinkEncapsulation`**，经注册回包与 `kSockSetLibrarySets`
 下发；native 侧只保留「service 还没连上」的编译期兜底 `kBootstrap*`。查询 `is_self_library` /
 `is_hidden_library` / `is_owned_directory` / `is_shim_library` + 四个 `*_count()`/`*_at()`，**全部无锁、
-无分配**（定长快照 + 一次 acquire 读；旧快照永不释放，vfork 子进程可能还在读）。`publish(LibrarySets)`(:117)
-是「整份填好再换指针」，`has_*` 标志区分「这一桶不动」与「显式清空」；`set_publish_listener` 给 PLT 后端
+无分配**（定长快照 + 一次 acquire 读；旧快照永不释放，vfork 子进程可能还在读）。`Config::publish(LibrarySets)`
+是「整份填好再换指针」，`has_*` 标志区分「这一桶不动」与「显式清空」；`Config::set_publish_listener`（`using PublishListener = void (*)()`）给 PLT 后端
 补 `bytehook_add_ignore`。改了名单却漏了标志 → 一次「只下发隐藏名单」会把 self/shim 表清空，PLT 腿立刻
 给自己打补丁。
 
-**`link_hidden`**：把下发内容发布进 `box::config`，再接管 `hide/map_hider.h` 的 `set_maps_line_filter`
-+ `hide/phdr_hider.h` 的 `set_extra_disguise_matcher`（`needs_disguise()` 末尾追加判定）。名单在注册回包里
-**就地带回并立刻应用**，不等后续推送。
+**`link_hidden`**（`link/link_hidden.cpp`）：把下发内容发布进 `Config`（`Link::set_hidden_libraries` 调
+`Config::publish_hidden`，`Link::set_library_sets` 调 `Config::publish`，两者共用内部 `apply_published()`），
+再接管 `hide/hide.h` 的两个挂点 —— `Hide::set_maps_line_filter(&maps_line_filter)`（`:60`，maps/smaps 文本视图）
+与 `Hide::set_extra_disguise_matcher(&extra_disguise_matcher)`（`:61`，`dl_iterate_phdr` 枚举视图）。
+`:65` 检查 `Hide::has_map_read_hook()`（没装上就 LOGW 并返回 0），`:78` 调 `Hide::verify_map_view()` 自检，
+**失败只 LOGE**（源码注释：「没有可以降级到的开关（hide 的行为在编译期固定）」）。
+名单在注册回包里**就地带回并立刻应用**，不等后续推送。
 
-**`link_shm`**：每端 256KB 环形区（`kRegionCapacity=256*1024`，头 4KB，记录 = `u32 length` + 数据，可跨环尾
+**`link_shm`**（`link/link_shm.cpp`，`class Link::Shm`）：每端 256KB 环形区（`kRegionCapacity=256*1024`，头 4KB = `kRegionHeaderSize`，记录 = `u32 length` + 数据，可跨环尾
 两段拷）。同步用 `__atomic_*` 的 acquire/release，**不用 `PTHREAD_PROCESS_SHARED` 互斥量**（SPSC 不需要锁，
 bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_create=279, MFD_CLOEXEC)`
 （`memfd_create` 的 libc 包装是 API 30 才有，minSdk 23），失败退回 `/dev/ashmem`。
 
 **构建（按工作范围分目录，service 侧不在 box-native）**
 - `libvmpreload.so` 编 `Bcore/box-native/src/main/jni/link/` 的
-  `link_registry/link_hidden/link_client/link_socket/link_shm`（`BOX_LINK_SOURCES`）；
-  `preload.cpp` 里 `register_module("link", &box::link::preload_init, 0)` —— link 是必须组件，排最前并阻塞
-  等 clientconfig。
+  `link_registry.cpp` / `link_hidden.cpp` / `link_client.cpp` / `link_socket.cpp` / `link_shm.cpp`（`BOX_LINK_SOURCES` 5 个），
+  **两端共用的头只有 `link/link.h` 一份**；
+  `preload.cpp:42` 里 `Preload::register_module("link", &Link::preload_init, 0)` —— link 是必须组件，`priority=0`
+  排最前并阻塞等 clientconfig。
 - `Bcore/src/main/jni/link/` 的 `link_service.*`（注册表/下发/反向调用）与 `link_ancestry.*`（祖先链归属，
   唯一调用方是 `link_service.cpp` 的 `resolve_client`）**只**编进宿主 `libbmlink.so`
   （`Bcore/src/main/jni/`，`Bcore/build.gradle` 有 `externalNativeBuild`），该库再从 box-native 取两端共用的
-  `link_registry/link_socket/link_shm`。`bmlink` 的 `target_include_directories` 挂三个根：本模块 `jni/`
-  （`link/link_service.h`）、`box-native/.../jni/link/`（共用头裸名互引）、`box-native/.../jni/`（`log.h`）。
-  `bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`** 防止同进程符号串味。
+  `link_registry/link_socket/link_shm`。`bmlink` 的 `target_include_directories` **只挂两个根**：本模块 `jni/`
+  （`"link/link_service.h"`）与 `box-native/.../jni/`（`"link/link.h"` / `"config/config.h"` / `"log.h"`）——
+  **第三个根 `${BOX_NATIVE_JNI_DIR}/link` 已在本次重构中移除**（共用头只剩 `link/link.h`，按带目录名引用即可）。
+  `bmlink` 与 `vmpreload` 编了同一份 `link_registry`，**`bmlink` 加 `-Wl,-Bsymbolic`**（`Bcore/src/main/jni/CMakeLists.txt:69`）防止同进程符号串味。
 
 **硬规则（都是踩过的）**
 1. ⚠️ **绝不能在 socket 连接的读线程里对同一条连接发同步请求**（例如 `kSockRegister` 里调 `push_*_to`）：
@@ -1420,9 +1489,10 @@ bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_
 
 ### 4.8 环境变量
 
-**全仓 `getenv` 只剩两处**：`preload.cpp` 的 `is_enabled()` 与 `link/link_client.cpp` 的 `resolve_vpid()`，
-读的都是同一个 `box::kVpidEnvName`（`vm_vpid.h` 的 `BOX_VPID`）。`crc/crc_snapshot.cpp` 里那几个
-`TMPDIR`/`HOME` 是标准临时目录探测，与框架配置无关。
+**读 `BOX_*` 的 `getenv` 只剩两处**：`preload.cpp:106` 的 `Preload::is_enabled()` 与
+`link/link_client.cpp:418` 的 `resolve_vpid()`，读的都是同一个 `box::kVpidEnvName`
+（`vm_vpid.h:20` 的 `BOX_VPID`）。`crc/crc_snapshot.cpp:408-409` 的 `kTmpDirCandidates[]`
+（`TMPDIR`/`TMP`/`TEMP`/`HOME`/`EXTERNAL_STORAGE`）是标准临时目录探测，与框架配置无关。
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
@@ -1436,6 +1506,63 @@ bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_
 `BOX_HIDE_OFF` / `BOX_HIDE_ON` / `BOX_LINK_HIDDEN` / `BOX_LINK_IDENTITY` / `BOX_CRC_*` / `BOX_HOOK_DEBUG`。
 
 注意 `BOX_*_SOURCES`（CMake 变量）与 `BOX_*_H`（include guard）不是环境变量。
+
+### 4.9 本次重构不变量（2026-11 native 层 C 化重构；改代码前必读）
+
+> 这一节记录**刚完成的 C++ 重构**定下来的形态。它不是历史，是当前约束：任何新代码都要符合，
+> 否则会把 13008 行删除白做回去。范围是两个 jni 树（`Bcore/box-native/src/main/jni` 与
+> `Bcore/src/main/jni`），114 文件、+7449/−13008（净 −5559）。
+
+1. **单一 `namespace box` + class 静态成员**。内层命名空间全部类化：`box::Config` / `Hook` / `Util` / `Io` /
+   `Exec` / `Hide` / `Syscall` / `Crc` / `Link` / `Preload` / `LsplantHelper` / `LsplantUnhookGuard`，
+   宿主侧 `box::LinkService` / `box::Ancestry`。嵌套类型写成 `Link::Wire` / `Link::Wire::Writer` /
+   `Link::Wire::Reader` / `Link::Shm` / `Link::Sock` / `Syscall::Hooks` / `Hook::Slot` / `Hook::Once` /
+   `Hook::Install` / `Hook::Spec` / `Hook::Installer` / `Hook::InlineOutcome` / `Hook::InlineFramework` /
+   `Hook::PltFramework`。**不要再新增 `namespace box::xxx`**（旧的 `box::io` / `box::hide` / `box::link` /
+   `box::hook::config` / `box::syscall_hook` / `box::Link::ancestry` 全部不存在了）。
+2. **每个模块只有一个头**：`config/config.h`、`hook/hook.h`（+`hook/backends.h`）、`common/util.h`
+   （+`common/syscall_util.h`）、`io/io.h`、`exec/exec.h`、`hide/hide.h`、`syscall/syscall.h`、`crc/crc.h`、
+   `link/link.h`、`lsplant/lsplant-helper.h`（+`lsplant/lsplant-unhook-guard.h`）。
+   **不要再拆 `<模块>_xxx.h`**；`.cpp` 全部平铺，**没有 `hook/dobby/`、`syscall/hooks/` 这类子目录**。
+3. **没有运行期开关，只有编译期常量**。已删：`Hide::set_map_hider_enabled(bool)`、
+   `Io::set_path_trace_enabled`、`Syscall::set_all_executive_mem_syscall_hook` /
+   `is_all_executive_mem_syscall_hook_enabled` / `set_exec_mem_hook_installer` / `ExecMemHookInstaller` /
+   `box_vm_set_all_executive_mem_syscall_hook`、`Crc::file_redirect_enabled()`、hide 的 7 位掩码与
+   `set_hide_features` / `normalize()`。替代物：`Hook::kInlineFramework` / `Hook::kPltFramework` /
+   `Hook::kPltScopeAll`、`Syscall::kAllExecutiveMemSyscallHook = true`。
+   **例外且唯一**：`Preload::is_enabled()` —— 它是 `BOX_VPID` 的 env 门，不是 toggle。
+4. **零 lambda / 零 `std::function` / 零变参模板 / 零 `std::unique_ptr`**（两个 jni 树内）。
+   3 处 `unique_ptr` 改裸指针 + 显式 delete：`hide/map_hider.cpp` 的 streams 表、
+   `lsplant/lsplant-helper.cpp` 的 `ElfImage *g_cache_image`、`link/link_socket.cpp` 的 `std::vector<Peer *>`。
+   回调一律走函数指针 + `void *context`。`Preload::register_module` 的 `InitCallback` 是 `void (*)()`，
+   **不接受 lambda**；`Config::PublishListener`、`Io` 的五个 filter typedef、`Hide` 的
+   `MapsLineFilter`/`ReadSink`/`FdCloseSink`/`ExtraDisguiseMatcher` 同理。
+5. **`Hook::Slot` 是 `struct { std::atomic<void *> fn; }`，不是模板**。旧的
+   `template <typename Fn> class HookSlot` 与 `HookSlot<Fn>::publish/get` 已删除；改为
+   `Hook::slot_get(const Slot&)` / `Hook::slot_get2(const Slot&, const Slot&)` /
+   `Hook::slot_publish(Slot&, void*)` / `Hook::slot_available(const Slot&)` /
+   `Hook::publish_to_slot(dobby_dummy_func_t, void*)`。
+   `io/hook_call.h` 的 `pick_original` / 变参 `dispatch` 也删了 —— 每个 `hooked_*` 自己写
+   **三行**：`Hook::slot_get(g_xxx)`（别名用 `slot_get2`）→ null 检查 → 裸 `sys_xxx` 兜底（~84 处调用点）。
+6. **`Syscall::for_each_maps_entry` 只收函数指针 + context**：
+   `using MapsVisitor = bool (*)(const MapsEntry &entry, void *context);`
+   `bool for_each_maps_entry(MapsVisitor visit, void *context);`（`syscall/syscall.h:55`/`:86`）。
+   原来 11 处 lambda 调用点全部改成「命名 static visitor + context 结构体」。别再引入 `std::function`。
+7. **`verify_map_view()` 自动跑**：`Hide::install_map_hider()`（`hide/map_hider.cpp:762`）装完
+   read/close/lseek 三个 hook 后自己调一次 `verify_map_view_impl()`（`:693`），失败只 LOGE。
+   外部调用点只剩 `link/link_hidden.cpp:78`（发布新名单后），且**失败也只 LOGE** ——
+   没有可降级的开关。**不存在 `set_map_hider_enabled(false)` 这条路**。
+8. **C 化杂项**：`std::string_view` 从 25 处降到 3 处，**全部在 `lsplant/lsplant-helper.cpp`**（它们是
+   lsplant AAR 头里固定的 `lsplant::InitInfo` resolver 签名，改不了）—— 其余一律用模块内
+   `struct Slice { const char *data; size_t size; }`。lsplant unhook guard 的 `std::unordered_map` 改成
+   malloc/realloc 数组 + 线性扫；`crc` 的 `std::thread` 改 `pthread_create(PTHREAD_CREATE_DETACHED)`；
+   `std::condition_variable` 谓词改 deadline `while` 循环；`preload.cpp` 的 `std::stable_sort` 改
+   **手写插入排序**；`std::sort` 比较器改具名函数（`crc_image.cpp:679-688` 的区间插入排序同理）。
+   `prefix.h` 去掉了 `<string_view>` / `<ctime>`；`log.h` 的 guard 是 `BOX_LOG_H`。
+9. **改了行为的地方**：`hide` 的 maps VMA 合并、内存换匿名页（`memory_hider`）、跨进程过滤
+   **永久删除**；`io` 的 path tracing **整个特性删除**；`VMCore` 的两个 hide JNI 删除，
+   `vmcore.cpp` 只剩 **4 个 native**；`exec/` 从 `io/` 独立出来（`io/io.h` 仍声明 `Io::hooked_execve` /
+   `Io::prepare_exec_hook`，实现搬到 `exec/hooks_exec.cpp`）。
 
 ## 5. 已知风险 / TODO
 
@@ -1460,7 +1587,7 @@ native 调用会触发 §3.3 的 CheckJNI abort），**已改为 `ClassInvocatio
 0.8.11(`cad1ab5`) 给 `InstallResult` 加了 `duplicate`/`conflict`/`published`，注释声称 `g_install_records`
 负责 `(symbol, callee)` 去重 —— 但那个表**从未存在过**，两字段从未被写为 true（`published`/`plt_patched`/
 `plt_registered`/`inline_installed` 也没有消费者）。现已连同 `InstallResult` 整个结构一起删除，
-`box::hook::install()` 直接返回 `bool`（true = 该入口已被拦住）。
+`box::Hook::install()` 返回 `Hook::InlineOutcome`（`kFailed`/`kInstalled`/`kAlreadyHooked`/`kHookedByOther`）。
 现状：重复安装同一 `(symbol, callee)` 不去重，会再登记一条 ByteHook 任务（不改 GOT，只在回调报
 `GOT_VERIFY` 失败）。当前 io 表无重复项、无业务依赖，**别以为去重已生效**：要加依赖时得自己保证表里不重复。
 
@@ -1480,19 +1607,19 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 ### 5.5 栈预算：hook 里的栈按几百 KB 算，不按 8MB
 访客**任意线程**都可能进 hook：Kotlin 协程 worker（默认线程栈 1MB 级以下）、Binder 线程、`Runtime.exec` 的
 **vfork 子进程直接复用调用线程栈**。
-- 教训：`hooks_exec.cpp` 曾在函数里声明 ≈90KB 定长数组，在 `DefaultDispatcher-worker` 上撞 guard page 崩
+- 教训：`exec/hooks_exec.cpp` 曾在函数里声明 ≈90KB 定长数组，在 `DefaultDispatcher-worker` 上撞 guard page 崩
   `SEGV_ACCERR`（`x29-sp = 0x15a30 = 88,624 B`，故障地址 `sp+0x120`）。
 - 规则：大缓冲放 `.bss`（配原子单飞标志；**vfork 子进程与父进程共享地址空间，不能用会把父线程一起卡死的
   锁**），或用 `char (&x)[N] = g_scratch.x;` 引用数组别名保持 `sizeof`。
-- 当前残留：**已清零**。`normalize_path_in_place`（`io_util.h`）已改成真正的原地算法；`apply_redirect_into`
+- 当前残留：**已清零**。`Util::normalize_path_in_place`（`common/util.h`，header-only）已改成真正的原地算法；`Io::apply_redirect_into`
   （`redirect.cpp`）的映射结果直接写进调用方 `out`。合计省掉约 8KB/hook 调用。
 - `0.8.4-W` 把 io/syscall 里剩余的大栈缓冲全部改成 **`thread_local`**（不是 `.bss` + 单飞）：
   `io/redirect.cpp`（`resolved`/`mapped`）、`io/path_util.cpp`（`ResolveScratch`、`resolve_at_path` 的
   `buffer`、`fallback_realpath` 的 `absolute`）、`io/hooks_cwd.cpp`（`reversed`/`mapped`）、
   `io/hooks_link.cpp`（`target`/`reversed`）、`io/hooks_perm.cpp`、`io/hooks_temp.cpp`（`TemplateScratch`）、
-  `io/hooks_exec.cpp`（`trace_path`/`line`）、`syscall/syscall_hook.cpp`（`record_pending_load` 的
+  `exec/hooks_exec.cpp`（`trace_path`/`line`）、`syscall/syscall_hook.cpp`（`record_pending_load` 的
   `caller_path`）、`syscall/syscall_scan.cpp`（`is_app_so_path`/`is_worth_scanning` 的 `normalized`）。
-  选它的三个理由：① 这些函数都不重入（`exec_env.cpp` 的 `map_path_list_into`/`map_preload_list_into` 除外，
+  选它的三个理由：① 这些函数都不重入（`exec/exec_env.cpp` 的 `map_path_list_into`/`map_preload_list_into` 除外，
   在 `hooked_execve` 的单飞区内）；② vfork 子进程与调用线程共享 TLS，但父进程此时被挂起，无并发写；
   ③ 不需要引入新锁（锁在 vfork 里会把父进程一起卡死）。
   **注意** `io/hooks_temp.cpp` 是唯一需要运行时防重入的：`TemplateScratch::in_use` 为真时直接放弃映射、
@@ -1601,8 +1728,8 @@ code 原样传进去就精确复现；② 重定位后指令已不在原址，PC
 **F. service 侧源码必须留在 `Bcore/src/main/jni/link/`，不能挪回 box-native**
 `link_service.*` / `link_ancestry.*` 只编进 `libbmlink.so`，box-native 的 `link/` 只放访客侧与两端共用源码。
 若把 service 文件放回去，`Bcore/src/main/jni/CMakeLists.txt` 的 `target_include_directories` 三个根会解析
-不到 `link/link_service.h`；反过来把共用头（`link_protocol.h` / `link_wire.h` / `link_socket.*` /
-`link_shm.*` / `link_registry.*`）搬到宿主模块也会让 `libvmpreload.so` 断供 —— 两个 .so 各编一份是靠同一份
+不到 `link/link_service.h`（include 根现为 2 根）；反过来把共用头 `link/link.h` 与 `link_socket.cpp` /
+`link_shm.cpp` / `link_registry.cpp` 搬到宿主模块也会让 `libvmpreload.so` 断供 —— 两个 .so 各编一份是靠同一份
 源码保证版本一致的。
 
 **G. `BProcessManager.startProcessIfNeedLocked` 的锁范围是冷启动关键路径**
@@ -1628,7 +1755,7 @@ provider 回包里自报（`_VM_|_client_pid_`），不再每次 `getRunningAppP
 现象：每个进程启动都刷三行 `shadowhook_tag: shadowhook init(...) , init-errno: 12, real-init: yes` →
 `hook backend: shadowhook_init failed: 12 - Init linker mod failed` → `PLT hook disabled` →
 `preload: PLT hook backend is unavailable; continuing with the inline backend (dobby) only`，但
-`hook_config.h` 里 `kInlineFramework = kDobby`、`kPltFramework = kBytehook`，**根本没人启用 ShadowHook 的
+`hook/hook.h` 里 `Hook::kInlineFramework = kDobby`、`Hook::kPltFramework = kBytehook`，**根本没人启用 ShadowHook 的
 inline 腿**。原因：`bytehook_backend.cpp` 的 `ensure_initialized()` 必须先 `shadowhook_prepare()` ——
 ByteHook 1.1.x 的「自动 hook 新加载的 so」完全建立在 ShadowHook 的 dl-init/dl-fini 监视上
 （`bh_task_manager.c` 直接 `shadowhook_register_dl_init_callback`，`libbytehook.so` 的 `DT_NEEDED` 里也有
@@ -1782,19 +1909,20 @@ strlen+1；属性不存在时 `SystemProperties::Get` 只写 `value[0] = 0`（1 
 都不超过真机 Samsung 会报出的长度，所以任何能在真机 SM-F9560 上正常工作的调用方在这里也不会溢出；
 往表里塞明显更长的值会重新引入这类崩溃；`set_fake_property` 只挡住 `>= 92`（`kMaxFakeValueLength`），
 不去和真实值比长度 —— 默认表在 hook 装好前就写入，那时无法问真实值。
-**同一版顺带修的布局问题**：`FakeProp` 原先是 `{ used, name[128], value[92] }`，而 `info_for_name`
-会把表项地址当 `prop_info*` 交出去（`hooked_find`），任何绕开我们 hook 的读者（例如自己
-`dlsym("__system_property_serial")`、或按结构体偏移读字段的检测代码）都会按 bionic 布局
-（`serial` 4 字节 → `value[PROP_VALUE_MAX]` → `name[]` 柔性成员，`sizeof(prop_info)==96`）解引用它，
-读到的是别人字段的字节 → 长度解成天文数字 / `strlen` 越界。现已把字段顺序改成与 bionic 逐项对齐并用
-`static_assert` 钉住（`offsetof(FakeProp, value) == sizeof(uint32_t)`、
-`offsetof(FakeProp, name) == sizeof(uint32_t) + PROP_VALUE_MAX`），`used` 挪到 `name` 之后。
-serial 也改成 bionic 的编码 `valuelen << 24`（`SERIAL_VALUE_LEN(serial) = serial >> 24`、最低位是
-dirty 标志），替代原来写死的 `kFakeSerial = 1` —— 固定值会让按 bionic 语义解长度的读者算出错误长度。
-**别改回去的写法**：`copy_value` 里用 `strncpy`/`memset` 补满整个 `dest_size`；把 `used` 放回结构体
-开头；给 `FakeProp` 加字段但不加 `static_assert` 守住偏移；恢复 `kFakeSerial` 固定值。
-**排查入口**：日志里 `fake_prop: served <name> (<n> bytes)`（`log_served` 只记前 8 次命中，定位完成后
-可整段删除）与崩溃时间点对齐；`grep "stack corruption detected"` 但没有框架帧时优先怀疑这条。
+**布局问题已通过「不做类型混淆」彻底消掉**：更早的版本让 `hooked_find` 把表项地址当 `prop_info*`
+交出去，于是表项必须逐字节对齐 bionic（`serial` → `value[92]` → `name[]`，`static_assert(sizeof==96)`）、
+serial 还必须编成 `valuelen << 24`。第二轮把 `find`/`serial`/`wait` 全部撤掉之后，这些约束**全部作废**：
+表项回归普通结构体 `{ std::atomic<uint32_t> version; char name[128]; char value[92]; }`，
+没有 `static_assert`、没有 `used` 字段（名字非空即占用）、serial 原样透传真实值。
+**别改回去的写法**：
+- `copy_value` 里用 `strncpy`/`memset` 补满整个 `dest_size`；
+- 恢复 `hooked_find` / `hooked_serial` / `hooked_wait`，或任何自造 `prop_info`、按 bionic 偏移解析指针的做法；
+- 在读路径（`lookup_value`）里加锁；
+- 在 `hooked_*` 体内打 LOGx。
+**已知残余面（有意为之）**：`__system_property_foreach` / `__system_property_find_nth` 仍看到真实值。
+**排查入口**：`LOGW "fake_prop: table full, drop ..."`、`LOGE "fake_prop: missing original for get=%d read=%d read_callback=%d"`（槽位空 → 透传失效 → 未伪造属性读成空串，属致命退化）、
+`LOGI "fake_prop: installed %zu hook(s)"`（现在是 3，日志里若还是 5/6 就是旧版本）。
+
 
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
@@ -2080,15 +2208,15 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 | 0.9.6-W | 本版 | **Java 命名规范化**：①`native` 声明统一加 `native_` 前缀（21 个方法，同步改 C++ 的 `Java_*` 导出符号，`_` 在符号里编码为 `_1`）；②字段/局部变量/参数去掉 `m`/`s` 匈牙利前缀（463 个名字，`mFoo`→`foo`）；③标识符里的连续大写缩写折叠成小驼峰（`getVPid`→`getVpid`、`userID`→`userId`、`setVPID`→`setVpid`、`isMIUI`→`isMiui`；`V` 视为独立单词保持大写，`getVPackageName` 不动；外部 API `getJSONObject`/`randomUUID`/`serialVersionUID`/AIDL `I*` 接口名与大写下划线常量一律不改）。**`Bcore/android-mirror` 的 `m*` 字段名一个都不能改**（`RefClass`/`RefObject` 按字段名反射真机成员），业务侧对这些真机字段的 dot 访问（`mirror.android.wifi.WifiInfo.mBSSID`、`record.mTarget`）同样保留。顺带修掉 `bmlink.cpp` 的 `kLinkNativeClass` 陈旧包名（缺 `link/` 一层，会导致 `UnsatisfiedLinkError`） |
 | 0.9.5-W | `4a759b6` | 进程身份与 link 协议 v4：`ClientConfig` 精简为 6 字段（删 `uid`/`baseVUid`/`token`）、新增 `parentVpid`（vapp 主进程 -1，子孙从 `CHILD_VPID_START` 独立池分配、只进 `pidsSelfLocked`、`onClientGone` 回收）、link 协议 v3→v4（`isChild` + 7 字段 `ClientInfo` + `ChildResolver`/`ClientGone`）、移除 `libvat_native` 针对性对抗（删 probes 桶、hide 掩码 8→7 位）、删掉全部 `BOX_IO_`/`BOX_VM_`/`BOX_HIDE_` 环境变量。详见 §4.7/§4.8/§5.7G |
 | 0.9.4-W | `da3ea37` | 结构调整：`server/link/` 分包（`ILinkManager.aidl`/`BLinkManagerService`/`LinkNative`/`LinkEncapsulation`）、删 `GuestExitReport`、根 `doc/` → `docs/doc/`、新增 `docs/new-struct.md` |
-| 0.9.3-W | `272b862` | 两大块。①**框架自有 so 名单收敛到 link service 统一下发**：新增 `config/framework_config.{h,cpp}`（五份定长快照 + `publish`，消除 `self_libraries.h`/`hide_init`/`exec_shim`/Java `DEFAULT_HIDDEN_LIBRARIES` 四处硬编码），协议 2→3 加 `LibrarySets`/`kSockSetLibrarySets=9`。②**`proxies/pm` 大维护**：新增 `hook/AidlParcelCodec`（修 presence int 错位）、`BinderMethodHook.returnsNullResult()`、`BinderInvocationStubX` 预热缓存、`LitePackageManagerStub` 重写、`LauncherAppsStub`/`ShortcutManagerStub`/`RoleManagerStub`/`WallpaperManagerStub`/`VibratorManagerStub` 补齐、`PackageManagerStub` 降级为空壳、新增 `BLinkManager`。详见 §4.7/§5.7I–M |
+| 0.9.3-W | `272b862` | 两大块。①**框架自有 so 名单收敛到 link service 统一下发**：新增 `config/framework_config.{h,cpp}`（**现名 `config/config.{h,cpp}`，`class box::Config`**；五份定长快照 + `publish`，消除 `self_libraries.h`/`hide_init`/`exec_shim`/Java `DEFAULT_HIDDEN_LIBRARIES` 四处硬编码），协议 2→3 加 `LibrarySets`/`kSockSetLibrarySets=9`。②**`proxies/pm` 大维护**：新增 `hook/AidlParcelCodec`（修 presence int 错位）、`BinderMethodHook.returnsNullResult()`、`BinderInvocationStubX` 预热缓存、`LitePackageManagerStub` 重写、`LauncherAppsStub`/`ShortcutManagerStub`/`RoleManagerStub`/`WallpaperManagerStub`/`VibratorManagerStub` 补齐、`PackageManagerStub` 降级为空壳、新增 `BLinkManager`。详见 §4.7/§5.7I–M |
 | 0.9.2 | `d46c51d` | 修 `shadowhook_init failed: 12`：`sh_linker_init()` 因 `libshadowhook_nothing.so` 不在访客搜索路径而失败 → 补进 `SHIM_LIBRARIES`/`HIDDEN_LIBRARIES`（其中「`shadowhook_prepare()` 预加载探测库」那半是错的，0.9.6 已删）。详见 §5.7H |
 | 0.9.1 | `ac07cbd` | `Bcore/src/main/AndroidManifest.xml` 权限穷举：一次新增 2892 行 `<uses-permission>`（清单共 5519 行），按本机 `android-37.0/android.jar` 的 `Manifest$permission` 常量生成 |
 | 0.9.0 | `e1dc7dc` | 新增 `Bcore/box-xposed`（Xposed API 82 自实现 + 模块加载器 + 配置 + 管理界面 `XposedManagerActivity`）。详见 §3.7 |
 | 0.8.25 | `5a716fd` | 解开 `BProcessManager` 自锁（冷启动省 3 秒），新增 `ProcessRecord.initializing`。详见 §5.7G |
-| 0.8.24 | `60b96b3` | 移除全部 `BOX_*` 环境变量与相关日志；删 `syscall/hooks/open.cpp`（252 行）；`hide_policy` 精简到只剩 `set_hide_features`。详见 §4.5/§4.8 |
+| 0.8.24 | `60b96b3` | 移除全部 `BOX_*` 环境变量与相关日志；删 `syscall/hooks/open.cpp`（252 行）；`hide_policy` 精简到只剩 `set_hide_features`（**该文件与整个 7 位掩码机制已在本次重构中删除，见 §4.9**）。详见 §4.5/§4.8 |
 | 0.8.23 | `cdecea2` | link 提升为必须组件 + 只传 vpid 的引导协议（`vm_vpid.h`、`exec_env` 只下发 `BOX_VPID`/`LD_LIBRARY_PATH`/`LD_PRELOAD`）、`LinkManager`/`LinkNative`、`BProcessManager.createChildProcess` |
 | 0.8.22 | `7305eb6` | `docs/struct/` 44 篇架构文档 + `docs/link.md` 更新 |
-| 0.8.21+ | `33d1ee4` | hide 破坏性过强 → 抽策略层（7 位掩码、`set_hide_features`）、三项危险隐藏默认关闭、视图自检自动降级。详见 §4.4 |
+| 0.8.21+ | `33d1ee4` | hide 破坏性过强 → 抽策略层（7 位掩码、`set_hide_features`）、三项危险隐藏默认关闭、视图自检自动降级。（**策略层已在本次重构中整体删除，见 §4.9**）详见 §4.4 |
 | 0.8.21 | `6014a55` | ①`getPackageInfo` 跨 binder NPE 修复（`shareComponentApplicationInfo` 共享同一 `ApplicationInfo` 实例，§5.7E）；②`BPackageManager.isInstalled` 加正/负缓存 + `invalidateInstalledCache()`；③`queryIntentServices` 补 long 版 |
 | 0.8.20 | `6c05ef9` | ①native link 全量落地（`link_service`/`link_ancestry`/`link_client`/`link_socket`/`link_shm`/`link_registry`/`link_hidden`，socket 控制面 + 共享内存数据面，§4.7）；②`fork` 后子进程重建客户端状态（`on_fork_child`）；③crc 改「加载时同步插桩」（`register_library_load_observer`，§4.6）；④Dobby arm64 LDR 字面量 7 变体修复（§5.7D） |
 | 0.8.19 | `b645f8d` | chore：删 `ClientMain` 里 8 行死代码、`DexKitCompat` 清理 |
@@ -2120,4 +2248,4 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 | 0.7.90–0.7.93-W | `1466bd4`…`bc590dd` | syscall 模块成型：`PatchGuard` 串行化、`is_library_linked` 就绪判据、`hooks/` 拆分、mprotect 按需安装、512 位位图运行期分派 |
 | 0.7.87–0.7.89 | `170b5c5`…`cdda5ae` | io 重定向 Java 侧（`PathRedirect`）+ native io 雏形；裸 syscall `sys_close`/`sys_read`（修 vfork 子进程踩父堆） |
 | 0.7.84–0.7.86 | `1222b8b`…`40003c6` | `InvocationBridgeBinder` + `ProviderCallBridge`（修 CheckJNI abort 与 Android 16 `IContentProvider$Stub` 缺失） |
-| 0.7.66 | `bae7ce4` | libc hook 机制层搬到 `hook/`（`hook_once`/`hook_slot`/`hook/libc`）；删 `fatal/` 模块 |
+| 0.7.66 | `bae7ce4` | libc hook 机制层搬到 `hook/`（`hook_once`/`hook_slot`/`hook/libc`，**这三个文件已并入 `hook/hook.h` / `hook/libc_hook.cpp`，见 §4.9**）；删 `fatal/` 模块 |

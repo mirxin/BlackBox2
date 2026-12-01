@@ -59,9 +59,9 @@
 |---|---|
 | [README.md](../30-native/README.md) | Native 层导航与两库三进程全景 |
 | [01-overview.md](../30-native/01-overview.md) | `libvmpreload.so` / `libvmcore.so` / `libbmlink.so` 与 preload 框架 |
-| [02-hook-backend.md](../30-native/02-hook-backend.md) | PLT(ByteHook) / inline(Dobby、ShadowHook) 后端与 `HookSlot` |
+| [02-hook-backend.md](../30-native/02-hook-backend.md) | PLT(ByteHook/LSPlt) / inline(Dobby/ShadowHook) 后端与 `Hook::Slot` |
 | [03-io-redirect.md](../30-native/03-io-redirect.md) | `io/` 100 个 libc 符号的路径重定向与 execve |
-| [04-hide.md](../30-native/04-hide.md) | `hide/` maps 视图策略、VMA 合并、fail-open |
+| [04-hide.md](../30-native/04-hide.md) | `hide/` 编译期常量能力集合（无运行期开关）、maps 行过滤、fail-open |
 | [05-syscall.md](../30-native/05-syscall.md) | `syscall/` `svc #0` 插桩与 AOB 扫描约束 |
 | [06-crc.md](../30-native/06-crc.md) | `crc/` 镜像文件、`ImageTable` 三缓冲、磁盘侧伪装 |
 | [07-link-channel.md](../30-native/07-link-channel.md) | `link/` socket 控制面 + 共享内存数据面（完整版见 [`docs/link.md`](../../link.md)） |

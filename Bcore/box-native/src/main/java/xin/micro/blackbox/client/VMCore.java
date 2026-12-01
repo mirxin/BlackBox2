@@ -58,31 +58,6 @@ public class VMCore {
     public static native void native_fakeBuild();
 
 
-    /**
-     * hide 模块的策略位掩码，见 native 侧的 hide/hide_policy.h。
-     *
-     * <p>默认值只做“不改变内存可见性”的伪装（maps 行过滤 / 模块改名 / 属性与 Build
-     * 伪造），不含相邻 VMA 合并与内存映射替换 —— 那两项会改写扫描器
-     * （GameGuardian 等）看到的映射拓扑，导致其读不到进程内存。
-     *
-     * <p>位定义：
-     * <ul>
-     *   <li>1&lt;&lt;0 maps-filter —— 隐藏注入库的 maps 行（安全）</li>
-     *   <li>1&lt;&lt;1 maps-merge —— 合并相邻 VMA（改写拓扑，已知会破坏扫描）</li>
-     *   <li>1&lt;&lt;2 maps-cross-process —— 连别的进程的 maps 也改写</li>
-     *   <li>1&lt;&lt;3 mem-replace —— 把模块映射换成匿名页（破坏性最强）</li>
-     *   <li>1&lt;&lt;4 module-disguise —— 把注入库的 dlpi_name 换成 /apex 路径</li>
-     *   <li>1&lt;&lt;5 fake-prop —— 伪造 __system_property_*</li>
-     *   <li>1&lt;&lt;6 fake-build —— 伪造 android.os.Build 静态字段</li>
-     * </ul>
-     *
-     * <p>调用前建议先 native_getHideFeatures() 取出当前值再按位修改，否则会整体覆盖。
-     * 已经安装的 hook 不会被卸载；关闭某一项只是让它在之后的回调里不再改写。
-     */
-    public static native void native_setHideFeatures(int features);
-
-    public static native int native_getHideFeatures();
-
     /** 库是否已经加载成功（加载失败时广播/自杀入口不可用）。 */
     public static boolean isLoaded() {
         return loaded;

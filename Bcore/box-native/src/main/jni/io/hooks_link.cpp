@@ -1,27 +1,22 @@
 #include <limits.h>
 #include <string.h>
 
-#include "hook_call.h"
-#include "io_hooks.h"
-#include "io_state.h"
-#include "redirect.h"
-#include "syscall_util.h"
-#include "view_filter.h"
+#include "common/syscall_util.h"
+#include "io/io.h"
 
-namespace box::io {
+namespace box {
 namespace {
 
 const char *redirect_symlink_target_buf(const char *target) {
     if (target == nullptr || target[0] != '/') {
         return target;
     }
-    return apply_redirect_buf(target);
+    return Io::apply_redirect_buf(target);
 }
 
 // 反向映射 readlink 结果：截断不补 NUL（bionic 语义），缓冲放线程局部。
 ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
-    if (n <= 0 || buf == nullptr || static_cast<size_t>(n) >= PATH_MAX ||
-        bufsiz == 0) {
+    if (n <= 0 || buf == nullptr || static_cast<size_t>(n) >= PATH_MAX || bufsiz == 0) {
         return n;
     }
 
@@ -31,7 +26,7 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
     target[n] = '\0';
 
     // crc 的镜像路径由 path_view 过滤器改回模块路径。
-    const char *view = filter_path_view(target);
+    const char *view = Io::filter_path_view(target);
     if (view != nullptr) {
         const size_t view_length = strlen(view);
         const size_t view_copied = view_length > bufsiz ? bufsiz : view_length;
@@ -39,7 +34,7 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
         return static_cast<ssize_t>(view_copied);
     }
 
-    if (!reverse_redirect_into(target, reversed, sizeof(reversed))) {
+    if (!Io::reverse_redirect_into(target, reversed, sizeof(reversed))) {
         return n;
     }
 
@@ -51,74 +46,93 @@ ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
 
 }  // namespace
 
-int hooked_link(const char *oldpath, const char *newpath) {
+int Io::hooked_link(const char *oldpath, const char *newpath) {
     const char *old_final = apply_redirect_buf(oldpath);
     const char *new_final = apply_redirect_buf(newpath);
-    return dispatch(pick_original(g_link), sys_link, old_final, new_final);
+
+    LinkFunc original = reinterpret_cast<LinkFunc>(Hook::slot_get(g_link));
+    if (original != nullptr) {
+        return original(old_final, new_final);
+    }
+    return sys_link(old_final, new_final);
 }
 
-int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
-                  const char *newpath, int flags) {
+int Io::hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
+                      const char *newpath, int flags) {
     const AtPathView old_at = redirect_at_path_buf(olddirfd, oldpath);
     const AtPathView new_at = redirect_at_path_buf(newdirfd, newpath);
-    return dispatch(pick_original(g_linkat), sys_linkat, old_at.dirfd, old_at.path(),
-                    new_at.dirfd, new_at.path(), flags);
+
+    LinkatFunc original = reinterpret_cast<LinkatFunc>(Hook::slot_get(g_linkat));
+    if (original != nullptr) {
+        return original(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(), flags);
+    }
+    return sys_linkat(old_at.dirfd, old_at.path(), new_at.dirfd, new_at.path(), flags);
 }
 
-int hooked_symlink(const char *target, const char *linkpath) {
+int Io::hooked_symlink(const char *target, const char *linkpath) {
     const char *final_target = redirect_symlink_target_buf(target);
     const char *final_link = apply_redirect_buf(linkpath);
-    return dispatch(pick_original(g_symlink), sys_symlink, final_target, final_link);
+
+    SymlinkFunc original = reinterpret_cast<SymlinkFunc>(Hook::slot_get(g_symlink));
+    if (original != nullptr) {
+        return original(final_target, final_link);
+    }
+    return sys_symlink(final_target, final_link);
 }
 
-int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
+int Io::hooked_symlinkat(const char *target, int newdirfd, const char *linkpath) {
     const char *final_target = redirect_symlink_target_buf(target);
     const AtPathView link_at = redirect_at_path_buf(newdirfd, linkpath);
-    return dispatch(pick_original(g_symlinkat), sys_symlinkat, final_target,
-                    link_at.dirfd, link_at.path());
+
+    SymlinkatFunc original = reinterpret_cast<SymlinkatFunc>(Hook::slot_get(g_symlinkat));
+    if (original != nullptr) {
+        return original(final_target, link_at.dirfd, link_at.path());
+    }
+    return sys_symlinkat(final_target, link_at.dirfd, link_at.path());
 }
 
-ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
-    const char *final_path = apply_redirect_buf(pathname);
-    const ssize_t n = dispatch(pick_original(g_readlink), sys_readlink, final_path, buf,
-                               bufsiz);
+ssize_t Io::hooked_readlink(const char *pathname, char *buf, size_t bufsiz) {
+    const char *path = apply_redirect_buf(pathname);
+
+    ReadlinkFunc original = reinterpret_cast<ReadlinkFunc>(Hook::slot_get(g_readlink));
+    const ssize_t n = original != nullptr ? original(path, buf, bufsiz)
+                                          : sys_readlink(path, buf, bufsiz);
     return reverse_readlink_result(n, buf, bufsiz);
 }
 
-ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
+ssize_t Io::hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
-    const ssize_t n = dispatch(pick_original(g_readlinkat), sys_readlinkat, at.dirfd,
-                               at.path(), buf, bufsiz);
+
+    ReadlinkatFunc original = reinterpret_cast<ReadlinkatFunc>(Hook::slot_get(g_readlinkat));
+    const ssize_t n = original != nullptr
+                              ? original(at.dirfd, at.path(), buf, bufsiz)
+                              : sys_readlinkat(at.dirfd, at.path(), buf, bufsiz);
     return reverse_readlink_result(n, buf, bufsiz);
 }
 
 // FORTIFY：上限取 buflen/bufsiz 较小值，否则反向映射会写穿调用者缓冲。
-ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
-                            size_t buflen) {
-    const char *final_path = apply_redirect_buf(pathname);
+ssize_t Io::hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
+                                size_t buflen) {
+    const char *path = apply_redirect_buf(pathname);
     const size_t limit = bufsiz < buflen ? bufsiz : buflen;
 
-    ssize_t n;
-    if (auto original = pick_original(g_readlink_chk)) {
-        n = original(final_path, buf, limit, buflen);
-    } else {
-        n = sys_readlink(final_path, buf, limit);
-    }
+    ReadlinkChkFunc original = reinterpret_cast<ReadlinkChkFunc>(Hook::slot_get(g_readlink_chk));
+    const ssize_t n = original != nullptr ? original(path, buf, limit, buflen)
+                                          : sys_readlink(path, buf, limit);
     return reverse_readlink_result(n, buf, limit);
 }
 
-ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
-                              size_t bufsiz, size_t buflen) {
+ssize_t Io::hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
+                                  size_t bufsiz, size_t buflen) {
     const AtPathView at = redirect_at_path_buf(dirfd, pathname);
     const size_t limit = bufsiz < buflen ? bufsiz : buflen;
 
-    ssize_t n;
-    if (auto original = pick_original(g_readlinkat_chk)) {
-        n = original(at.dirfd, at.path(), buf, limit, buflen);
-    } else {
-        n = sys_readlinkat(at.dirfd, at.path(), buf, limit);
-    }
+    ReadlinkatChkFunc original =
+            reinterpret_cast<ReadlinkatChkFunc>(Hook::slot_get(g_readlinkat_chk));
+    const ssize_t n = original != nullptr
+                              ? original(at.dirfd, at.path(), buf, limit, buflen)
+                              : sys_readlinkat(at.dirfd, at.path(), buf, limit);
     return reverse_readlink_result(n, buf, limit);
 }
 
-}  // namespace box::io
+}  // namespace box

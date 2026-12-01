@@ -2,20 +2,20 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "config/framework_config.h"
-#include "exec_shim.h"
-#include "io_util.h"
+#include "common/syscall_util.h"
+#include "common/util.h"
+#include "config/config.h"
+#include "exec/exec.h"
 #include "log.h"
-#include "syscall_util.h"
 
-// useLegacyPackaging=false 时原生库只在 APK 内，必须解包到真实路径才能预加载（AGP 按 STORED 写入，压缩条目放弃）。
-namespace box::io {
+// useLegacyPackaging=false 时原生库只在 APK 内，必须解包到真实路径才能预加载
+// （AGP 按 STORED 写入，压缩条目放弃）。
+namespace box {
 namespace {
 
 constexpr char kShimLibraryName[] = "libvmpreload.so";
@@ -37,8 +37,7 @@ uint16_t zip_u16(const unsigned char *data) {
 
 uint32_t zip_u32(const unsigned char *data) {
     return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-           (static_cast<uint32_t>(data[2]) << 16) |
-           (static_cast<uint32_t>(data[3]) << 24);
+           (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
 }
 
 bool join_path(char *out, size_t capacity, const char *directory, const char *name) {
@@ -60,11 +59,11 @@ bool file_is_current(const char *path, uint32_t size, time_t apk_mtime) {
     return info.st_mtime >= apk_mtime;
 }
 
-// 名单来自 config/framework_config：多列会被跳过，少列一定出事。
+// 名单来自 config/config.h：多列会被跳过，少列一定出事。
 bool zip_entry_is_shim_library(const char *name, size_t length) {
-    const size_t count = box::config::shim_library_count();
+    const size_t count = Config::shim_library_count();
     for (size_t index = 0; index < count; ++index) {
-        const char *library = box::config::shim_library_at(index);
+        const char *library = Config::shim_library_at(index);
         if (library == nullptr) {
             continue;
         }
@@ -84,14 +83,14 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
     }
 
     unsigned char header[30];
-    if (!pread_exact(apk, header, sizeof(header), static_cast<off_t>(local_offset))) {
+    if (!Util::pread_exact(apk, header, sizeof(header), static_cast<off_t>(local_offset))) {
         return false;
     }
     if (zip_u32(header) != 0x04034b50u) {
         return false;
     }
-    const off_t data_offset = static_cast<off_t>(local_offset) + 30 +
-                              zip_u16(header + 26) + zip_u16(header + 28);
+    const off_t data_offset = static_cast<off_t>(local_offset) + 30 + zip_u16(header + 26) +
+                              zip_u16(header + 28);
 
     // 临时文件 + rename：目标 0500 不可写，直接 O_TRUNC 会 EACCES。
     char temporary[PATH_MAX];
@@ -100,7 +99,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         writer.append(destination);
         writer.append(".new.");
         char number[16];
-        format_decimal(getpid(), number, sizeof(number));
+        Util::format_decimal(getpid(), number, sizeof(number));
         writer.append(number);
         if (!writer.ok) {
             return false;
@@ -121,7 +120,7 @@ bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, uint32_t
         if (chunk > sizeof(buffer)) {
             chunk = sizeof(buffer);
         }
-        if (!pread_exact(apk, buffer, chunk, data_offset + static_cast<off_t>(copied))) {
+        if (!Util::pread_exact(apk, buffer, chunk, data_offset + static_cast<off_t>(copied))) {
             ok = false;
             break;
         }
@@ -174,8 +173,8 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
     if (tail_length > sizeof(tail)) {
         tail_length = sizeof(tail);
     }
-    if (!pread_exact(apk, tail, tail_length,
-                     info.st_size - static_cast<off_t>(tail_length))) {
+    if (!Util::pread_exact(apk, tail, tail_length,
+                           info.st_size - static_cast<off_t>(tail_length))) {
         sys_close(apk);
         return false;
     }
@@ -198,7 +197,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
 
     for (unsigned long index = 0; index < total; ++index) {
         unsigned char header[46];
-        if (!pread_exact(apk, header, sizeof(header), cursor)) {
+        if (!Util::pread_exact(apk, header, sizeof(header), cursor)) {
             break;
         }
         if (zip_u32(header) != 0x02014b50u) {
@@ -215,18 +214,18 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
 
         if (name_length > 0 && name_length < kZipNameCapacity) {
             char name[kZipNameCapacity];
-            if (pread_exact(apk, name, name_length, cursor + 46)) {
+            if (Util::pread_exact(apk, name, name_length, cursor + 46)) {
                 name[name_length] = '\0';
                 if (zip_entry_is_shim_library(name, name_length)) {
                     char destination[PATH_MAX];
                     if (join_path(destination, sizeof(destination), shim_dir,
-                                  base_name(name))) {
+                                  Util::base_name(name))) {
                         const bool present =
                                 file_is_current(destination, uncompressed, info.st_mtime);
                         const bool ready =
                                 present || extract_zip_entry(apk, local_offset, method,
                                                              compressed, destination);
-                        if (ready && strcmp(base_name(name), kShimLibraryName) == 0) {
+                        if (ready && strcmp(Util::base_name(name), kShimLibraryName) == 0) {
                             has_shim = true;
                         }
                     }
@@ -241,7 +240,7 @@ bool materialize_shim(const char *apk_path, const char *shim_dir) {
     return has_shim;
 }
 
-bool adopt_shim_dir(const char *directory, ShimPaths *out) {
+bool adopt_shim_dir(const char *directory, Exec::ShimPaths *out) {
     char path[PATH_MAX];
     if (!join_path(path, sizeof(path), directory, kShimLibraryName)) {
         return false;
@@ -303,10 +302,9 @@ bool package_from_apk_path(const char *apk_path, char *out, size_t capacity) {
     memcpy(directory, apk_path, length);
     directory[length] = '\0';
 
-    const char *name = base_name(directory);
+    const char *name = Util::base_name(directory);
     const char *dash = strrchr(name, '-');
-    const size_t name_length =
-            dash != nullptr ? static_cast<size_t>(dash - name) : strlen(name);
+    const size_t name_length = dash != nullptr ? static_cast<size_t>(dash - name) : strlen(name);
     if (name_length == 0 || name_length + 1 > capacity) {
         return false;
     }
@@ -337,7 +335,7 @@ bool resolve_shim_root(char *out, size_t capacity, const char *apk_path) {
 
 }  // namespace
 
-void resolve_guest_shim(const char *self_path, ShimPaths *out) {
+void Exec::resolve_guest_shim(const char *self_path, ShimPaths *out) {
     if (self_path == nullptr || out == nullptr) {
         return;
     }
@@ -377,12 +375,12 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
         if (length + 1 <= sizeof(apk_directory)) {
             memcpy(apk_directory, apk_path, length);
             apk_directory[length] = '\0';
-            for (const char *abi : kAbiDirectories) {
+            for (size_t i = 0; i < sizeof(kAbiDirectories) / sizeof(kAbiDirectories[0]); ++i) {
                 char candidate[PATH_MAX];
                 FixedBuffer writer{candidate, sizeof(candidate)};
                 writer.append(apk_directory);
                 writer.append("/lib/");
-                writer.append(abi);
+                writer.append(kAbiDirectories[i]);
                 if (writer.ok && adopt_shim_dir(candidate, out)) {
                     return;
                 }
@@ -399,13 +397,10 @@ void resolve_guest_shim(const char *self_path, ShimPaths *out) {
     }
 
     // 退回上一轮物化的旧版本：没有 shim 的访客进程会 exit 127。
-    if (adopt_shim_dir(shim_root, out)) {
-        return;
-    }
-
+    adopt_shim_dir(shim_root, out);
 }
 
-bool is_shim_directory_path(const char *path, const ShimPaths &shim) {
+bool Exec::is_shim_directory_path(const char *path, const ShimPaths &shim) {
     if (path == nullptr || shim.directory[0] == '\0') {
         return false;
     }
@@ -416,4 +411,4 @@ bool is_shim_directory_path(const char *path, const ShimPaths &shim) {
     return path[length] == '\0' || path[length] == '/';
 }
 
-}  // namespace box::io
+}  // namespace box

@@ -17,8 +17,8 @@
 // 值 -1 表示"未知"（宿主进程、zygote fork 出来的还没有身份的进程等）。
 namespace box {
 
-constexpr const char *kVpidEnvName = "BOX_VPID";
-constexpr int32_t kVpidUnknown = -1;
+inline constexpr const char *kVpidEnvName = "BOX_VPID";
+inline constexpr int32_t kVpidUnknown = -1;
 
 }  // namespace box
 

@@ -1,5 +1,3 @@
-#include "exec_util.h"
-
 #include <elf.h>
 #include <fcntl.h>
 #include <string.h>
@@ -7,11 +5,12 @@
 
 #include <cstdint>
 
-#include "io_util.h"
-#include "syscall_util.h"
+#include "common/syscall_util.h"
+#include "common/util.h"
+#include "exec/exec.h"
 
 // 全走 sys_*：在 execve hook 内不能再触发 open/stat/pread 重定向与递归。
-namespace box::io {
+namespace box {
 namespace {
 
 void copy_cstr_truncated(const char *source, size_t length, char *destination,
@@ -56,7 +55,7 @@ size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capacity) {
 
 }  // namespace
 
-void inspect_exec_file(const char *path, ExecFileInfo &info) {
+void Exec::inspect_exec_file(const char *path, ExecFileInfo &info) {
     info.kind = ExecFileKind::kOther;
     info.interpreter[0] = '\0';
     info.argument[0] = '\0';
@@ -77,8 +76,7 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
     }
     buffer[n] = '\0';
 
-    if (buffer[0] == 0x7f && buffer[1] == 'E' && buffer[2] == 'L' &&
-        buffer[3] == 'F') {
+    if (buffer[0] == 0x7f && buffer[1] == 'E' && buffer[2] == 'L' && buffer[3] == 'F') {
         info.kind = ExecFileKind::kElf;
         return;
     }
@@ -91,15 +89,15 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
         ++cursor;
     }
     const char *start = cursor;
-    while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' &&
-           *cursor != '\n' && *cursor != '\r') {
+    while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '\n' &&
+           *cursor != '\r') {
         ++cursor;
     }
     if (cursor == start) {
         return;
     }
-    copy_cstr_truncated(start, static_cast<size_t>(cursor - start),
-                        info.interpreter, sizeof(info.interpreter));
+    copy_cstr_truncated(start, static_cast<size_t>(cursor - start), info.interpreter,
+                        sizeof(info.interpreter));
 
     while (*cursor == ' ' || *cursor == '\t') {
         ++cursor;
@@ -109,13 +107,13 @@ void inspect_exec_file(const char *path, ExecFileInfo &info) {
         ++cursor;
     }
     if (cursor > start) {
-        copy_cstr_truncated(start, static_cast<size_t>(cursor - start),
-                            info.argument, sizeof(info.argument));
+        copy_cstr_truncated(start, static_cast<size_t>(cursor - start), info.argument,
+                            sizeof(info.argument));
     }
     info.kind = ExecFileKind::kScript;
 }
 
-bool is_elf_file_fast(const char *path) {
+bool Exec::is_elf_file_fast(const char *path) {
     if (path == nullptr) {
         return false;
     }
@@ -130,7 +128,7 @@ bool is_elf_file_fast(const char *path) {
            magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
 }
 
-size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
+size_t Exec::read_elf_runpath_into(const char *path, char *out, size_t capacity) {
     if (out == nullptr || capacity == 0) {
         return 0;
     }
@@ -146,13 +144,10 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
 
     size_t result = 0;
     Elf64_Ehdr header;
-    if (pread_exact(fd, &header, sizeof(header), 0) &&
-        header.e_ident[EI_MAG0] == ELFMAG0 &&
-        header.e_ident[EI_MAG1] == ELFMAG1 &&
-        header.e_ident[EI_MAG2] == ELFMAG2 &&
-        header.e_ident[EI_MAG3] == ELFMAG3 &&
-        header.e_ident[EI_CLASS] == ELFCLASS64 &&
-        header.e_ident[EI_DATA] == ELFDATA2LSB &&
+    if (Util::pread_exact(fd, &header, sizeof(header), 0) &&
+        header.e_ident[EI_MAG0] == ELFMAG0 && header.e_ident[EI_MAG1] == ELFMAG1 &&
+        header.e_ident[EI_MAG2] == ELFMAG2 && header.e_ident[EI_MAG3] == ELFMAG3 &&
+        header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_ident[EI_DATA] == ELFDATA2LSB &&
         header.e_phoff != 0 && header.e_phnum > 0 &&
         header.e_phentsize == sizeof(Elf64_Phdr)) {
         constexpr size_t kMaxLoadSegments = 16;
@@ -163,9 +158,8 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
 
         for (unsigned int i = 0; i < header.e_phnum; ++i) {
             Elf64_Phdr phdr;
-            const uint64_t at =
-                header.e_phoff + static_cast<uint64_t>(i) * header.e_phentsize;
-            if (!pread_exact(fd, &phdr, sizeof(phdr), static_cast<off_t>(at))) {
+            const uint64_t at = header.e_phoff + static_cast<uint64_t>(i) * header.e_phentsize;
+            if (!Util::pread_exact(fd, &phdr, sizeof(phdr), static_cast<off_t>(at))) {
                 break;
             }
             if (phdr.p_type == PT_LOAD) {
@@ -186,10 +180,8 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
             const uint64_t max_entries = dynamic_size / sizeof(Elf64_Dyn);
             for (uint64_t i = 0; i < max_entries && i < 1024; ++i) {
                 Elf64_Dyn entry;
-                const uint64_t at =
-                    dynamic_offset + i * sizeof(Elf64_Dyn);
-                if (!pread_exact(fd, &entry, sizeof(entry),
-                                 static_cast<off_t>(at))) {
+                const uint64_t at = dynamic_offset + i * sizeof(Elf64_Dyn);
+                if (!Util::pread_exact(fd, &entry, sizeof(entry), static_cast<off_t>(at))) {
                     break;
                 }
                 if (entry.d_tag == DT_NULL) {
@@ -204,8 +196,7 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
                 }
             }
 
-            const uint64_t name_offset =
-                runpath_offset != 0 ? runpath_offset : rpath_offset;
+            const uint64_t name_offset = runpath_offset != 0 ? runpath_offset : rpath_offset;
             if (string_table != 0 && name_offset != 0) {
                 uint64_t file_offset = 0;
                 bool mapped = false;
@@ -213,15 +204,13 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
                     const Elf64_Phdr &phdr = loads[i];
                     if (string_table >= phdr.p_vaddr &&
                         string_table < phdr.p_vaddr + phdr.p_filesz) {
-                        file_offset =
-                            phdr.p_offset + (string_table - phdr.p_vaddr);
+                        file_offset = phdr.p_offset + (string_table - phdr.p_vaddr);
                         mapped = true;
                         break;
                     }
                 }
                 if (mapped) {
-                    result = read_cstring_into(fd, file_offset + name_offset,
-                                               out, capacity);
+                    result = read_cstring_into(fd, file_offset + name_offset, out, capacity);
                 }
             }
         }
@@ -231,4 +220,4 @@ size_t read_elf_runpath_into(const char *path, char *out, size_t capacity) {
     return result;
 }
 
-}  // namespace box::io
+}  // namespace box

@@ -71,11 +71,13 @@ namespace
         return false;
     }
 
-    constexpr struct
+    struct BranchForm
     {
         uint32_t mask;
         uint32_t value;
-    } kControlFlow[] = {
+    };
+
+    constexpr BranchForm kControlFlow[] = {
         {0xFFFFFC1Fu, 0xD65F0000u}, // ret
         {0xFFFFFC1Fu, 0xD61F0000u}, // br
         {0xFFFFFC1Fu, 0xD63F0000u}, // blr
@@ -88,7 +90,7 @@ namespace
     // 遇到控制流就停止回溯：跨分支后无法确认 x8 仍由线性 MOV 设置。
     bool is_control_flow(uint32_t insn)
     {
-        for (const auto &pattern : kControlFlow)
+        for (const BranchForm &pattern : kControlFlow)
         {
             if ((insn & pattern.mask) == pattern.value)
                 return true;
@@ -99,11 +101,7 @@ namespace
     // 函数内部站点用的终止指令表：只保留 ret / br / b。
     // bl 与 blr 调用后还会回来，b.cond / cbz / cbnz / tbz / tbnz 分支后还会落到
     // 下一条，都属于正常函数体，不能当成「函数在这里结束」。
-    constexpr struct
-    {
-        uint32_t mask;
-        uint32_t value;
-    } kTerminator[] = {
+    constexpr BranchForm kTerminator[] = {
         {0xFFFFFC1Fu, 0xD65F0000u}, // ret
         {0xFFFFFC1Fu, 0xD61F0000u}, // br
         {0x7C000000u, 0x14000000u}, // b / bl
@@ -117,7 +115,7 @@ namespace
 
     bool is_terminator(uint32_t insn)
     {
-        for (const auto &pattern : kTerminator)
+        for (const BranchForm &pattern : kTerminator)
         {
             if ((insn & pattern.mask) != pattern.value)
                 continue;

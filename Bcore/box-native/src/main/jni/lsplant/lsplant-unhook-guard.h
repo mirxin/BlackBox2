@@ -2,6 +2,8 @@
 
 #include <jni.h>
 
+namespace box {
+
 // lsplant UnHook 在 java-debuggable 运行时（ART 使用 opaque JNI id）会 SIGSEGV 的绕行层。
 //
 // 崩溃点是 lsplant v6.4 的 UnHook 里那一行裸调用：
@@ -31,31 +33,32 @@
 //
 // 好处：不解析任何 libart 符号、不往 ART 里装 inline hook、无额外运行期开销。
 // 只在确实使用 opaque JNI id 时动手：指针模式下 lsplant 本来就不会崩，也不该改行为。
-namespace lsplant_unhook_guard {
+class LsplantUnhookGuard {
+public:
+    // UnHook 的前后状态。
+    //
+    // target_art_method 是目标方法的 ArtMethod 指针（也是登记表的 key）；
+    // saved_art_method 是 backup 对象上 artMethod 字段的原值（仅在 applied 时有效）；
+    // backup 是 backup Method 对象的局部引用（BeforeUnhook 里 pin 住，AfterUnhook 负责释放）。
+    struct Redirect {
+        void *target_art_method;
+        void *saved_art_method;
+        jobject backup;
+        bool applied;
+    };
 
-// UnHook 的前后状态。
-//
-// target_art_method 是目标方法的 ArtMethod 指针（也是登记表的 key）；
-// saved_art_method 是 backup 对象上 artMethod 字段的原值（仅在 applied 时有效）；
-// backup 是 backup Method 对象的局部引用（BeforeUnhook 里 pin 住，AfterUnhook 负责释放）。
-struct Redirect {
-    void *target_art_method = nullptr;
-    void *saved_art_method = nullptr;
-    jobject backup = nullptr;
-    bool applied = false;
+    // 一次 Hook 成功之后登记 target -> backup（内部持有 backup 的全局引用）。
+    // 指针模式（非 opaque id）下直接返回，不登记任何东西。
+    static void Record(JNIEnv *env, jobject target, jobject backup);
+
+    // UnHook 之前调用。applied == true 表示确实改过 backup 的 artMethod 字段，
+    // 必须原样把返回值交给 AfterUnhook。
+    static Redirect BeforeUnhook(JNIEnv *env, jobject target);
+
+    // UnHook 之后调用：还原 backup 的 artMethod，并在 unhooked 时注销登记。
+    // unhooked == false（UnHook 返回 false，目标其实还挂着）时只还原字段、保留登记，
+    // 否则后面的重试就没有可用的映射了。
+    static void AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked);
 };
 
-// 一次 Hook 成功之后登记 target -> backup（内部持有 backup 的全局引用）。
-// 指针模式（非 opaque id）下直接返回，不登记任何东西。
-void Record(JNIEnv *env, jobject target, jobject backup);
-
-// UnHook 之前调用。applied == true 表示确实改过 backup 的 artMethod 字段，
-// 必须原样把返回值交给 AfterUnhook。
-Redirect BeforeUnhook(JNIEnv *env, jobject target);
-
-// UnHook 之后调用：还原 backup 的 artMethod，并在 unhooked 时注销登记。
-// unhooked == false（UnHook 返回 false，目标其实还挂着）时只还原字段、保留登记，
-// 否则后面的重试就没有可用的映射了。
-void AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked);
-
-}  // namespace lsplant_unhook_guard
+}  // namespace box

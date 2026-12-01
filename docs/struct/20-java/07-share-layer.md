@@ -41,7 +41,7 @@
 
 > **DEVELOPER.md 硬规则**：`Bcore/box-share/src/main/java/xin/micro/blackbox/PathRedirect.java`
 > 是 `Bcore/box-native/src/main/jni/io/redirect.cpp` 的 Java 实现，**对这两个文件的逻辑改动必须同步**。
-> 类注释明写「纯 Java 版的路径重定向（迁移自 native box::io）」「与原 native 实现的语义保持一致」；
+> 类注释明写「纯 Java 版的路径重定向（迁移自 native `box::Io`）」「与原 native 实现的语义保持一致」；
 > 语义要点：`/data/user/<uid>/...`、`/data/user_de/<uid>/...` 保留调用者指定 uid；`/data/data/...`
 > 映射到当前虚拟 uid；外部存储别名（`/sdcard` 等）归一到 `ex_v/storage/emulated/<uid>`。
 > Java 侧无法在 vfork 子进程等极端环境下保证与 native 相同的「无锁无分配」，但快照读是原子的。
@@ -167,7 +167,7 @@ Cached Apps Freezer（见 [02-server.md](./02-server.md) 的守护说明）。
 ## 硬约束 / 陷阱
 
 - **`PathRedirect.java` 与 `io/redirect.cpp` 逻辑改动必须同步**（`DEVELOPER.md` 明文）。Java 版是
-  native `box::io` 的迁移实现，语义不一致会造成「Java 层看到的路径」与「native 重定向后的路径」
+  native `box::Io`（`io/io.h`）的迁移实现，语义不一致会造成「Java 层看到的路径」与「native 重定向后的路径」
   分裂，访客文件访问直接错乱。
 - **`UserHandle.getUserId(int)` 是 @hide，android.jar 里没有**：取 userId 一律
   `BUserHandle.getUserId(Process.myUid())`（`BUserHandle.java:208`），编译坑见

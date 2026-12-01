@@ -1,12 +1,21 @@
-#include "dobby_backend.h"
+#include "hook/backends.h"
 
 #include <dlfcn.h>
 
 #include "log.h"
 
-namespace box::hook {
+namespace box {
 
-bool has_room_for_patch(const void *target, size_t patch_size) {
+size_t dobby_patch_size(const void *from, const void *to) {
+    const uintptr_t from_addr = reinterpret_cast<uintptr_t>(from);
+    const uintptr_t to_addr = reinterpret_cast<uintptr_t>(to);
+    const uintptr_t distance =
+            from_addr > to_addr ? from_addr - to_addr : to_addr - from_addr;
+    constexpr uintptr_t kAdrpRange = static_cast<uintptr_t>(1) << 32;
+    return distance < kAdrpRange ? 12 : 16;
+}
+
+bool dobby_has_room(const void *target, size_t patch_size) {
     Dl_info self{};
     if (dladdr(target, &self) == 0 || self.dli_saddr == nullptr) {
         return false;
@@ -23,40 +32,41 @@ bool has_room_for_patch(const void *target, size_t patch_size) {
     return last.dli_saddr == self.dli_saddr;
 }
 
-InlineOutcome dobby_install(const HookInstall &request) noexcept {
+Hook::InlineOutcome dobby_install(const Hook::Install &request) noexcept {
     if (request.target == nullptr) {
         LOGE("hook %s: symbol not found", request.symbol);
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
     if (request.replacement == nullptr) {
         LOGE("hook %s: null replacement", request.symbol);
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
 
-    const size_t patch_size = trampoline_patch_size(
-            request.target, reinterpret_cast<const void *>(request.replacement));
-    if (!has_room_for_patch(request.target, patch_size)) {
-        return InlineOutcome::kFailed;
+    const size_t patch_size =
+            dobby_patch_size(request.target, reinterpret_cast<const void *>(request.replacement));
+    if (!dobby_has_room(request.target, patch_size)) {
+        return Hook::InlineOutcome::kFailed;
     }
 
     dobby_dummy_func_t original = nullptr;
     if (DobbyHook(request.target, request.replacement, &original) != 0) {
-        // 重复 DobbyHook 是最常见失败；是「我们补过」还是「请求有问题」只有分发器的入口记录能定性。
-        return InlineOutcome::kFailed;
+        // 重复 DobbyHook 是最常见失败；是「我们补过」还是「请求有问题」只有分发器的
+        // 入口记录能定性。
+        return Hook::InlineOutcome::kFailed;
     }
     if (original == nullptr) {
         DobbyDestroy(request.target);
-        return InlineOutcome::kFailed;
+        return Hook::InlineOutcome::kFailed;
     }
     if (original == request.target) {
         DobbyDestroy(request.target);
-        return InlineOutcome::kHookedByOther;
+        return Hook::InlineOutcome::kHookedByOther;
     }
 
     if (request.publish != nullptr) {
         request.publish(original, request.context);
     }
-    return InlineOutcome::kInstalled;
+    return Hook::InlineOutcome::kInstalled;
 }
 
-}  // namespace box::hook
+}  // namespace box

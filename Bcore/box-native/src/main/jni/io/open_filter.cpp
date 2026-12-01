@@ -1,19 +1,19 @@
-#include "open_filter.h"
+#include "io/io.h"
 
 #include <atomic>
 
-namespace box::io {
+namespace box {
 namespace {
 
-std::atomic<OpenPathFilter> g_open_path_filter{nullptr};
+std::atomic<Io::OpenPathFilter> g_open_path_filter{nullptr};
 
 }  // namespace
 
-void set_open_path_filter(OpenPathFilter filter) {
+void Io::set_open_path_filter(OpenPathFilter filter) {
     g_open_path_filter.store(filter, std::memory_order_release);
 }
 
-const char *filter_open_path(const char *path, int flags) {
+const char *Io::filter_open_path(const char *path, int flags) {
     if (path == nullptr) {
         return path;
     }
@@ -25,4 +25,4 @@ const char *filter_open_path(const char *path, int flags) {
     return replaced != nullptr ? replaced : path;
 }
 
-}  // namespace box::io
+}  // namespace box

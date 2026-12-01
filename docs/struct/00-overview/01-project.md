@@ -35,10 +35,10 @@ BlackBox（黑盒）是一款 **Android 应用虚拟化 / 多开引擎**，Virtu
 |---|---|---|---|
 | Java 层 Hook | `ClassInvocationStub` / `BinderInvocationStub` / `BinderInvocationStubX` + `MethodHook` + `android-mirror` 反射镜像 | 在访客进程里替换 `Instrumentation` / `ClassLoader` / `IBinder`，代理 AMS/PMS 等系统服务 | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/` 下的 `HookManager` / `proxies/` / `delegate/`；`Bcore/android-mirror/` |
 | Java 隐藏 API | HiddenApiBypass（LSPosed） | `HiddenApiBypass.addHiddenApiExemptions("")` 放开 Android 9+ 隐藏 API 限制 | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` 的 `doAttachBaseContext()`；`Bcore/build.gradle` 的 `hiddenApiBypassVersion = '6.2'` |
-| Native inline hook | Dobby（vendored `Dobby-latest`） | inline 补丁 / `DobbyInstrument`（`svc #0` 插桩）；`force_inline` 点的兜底后端 | `Bcore/box-native/src/main/jni/hook/dobby/`；`hook/hook_config.h` 的 `kInlineFramework` |
-| Native PLT/GOT hook | ByteHook 1.1.2 | 默认 PLT 后端，改访客 so 的 GOT 槽拦截 libc 调用 | `Bcore/box-native/build.gradle` 的 `com.bytedance:bytehook:1.1.2`；`hook/hook_config.h` 的 `kPltFramework = kBytehook` |
-| Native PLT/GOT hook | LSPlt 2.1 | 可选的第二个 PLT 后端，按 (dev, inode) 定位 ELF 显式提交，之后加载的 so 由本项目的加载观察者补 | `Bcore/box-native/build.gradle` 的 `org.lsposed.lsplt:lsplt:2.1`；`hook/lsplt/` |
-| Native inline hook | ShadowHook 2.0.1 | 可选的 inline 后端（arm64 入口 4 字节跳转 / MULTI 模式） | `Bcore/box-native/build.gradle` 的 `com.bytedance.android:shadowhook:2.0.1`；`hook/shadowhook/` |
+| Native inline hook | Dobby（vendored `Dobby-latest`） | inline 补丁 / `DobbyInstrument`（`svc #0` 插桩）；`force_inline` 点的兜底后端 | `Bcore/box-native/src/main/jni/hook/dobby_backend.cpp`；`hook/hook.h` 的 `Hook::kInlineFramework` |
+| Native PLT/GOT hook | ByteHook 1.1.2 | 默认 PLT 后端，改访客 so 的 GOT 槽拦截 libc 调用 | `Bcore/box-native/build.gradle` 的 `com.bytedance:bytehook:1.1.2`；`hook/hook.h` 的 `Hook::kPltFramework = PltFramework::kBytehook` |
+| Native PLT/GOT hook | LSPlt 2.1 | 可选的第二个 PLT 后端，按 (dev, inode) 定位 ELF 显式提交，之后加载的 so 由本项目的加载观察者补 | `Bcore/box-native/build.gradle` 的 `org.lsposed.lsplt:lsplt:2.1`；`hook/lsplt_backend.cpp` |
+| Native inline hook | ShadowHook 2.0.1 | 可选的 inline 后端（arm64 入口 4 字节跳转 / MULTI 模式） | `Bcore/box-native/build.gradle` 的 `com.bytedance.android:shadowhook:2.0.1`；`hook/shadowhook_backend.cpp` |
 | Java 方法 hook | LSPlant（`lib-lsplant` 模块，AAR 封装） | **仅供插件使用**，主项目（Bcore）内禁止使用 | `Bcore/lib-lsplant/build.gradle`；[`DEVELOPER.md`](../../../DEVELOPER.md) 与 `AGENTS_MEMORY.md` §2 |
 | 反混淆 / 定位 | DexKit 2.2.0 | 静态 dex 分析，运行时定位被混淆的类 / 方法 / 字段 | `Bcore/box-native/build.gradle` 的 `api('org.luckypray:dexkit:2.2.0')` |
 | 隐藏 API 镜像 | `android-mirror` 模块（Java 包名 `mirror.*`，文件按 `android/...` 路径铺开） | `android.*` 隐藏 API 的 `RefClass` / `RefMethod` / `Singleton` 反射镜像；配合 `HiddenApiBypass.addHiddenApiExemptions("")` 使用 | `Bcore/android-mirror/`；[10-modules/android-mirror.md](../10-modules/android-mirror.md) |

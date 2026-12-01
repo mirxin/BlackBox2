@@ -37,7 +37,7 @@
 | 容器建不起来（memfd 与临时文件都失败） | 读到 D（真实文件） | 改写内存读数为 D |
 
 两侧始终讲同一个故事。判据是 `image_container_active()`
-（`crc_snapshot.h`），`sanitize_memory` 与 `touches_image` 共用它。
+（`crc/crc.h`），`sanitize_memory` 与 `touches_image` 共用它。
 
 ## 与旧实现的区别
 
@@ -217,7 +217,7 @@ syscall 模块的 svc 扫描看不到。
 前提是那份检测 so 的 `mprotect` 站点本身被插桩了。这条前提由 crc 自己保证，
 不依赖 syscall 模块的加载监听是否命中：
 
-- **加载时同步插桩**（主路径）：`syscall_hook.h` 的
+- **加载时同步插桩**（主路径）：`syscall/syscall.h` 的
   `register_library_load_observer()` 在 `dlopen` 返回点所在线程上同步回调；
   `crc_svcbridge.cpp:on_library_loaded()` 在那时 `add_image_module()` +
   `scan_exec_ranges()`，把该 so 里 `mprotect` / `pkey_mprotect` / `openat` /
@@ -414,12 +414,12 @@ JIT code cache、注入器跳板这类匿名可执行页里，这是正常的—
   `crc_snapshot`、`crc_filehook`、`crc_memread`、`crc_viewhook`、`crc_svcbridge`、
   `crc_init`）；
 * `preload.cpp`：注册 `crc`，优先级 `400`（在 hide / io / syscall 之后）；
-* `hide/map_hider.h`：新增 `set_read_sink` / `set_fd_close_sink` /
+* `hide/hide.h`：新增 `set_read_sink` / `set_fd_close_sink` /
   `has_map_read_hook` / `has_fd_close_hook`，让 crc 复用已有的 `read`、`close`
   inline hook（Dobby 不允许同一地址装两次 hook）；
-* `io/open_filter.h`：新增 open 专用路径过滤器（`apply_redirect` 被 stat /
+* `io/io.h`：新增 open 专用路径过滤器（`apply_redirect` 被 stat /
   access / xattr 等共用，不能直接在里面加“换文件”逻辑）；
-* `io/view_filter.h`：新增 fd / 路径 / 目录项三态视图过滤器，签名见
+* `io/io.h`：新增 fd / 路径 / 目录项三态视图过滤器，签名见
   `FdStatFilter` / `FdStatxFilter` / `PathViewFilter` / `DirentHideFilter`。
   它只服务 crc，但放在 `io` 层是因为改动点都在 io 的 hook 里（stat 家族、
   readlink 家族、getdents64）；
@@ -427,9 +427,9 @@ JIT code cache、注入器跳板这类匿名可执行页里，这是正常的—
   `fstatat` / `statx` 的 `AT_EMPTY_PATH` 分支接上视图过滤器；
 * `io/hooks_dir.cpp`：新增 `hooked_getdents64`（`force_inline=true`——libc 的
   `readdir` 直接调它，PLT 腿盖不到）；
-* `syscall/syscall_hook.h`：新增 `register_svc_observer`，让 crc 复用 syscall
+* `syscall/syscall.h`：新增 `register_svc_observer`，让 crc 复用 syscall
   模块的 so 扫描与 `svc` instrumentation，不必自己再扫一遍；观察者表容量
   提到 16（open 日志 3 + crc 7 + 余量）；
-* `crc/crc_svcbridge.{h,cpp}`：新增，见上；
-* `crc/crc_viewhook.{h,cpp}`：新增，见“fd 与路径的身份修正”；
-* `hide/phdr_hider.{h,cpp}`：新增，`hide_init` 在解析出本库目录后立即安装。
+* `crc/crc_svcbridge.cpp`：新增，见上；
+* `crc/crc_viewhook.cpp`：新增，见“fd 与路径的身份修正”；
+* `hide/phdr_hider.cpp`：新增，`hide_init` 在解析出本库目录后立即安装。

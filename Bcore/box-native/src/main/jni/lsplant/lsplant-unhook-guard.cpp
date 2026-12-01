@@ -2,32 +2,40 @@
 
 #include <android/log.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
-#include <unordered_map>
 
 #define LOG_TAG "LSPlantGuard"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
-namespace lsplant_unhook_guard {
-
+namespace box {
 namespace {
 
-// 目标方法的 ArtMethod 指针 -> backup 那个 Method 对象的全局引用。
+// 登记表：目标方法的 ArtMethod 指针 -> backup 那个 Method 对象的全局引用。
 //
 // 用 ArtMethod 指针做 key 而不是 jobject：同一个方法可以有多个反射对象，但它们共用
 // 同一个 ArtMethod；而 java.lang.reflect.Member 的 equals/hashCode 跨对象并不可靠。
-using BackupMap = std::unordered_map<void *, jobject>;
+//
+// 表很小（每个方法一条），用 malloc 增长的数组 + 线性查找，比哈希容器少一层分配。
+struct Entry {
+    void *target_art_method;
+    jobject backup;
+};
 
-std::mutex g_lock;
-BackupMap g_backups;
+std::mutex g_table_lock;
+Entry *g_entries = nullptr;
+size_t g_entry_count = 0;
 
+std::mutex g_field_lock;
 jfieldID g_art_method_field = nullptr;
-std::once_flag g_field_once;
+bool g_field_resolved = false;
 
 // 只在第一次看到真实目标时探测一次。
-std::once_flag g_probe_once;
+std::mutex g_probe_lock;
+bool g_probe_done = false;
 bool g_opaque_ids = false;
 
 // java.lang.reflect.Executable#artMethod（long，存的是 ArtMethod*）。
@@ -38,7 +46,8 @@ bool g_opaque_ids = false;
 //
 // 缓存是安全的：opaque JNI id 下 fieldID 是按「声明类 + 槽位」编码的索引，
 // 而这里查的声明类恒为同一个 Executable，所有 Method/Constructor 都继承该槽位。
-void ResolveArtMethodField(JNIEnv *env) {
+void ResolveArtMethodField(JNIEnv *env)
+{
     jclass executable = env->FindClass("java/lang/reflect/Executable");
     if (executable == nullptr) {
         env->ExceptionClear();
@@ -50,34 +59,37 @@ void ResolveArtMethodField(JNIEnv *env) {
         return;
     }
 
-    jfieldID field = env->GetFieldID(executable, "artMethod", "J");
+    g_art_method_field = env->GetFieldID(executable, "artMethod", "J");
     env->DeleteLocalRef(executable);
-    if (field == nullptr) {
+    if (g_art_method_field == nullptr) {
         env->ExceptionClear();
         LOGW("Executable#artMethod not found");
-        return;
     }
-
-    g_art_method_field = field;
 }
 
-jfieldID ArtMethodField(JNIEnv *env) {
-    std::call_once(g_field_once, [env] { ResolveArtMethodField(env); });
+jfieldID ArtMethodField(JNIEnv *env)
+{
+    std::lock_guard<std::mutex> lock(g_field_lock);
+    if (!g_field_resolved) {
+        g_field_resolved = true;
+        ResolveArtMethodField(env);
+    }
     return g_art_method_field;
 }
 
-void *ArtMethodOf(JNIEnv *env, jobject executable) {
-    jfieldID field = ArtMethodField(env);
+void *ArtMethodOf(JNIEnv *env, jobject executable)
+{
+    const jfieldID field = ArtMethodField(env);
     if (field == nullptr || executable == nullptr) return nullptr;
-    return reinterpret_cast<void *>(
-            static_cast<std::uintptr_t>(env->GetLongField(executable, field)));
+    return reinterpret_cast<void *>(static_cast<uintptr_t>(env->GetLongField(executable, field)));
 }
 
-void SetArtMethodOf(JNIEnv *env, jobject executable, void *art_method) {
-    jfieldID field = ArtMethodField(env);
+void SetArtMethodOf(JNIEnv *env, jobject executable, void *art_method)
+{
+    const jfieldID field = ArtMethodField(env);
     if (field == nullptr || executable == nullptr) return;
     env->SetLongField(executable, field,
-                      static_cast<jlong>(reinterpret_cast<std::intptr_t>(art_method)));
+                      static_cast<jlong>(reinterpret_cast<intptr_t>(art_method)));
 }
 
 // 判断 ART 是否在使用 opaque JNI id（宿主是可调试包 → JniIdType 在 Runtime::Start
@@ -86,33 +98,39 @@ void SetArtMethodOf(JNIEnv *env, jobject executable, void *art_method) {
 // 判据：指针模式下 env->FromReflectedMethod 直接返回 ArtMethod 指针，与字段里的值相同；
 // opaque 模式下返回的是按声明类编码的奇数索引，必然不等。这里的目标是刚 hook 成功的
 // 真实方法，它的 ArtMethod 仍在类的方法表里，所以这次编码本身是安全的。
-bool UsesOpaqueIds(JNIEnv *env, jobject target) {
-    std::call_once(g_probe_once, [env, target] {
-        void *art_method = ArtMethodOf(env, target);
-        if (art_method == nullptr) return;
+bool UsesOpaqueIds(JNIEnv *env, jobject target)
+{
+    std::lock_guard<std::mutex> lock(g_probe_lock);
+    if (g_probe_done) return g_opaque_ids;
+    g_probe_done = true;
 
-        auto id = env->FromReflectedMethod(target);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            return;
-        }
+    const void *art_method = ArtMethodOf(env, target);
+    if (art_method == nullptr) return false;
 
-        g_opaque_ids =
-                reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(id)) != art_method;
-        LOGI("JNI id type: %s", g_opaque_ids ? "opaque" : "pointer");
-    });
+    const jmethodID id = env->FromReflectedMethod(target);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+
+    g_opaque_ids = reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(id)) != art_method;
+    LOGI("JNI id type: %s", g_opaque_ids ? "opaque" : "pointer");
     return g_opaque_ids;
 }
 
-jobject FindBackup(void *target_art_method) {
-    std::lock_guard<std::mutex> lock(g_lock);
-    auto it = g_backups.find(target_art_method);
-    return it == g_backups.end() ? nullptr : it->second;
+// 调用方必须已持有 g_table_lock。
+size_t FindEntryIndex(void *target_art_method)
+{
+    for (size_t i = 0; i < g_entry_count; ++i) {
+        if (g_entries[i].target_art_method == target_art_method) return i;
+    }
+    return g_entry_count;
 }
 
 }  // namespace
 
-void Record(JNIEnv *env, jobject target, jobject backup) {
+void LsplantUnhookGuard::Record(JNIEnv *env, jobject target, jobject backup)
+{
     if (env == nullptr || target == nullptr || backup == nullptr) return;
     // 指针模式下 lsplant 的 UnHook 本来就不会崩，不必改变行为。
     if (!UsesOpaqueIds(env, target)) return;
@@ -125,34 +143,61 @@ void Record(JNIEnv *env, jobject target, jobject backup) {
     if (global == nullptr) return;
 
     jobject replaced = nullptr;
+    bool stored = false;
     {
-        std::lock_guard<std::mutex> lock(g_lock);
-        auto it = g_backups.find(target_art_method);
-        if (it != g_backups.end()) {
-            // 同一个目标重复 hook（正常被 lsplant 拒绝，走不到这里）—— 保留最新的 backup。
-            replaced = it->second;
-            it->second = global;
-        } else {
-            g_backups.emplace(target_art_method, global);
+        std::lock_guard<std::mutex> lock(g_table_lock);
+        size_t index = FindEntryIndex(target_art_method);
+        if (index == g_entry_count) {
+            Entry *grown = static_cast<Entry *>(
+                    realloc(g_entries, (g_entry_count + 1) * sizeof(Entry)));
+            if (grown != nullptr) {
+                g_entries = grown;
+                index = g_entry_count;
+                g_entries[index].target_art_method = target_art_method;
+                g_entries[index].backup = nullptr;
+                ++g_entry_count;
+            }
         }
+        if (index != g_entry_count) {
+            // 同一个目标重复 hook（正常被 lsplant 拒绝，走不到这里）—— 保留最新的 backup。
+            replaced = g_entries[index].backup;
+            g_entries[index].backup = global;
+            stored = true;
+        }
+    }
+
+    if (!stored) {
+        env->DeleteGlobalRef(global);
+        return;
     }
     if (replaced != nullptr) env->DeleteGlobalRef(replaced);
 }
 
-Redirect BeforeUnhook(JNIEnv *env, jobject target) {
+LsplantUnhookGuard::Redirect LsplantUnhookGuard::BeforeUnhook(JNIEnv *env, jobject target)
+{
     Redirect redirect;
+    redirect.target_art_method = nullptr;
+    redirect.saved_art_method = nullptr;
+    redirect.backup = nullptr;
+    redirect.applied = false;
+
     if (env == nullptr || target == nullptr) return redirect;
     if (!UsesOpaqueIds(env, target)) return redirect;
 
     redirect.target_art_method = ArtMethodOf(env, target);
     if (redirect.target_art_method == nullptr) return redirect;
 
-    jobject stored = FindBackup(redirect.target_art_method);
-    if (stored == nullptr) return redirect;
+    jobject registered = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_table_lock);
+        const size_t index = FindEntryIndex(redirect.target_art_method);
+        if (index != g_entry_count) registered = g_entries[index].backup;
+    }
+    if (registered == nullptr) return redirect;
 
     // 自己再 pin 一个局部引用：登记表里那条是全局引用，别的线程同时 unhook 同一目标时
     // 会在 AfterUnhook 里被删掉，只用全局引用会有 use-after-free 的窗口。
-    redirect.backup = env->NewLocalRef(stored);
+    redirect.backup = env->NewLocalRef(registered);
     if (redirect.backup == nullptr) return redirect;
 
     redirect.saved_art_method = ArtMethodOf(env, redirect.backup);
@@ -169,7 +214,8 @@ Redirect BeforeUnhook(JNIEnv *env, jobject target) {
     return redirect;
 }
 
-void AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked) {
+void LsplantUnhookGuard::AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked)
+{
     if (env == nullptr) return;
 
     // 先还原：此后 backup 对象又恢复成「指向自己那份 ArtMethod」的原样，
@@ -186,15 +232,16 @@ void AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked) {
 
     jobject released = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_lock);
-        auto it = g_backups.find(redirect.target_art_method);
-        if (it != g_backups.end()) {
-            released = it->second;
-            g_backups.erase(it);
+        std::lock_guard<std::mutex> lock(g_table_lock);
+        const size_t index = FindEntryIndex(redirect.target_art_method);
+        if (index != g_entry_count) {
+            released = g_entries[index].backup;
+            g_entries[index] = g_entries[g_entry_count - 1];
+            --g_entry_count;
         }
     }
     if (redirect.backup != nullptr) env->DeleteLocalRef(redirect.backup);
     if (released != nullptr) env->DeleteGlobalRef(released);
 }
 
-}  // namespace lsplant_unhook_guard
+}  // namespace box

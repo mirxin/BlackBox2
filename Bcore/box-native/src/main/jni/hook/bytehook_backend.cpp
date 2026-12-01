@@ -1,4 +1,4 @@
-#include "bytehook_backend.h"
+#include "hook/backends.h"
 
 #include <limits.h>
 #include <string.h>
@@ -9,12 +9,11 @@
 
 #include <bytehook.h>
 
-#include "config/framework_config.h"
-#include "hook/shadowhook/shadowhook_backend.h"
+#include "config/config.h"
 #include "log.h"
-#include "syscall/syscall_scan.h"
+#include "syscall/syscall.h"
 
-namespace box::hook {
+namespace box {
 namespace {
 
 std::once_flag g_init_once;
@@ -31,8 +30,8 @@ void refresh_self_libraries() {
     if (!g_ready.load(std::memory_order_acquire)) {
         return;
     }
-    for (size_t i = 0; i < box::config::self_library_count(); ++i) {
-        const char *library = box::config::self_library_at(i);
+    for (size_t i = 0; i < Config::self_library_count(); ++i) {
+        const char *library = Config::self_library_at(i);
         if (library != nullptr) {
             (void) bytehook_add_ignore(library);
         }
@@ -42,18 +41,18 @@ void refresh_self_libraries() {
 void hooked_callback(bytehook_stub_t /*stub*/, int status_code,
                      const char * /*caller_path_name*/, const char * /*sym_name*/,
                      void * /*new_func*/, void * /*prev_func*/, void *arg) {
-    auto *record = static_cast<TaskRecord *>(arg);
+    TaskRecord *record = static_cast<TaskRecord *>(arg);
     if (status_code == BYTEHOOK_STATUS_CODE_OK) {
         record->patched.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
 bool caller_allowed(const char *caller_path_name, void *arg) {
-    auto *record = static_cast<TaskRecord *>(arg);
+    TaskRecord *record = static_cast<TaskRecord *>(arg);
     if (caller_path_name == nullptr || caller_path_name[0] == '[') {
         return false;
     }
-    if (!box::syscall_hook::is_app_so_path(caller_path_name)) {
+    if (!Syscall::is_app_so_path(caller_path_name)) {
         return false;
     }
     record->candidates.fetch_add(1, std::memory_order_relaxed);
@@ -78,25 +77,25 @@ bool ensure_initialized() {
             return;
         }
 
-        for (size_t i = 0; i < box::config::self_library_count(); ++i) {
-            const char *library = box::config::self_library_at(i);
+        for (size_t i = 0; i < Config::self_library_count(); ++i) {
+            const char *library = Config::self_library_at(i);
             if (library != nullptr) {
                 (void) bytehook_add_ignore(library);
             }
         }
 
         g_ready.store(true, std::memory_order_release);
-        box::config::set_publish_listener(&refresh_self_libraries);
+        Config::set_publish_listener(&refresh_self_libraries);
     });
     return g_ready.load(std::memory_order_acquire);
 }
 
-bytehook_stub_t create_task(TaskRecord *record, const HookInstall &request) {
+bytehook_stub_t create_task(TaskRecord *record, const Hook::Install &request) {
     if (request.replacement == nullptr || record->symbol == nullptr) {
         return nullptr;
     }
     void *replacement = reinterpret_cast<void *>(request.replacement);
-    if constexpr (config::kPltScopeAll) {
+    if constexpr (Hook::kPltScopeAll) {
         return bytehook_hook_all(request.callee, record->symbol, replacement,
                                  &hooked_callback, record);
     } else {
@@ -112,7 +111,7 @@ bool bytehook_prepare() noexcept {
     return ensure_initialized();
 }
 
-size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
+size_t bytehook_install(const Hook::Install &request, bool *registered) noexcept {
     if (registered != nullptr) {
         *registered = false;
     }
@@ -120,7 +119,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         return 0;
     }
 
-    auto *record = new (std::nothrow) TaskRecord();
+    TaskRecord *record = new (std::nothrow) TaskRecord();
     if (record == nullptr) {
         LOGE("hook plt: out of memory for %s", request.symbol);
         return 0;
@@ -137,7 +136,7 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
         record->patched.store(0, std::memory_order_relaxed);
         record->candidates.store(0, std::memory_order_relaxed);
 
-        HookInstall retry = request;
+        Hook::Install retry = request;
         retry.callee = nullptr;
         bytehook_stub_t retried = create_task(record, retry);
         if (retried == nullptr) {
@@ -170,4 +169,4 @@ size_t bytehook_install(const HookInstall &request, bool *registered) noexcept {
     return record->patched.load(std::memory_order_relaxed);
 }
 
-}  // namespace box::hook
+}  // namespace box
