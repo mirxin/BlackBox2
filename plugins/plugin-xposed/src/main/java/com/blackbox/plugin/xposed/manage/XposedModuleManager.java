@@ -121,17 +121,16 @@ public final class XposedModuleManager {
         if (!apk.isFile()) {
             return new XposedModuleEntry(id, apkName, apk, enabled, scopeText,
                     XposedModuleEntry.State.APK_MISSING, "缺少 " + apkName,
-                    apiVersionText(context, apk), null);
+                    apiVersionText(context, apk));
         }
         XposedModuleInspector.Result result = XposedModuleInspector.inspect(apk);
         String apiVersion = apiVersionText(context, apk);
-        String diagnostic = diagnosticOf(result);
         if (!result.isValid()) {
             return new XposedModuleEntry(id, apkName, apk, enabled, scopeText,
-                    XposedModuleEntry.State.INVALID, result.getError(), apiVersion, diagnostic);
+                    XposedModuleEntry.State.INVALID, result.getError(), apiVersion);
         }
         return new XposedModuleEntry(id, apkName, apk, enabled, scopeText,
-                XposedModuleEntry.State.OK, null, apiVersion, diagnostic);
+                XposedModuleEntry.State.OK, null, apiVersion);
     }
 
     /**
@@ -148,22 +147,6 @@ public final class XposedModuleManager {
             return null;
         }
         return "API " + minVersion;
-    }
-
-    /** 一行诊断：入口数 / native / dex。安装失败时这三项足以定位大部分问题。 */
-    private static String diagnosticOf(XposedModuleInspector.Result result) {
-        if (result == null) {
-            return null;
-        }
-        StringBuilder builder = new StringBuilder();
-        builder.append(result.getEntries().size()).append(" 个入口");
-        if (result.getNativeLibraries().isEmpty()) {
-            builder.append(" / 无 native");
-        } else {
-            builder.append(" / native: ").append(result.getNativeLibraries());
-        }
-        builder.append(result.hasClassesDex() ? " / classes.dex 正常" : " / 缺 classes.dex");
-        return builder.toString();
     }
 
     /**

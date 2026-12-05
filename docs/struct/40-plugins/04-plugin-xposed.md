@@ -52,11 +52,11 @@
 | `com/blackbox/plugin/xposed/XposedSupport.java` | 模块装载门面：`loadConfig()` / `invalidateConfig()` / `install(pkg, proc, guestClassLoader, appInfo)` → `List<String>` / `getInstalledModuleIds()`。**任何异常都不外抛** |
 | `com/blackbox/plugin/xposed/XposedPaths.java` | 全部路径；`init(File pluginData, File virtual)` 由入口注入（**不 import 任何宿主内部类**），首次注入时把老目录 `cache/xposed/` 的 `config.json` 与 `*.apk` 迁过来 |
 | `com/blackbox/plugin/xposed/XposedLog.java` | tag `BlackBoxXposed`，阶段前缀 `[config]` / `[scope]` / `[inspect]` / `[loader]` / `[hook]` / `[call]`，`describe(Throwable)` |
-| `com/blackbox/plugin/xposed/XposedUiPage.java` | 管理界面（`implements PluginUiPage`，约 500 行纯代码 View）：安装 APK / 启停 / 删除 / 详情 / 改作用域 |
+| `com/blackbox/plugin/xposed/XposedUiPage.java` | 管理界面（`implements PluginUiPage`，纯代码 View）：安装 APK / 启停 / 删除 / 详情 / 作用域勾选 |
 | `config/` | `XposedConfig`（内存模型）、`XposedConfigJson`（原样读写，**管理界面用它做读-改-写**）、`XposedConfigParser`（运行期解析，单条容错）、`XposedModuleConfig`、`XposedScope` |
-| `loader/` | `XposedModuleLoader`（读 `assets/xposed_init`、解 so、chmod、建 ClassLoader）、`XposedModuleClassLoader`（框架类父优先 + 模块类子优先）、`XposedModuleRegistry`（只增不减）、`LoadedXposedModule` |
+| `loader/` | `XposedModuleLoader`（读 `assets/xposed_init`、解 so、chmod、建 ClassLoader）、`XposedFrameworkParentLoader`（标准 `DexClassLoader` 的父加载器：只放行框架前缀，其余交给 BootClassLoader）、`XposedModuleRegistry`（只增不减）、`LoadedXposedModule` |
 | `hook/XposedHookEngine.java` | **唯一** import `xin.micro.blackbox.lsplant.*` 的插件类：`Member → 回调链`，`hookedMethodCount()` |
-| `manage/` | `XposedModuleManager`（导入 / 启停 / 删除 / 作用域，宿主 UI 不碰文件与 JSON）、`XposedModuleEntry`、`XposedModuleInspector`、`XposedApkMetadata` |
+| `manage/` | `XposedModuleManager`（导入 / 启停 / 删除 / 作用域，宿主 UI 不碰文件与 JSON）、`XposedModuleEntry`、`XposedModuleInspector`、`XposedApkMetadata`、`InstalledAppScanner`（枚举已装应用）、`ScopeAdvisor`（读 `assets/xposed_scope` + 扫 `classes.dex` 推推荐作用域）、`ScopePickerDialog`（作用域勾选界面） |
 | `de/robv/android/xposed/**` | **模块侧 ABI**，包名故意保留原样：`XposedBridge` / `XposedHelpers` / `XSharedPreferences` / `XC_MethodHook` / `XC_MethodReplacement` / `XCallback` / `IXUnhook` / `XC_LoadPackage` / `XC_InitPackageResources` / `IXposedHookLoadPackage` / `IXposedHookZygoteInit` / `IXposedHookInitPackageResources` |
 
 > `de.robv.android.xposed.*` 的包名**不能改**：几乎每个现成 Xposed 模块都是
@@ -112,10 +112,18 @@ onLoad(PluginApi api)
 |---|---|
 | 顶部「安装模块 APK」 | `host.pickFile("*/*", callback)` → 弹框确认模块 ID（默认取文件名，`XposedModuleManager.deriveId`）→ `importModule(id, input)` |
 | 顶部「刷新」 | 重读 `config.json` 并重建列表 |
-| 点击某行 | 详情弹框：ID / 模块 API / 框架 API 82 / 状态 / 作用域 / APK 大小 / 诊断；按钮「作用域」「复制」 |
+| 点击某行 | 详情弹框：ID / 模块 API / 框架 API / 状态 / 作用域 / APK 大小；按钮「作用域」「复制」 |
 | 长按某行 | 删除确认（同时删 APK 与解压产物） |
 | 右侧开关 | `XposedModuleManager.setModuleEnabled(...)`；坏条目（APK 缺失 / 无效）不给切换 |
-| 详情里「作用域」 | 多行 EditText 填访客包名，一行一个，留空 = 全部应用；保存时**保留已有的 `processes` 维度** |
+| 详情里「作用域」 | 打开 `ScopePickerDialog`：已装应用列表（勾选）+ 手动输入框，带「推荐」「系统」标签 |
+| 安装时的模块 ID | `AlertDialog` 里 `EditText` 套一层带左右 padding 的 `FrameLayout`。**不要给 `EditText` 本身加水平 padding**：下划线按控件自身边界绘制，加 padding 只会把文字推离下划线 |
+
+列表行只显示名称 / `APK 文件名 + 作用域` / `API x · 启用状态` 三段 —— **不再显示 native .so
+清单与 classes.dex 状态**（那些是导入期的检查项，不是用户需要看的信息；排查靠 logcat）。
+
+作用域界面的推荐标签**只是提示，绝不自动勾选**：`ScopeAdvisor` 的两个信号都不够可靠 ——
+`assets/xposed_scope` 是少数模块才有的非标准文件，扫 `classes.dex` 找 `L…;` 类描述符只能证明
+「模块引用了某个包」，模块完全可以 hook 一个自己并不作为作用域声明的包。让用户自己确认。
 
 **`config.json` 损坏时弹框而不是显示空列表**：空列表会诱导用户重新导入、把原配置覆盖掉。
 
@@ -177,8 +185,15 @@ onLoad(PluginApi api)
 ## 陷阱
 
 - **`de.robv.android.xposed` 包名不能改**：那是所有现成模块的编译期 ABI。
-- **`XposedModuleClassLoader` 的父优先前缀表必须包含 `com.blackbox.plugin.xposed.`**：
-  插件自己的框架类也必须父优先，否则模块拿到的 `XposedBridge` 可能是另一份，类型不匹配。
+- **模块的加载器必须是标准 `dalvik.system.DexClassLoader`**，父加载器用
+  `XposedFrameworkParentLoader`，**不能**再写 `XposedModuleClassLoader` 这样的子类。
+  带 native 的模块（典型是反作弊 / 加固类）会读
+  `getClass().getClassLoader().getClass().getName()` 判断自己是否被私有加载器接管，
+  认不出来就拒绝注册 native，日志里是
+  `Unsupported class loader: java.lang.Class<com.blackbox.plugin.xposed.loader.XposedModuleClassLoader>`，
+  表现为「模块加载完成、hook 数为 0」（`vhax_1.0.220` 就是这样）。
+- **`XposedFrameworkParentLoader` 的框架前缀表必须包含 `com.blackbox.plugin.xposed.`**：
+  插件自己的框架类也必须由宿主提供，否则模块拿到的 `XposedBridge` 可能是另一份，类型不匹配。
 - **模块 APK 必须先去掉写位才能喂给 `DexClassLoader`**（ART 拒绝加载可写 dex）。
   `importModule` 时 chmod 0444，运行期 `XposedModuleLoader.ensureReadableDex` 再兜一次。
 - **`dex/<id>/` 不能并到 `odex/<id>/`**：后者是 `DexClassLoader` 的 dex 输出目录，

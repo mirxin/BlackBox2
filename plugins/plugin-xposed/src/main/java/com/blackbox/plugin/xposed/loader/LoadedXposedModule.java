@@ -28,7 +28,6 @@ public final class LoadedXposedModule {
     private final List<IXposedHookZygoteInit> zygoteHooks = new ArrayList<>();
     private final List<IXposedHookInitPackageResources> resourceHooks = new ArrayList<>();
     private boolean zygoteInitialized;
-    private XposedModuleClassLoader moduleClassLoader;
 
     LoadedXposedModule(String moduleId, File apk, DexClassLoader classLoader,
                        String[] entryClassNames) {
@@ -76,15 +75,6 @@ public final class LoadedXposedModule {
 
     void addResourceHook(IXposedHookInitPackageResources hook) {
         resourceHooks.add(hook);
-    }
-
-    /** 模块自己的类加载器（用于输出「命中多少类」的统计）。 */
-    public XposedModuleClassLoader getModuleClassLoader() {
-        return moduleClassLoader;
-    }
-
-    void setModuleClassLoader(XposedModuleClassLoader loader) {
-        this.moduleClassLoader = loader;
     }
 
     /** {@code initZygote} 每个进程只调用一次，这里记录是否已调用。 */

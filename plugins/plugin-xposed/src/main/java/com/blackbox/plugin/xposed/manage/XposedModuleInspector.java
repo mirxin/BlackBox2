@@ -7,24 +7,22 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Enumeration;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import com.blackbox.plugin.xposed.manage.XposedModuleEntry.State;
 
 /**
- * 只读地检查一个 APK「是不是合法 Xposed 模块」，并读出可供界面展示的元数据。
+ * 只读地检查一个 APK「是不是合法 Xposed 模块」。
  *
  * <p>判据只有一条：{@code assets/xposed_init} 存在且至少有一行非注释的类名。
  * 这正是运行期装载层的判据（{@code XposedModuleLoader} 读同一个文件），
  * 所以「导入时通过 = 启动时能被打上」。</p>
  *
- * <p>同时读三个<b>辅助</b>信息（缺失不算错，只影响展示与排错）：</p>
- * <ul>
- *   <li>{@code assets/xposed_init} 的入口类名列表；</li>
- *   <li>APK 里 {@code lib/arm64-v8a} 的 .so 名单（模块带 native 时用于确认架构匹配）；</li>
- *   <li>APK 的 {@code classes.dex} 是否存在（缺 dex 时模块必然加载失败）。</li>
- * </ul>
+ * <p>同时确认 {@code classes.dex} 存在：没有 dex 的模块入口类一定加载不起来，属于
+ * 硬失败。至于 APK 里带了哪些 native 库，只影响运行期，不参与判定，也不在界面上
+ * 展示。</p>
  *
  * <p>刻意<b>不</b>校验类是否存在：那需要 DexClassLoader + 实例化，导入阶段做太重，
  * 而且模块的父类可能依赖宿主版本。类名写错的话运行期日志会明确报
@@ -35,24 +33,18 @@ public final class XposedModuleInspector {
     private static final String INIT_ENTRY = "assets/xposed_init";
     private static final String INIT_ENTRY_ALT = "assets/xposed_init.txt";
     private static final String CLASSES_DEX = "classes.dex";
-    private static final String ABI_DIR = "lib/arm64-v8a/";
     private static final int MAX_INIT_BYTES = 64 * 1024;
 
     private XposedModuleInspector() {
     }
 
-    /** 检查结果：入口类名列表、native 库、dex 是否存在、失败原因。 */
+    /** 检查结果：入口类名列表与失败原因。 */
     public static final class Result {
         private final List<String> entries;
-        private final List<String> nativeLibraries;
-        private final boolean hasClassesDex;
         private final String error;
 
-        Result(List<String> entries, List<String> nativeLibraries,
-               boolean hasClassesDex, String error) {
+        Result(List<String> entries, String error) {
             this.entries = entries;
-            this.nativeLibraries = nativeLibraries;
-            this.hasClassesDex = hasClassesDex;
             this.error = error;
         }
 
@@ -63,15 +55,6 @@ public final class XposedModuleInspector {
 
         public List<String> getEntries() {
             return entries;
-        }
-
-        public List<String> getNativeLibraries() {
-            return nativeLibraries;
-        }
-
-        /** APK 里有没有 {@code classes.dex}。没有的话模块一定加载不起来。 */
-        public boolean hasClassesDex() {
-            return hasClassesDex;
         }
 
         /** 不合法时的原因（合法时为 null）。 */
@@ -87,37 +70,18 @@ public final class XposedModuleInspector {
      */
     public static Result inspect(File apk) {
         List<String> entries = new ArrayList<>();
-        List<String> nativeLibraries = new ArrayList<>();
-        boolean hasClassesDex = false;
         if (apk == null || !apk.isFile()) {
-            return new Result(entries, nativeLibraries, false, "文件不存在");
+            return new Result(entries, "文件不存在");
         }
         try (ZipFile zipFile = new ZipFile(apk)) {
-            // 先扫一遍全表：dex 与 so 都在同一个 pass 里拿到，避免反复开 zip
-            java.util.Enumeration<? extends ZipEntry> all = zipFile.entries();
-            while (all.hasMoreElements()) {
-                ZipEntry candidate = all.nextElement();
-                if (candidate.isDirectory()) {
-                    continue;
-                }
-                String name = candidate.getName();
-                if (CLASSES_DEX.equals(name)) {
-                    hasClassesDex = true;
-                } else if (name.startsWith(ABI_DIR) && name.endsWith(".so")) {
-                    String fileName = name.substring(ABI_DIR.length());
-                    if (!fileName.isEmpty() && fileName.indexOf('/') < 0) {
-                        nativeLibraries.add(fileName);
-                    }
-                }
-            }
+            boolean hasClassesDex = hasEntry(zipFile, CLASSES_DEX);
 
             ZipEntry entry = zipFile.getEntry(INIT_ENTRY);
             if (entry == null) {
                 entry = zipFile.getEntry(INIT_ENTRY_ALT);
             }
             if (entry == null || entry.isDirectory()) {
-                return new Result(entries, nativeLibraries, hasClassesDex,
-                        "不是 Xposed 模块：缺少 " + INIT_ENTRY);
+                return new Result(entries, "不是 Xposed 模块：缺少 " + INIT_ENTRY);
             }
             byte[] content = readEntry(zipFile, entry);
             for (String line : new String(content, Charset.forName("UTF-8")).split("\\r?\\n")) {
@@ -130,25 +94,31 @@ public final class XposedModuleInspector {
                 }
             }
             if (entries.isEmpty()) {
-                return new Result(entries, nativeLibraries, hasClassesDex,
-                        INIT_ENTRY + " 里没有任何入口类名");
+                return new Result(entries, INIT_ENTRY + " 里没有任何入口类名");
             }
             if (!hasClassesDex) {
-                // 没有 dex 但有 xposed_init：能识别成模块，但实例化入口必然失败。
-                // 不直接判无效（有些模块把代码放在别的 dex 名里），只把信息带出去。
-                return new Result(entries, nativeLibraries, false,
-                        "缺少 classes.dex，入口类无法加载");
+                return new Result(entries, "缺少 classes.dex，入口类无法加载");
             }
-            return new Result(entries, nativeLibraries, hasClassesDex, null);
+            return new Result(entries, null);
         } catch (IOException e) {
-            return new Result(entries, nativeLibraries, hasClassesDex,
-                    "无法读取 APK：" + e.getMessage());
+            return new Result(entries, "无法读取 APK：" + e.getMessage());
         }
     }
 
     /** 供列表展示：把检查结果映射成 {@link State}。 */
     public static State stateOf(Result result) {
         return result != null && result.isValid() ? State.OK : State.INVALID;
+    }
+
+    private static boolean hasEntry(ZipFile zipFile, String name) {
+        Enumeration<? extends ZipEntry> all = zipFile.entries();
+        while (all.hasMoreElements()) {
+            ZipEntry candidate = all.nextElement();
+            if (!candidate.isDirectory() && name.equals(candidate.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static byte[] readEntry(ZipFile zipFile, ZipEntry entry) throws IOException {

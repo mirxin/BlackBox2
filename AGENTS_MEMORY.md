@@ -609,29 +609,41 @@ Serializable`，`serialVersionUID = 1L` 包装任意对象塞进 Bundle）。**�
   继承链找「参数个数相同且每个实参能赋给形参」的第一个（含基本类型装箱匹配，`Boolean.class !=
   boolean.class` 最容易写错）。
 
-**类加载器（真机踩过三轮，全是 NoSuchMethodError）**
-- **必须「框架类父优先 + 模块类子优先」**（`loader/XposedModuleClassLoader`），不能用裸
-  `DexClassLoader`。表现：`NoSuchMethodError: No static method e(Ljava/lang/Object;Ljava/lang/String;)V
-  in class Lkotlin/jvm/internal/Intrinsics (declaration appears in .../base.apk)` —— 括号里指向
-  **base.apk** 就是宿主那份。模块自带 R8 过的 kotlin stdlib（`checkNotNull` → `e`），parent-first
-  下先撞上宿主里**混淆结果不同**的同名类。（这条报错发生在 `0.8.16` 之前宿主还带 kotlin-stdlib 时；
-  现在宿主已无 stdlib，但「框架类父优先、模块类子优先」的分流规则不能因此放宽 —— 同样的撞车在
-  okhttp / fastjson2 这类模块自带依赖上照样复现。）
-- 判定顺序：`de.robv.android.xposed.` / `xin.micro.blackbox.` / `java.` / `javax.` / `android.` /
-  `dalvik.` / `com.android.` / `sun.` / `org.apache.http.` / `org.w3c.` / `org.xml.` / `org.json.`
-  前缀走父优先，其余先 `findClass` 再退回父。
-- 并发用**按类名分片**的静态锁表（`LOAD_LOCKS` 16 把，`hashCode & 0x7fffffff % 16`），**不能**用
-  `getClassLoadingLock(name)` —— 那是 libcore 的 bootclasspath-only 方法，**android.jar 里根本没有**，
-  AGP 编译直接 `找不到符号`；也不能 `synchronized(this)`（加载 A 时可能触发加载 B，全局锁互等）。
+**类加载器（真机踩过四轮）**
+- **模块的加载器必须就是 `dalvik.system.DexClassLoader` 本身，不能写子类。**
+  带 native 的模块（反作弊 / 加固类，如 `vhax_1.0.220`）会读
+  `getClass().getClassLoader().getClass().getName()` 判断自己是否被私有加载器接管，
+  一旦看到的不是标准类名就拒绝注册 native。表现极具迷惑性：`initZygote=1`、
+  `handleLoadPackage` 干净返回、`XposedHookEngine.hookedMethodCount()` 增量为 0，
+  模块自己的日志里是
+  `Unsupported class loader: java.lang.Class<com.blackbox.plugin.xposed.loader.XposedModuleClassLoader>`
+  （这行**不是**框架打的 —— 全仓库搜不到，是模块 native/Java 侧自己打的）。
+  旧实现 `loader/XposedModuleClassLoader extends DexClassLoader` 已删除。
+- **子优先靠「收紧父加载器」实现，不靠重写 `loadClass`**：
+  `XposedFrameworkParentLoader extends ClassLoader`，父加载器取
+  `ClassLoader.getSystemClassLoader().getParent()`（即 BootClassLoader），
+  `loadClass` 只在命中 `de.robv.android.xposed.` / `xin.micro.blackbox.` /
+  `com.blackbox.plugin.xposed.` / `org.apache.http.` 时转给宿主加载器，其余全部 `super`。
+  于是模块自己的类天然优先 —— `DexClassLoader` 先问父、父拿不到再问自己的 dex。
+- **副作用是修正而非损失**：宿主 APK 的类对模块完全不可见。真实 Xposed 里模块的父加载器
+  就是 BootClassLoader，本来就看不到宿主；老实现写子优先，本质是在给「父加载器是宿主」
+  这个错误前提打补丁。历史上的
+  `NoSuchMethodError: No static method e(Ljava/lang/Object;Ljava/lang/String;)V
+  in class Lkotlin/jvm/internal/Intrinsics (declaration appears in .../base.apk)`
+  就是宿主那份 R8 过的 kotlin stdlib 遮蔽了模块自带的官方版；现在这条路径不存在。
+  模块若依赖 okhttp / fastjson2 等第三方库，必须打进自己的 APK（Xposed 模块的常规做法）。
+- **不能再引回 `getClassLoadingLock(name)` 或 `synchronized(this)`**（旧分片锁方案的坑，
+  现已随之删除）：前者是 libcore 的 bootclasspath-only 方法，`android.jar` 里没有，AGP
+  编译直接 `找不到符号`；后者在加载 A 触发加载 B 时全局互等。
 - **`gradle/consumer-rules.pro` 必须 keep kotlin stdlib 的公开 API**（`kotlin.jvm.internal.**`、
-  `kotlin.text.**`、`kotlin.collections.**`、`kotlinx.coroutines.**` 等）。子优先只救「模块打包了
-  kotlin」的情况；「模块没打包、用宿主那份」时宿主 release 包 R8 会把 `Intrinsics` 改名成 `e`，
-  任何按官方签名调用的 Kotlin 模块必崩。**debug 不跑 R8 所以不复现，只有 release 炸** —— 最易漏。
-  说明：宿主自身从 `0.8.16`（`8af4cf0`）起**已不含 kotlin-stdlib**，所以「回退到宿主那份」这条路径
-  现在根本不存在，这组 keep 目前是空转（保留成本为零，`-dontwarn **` 也不会因此报错）；只有将来重新
-  把 stdlib 引回宿主时才真正起作用。**别据此以为宿主里有 kotlin**。
-- **不要在类加载器里逐类打日志**：模块一启动加载上万个类（okhttp/fastjson2/compose），一行一个类
-  会淹没 logcat。改成累计计数，装载完打一行「模块 dex 命中 N 个类，回退宿主 M 个」。
+  `kotlin.text.**`、`kotlin.collections.**`、`kotlinx.coroutines.**` 等）。模块既然看不到宿主 APK
+  的类，就不可能再用到宿主那份 stdlib，所以这组 keep 目前是空转（保留成本为零，`-dontwarn **`
+  也不会因此报错）；只有将来重新把 stdlib 引回宿主并需要框架自己调用时才真正起作用。
+  **别据此以为宿主里有 kotlin**：宿主自身从 `0.8.16`（`8af4cf0`）起已不含 kotlin-stdlib。
+- **模块加载器的类名会进日志排查**：模块没挂上 hook 时 `XposedSupport` 会打一行
+  「模块可见的类加载器链：…」，第一项必须是 `dalvik.system.DexClassLoader`，后面是
+  `XposedFrameworkParentLoader -> java.lang.BootClassLoader`。这一行就是对照模块自身
+  `Unsupported class loader` 的证据。
 
 **文件与入口的坑**
 - **模块 APK 必须先去掉写位才能喂给 DexClassLoader**。ART 的 `DexFile.openDexFileNative` 一进来就

@@ -33,11 +33,16 @@ import com.blackbox.plugin.xposed.XposedPaths;
  *   <li>建 {@link DexClassLoader} 并实例化每个入口，按实现的接口分到三个列表里。</li>
  * </ol>
  *
- * <p><b>类加载器是「框架类父优先、模块类子优先」</b>（{@link XposedModuleClassLoader}）：
- * {@code de.robv.android.xposed.*} 与系统类一律解析到框架/系统那一份，模块即使自带
- * Xposed API 也不会出现两份 {@code XposedBridge} 导致 hook 状态分裂；模块自己的类
- * （以及它打包的 kotlin / okhttp 等依赖）优先从自己的 dex 取，避免被宿主 APK 里
- * 同名但混淆结果不同的类遮蔽。</p>
+ * <p><b>类加载器必须是标准的 {@link DexClassLoader}</b>，父加载器换成
+ * {@link XposedFrameworkParentLoader}：那是一个只放行框架前缀、其余全部交给
+ * BootClassLoader 的父加载器。这样模块自己的类自然优先（父加载器根本拿不到），
+ * 同时又不会看到宿主 APK 里被 R8 改过名的同名类 —— 与真实 Xposed 里「模块的父加载器
+ * 是 BootClassLoader」一致。</p>
+ *
+ * <p>不要改回自定义子类：很多带 native 的模块会检查自己的加载器类名，不是
+ * {@code dalvik.system.DexClassLoader} 就拒绝注册，表现为「加载成功但 hook 数为 0」
+ * （模块日志里是 {@code Unsupported class loader}）。详见
+ * {@link XposedFrameworkParentLoader} 的注释。</p>
  */
 final class XposedModuleLoader {
 
@@ -101,24 +106,22 @@ final class XposedModuleLoader {
 
         DexClassLoader classLoader;
         try {
-            // 必须用模块专用加载器：标准 DexClassLoader 是 parent-first，宿主 APK 里的
-            // （被 R8 改过名的）kotlin.jvm.internal.Intrinsics 会遮蔽模块自带的那份，
-            // 模块一调就 NoSuchMethodError。详见 XposedModuleClassLoader 的注释。
-            classLoader = new XposedModuleClassLoader(dexSource.getAbsolutePath(),
+            // 类加载器写死成 dalvik.system.DexClassLoader，父加载器是一个只放行框架
+            // 前缀的中间层。不要换成自定义子类：部分模块靠加载器类名判断自己是否被
+            // 私有加载器接管，认不出来就直接不注册 native。
+            classLoader = new DexClassLoader(dexSource.getAbsolutePath(),
                     odexDir.getAbsolutePath(), nativePath,
-                    XposedBridge.class.getClassLoader());
+                    new XposedFrameworkParentLoader(XposedBridge.class.getClassLoader()));
         } catch (Throwable t) {
             XposedLog.stageError(moduleId, XposedLog.LOADER,
                     "创建 DexClassLoader 失败（" + XposedLog.describe(t) + "）", t);
             return null;
         }
-        XposedLog.stage(moduleId, XposedLog.LOADER,
-                "DexClassLoader 就绪 odex=" + odexDir.getAbsolutePath());
+        XposedLog.stage(moduleId, XposedLog.LOADER, "DexClassLoader 就绪 odex="
+                + odexDir.getAbsolutePath() + " 链="
+                + XposedFrameworkParentLoader.describeChain(classLoader));
 
         LoadedXposedModule module = new LoadedXposedModule(moduleId, apk, classLoader, entries);
-        module.setModuleClassLoader(
-                classLoader instanceof XposedModuleClassLoader
-                        ? (XposedModuleClassLoader) classLoader : null);
         for (String entryName : entries) {
             instantiateEntry(module, entryName);
         }

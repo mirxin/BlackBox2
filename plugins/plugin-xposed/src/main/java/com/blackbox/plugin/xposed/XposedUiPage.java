@@ -17,20 +17,22 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.blackbox.plugin.xposed.manage.ScopePickerDialog;
 import com.blackbox.plugin.xposed.manage.XposedModuleEntry;
 import com.blackbox.plugin.xposed.manage.XposedModuleManager;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
+import de.robv.android.xposed.XposedBridge;
 import xin.micro.blackbox.share.plugins.PluginHost;
 import xin.micro.blackbox.share.plugins.PluginUiPage;
 
@@ -43,14 +45,11 @@ import xin.micro.blackbox.share.plugins.PluginUiPage;
  * {@code SwitchCompat} 或 RecyclerView —— 那些类在插件里只有 compileOnly 可见，
  * 运行期完全靠宿主提供，能不用就不用。</p>
  *
- * <p>功能与老版本 app 里的 {@code XposedManagerActivity} 一致：安装 / 启用停用 / 删除 /
- * 查看诊断 / 改作用域。持久化仍然全部交给 {@link XposedModuleManager}，界面不自己碰
- * {@code config.json}。</p>
+ * <p>列表每行只保留四样信息：模块 id、APK 名与作用域、API 版本、启用状态。
+ * native 库名单与 {@code classes.dex} 状态属于安装期细节，不在这里展示 ——
+ * 只在模块本身无效时把失败原因显示出来。</p>
  */
 public final class XposedUiPage implements PluginUiPage {
-
-    /** 框架实现的 Xposed API 版本（与 XposedBridge 的声明一致）。 */
-    private static final int FRAMEWORK_API_VERSION = 82;
 
     private final Context hostContext;
     private final List<XposedModuleEntry> modules = new ArrayList<>();
@@ -174,27 +173,25 @@ public final class XposedUiPage implements PluginUiPage {
         detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         texts.addView(detail);
 
-        TextView api = new TextView(activity);
-        api.setText("API " + (module.getApiVersionText() == null
-                ? "未声明" : module.getApiVersionText())
-                + "  ·  " + (module.getDiagnostic() == null ? "-" : module.getDiagnostic()));
-        api.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        texts.addView(api);
-
         TextView state = new TextView(activity);
         state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        StringBuilder summary = new StringBuilder();
+        if (module.getApiVersionText() != null) {
+            summary.append(module.getApiVersionText()).append("  ·  ");
+        }
         switch (module.getState()) {
             case APK_MISSING:
-                state.setText("启用状态未知（APK 缺失）");
+                summary.append("启用状态未知（APK 缺失）");
                 break;
             case INVALID:
-                state.setText("模块无效：" + module.getDetail());
+                summary.append("模块无效：").append(module.getDetail());
                 break;
             case OK:
             default:
-                state.setText(module.isEnabled() ? "已启用" : "已停用");
+                summary.append(module.isEnabled() ? "已启用" : "已停用");
                 break;
         }
+        state.setText(summary.toString());
         texts.addView(state);
 
         row.addView(texts, new LinearLayout.LayoutParams(0,
@@ -256,17 +253,17 @@ public final class XposedUiPage implements PluginUiPage {
         if (suggested == null) {
             suggested = "module";
         }
-        final EditText editor = new EditText(activity);
+        final EditText editor = buildEditor();
         editor.setInputType(InputType.TYPE_CLASS_TEXT);
+        editor.setMinLines(1);
         editor.setText(suggested);
         editor.setSelection(editor.getText().length());
-        editor.setPadding(dp(24), 0, dp(24), 0);
 
         new AlertDialog.Builder(activity)
                 .setTitle("模块 ID")
                 .setMessage("给 " + (fileName == null ? "所选文件" : fileName) + " 指定模块 ID。\n"
                         + "只允许英文字母开头，可含字母、数字、. _ -。同名模块会被覆盖。")
-                .setView(editor)
+                .setView(wrapEditor(editor))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
                     @Override
@@ -363,7 +360,7 @@ public final class XposedUiPage implements PluginUiPage {
         text.append("ID：").append(module.getId()).append('\n');
         text.append("模块 API：").append(module.getApiVersionText() == null
                 ? "未声明" : module.getApiVersionText()).append('\n');
-        text.append("框架实现：API ").append(FRAMEWORK_API_VERSION).append('\n');
+        text.append("框架实现：API ").append(XposedBridge.XPOSED_BRIDGE_VERSION).append('\n');
         text.append("状态：").append(module.isEnabled() ? "已启用" : "已停用").append('\n');
         text.append("作用域：").append(module.getScopeText()).append('\n');
         text.append("APK：").append(module.getApkName());
@@ -371,8 +368,6 @@ public final class XposedUiPage implements PluginUiPage {
             text.append("（").append(module.getApkFile().length()).append(" bytes）");
         }
         text.append('\n');
-        text.append("诊断：").append(module.getDiagnostic() == null ? "-" : module.getDiagnostic())
-                .append('\n');
         if (module.getDetail() != null && !module.getDetail().isEmpty()) {
             text.append("问题：").append(module.getDetail()).append('\n');
         }
@@ -386,7 +381,7 @@ public final class XposedUiPage implements PluginUiPage {
                 .setNeutralButton("作用域", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        showScopeDialog(module);
+                        showScopePicker(module);
                     }
                 })
                 .setPositiveButton(android.R.string.copy, new DialogInterface.OnClickListener() {
@@ -411,64 +406,15 @@ public final class XposedUiPage implements PluginUiPage {
         }
     }
 
-    /**
-     * 改作用域：一行一个访客包名，留空表示全部应用。
-     *
-     * <p>只暴露包名维度：进程维度（{@code processes}）要精确知道访客起了哪些进程，
-     * 手机上逐行手敲不现实，留给手工编辑 config.json；保存时<b>不动</b>已有的
-     * {@code processes} 列表。</p>
-     */
-    private void showScopeDialog(final XposedModuleEntry module) {
-        final EditText editor = new EditText(activity);
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        editor.setMinLines(3);
-        editor.setGravity(Gravity.TOP | Gravity.START);
-        editor.setText(joinPackages(module));
-        editor.setPadding(dp(24), 0, dp(24), 0);
-
-        new AlertDialog.Builder(activity)
-                .setTitle("作用域")
-                .setMessage("填写生效的访客包名，一行一个；留空表示全部应用。\n支持 com.example.* 前缀与 * 通配。")
-                .setView(editor)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        applyScope(module, editor.getText().toString());
-                    }
-                })
-                .show();
-    }
-
-    private String joinPackages(XposedModuleEntry module) {
-        StringBuilder builder = new StringBuilder();
-        try {
-            for (String packageName : XposedModuleManager.getScopePackages(module.getId())) {
-                if (builder.length() > 0) {
-                    builder.append('\n');
-                }
-                builder.append(packageName);
+    /** 打开作用域选择界面（已安装应用 + 手动输入 + 推荐标签）。 */
+    private void showScopePicker(XposedModuleEntry module) {
+        ScopePickerDialog.show(activity, module, new Runnable() {
+            @Override
+            public void run() {
+                refresh();
+                toast("作用域已更新，重启虚拟应用后生效");
             }
-        } catch (IOException | RuntimeException ignored) {
-            // 读不到就给空白，用户重新填
-        }
-        return builder.toString();
-    }
-
-    private void applyScope(XposedModuleEntry module, String rawText) {
-        List<String> packages = new ArrayList<>();
-        if (rawText != null) {
-            packages.addAll(Arrays.asList(rawText.split("\\r?\\n")));
-        }
-        try {
-            // 保留已有的 processes（界面不编辑这一维）
-            List<String> processes = XposedModuleManager.getScopeProcesses(module.getId());
-            XposedModuleManager.setModuleScope(module.getId(), packages, processes);
-            refresh();
-            toast("作用域已更新，重启虚拟应用后生效");
-        } catch (IOException | RuntimeException e) {
-            toast("更新作用域失败：" + messageOf(e));
-        }
+        });
     }
 
     // ------------------------------------------------------------------
@@ -489,6 +435,30 @@ public final class XposedUiPage implements PluginUiPage {
         } else {
             Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
         }
+    }
+
+    /**
+     * 带容器外边距的输入框。
+     *
+     * <p>{@code EditText} 的下划线是按控件自身边界画的，给控件本身加左右 padding 只会
+     * 把文字推离下划线（老版本就是这样，看起来「横线位置错了」）。正确做法是控件内部
+     * 留白交给它自己，边距加在外层容器上。</p>
+     */
+    private View wrapEditor(EditText editor) {
+        FrameLayout container = new FrameLayout(activity);
+        int side = dp(20);
+        container.setPadding(side, 0, side, 0);
+        container.addView(editor, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+        return container;
+    }
+
+    private EditText buildEditor() {
+        EditText editor = new EditText(activity);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT);
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        return editor;
     }
 
     private int dp(int value) {

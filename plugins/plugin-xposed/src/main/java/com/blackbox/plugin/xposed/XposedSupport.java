@@ -16,6 +16,7 @@ import com.blackbox.plugin.xposed.hook.XposedHookEngine;
 import com.blackbox.plugin.xposed.config.XposedConfigParser;
 import com.blackbox.plugin.xposed.config.XposedModuleConfig;
 import com.blackbox.plugin.xposed.loader.LoadedXposedModule;
+import com.blackbox.plugin.xposed.loader.XposedFrameworkParentLoader;
 import com.blackbox.plugin.xposed.loader.XposedModuleRegistry;
 
 /**
@@ -210,13 +211,14 @@ public final class XposedSupport {
             XposedLog.stage(moduleId, XposedLog.HOOK,
                     "本次新增 hook 目标 0 个 —— 模块没有挂上任何 hook，"
                             + "检查上面的 loader 日志里有没有异常");
+            // 模块自己判断环境不合格时通常一声不响，唯一线索是它看到的类加载器链，
+            // 所以这里无条件打一行，供对照模块日志里的 "Unsupported class loader"。
+            XposedLog.stage(moduleId, XposedLog.LOADER,
+                    "模块可见的类加载器链："
+                            + XposedFrameworkParentLoader.describeChain(
+                                    module.getClassLoader()));
         }
 
-        if (module.getModuleClassLoader() != null) {
-            // 只打一行统计，不逐类打（模块动辄加载上万个类）
-            XposedLog.stage(moduleId, XposedLog.LOADER,
-                    module.getModuleClassLoader().getSummary());
-        }
         if (added > 0) {
             XposedLog.stage(moduleId, XposedLog.LOADER, "加载完成 " + apk.getName()
                     + "（scope: " + moduleConfig.getScope() + "）");
