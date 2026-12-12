@@ -56,7 +56,7 @@
 | `config/` | `XposedConfig`（内存模型）、`XposedConfigJson`（原样读写，**管理界面用它做读-改-写**）、`XposedConfigParser`（运行期解析，单条容错）、`XposedModuleConfig`、`XposedScope` |
 | `loader/` | `XposedModuleLoader`（读 `assets/xposed_init`、解 so、chmod、建 ClassLoader）、`XposedFrameworkParentLoader`（标准 `DexClassLoader` 的父加载器：只放行框架前缀，其余交给 BootClassLoader）、`XposedModuleRegistry`（只增不减）、`LoadedXposedModule` |
 | `hook/XposedHookEngine.java` | **唯一** import `xin.micro.blackbox.lsplant.*` 的插件类：`Member → 回调链`，`hookedMethodCount()` |
-| `manage/` | `XposedModuleManager`（导入 / 启停 / 删除 / 作用域，宿主 UI 不碰文件与 JSON）、`XposedModuleEntry`、`XposedModuleInspector`、`XposedApkMetadata`、`InstalledAppScanner`（枚举已装应用）、`ScopeAdvisor`（读 `assets/xposed_scope` + 扫 `classes.dex` 推推荐作用域）、`ScopePickerDialog`（作用域勾选界面） |
+| `manage/` | `XposedModuleManager`（导入 / 启停 / 删除 / 作用域，宿主 UI 不碰文件与 JSON）、`XposedModuleEntry`、`XposedModuleInspector`、`XposedApkMetadata`、`VirtualAppScanner`（扫虚拟树枚举 BlackBox 内已装应用）、`ScopeAdvisor`（读 `assets/xposed_scope` + 扫 `classes.dex` 推推荐作用域）、`ScopePickerDialog`（作用域勾选界面） |
 | `de/robv/android/xposed/**` | **模块侧 ABI**，包名故意保留原样：`XposedBridge` / `XposedHelpers` / `XSharedPreferences` / `XC_MethodHook` / `XC_MethodReplacement` / `XCallback` / `IXUnhook` / `XC_LoadPackage` / `XC_InitPackageResources` / `IXposedHookLoadPackage` / `IXposedHookZygoteInit` / `IXposedHookInitPackageResources` |
 
 > `de.robv.android.xposed.*` 的包名**不能改**：几乎每个现成 Xposed 模块都是
@@ -112,10 +112,10 @@ onLoad(PluginApi api)
 |---|---|
 | 顶部「安装模块 APK」 | `host.pickFile("*/*", callback)` → 弹框确认模块 ID（默认取文件名，`XposedModuleManager.deriveId`）→ `importModule(id, input)` |
 | 顶部「刷新」 | 重读 `config.json` 并重建列表 |
-| 点击某行 | 详情弹框：ID / 模块 API / 框架 API / 状态 / 作用域 / APK 大小；按钮「作用域」「复制」 |
+| 点击某行 | 详情弹框：ID / 模块 API / 框架 API / 状态 / 作用域 / 推荐应用的包名 / APK 大小；按钮「作用域」「复制」 |
 | 长按某行 | 删除确认（同时删 APK 与解压产物） |
 | 右侧开关 | `XposedModuleManager.setModuleEnabled(...)`；坏条目（APK 缺失 / 无效）不给切换 |
-| 详情里「作用域」 | 打开 `ScopePickerDialog`：已装应用列表（勾选）+ 手动输入框，带「推荐」「系统」标签 |
+| 详情里「作用域」 | 打开 `ScopePickerDialog`：BlackBox 内应用列表（勾选）+ 手动输入框，带「推荐」「无副本」标签 |
 | 安装时的模块 ID | `AlertDialog` 里 `EditText` 套一层带左右 padding 的 `FrameLayout`。**不要给 `EditText` 本身加水平 padding**：下划线按控件自身边界绘制，加 padding 只会把文字推离下划线 |
 
 列表行只显示名称 / `APK 文件名 + 作用域` / `API x · 启用状态` 三段 —— **不再显示 native .so
@@ -124,6 +124,19 @@ onLoad(PluginApi api)
 作用域界面的推荐标签**只是提示，绝不自动勾选**：`ScopeAdvisor` 的两个信号都不够可靠 ——
 `assets/xposed_scope` 是少数模块才有的非标准文件，扫 `classes.dex` 找 `L…;` 类描述符只能证明
 「模块引用了某个包」，模块完全可以 hook 一个自己并不作为作用域声明的包。让用户自己确认。
+详情里则会把这些推荐包名原样列出来，因为详情是排查「为什么没生效」时最先打开的地方。
+
+**作用域列表的来源是虚拟树，不是设备安装列表**：作用域决定模块要不要进某个访客进程，
+访客只能是 BlackBox 里装过的应用。设备装了但没导入 BlackBox 的包永远不会出现在访客进程里，
+列出来只会让用户选到永远不生效的条目。`VirtualAppScanner` 因此直接扫
+`<virtual>/data/app/<pkg>/`，并要求 `package.conf` 存在 —— 这与宿主
+`Settings.scanPackage()` 的判据一致（缺 `package.conf` 的目录会被当坏包删掉），
+所以列表与宿主「应用」页看到的完全相同。不走 `BPackageManager` 的原因有两个：它在
+`box-client` 里、运行期依赖服务进程，界面一旦在服务没起来时打开就会抛；而作用域只有
+「包名」一个维度，不需要按 userId 分组。显示名优先从虚拟树里的 `base.apk` 用
+`getPackageArchiveInfo` 读（必须把 `sourceDir`/`publicSourceDir` 指向副本，否则资源解析
+失败退回包名），读不到再退回宿主同名包。系统应用是**引用安装**，没有 `base.apk` 副本，
+行上标「无副本」。
 
 **`config.json` 损坏时弹框而不是显示空列表**：空列表会诱导用户重新导入、把原配置覆盖掉。
 

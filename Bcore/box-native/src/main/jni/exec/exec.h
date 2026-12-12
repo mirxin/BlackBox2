@@ -2,54 +2,57 @@
 #define BOX_EXEC_EXEC_H
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stddef.h>
 
-namespace box {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // exec 模块：execve hook、LD_PRELOAD shim 定位、envp 组装、可执行文件格式探测。
-class Exec {
-public:
-    struct ShimPaths {
-        char library[PATH_MAX];
-        char directory[PATH_MAX];
-    };
 
-    // 访客靠 shim(LD_PRELOAD) + shim 目录(LD_LIBRARY_PATH) + BOX_VPID 取回 clientconfig。
-    struct ExecEnvRequest {
-        char *const *envp;      // 调用方 envp，可为 nullptr
-        const char *guest_elf;  // 要加载的访客 ELF，可为 nullptr
-        bool inject_guest;      // 是否注入 shim 与 BOX_VPID
-        const ShimPaths *shim;  // 已定位的 shim，可为 nullptr
-    };
+typedef struct box_exec_shim_paths {
+    char library[PATH_MAX];
+    char directory[PATH_MAX];
+} box_exec_shim_paths_t;
 
-    enum class ExecFileKind {
-        kOther,   // 目录、普通数据文件、无 shebang 的脚本……
-        kScript,  // 以 "#!" 开头的脚本
-        kElf,     // ELF64
-    };
+// 访客靠 shim(LD_PRELOAD) + shim 目录(LD_LIBRARY_PATH) + BOX_VPID 取回 clientconfig。
+typedef struct box_exec_env_request {
+    char *const *envp;         // 调用方 envp，可为 NULL
+    const char *guest_elf;     // 要加载的访客 ELF，可为 NULL
+    bool inject_guest;         // 是否注入 shim 与 BOX_VPID
+    const box_exec_shim_paths_t *shim;  // 已定位的 shim，可为 NULL
+} box_exec_env_request_t;
 
-    struct ExecFileInfo {
-        ExecFileKind kind = ExecFileKind::kOther;
-        char interpreter[256] = {};
-        char argument[256] = {};
-    };
+typedef enum box_exec_file_kind {
+    BOX_EXEC_FILE_OTHER,   // 目录、普通数据文件、无 shebang 的脚本……
+    BOX_EXEC_FILE_SCRIPT,  // 以 "#!" 开头的脚本
+    BOX_EXEC_FILE_ELF,     // ELF64
+} box_exec_file_kind_t;
 
-    // nullptr 表示溢出或不可用，调用方沿用原 envp。
-    static char *const *build_exec_env(const ExecEnvRequest &request);
+typedef struct box_exec_file_info {
+    box_exec_file_kind_t kind;
+    char interpreter[256];
+    char argument[256];
+} box_exec_file_info_t;
 
-    static void resolve_guest_shim(const char *self_path, ShimPaths *out);
+// NULL 表示溢出或不可用，调用方沿用原 envp。
+char *const *box_exec_build_exec_env(const box_exec_env_request_t *request);
 
-    // path 是否在 shim 目录内。该目录是宿主真实路径，不能按虚拟根映射。
-    static bool is_shim_directory_path(const char *path, const ShimPaths &shim);
+void box_exec_resolve_guest_shim(const char *self_path, box_exec_shim_paths_t *out);
 
-    static void inspect_exec_file(const char *path, ExecFileInfo &info);
+// path 是否在 shim 目录内。该目录是宿主真实路径，不能按虚拟根映射。
+bool box_exec_is_shim_directory_path(const char *path, const box_exec_shim_paths_t *shim);
 
-    static bool is_elf_file_fast(const char *path);
+void box_exec_inspect_exec_file(const char *path, box_exec_file_info_t *info);
 
-    // 读 DT_RUNPATH（优先）或 DT_RPATH 原串（':' 未拆分），返回写入长度，无则 0。
-    static size_t read_elf_runpath_into(const char *path, char *out, size_t capacity);
-};
+bool box_exec_is_elf_file_fast(const char *path);
 
-}  // namespace box
+// 读 DT_RUNPATH（优先）或 DT_RPATH 原串（':' 未拆分），返回写入长度，无则 0。
+size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capacity);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BOX_EXEC_EXEC_H

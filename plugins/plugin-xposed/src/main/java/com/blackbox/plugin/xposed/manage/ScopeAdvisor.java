@@ -83,15 +83,15 @@ public final class ScopeAdvisor {
      * 计算推荐作用域。推荐结果只会落在 {@code apps} 里的包名上。
      *
      * @param apk  模块 APK
-     * @param apps 已安装应用
+     * @param apps BlackBox 内已安装的应用
      */
-    public static Suggestion suggest(File apk, List<InstalledAppScanner.AppEntry> apps) {
+    public static Suggestion suggest(File apk, List<VirtualAppScanner.AppEntry> apps) {
         Suggestion suggestion = new Suggestion();
         if (apk == null || !apk.isFile() || apps == null || apps.isEmpty()) {
             return suggestion;
         }
         Set<String> installed = new HashSet<>();
-        for (InstalledAppScanner.AppEntry app : apps) {
+        for (VirtualAppScanner.AppEntry app : apps) {
             installed.add(app.getPackageName());
         }
         ZipFile zipFile = null;

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,436 +17,422 @@
 #include <time.h>
 #include <utime.h>
 
-#include <string>
-
+#include "common/containers.h"
 #include "hook/hook.h"
 
-namespace box {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // io 层：guest 路径重定向、视图修正、以及对 libc 路径/元数据函数的整套 hook。
 //
-// 每个被 hook 的函数一个槽（Hook::Slot）：未发布时取到 nullptr，调用方走裸 syscall
-// 降级 —— 这些函数正被 inline hook，trampoline 没就位时调同名函数会重入。
-class Io {
-public:
-    // 被 hook 的 libc 函数原型。libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/__getcwd）在 arm64 不导出。
-    using OpenFunc = int (*)(const char *, int, ...);
-    using OpenAtFunc = int (*)(int, const char *, int, ...);
-    using OpenFortifyFunc = int (*)(const char *, int);
-    using OpenAtFortifyFunc = int (*)(int, const char *, int);
-    using FopenFunc = FILE *(*)(const char *, const char *);
-    using FreopenFunc = FILE *(*)(const char *, const char *, FILE *);
-    using CreatFunc = int (*)(const char *, mode_t);
-
-    using AccessFunc = int (*)(const char *, int);
-    using FaccessatFunc = int (*)(int, const char *, int, int);
-    using StatFunc = int (*)(const char *, struct stat *);
-    using LstatFunc = int (*)(const char *, struct stat *);
-    using FstatatFunc = int (*)(int, const char *, struct stat *, int);
-    using FstatFunc = int (*)(int, struct stat *);
-    using StatxFunc = int (*)(int, const char *, int, unsigned int, struct statx *);
-    using StatfsFunc = int (*)(const char *, struct statfs *);
-    using StatvfsFunc = int (*)(const char *, struct statvfs *);
-    using PathconfFunc = long (*)(const char *, int);
-
-    using OpendirFunc = DIR *(*)(const char *);
-    using ScandirFunc = int (*)(const char *, struct dirent ***,
-                                int (*)(const struct dirent *),
-                                int (*)(const struct dirent **, const struct dirent **));
-    using ScandiratFunc = int (*)(int, const char *, struct dirent ***,
-                                  int (*)(const struct dirent *),
-                                  int (*)(const struct dirent **, const struct dirent **));
-    using Getdents64Func = ssize_t (*)(int, void *, size_t);
-
-    using LinkFunc = int (*)(const char *, const char *);
-    using LinkatFunc = int (*)(int, const char *, int, const char *, int);
-    using SymlinkFunc = int (*)(const char *, const char *);
-    using SymlinkatFunc = int (*)(const char *, int, const char *);
-    using ReadlinkFunc = ssize_t (*)(const char *, char *, size_t);
-    using ReadlinkatFunc = ssize_t (*)(int, const char *, char *, size_t);
-    using ReadlinkChkFunc = ssize_t (*)(const char *, char *, size_t, size_t);
-    using ReadlinkatChkFunc = ssize_t (*)(int, const char *, char *, size_t, size_t);
-
-    using ChownFunc = int (*)(const char *, uid_t, gid_t);
-    using LchownFunc = int (*)(const char *, uid_t, gid_t);
-    using FchownatFunc = int (*)(int, const char *, uid_t, gid_t, int);
-    using UtimeFunc = int (*)(const char *, const struct utimbuf *);
-    using UtimesFunc = int (*)(const char *, const struct timeval[2]);
-    using LutimesFunc = int (*)(const char *, const struct timeval[2]);
-    using FutimesatFunc = int (*)(int, const char *, const struct timeval[2]);
-    using UtimensatFunc = int (*)(int, const char *, const struct timespec[2], int);
-    using TruncateFunc = int (*)(const char *, off64_t);
-
-    using UnlinkFunc = int (*)(const char *);
-    using UnlinkatFunc = int (*)(int, const char *, int);
-    using RemoveFunc = int (*)(const char *);
-    using RenameFunc = int (*)(const char *, const char *);
-    using RenameatFunc = int (*)(int, const char *, int, const char *);
-    using Renameat2Func = int (*)(int, const char *, int, const char *, unsigned int);
-    using MkdirFunc = int (*)(const char *, mode_t);
-    using MkdiratFunc = int (*)(int, const char *, mode_t);
-    using RmdirFunc = int (*)(const char *);
-    using MknodFunc = int (*)(const char *, mode_t, dev_t);
-    using MknodatFunc = int (*)(int, const char *, mode_t, dev_t);
-    using MkfifoFunc = int (*)(const char *, mode_t);
-    using MkfifoatFunc = int (*)(int, const char *, mode_t);
-
-    using ChmodFunc = int (*)(const char *, mode_t);
-    using FchmodFunc = int (*)(int, mode_t);
-    using FchmodatFunc = int (*)(int, const char *, mode_t, int);
-    using RealpathFunc = char *(*)(const char *, char *);
-
-    using MkstempFunc = int (*)(char *);
-    using MkostempFunc = int (*)(char *, int);
-    using MkstempsFunc = int (*)(char *, int);
-    using MkostempsFunc = int (*)(char *, int, int);
-    using MkdtempFunc = char *(*)(char *);
-    using MktempFunc = char *(*)(char *);
-
-    using MountFunc = int (*)(const char *, const char *, const char *, unsigned long,
-                              const void *);
-    using UmountFunc = int (*)(const char *);
-    using Umount2Func = int (*)(const char *, int);
-    using ChrootFunc = int (*)(const char *);
-    using AcctFunc = int (*)(const char *);
-    using SwaponFunc = int (*)(const char *, int);
-    using SwapoffFunc = int (*)(const char *);
-    using QuotactlFunc = int (*)(int, const char *, int, char *);
-
-    using GetxattrFunc = ssize_t (*)(const char *, const char *, void *, size_t);
-    using SetxattrFunc = ssize_t (*)(const char *, const char *, const void *, size_t, int);
-    using ListxattrFunc = ssize_t (*)(const char *, char *, size_t);
-    using RemovexattrFunc = int (*)(const char *, const char *);
-    using InotifyAddWatchFunc = int (*)(int, const char *, uint32_t);
-
-    // 被 hook 函数的槽：每个符号一个，安装时由 hook 层写入 trampoline。
-    static Hook::Slot g_open;
-    static Hook::Slot g_openat;
-    static Hook::Slot g_open_fortify;
-    static Hook::Slot g_openat_fortify;
-    static Hook::Slot g_fopen;
-    static Hook::Slot g_freopen;
-    static Hook::Slot g_creat;
-
-    static Hook::Slot g_open64;
-    static Hook::Slot g_openat64;
-    static Hook::Slot g_fopen64;
-    static Hook::Slot g_freopen64;
-    static Hook::Slot g_creat64;
-
-    static Hook::Slot g_access;
-    static Hook::Slot g_faccessat;
-    static Hook::Slot g_stat;
-    static Hook::Slot g_lstat;
-    static Hook::Slot g_fstatat;
-    static Hook::Slot g_fstat;
-    static Hook::Slot g_fstat64;
-    static Hook::Slot g_stat64;
-    static Hook::Slot g_lstat64;
-    static Hook::Slot g_fstatat64;
-    static Hook::Slot g_statx;
-    static Hook::Slot g_statfs;
-    static Hook::Slot g_statfs64;
-    static Hook::Slot g_statvfs;
-    static Hook::Slot g_statvfs64;
-    static Hook::Slot g_pathconf;
-
-    static Hook::Slot g_opendir;
-    static Hook::Slot g_scandir;
-    static Hook::Slot g_scandir64;
-    static Hook::Slot g_scandirat;
-    static Hook::Slot g_scandirat64;
-    static Hook::Slot g_getdents64;
-
-    static Hook::Slot g_link;
-    static Hook::Slot g_linkat;
-    static Hook::Slot g_symlink;
-    static Hook::Slot g_symlinkat;
-    static Hook::Slot g_readlink;
-    static Hook::Slot g_readlinkat;
-    static Hook::Slot g_readlink_chk;
-    static Hook::Slot g_readlinkat_chk;
-
-    static Hook::Slot g_chown;
-    static Hook::Slot g_lchown;
-    static Hook::Slot g_fchownat;
-    static Hook::Slot g_utime;
-    static Hook::Slot g_utimes;
-    static Hook::Slot g_lutimes;
-    static Hook::Slot g_futimesat;
-    static Hook::Slot g_utimensat;
-    static Hook::Slot g_truncate;
-    static Hook::Slot g_truncate_legacy;
-
-    static Hook::Slot g_unlink;
-    static Hook::Slot g_unlinkat;
-    static Hook::Slot g_remove;
-    static Hook::Slot g_rename;
-    static Hook::Slot g_renameat;
-    static Hook::Slot g_renameat2;
-    static Hook::Slot g_mkdir;
-    static Hook::Slot g_mkdirat;
-    static Hook::Slot g_rmdir;
-    static Hook::Slot g_mknod;
-    static Hook::Slot g_mknodat;
-    static Hook::Slot g_mkfifo;
-    static Hook::Slot g_mkfifoat;
-
-    static Hook::Slot g_chmod;
-    static Hook::Slot g_fchmod;
-    static Hook::Slot g_fchmodat;
-    static Hook::Slot g_realpath;
-
-    static Hook::Slot g_mkstemp;
-    static Hook::Slot g_mkostemp;
-    static Hook::Slot g_mkstemps;
-    static Hook::Slot g_mkostemps;
-    static Hook::Slot g_mkdtemp;
-    static Hook::Slot g_mktemp;
-    static Hook::Slot g_mkstemp64;
-    static Hook::Slot g_mkostemp64;
-    static Hook::Slot g_mkstemps64;
-    static Hook::Slot g_mkostemps64;
-
-    static Hook::Slot g_mount;
-    static Hook::Slot g_umount;
-    static Hook::Slot g_umount2;
-    static Hook::Slot g_chroot;
-    static Hook::Slot g_acct;
-    static Hook::Slot g_swapon;
-    static Hook::Slot g_swapoff;
-    static Hook::Slot g_quotactl;
-
-    static Hook::Slot g_chdir;
-    static Hook::Slot g_getcwd;
-    static Hook::Slot g_getcwd_chk;
-
-    static Hook::Slot g_getxattr;
-    static Hook::Slot g_lgetxattr;
-    static Hook::Slot g_setxattr;
-    static Hook::Slot g_lsetxattr;
-    static Hook::Slot g_listxattr;
-    static Hook::Slot g_llistxattr;
-    static Hook::Slot g_removexattr;
-    static Hook::Slot g_lremovexattr;
-    static Hook::Slot g_inotify_add_watch;
-
-    static Hook::Slot g_execve;
-
-    static void set_redirect_user_id(int user_id);
-    static void set_internal_directory_prefix(const char *prefix);
-    static void set_external_directory_prefix(const char *prefix);
-    static void set_host_package_name(const char *package);
-    // 本进程虚拟号（来自 link 的 clientconfig），execve 时写进子进程的 BOX_VPID。
-    static void set_vpid(int vpid);
-
-    struct RedirectSnapshot {
-        int user_id;
-        int vpid;
-        char internal_prefix[PATH_MAX];
-        char external_prefix[PATH_MAX];
-        char host_package[256];
-    };
-
-    static const RedirectSnapshot *redirect_snapshot();
-    static void refresh_redirect_snapshot();
-
-    // 命中写 storage 并返回其内容。会 malloc，**不能在 vfork 子进程里用**。
-    static const char *apply_redirect(const char *path, std::string &storage);
-
-    // vfork 安全：线程局部槽池，零分配零加锁；槽位只 8 个且会被覆盖，跨深层调用长期保存须用 std::string 版。
-    static const char *apply_redirect_buf(const char *path);
-
-    struct AtPathView {
-        int dirfd = AT_FDCWD;
-        const char *original = nullptr;
-        const char *mapped = nullptr;
-
-        const char *path() const { return mapped != nullptr ? mapped : original; }
-    };
-
-    static AtPathView redirect_at_path_buf(int dirfd, const char *pathname);
-
-    static const char *apply_redirect_into(const char *path, char *out, size_t out_size);
-    static const char *reverse_redirect_into(const char *path, char *out, size_t out_size);
-    static bool is_virtual_path(const char *path);
-
-    // guest → 真实路径映射（纯函数）。与 PathRedirect.java 一一对应，必须同步修改。
-    static bool map_guest_path(const char *absolute_path, const RedirectSnapshot &config,
-                               char *out, size_t out_size);
-
-    static bool path_is_virtual_under(const char *path, const RedirectSnapshot &config);
-
-    static const char *reverse_map_path(const char *path, const RedirectSnapshot &config,
-                                        char *out, size_t out_size);
-
-    // dirfd + 相对路径 → guest 视角绝对路径。全程只用裸 syscall 与反向重定向，不重入 libc。
-    static bool resolve_at_path_into(int dirfd, const char *pathname, char *out, size_t out_size);
-
-    static mode_t take_open_mode(int flags, va_list args) {
-        if (flags & (O_CREAT | O_TMPFILE)) {
-            return static_cast<mode_t>(va_arg(args, int));
-        }
-        return 0;
-    }
-
-    static int open_flags_from_fopen_mode(const char *mode);
-
-    // 无 trampoline 时的 realpath：拼绝对路径并归一化，不解析符号链接、不校验存在性。
-    static char *fallback_realpath(const char *path, char *resolved);
-
-    // open 家族的最后一道改写：映射之后、下发内核之前替换路径。唯一注册者是 crc（把对 libc.so / libart.so 的只读打开换成内存镜像）。
-    // path 是映射后即将下发的路径。nullptr 不改写；非 nullptr 需在本调用内有效。
-    using OpenPathFilter = const char *(*)(const char *path, int flags);
-
-    static void set_open_path_filter(OpenPathFilter filter);
-
-    static const char *filter_open_path(const char *path, int flags);
-
-    // 内核对象身份的视图修正，唯一注册者是 crc：只读 open 被换内容镜像后，fd 的 st_size / st_ino / readlink 路径任一处对不上即被判定伪造。
-    using FdStatFilter = bool (*)(int fd, struct stat *info);
-    using FdStatxFilter = bool (*)(int fd, struct statx *info);
-
-    using PathViewFilter = const char *(*)(const char *path);
-
-    using DirentHideFilter = bool (*)(const char *name);
-
-    static void set_fd_stat_filter(FdStatFilter filter);
-    static void set_fd_statx_filter(FdStatxFilter filter);
-    static void set_path_view_filter(PathViewFilter filter);
-    static void set_dirent_hide_filter(DirentHideFilter filter);
-
-    static bool filter_fd_stat(int fd, struct stat *info);
-    static bool filter_fd_statx(int fd, struct statx *info);
-    static const char *filter_path_view(const char *path);
-
-    // 原地压缩 getdents64 结果并返回新长度。返回 0 = 这批全隐藏，必须再读一次，不能当 EOF。
-    static size_t filter_dirent_buffer(void *buffer, size_t length);
-
-    static constexpr int kDirentFilterRetries = 8;
-
-    static int hooked_open(const char *pathname, int flags, ...);
-    static int hooked_openat(int dirfd, const char *pathname, int flags, ...);
-    // FORTIFY 版：flags 含 O_CREAT/O_TMPFILE 时 libc 直接 __fortify_fatal，故无 mode。
-    static int hooked_open_fortify(const char *pathname, int flags);
-    static int hooked_openat_fortify(int dirfd, const char *pathname, int flags);
-    static FILE *hooked_fopen(const char *pathname, const char *mode);
-    static FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream);
-    static int hooked_creat(const char *pathname, mode_t mode);
-
-    static int hooked_access(const char *pathname, int mode);
-    static int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags);
-    static int hooked_stat(const char *pathname, struct stat *buf);
-    static int hooked_lstat(const char *pathname, struct stat *buf);
-    static int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
-    static int hooked_fstat(int fd, struct stat *buf);
-    static int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
-                            struct statx *buf);
-    static int hooked_statfs(const char *pathname, struct statfs *buf);
-    static int hooked_statvfs(const char *pathname, struct statvfs *buf);
-    static long hooked_pathconf(const char *pathname, int name);
-
-    static DIR *hooked_opendir(const char *pathname);
-    static int hooked_scandir(const char *pathname, struct dirent ***name_list,
-                              int (*filter)(const struct dirent *),
-                              int (*compar)(const struct dirent **, const struct dirent **));
-    static int hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
-                                int (*filter)(const struct dirent *),
-                                int (*compar)(const struct dirent **, const struct dirent **));
-    static ssize_t hooked_getdents64(int fd, void *dirp, size_t count);
-
-    static int hooked_link(const char *oldpath, const char *newpath);
-    static int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd,
-                             const char *newpath, int flags);
-    static int hooked_symlink(const char *target, const char *linkpath);
-    static int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath);
-    static ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz);
-    static ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
-    static ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz,
-                                       size_t buflen);
-    static ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf,
-                                         size_t bufsiz, size_t buflen);
-
-    static int hooked_chown(const char *pathname, uid_t owner, gid_t group);
-    static int hooked_lchown(const char *pathname, uid_t owner, gid_t group);
-    static int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
-                               int flags);
-    static int hooked_utime(const char *pathname, const struct utimbuf *times);
-    static int hooked_utimes(const char *pathname, const struct timeval times[2]);
-    static int hooked_lutimes(const char *pathname, const struct timeval times[2]);
-    static int hooked_futimesat(int dirfd, const char *pathname,
-                                const struct timeval times[2]);
-    static int hooked_utimensat(int dirfd, const char *pathname,
-                                const struct timespec times[2], int flags);
-    static int hooked_truncate(const char *pathname, off64_t length);
-
-    static int hooked_unlink(const char *pathname);
-    static int hooked_unlinkat(int dirfd, const char *pathname, int flags);
-    static int hooked_remove(const char *pathname);
-    static int hooked_rename(const char *oldpath, const char *newpath);
-    static int hooked_renameat(int olddirfd, const char *oldpath, int newdirfd,
-                               const char *newpath);
-    static int hooked_renameat2(int olddirfd, const char *oldpath, int newdirfd,
-                                const char *newpath, unsigned int flags);
-    static int hooked_mkdir(const char *pathname, mode_t mode);
-    static int hooked_mkdirat(int dirfd, const char *pathname, mode_t mode);
-    static int hooked_rmdir(const char *pathname);
-    static int hooked_mknod(const char *pathname, mode_t mode, dev_t dev);
-    static int hooked_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev);
-    static int hooked_mkfifo(const char *pathname, mode_t mode);
-    static int hooked_mkfifoat(int dirfd, const char *pathname, mode_t mode);
-
-    static int hooked_chmod(const char *pathname, mode_t mode);
-    static int hooked_fchmod(int fd, mode_t mode);
-    static int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
-    static char *hooked_realpath(const char *path, char *resolved);
-
-    static int hooked_mkstemp(char *path_template);
-    static int hooked_mkostemp(char *path_template, int flags);
-    static int hooked_mkstemps(char *path_template, int suffix_length);
-    static int hooked_mkostemps(char *path_template, int suffix_length, int flags);
-    static char *hooked_mkdtemp(char *path_template);
-    static char *hooked_mktemp(char *path_template);
-
-    static int hooked_mount(const char *source, const char *target, const char *filesystem_type,
-                            unsigned long flags, const void *data);
-    static int hooked_umount(const char *target);
-    static int hooked_umount2(const char *target, int flags);
-    static int hooked_chroot(const char *path);
-    static int hooked_acct(const char *pathname);
-    static int hooked_swapon(const char *path, int flags);
-    static int hooked_swapoff(const char *path);
-    static int hooked_quotactl(int cmd, const char *special, int id, char *addr);
-
-    static int hooked_chdir(const char *pathname);
-    static char *hooked_getcwd(char *buf, size_t size);
-    static char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen);
-
-    static ssize_t hooked_getxattr(const char *pathname, const char *name, void *value,
-                                   size_t size);
-    static ssize_t hooked_lgetxattr(const char *pathname, const char *name, void *value,
-                                    size_t size);
-    static ssize_t hooked_setxattr(const char *pathname, const char *name, const void *value,
-                                   size_t size, int flags);
-    static ssize_t hooked_lsetxattr(const char *pathname, const char *name, const void *value,
-                                    size_t size, int flags);
-    static ssize_t hooked_listxattr(const char *pathname, char *list, size_t size);
-    static ssize_t hooked_llistxattr(const char *pathname, char *list, size_t size);
-    static int hooked_removexattr(const char *pathname, const char *name);
-    static int hooked_lremovexattr(const char *pathname, const char *name);
-    static int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
-
-    static int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
-    // 装 hook 前调一次：定位 shim、发布快照（execve 在 vfork 子进程里不能分配/取锁）。
-    static void prepare_exec_hook();
-
-    static void init_file_redirect_hooks();
-
-    // preload 入口。重定向配置由 link 先行写入快照，这里不读环境变量。
-    static void preload_init();
-
-};
-
-}  // namespace box
+// 每个被 hook 的函数一个槽（box_hook_slot_t）：未发布时取到 NULL，调用方走裸
+// syscall 降级 —— 这些函数正被 inline hook，trampoline 没就位时调同名函数会重入。
+
+// 被 hook 的 libc 函数原型。libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/
+// __getcwd）在 arm64 不导出。
+typedef int (*box_io_open_fn)(const char *, int, ...);
+typedef int (*box_io_openat_fn)(int, const char *, int, ...);
+typedef int (*box_io_open_fortify_fn)(const char *, int);
+typedef int (*box_io_openat_fortify_fn)(int, const char *, int);
+typedef FILE *(*box_io_fopen_fn)(const char *, const char *);
+typedef FILE *(*box_io_freopen_fn)(const char *, const char *, FILE *);
+typedef int (*box_io_creat_fn)(const char *, mode_t);
+
+typedef int (*box_io_access_fn)(const char *, int);
+typedef int (*box_io_faccessat_fn)(int, const char *, int, int);
+typedef int (*box_io_stat_fn)(const char *, struct stat *);
+typedef int (*box_io_fstatat_fn)(int, const char *, struct stat *, int);
+typedef int (*box_io_fstat_fn)(int, struct stat *);
+typedef int (*box_io_statx_fn)(int, const char *, int, unsigned int, struct statx *);
+typedef int (*box_io_statfs_fn)(const char *, struct statfs *);
+typedef int (*box_io_statvfs_fn)(const char *, struct statvfs *);
+typedef long (*box_io_pathconf_fn)(const char *, int);
+
+typedef DIR *(*box_io_opendir_fn)(const char *);
+typedef int (*box_io_scandir_fn)(const char *, struct dirent ***,
+                                 int (*)(const struct dirent *),
+                                 int (*)(const struct dirent **, const struct dirent **));
+typedef int (*box_io_scandirat_fn)(int, const char *, struct dirent ***,
+                                   int (*)(const struct dirent *),
+                                   int (*)(const struct dirent **, const struct dirent **));
+typedef ssize_t (*box_io_getdents64_fn)(int, void *, size_t);
+
+typedef int (*box_io_link_fn)(const char *, const char *);
+typedef int (*box_io_linkat_fn)(int, const char *, int, const char *, int);
+typedef int (*box_io_symlink_fn)(const char *, const char *);
+typedef int (*box_io_symlinkat_fn)(const char *, int, const char *);
+typedef ssize_t (*box_io_readlink_fn)(const char *, char *, size_t);
+typedef ssize_t (*box_io_readlinkat_fn)(int, const char *, char *, size_t);
+typedef ssize_t (*box_io_readlink_chk_fn)(const char *, char *, size_t, size_t);
+typedef ssize_t (*box_io_readlinkat_chk_fn)(int, const char *, char *, size_t, size_t);
+
+typedef int (*box_io_chown_fn)(const char *, uid_t, gid_t);
+typedef int (*box_io_fchownat_fn)(int, const char *, uid_t, gid_t, int);
+typedef int (*box_io_utime_fn)(const char *, const struct utimbuf *);
+typedef int (*box_io_utimes_fn)(const char *, const struct timeval[2]);
+typedef int (*box_io_futimesat_fn)(int, const char *, const struct timeval[2]);
+typedef int (*box_io_utimensat_fn)(int, const char *, const struct timespec[2], int);
+typedef int (*box_io_truncate_fn)(const char *, off64_t);
+
+typedef int (*box_io_unlink_fn)(const char *);
+typedef int (*box_io_unlinkat_fn)(int, const char *, int);
+typedef int (*box_io_rename_fn)(const char *, const char *);
+typedef int (*box_io_renameat_fn)(int, const char *, int, const char *);
+typedef int (*box_io_renameat2_fn)(int, const char *, int, const char *, unsigned int);
+typedef int (*box_io_mkdir_fn)(const char *, mode_t);
+typedef int (*box_io_mkdirat_fn)(int, const char *, mode_t);
+typedef int (*box_io_rmdir_fn)(const char *);
+typedef int (*box_io_mknod_fn)(const char *, mode_t, dev_t);
+typedef int (*box_io_mknodat_fn)(int, const char *, mode_t, dev_t);
+typedef int (*box_io_mkfifo_fn)(const char *, mode_t);
+typedef int (*box_io_mkfifoat_fn)(int, const char *, mode_t);
+
+typedef int (*box_io_chmod_fn)(const char *, mode_t);
+typedef int (*box_io_fchmod_fn)(int, mode_t);
+typedef int (*box_io_fchmodat_fn)(int, const char *, mode_t, int);
+typedef char *(*box_io_realpath_fn)(const char *, char *);
+
+typedef int (*box_io_mkstemp_fn)(char *);
+typedef int (*box_io_mkostemp_fn)(char *, int);
+typedef int (*box_io_mkstemps_fn)(char *, int);
+typedef int (*box_io_mkostemps_fn)(char *, int, int);
+typedef char *(*box_io_mkdtemp_fn)(char *);
+typedef char *(*box_io_mktemp_fn)(char *);
+
+typedef int (*box_io_mount_fn)(const char *, const char *, const char *, unsigned long,
+                               const void *);
+typedef int (*box_io_umount_fn)(const char *);
+typedef int (*box_io_umount2_fn)(const char *, int);
+typedef int (*box_io_chroot_fn)(const char *);
+typedef int (*box_io_acct_fn)(const char *);
+typedef int (*box_io_swapon_fn)(const char *, int);
+typedef int (*box_io_swapoff_fn)(const char *);
+typedef int (*box_io_quotactl_fn)(int, const char *, int, char *);
+
+typedef ssize_t (*box_io_getxattr_fn)(const char *, const char *, void *, size_t);
+typedef ssize_t (*box_io_setxattr_fn)(const char *, const char *, const void *, size_t, int);
+typedef ssize_t (*box_io_listxattr_fn)(const char *, char *, size_t);
+typedef int (*box_io_removexattr_fn)(const char *, const char *);
+typedef int (*box_io_inotify_add_watch_fn)(int, const char *, uint32_t);
+
+// 被 hook 函数的槽：每个符号一个，安装时由 hook 层写入 trampoline。
+extern box_hook_slot_t g_io_open;
+extern box_hook_slot_t g_io_openat;
+extern box_hook_slot_t g_io_open_fortify;
+extern box_hook_slot_t g_io_openat_fortify;
+extern box_hook_slot_t g_io_fopen;
+extern box_hook_slot_t g_io_freopen;
+extern box_hook_slot_t g_io_creat;
+
+extern box_hook_slot_t g_io_open64;
+extern box_hook_slot_t g_io_openat64;
+extern box_hook_slot_t g_io_fopen64;
+extern box_hook_slot_t g_io_freopen64;
+extern box_hook_slot_t g_io_creat64;
+
+extern box_hook_slot_t g_io_access;
+extern box_hook_slot_t g_io_faccessat;
+extern box_hook_slot_t g_io_stat;
+extern box_hook_slot_t g_io_lstat;
+extern box_hook_slot_t g_io_fstatat;
+extern box_hook_slot_t g_io_fstat;
+extern box_hook_slot_t g_io_fstat64;
+extern box_hook_slot_t g_io_stat64;
+extern box_hook_slot_t g_io_lstat64;
+extern box_hook_slot_t g_io_fstatat64;
+extern box_hook_slot_t g_io_statx;
+extern box_hook_slot_t g_io_statfs;
+extern box_hook_slot_t g_io_statfs64;
+extern box_hook_slot_t g_io_statvfs;
+extern box_hook_slot_t g_io_statvfs64;
+extern box_hook_slot_t g_io_pathconf;
+
+extern box_hook_slot_t g_io_opendir;
+extern box_hook_slot_t g_io_scandir;
+extern box_hook_slot_t g_io_scandir64;
+extern box_hook_slot_t g_io_scandirat;
+extern box_hook_slot_t g_io_scandirat64;
+extern box_hook_slot_t g_io_getdents64;
+
+extern box_hook_slot_t g_io_link;
+extern box_hook_slot_t g_io_linkat;
+extern box_hook_slot_t g_io_symlink;
+extern box_hook_slot_t g_io_symlinkat;
+extern box_hook_slot_t g_io_readlink;
+extern box_hook_slot_t g_io_readlinkat;
+extern box_hook_slot_t g_io_readlink_chk;
+extern box_hook_slot_t g_io_readlinkat_chk;
+
+extern box_hook_slot_t g_io_chown;
+extern box_hook_slot_t g_io_lchown;
+extern box_hook_slot_t g_io_fchownat;
+extern box_hook_slot_t g_io_utime;
+extern box_hook_slot_t g_io_utimes;
+extern box_hook_slot_t g_io_lutimes;
+extern box_hook_slot_t g_io_futimesat;
+extern box_hook_slot_t g_io_utimensat;
+extern box_hook_slot_t g_io_truncate;
+extern box_hook_slot_t g_io_truncate_legacy;
+
+extern box_hook_slot_t g_io_unlink;
+extern box_hook_slot_t g_io_unlinkat;
+extern box_hook_slot_t g_io_remove;
+extern box_hook_slot_t g_io_rename;
+extern box_hook_slot_t g_io_renameat;
+extern box_hook_slot_t g_io_renameat2;
+extern box_hook_slot_t g_io_mkdir;
+extern box_hook_slot_t g_io_mkdirat;
+extern box_hook_slot_t g_io_rmdir;
+extern box_hook_slot_t g_io_mknod;
+extern box_hook_slot_t g_io_mknodat;
+extern box_hook_slot_t g_io_mkfifo;
+extern box_hook_slot_t g_io_mkfifoat;
+
+extern box_hook_slot_t g_io_chmod;
+extern box_hook_slot_t g_io_fchmod;
+extern box_hook_slot_t g_io_fchmodat;
+extern box_hook_slot_t g_io_realpath;
+
+extern box_hook_slot_t g_io_mkstemp;
+extern box_hook_slot_t g_io_mkostemp;
+extern box_hook_slot_t g_io_mkstemps;
+extern box_hook_slot_t g_io_mkostemps;
+extern box_hook_slot_t g_io_mkdtemp;
+extern box_hook_slot_t g_io_mktemp;
+extern box_hook_slot_t g_io_mkstemp64;
+extern box_hook_slot_t g_io_mkostemp64;
+extern box_hook_slot_t g_io_mkstemps64;
+extern box_hook_slot_t g_io_mkostemps64;
+
+extern box_hook_slot_t g_io_mount;
+extern box_hook_slot_t g_io_umount;
+extern box_hook_slot_t g_io_umount2;
+extern box_hook_slot_t g_io_chroot;
+extern box_hook_slot_t g_io_acct;
+extern box_hook_slot_t g_io_swapon;
+extern box_hook_slot_t g_io_swapoff;
+extern box_hook_slot_t g_io_quotactl;
+
+extern box_hook_slot_t g_io_chdir;
+extern box_hook_slot_t g_io_getcwd;
+extern box_hook_slot_t g_io_getcwd_chk;
+
+extern box_hook_slot_t g_io_getxattr;
+extern box_hook_slot_t g_io_lgetxattr;
+extern box_hook_slot_t g_io_setxattr;
+extern box_hook_slot_t g_io_lsetxattr;
+extern box_hook_slot_t g_io_listxattr;
+extern box_hook_slot_t g_io_llistxattr;
+extern box_hook_slot_t g_io_removexattr;
+extern box_hook_slot_t g_io_lremovexattr;
+extern box_hook_slot_t g_io_inotify_add_watch;
+
+extern box_hook_slot_t g_io_execve;
+
+void box_io_set_redirect_user_id(int user_id);
+void box_io_set_internal_directory_prefix(const char *prefix);
+void box_io_set_external_directory_prefix(const char *prefix);
+void box_io_set_host_package_name(const char *package);
+// 本进程虚拟号（来自 link 的 clientconfig），execve 时写进子进程的 BOX_VPID。
+void box_io_set_vpid(int vpid);
+
+typedef struct box_io_redirect_snapshot {
+    int user_id;
+    int vpid;
+    char internal_prefix[PATH_MAX];
+    char external_prefix[PATH_MAX];
+    char host_package[256];
+} box_io_redirect_snapshot_t;
+
+const box_io_redirect_snapshot_t *box_io_redirect_snapshot(void);
+void box_io_refresh_redirect_snapshot(void);
+
+// 命中写 storage 并返回其内容。会 malloc，**不能在 vfork 子进程里用**。
+const char *box_io_apply_redirect(const char *path, box_buf_t *storage);
+
+// vfork 安全：线程局部槽池，零分配零加锁；槽位只 8 个且会被覆盖，跨深层调用长期
+// 保存须用 box_buf_t 版。
+const char *box_io_apply_redirect_buf(const char *path);
+
+typedef struct box_io_at_path_view {
+    int dirfd;
+    const char *original;
+    const char *mapped;
+} box_io_at_path_view_t;
+
+// 取 view 里最终该用的路径（mapped 优先）。
+const char *box_io_at_path_view_path(const box_io_at_path_view_t *view);
+
+box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathname);
+
+const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_size);
+const char *box_io_reverse_redirect_into(const char *path, char *out, size_t out_size);
+bool box_io_is_virtual_path(const char *path);
+
+// guest → 真实路径映射（纯函数）。与 PathRedirect.java 一一对应，必须同步修改。
+bool box_io_map_guest_path(const char *absolute_path, const box_io_redirect_snapshot_t *config,
+                           char *out, size_t out_size);
+
+bool box_io_path_is_virtual_under(const char *path, const box_io_redirect_snapshot_t *config);
+
+const char *box_io_reverse_map_path(const char *path, const box_io_redirect_snapshot_t *config,
+                                    char *out, size_t out_size);
+
+// dirfd + 相对路径 → guest 视角绝对路径。全程只用裸 syscall 与反向重定向，不重入 libc。
+bool box_io_resolve_at_path_into(int dirfd, const char *pathname, char *out, size_t out_size);
+
+mode_t box_io_take_open_mode(int flags, va_list args);
+
+int box_io_open_flags_from_fopen_mode(const char *mode);
+
+// 无 trampoline 时的 realpath：拼绝对路径并归一化，不解析符号链接、不校验存在性。
+char *box_io_fallback_realpath(const char *path, char *resolved);
+
+// open 家族的最后一道改写：映射之后、下发内核之前替换路径。唯一注册者是 crc（把对
+// libc.so / libart.so 的只读打开换成内存镜像）。
+// path 是映射后即将下发的路径。NULL 不改写；非 NULL 需在本调用内有效。
+typedef const char *(*box_io_open_path_filter_t)(const char *path, int flags);
+void box_io_set_open_path_filter(box_io_open_path_filter_t filter);
+const char *box_io_filter_open_path(const char *path, int flags);
+
+// 内核对象身份的视图修正，唯一注册者是 crc：只读 open 被换内容镜像后，fd 的
+// st_size / st_ino / readlink 路径任一处对不上即被判定伪造。
+typedef bool (*box_io_fd_stat_filter_t)(int fd, struct stat *info);
+typedef bool (*box_io_fd_statx_filter_t)(int fd, struct statx *info);
+typedef const char *(*box_io_path_view_filter_t)(const char *path);
+typedef bool (*box_io_dirent_hide_filter_t)(const char *name);
+
+void box_io_set_fd_stat_filter(box_io_fd_stat_filter_t filter);
+void box_io_set_fd_statx_filter(box_io_fd_statx_filter_t filter);
+void box_io_set_path_view_filter(box_io_path_view_filter_t filter);
+void box_io_set_dirent_hide_filter(box_io_dirent_hide_filter_t filter);
+
+bool box_io_filter_fd_stat(int fd, struct stat *info);
+bool box_io_filter_fd_statx(int fd, struct statx *info);
+const char *box_io_filter_path_view(const char *path);
+
+// 原地压缩 getdents64 结果并返回新长度。返回 0 = 这批全隐藏，必须再读一次，不能当 EOF。
+size_t box_io_filter_dirent_buffer(void *buffer, size_t length);
+
+#define BOX_IO_DIRENT_FILTER_RETRIES 8
+
+int hooked_open(const char *pathname, int flags, ...);
+int hooked_openat(int dirfd, const char *pathname, int flags, ...);
+// FORTIFY 版：flags 含 O_CREAT/O_TMPFILE 时 libc 直接 __fortify_fatal，故无 mode。
+int hooked_open_fortify(const char *pathname, int flags);
+int hooked_openat_fortify(int dirfd, const char *pathname, int flags);
+FILE *hooked_fopen(const char *pathname, const char *mode);
+FILE *hooked_freopen(const char *pathname, const char *mode, FILE *stream);
+int hooked_creat(const char *pathname, mode_t mode);
+
+int hooked_access(const char *pathname, int mode);
+int hooked_faccessat(int dirfd, const char *pathname, int mode, int flags);
+int hooked_stat(const char *pathname, struct stat *buf);
+int hooked_lstat(const char *pathname, struct stat *buf);
+int hooked_fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
+int hooked_fstat(int fd, struct stat *buf);
+int hooked_statx(int dirfd, const char *pathname, int flags, unsigned int mask,
+                 struct statx *buf);
+int hooked_statfs(const char *pathname, struct statfs *buf);
+int hooked_statvfs(const char *pathname, struct statvfs *buf);
+long hooked_pathconf(const char *pathname, int name);
+
+DIR *hooked_opendir(const char *pathname);
+int hooked_scandir(const char *pathname, struct dirent ***name_list,
+                   int (*filter)(const struct dirent *),
+                   int (*compar)(const struct dirent **, const struct dirent **));
+int hooked_scandirat(int dirfd, const char *pathname, struct dirent ***name_list,
+                     int (*filter)(const struct dirent *),
+                     int (*compar)(const struct dirent **, const struct dirent **));
+ssize_t hooked_getdents64(int fd, void *dirp, size_t count);
+
+int hooked_link(const char *oldpath, const char *newpath);
+int hooked_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+                  int flags);
+int hooked_symlink(const char *target, const char *linkpath);
+int hooked_symlinkat(const char *target, int newdirfd, const char *linkpath);
+ssize_t hooked_readlink(const char *pathname, char *buf, size_t bufsiz);
+ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
+ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz, size_t buflen);
+ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf, size_t bufsiz,
+                              size_t buflen);
+
+int hooked_chown(const char *pathname, uid_t owner, gid_t group);
+int hooked_lchown(const char *pathname, uid_t owner, gid_t group);
+int hooked_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags);
+int hooked_utime(const char *pathname, const struct utimbuf *times);
+int hooked_utimes(const char *pathname, const struct timeval times[2]);
+int hooked_lutimes(const char *pathname, const struct timeval times[2]);
+int hooked_futimesat(int dirfd, const char *pathname, const struct timeval times[2]);
+int hooked_utimensat(int dirfd, const char *pathname, const struct timespec times[2],
+                     int flags);
+int hooked_truncate(const char *pathname, off64_t length);
+
+int hooked_unlink(const char *pathname);
+int hooked_unlinkat(int dirfd, const char *pathname, int flags);
+int hooked_remove(const char *pathname);
+int hooked_rename(const char *oldpath, const char *newpath);
+int hooked_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
+int hooked_renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+                     unsigned int flags);
+int hooked_mkdir(const char *pathname, mode_t mode);
+int hooked_mkdirat(int dirfd, const char *pathname, mode_t mode);
+int hooked_rmdir(const char *pathname);
+int hooked_mknod(const char *pathname, mode_t mode, dev_t dev);
+int hooked_mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev);
+int hooked_mkfifo(const char *pathname, mode_t mode);
+int hooked_mkfifoat(int dirfd, const char *pathname, mode_t mode);
+
+int hooked_chmod(const char *pathname, mode_t mode);
+int hooked_fchmod(int fd, mode_t mode);
+int hooked_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
+char *hooked_realpath(const char *path, char *resolved);
+
+int hooked_mkstemp(char *path_template);
+int hooked_mkostemp(char *path_template, int flags);
+int hooked_mkstemps(char *path_template, int suffix_length);
+int hooked_mkostemps(char *path_template, int suffix_length, int flags);
+char *hooked_mkdtemp(char *path_template);
+char *hooked_mktemp(char *path_template);
+
+int hooked_mount(const char *source, const char *target, const char *filesystem_type,
+                 unsigned long flags, const void *data);
+int hooked_umount(const char *target);
+int hooked_umount2(const char *target, int flags);
+int hooked_chroot(const char *path);
+int hooked_acct(const char *pathname);
+int hooked_swapon(const char *path, int flags);
+int hooked_swapoff(const char *path);
+int hooked_quotactl(int cmd, const char *special, int id, char *addr);
+
+int hooked_chdir(const char *pathname);
+char *hooked_getcwd(char *buf, size_t size);
+char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen);
+
+ssize_t hooked_getxattr(const char *pathname, const char *name, void *value, size_t size);
+ssize_t hooked_lgetxattr(const char *pathname, const char *name, void *value, size_t size);
+ssize_t hooked_setxattr(const char *pathname, const char *name, const void *value, size_t size,
+                        int flags);
+ssize_t hooked_lsetxattr(const char *pathname, const char *name, const void *value, size_t size,
+                         int flags);
+ssize_t hooked_listxattr(const char *pathname, char *list, size_t size);
+ssize_t hooked_llistxattr(const char *pathname, char *list, size_t size);
+int hooked_removexattr(const char *pathname, const char *name);
+int hooked_lremovexattr(const char *pathname, const char *name);
+int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
+
+int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
+// 装 hook 前调一次：定位 shim、发布快照（execve 在 vfork 子进程里不能分配/取锁）。
+void box_io_prepare_exec_hook(void);
+
+void box_io_init_file_redirect_hooks(void);
+
+// preload 入口。重定向配置由 link 先行写入快照，这里不读环境变量。
+void box_io_preload_init(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BOX_IO_IO_H

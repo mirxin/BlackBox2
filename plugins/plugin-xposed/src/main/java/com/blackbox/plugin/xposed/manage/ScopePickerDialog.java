@@ -30,9 +30,8 @@ import java.util.Set;
  * 这里改成三层：</p>
  * <ol>
  *   <li><b>选中的应用</b>：当前作用域命中的已有应用，逐行取消。</li>
- *   <li><b>已安装应用列表</b>：勾选即可加入；模块 dex 里引用到的目标打「推荐」标签。</li>
- *   <li><b>手动输入</b>：支持 {@code *} 通配与 {@code com.example.*} 前缀，
- *       以及设备上没有的包名。</li>
+ *   <li><b>BlackBox 内的应用列表</b>：勾选即可加入；模块 dex 里引用到的目标打「推荐」标签。</li>
+ *   <li><b>手动输入</b>：支持 {@code *} 通配与 {@code com.example.*} 前缀。</li>
  * </ol>
  *
  * <p>回写仍交给 {@link XposedModuleManager#setModuleScope}，界面不碰 config.json；
@@ -42,7 +41,7 @@ public final class ScopePickerDialog {
 
     private final Activity activity;
     private final XposedModuleEntry module;
-    private final List<InstalledAppScanner.AppEntry> apps;
+    private final List<VirtualAppScanner.AppEntry> apps;
     private final ScopeAdvisor.Suggestion suggestion;
     private final Set<String> selected = new HashSet<>();
 
@@ -50,7 +49,7 @@ public final class ScopePickerDialog {
     private LinearLayout appsContainer;
 
     private ScopePickerDialog(Activity activity, XposedModuleEntry module,
-                              List<InstalledAppScanner.AppEntry> apps,
+                              List<VirtualAppScanner.AppEntry> apps,
                               ScopeAdvisor.Suggestion suggestion) {
         this.activity = activity;
         this.module = module;
@@ -64,7 +63,7 @@ public final class ScopePickerDialog {
      * @param onApplied 保存成功后回调（用于刷新列表并弹提示）
      */
     public static void show(Activity activity, XposedModuleEntry module, Runnable onApplied) {
-        List<InstalledAppScanner.AppEntry> apps = InstalledAppScanner.scan(activity);
+        List<VirtualAppScanner.AppEntry> apps = VirtualAppScanner.scan(activity);
         ScopeAdvisor.Suggestion suggestion = ScopeAdvisor.suggest(module.getApkFile(), apps);
         new ScopePickerDialog(activity, module, apps, suggestion).showDialog(onApplied);
     }
@@ -78,7 +77,7 @@ public final class ScopePickerDialog {
         root.setPadding(pad, dp(8), pad, 0);
 
         TextView hint = new TextView(activity);
-        hint.setText("勾选要生效的访客应用。不选任何一项表示全部应用。");
+        hint.setText("勾选要生效的访客应用（BlackBox 内已安装）。不选任何一项表示全部应用。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         root.addView(hint);
 
@@ -127,7 +126,7 @@ public final class ScopePickerDialog {
     // 数据
     // ------------------------------------------------------------------
 
-    /** 读当前 scope：能对上已安装应用的进勾选集合，其余进手动输入框。 */
+    /** 读当前 scope：能对上列表里的应用的进勾选集合，其余进手动输入框。 */
     private void loadCurrentSelection() {
         List<String> configured;
         try {
@@ -136,7 +135,7 @@ public final class ScopePickerDialog {
             configured = new ArrayList<>();
         }
         Set<String> installed = new HashSet<>();
-        for (InstalledAppScanner.AppEntry app : apps) {
+        for (VirtualAppScanner.AppEntry app : apps) {
             installed.add(app.getPackageName());
         }
         selected.clear();
@@ -151,7 +150,7 @@ public final class ScopePickerDialog {
         }
     }
 
-    /** 手动输入框的初值：配置里那些不是「已安装应用全名」的条目（通配符 / 非安装包）。 */
+    /** 手动输入框的初值：配置里那些不在列表里的条目（通配符 / 本机没装过的包名）。 */
     private String joinCustomEntries() {
         List<String> configured;
         try {
@@ -160,7 +159,7 @@ public final class ScopePickerDialog {
             return "";
         }
         Set<String> installed = new HashSet<>();
-        for (InstalledAppScanner.AppEntry app : apps) {
+        for (VirtualAppScanner.AppEntry app : apps) {
             installed.add(app.getPackageName());
         }
         StringBuilder builder = new StringBuilder();
@@ -180,7 +179,7 @@ public final class ScopePickerDialog {
         return builder.toString();
     }
 
-    /** 最终写回的作用域条目 = 勾选的已安装应用 + 手动输入的非空行。 */
+    /** 最终写回的作用域条目 = 勾选的应用 + 手动输入的非空行。 */
     private List<String> collectEntries() {
         List<String> result = new ArrayList<>(selected);
         if (manualEditor != null) {
@@ -221,17 +220,17 @@ public final class ScopePickerDialog {
         appsContainer.removeAllViews();
         if (apps.isEmpty()) {
             TextView empty = new TextView(activity);
-            empty.setText("读不到已安装应用列表（缺少应用清单权限），请在上面的输入框手动填写包名。");
+            empty.setText("BlackBox 里还没有安装应用，请先在「应用」页导入，或在上面的输入框手动填写包名。");
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             appsContainer.addView(empty);
             return;
         }
-        for (final InstalledAppScanner.AppEntry app : apps) {
+        for (final VirtualAppScanner.AppEntry app : apps) {
             appsContainer.addView(buildAppRow(app));
         }
     }
 
-    private View buildAppRow(final InstalledAppScanner.AppEntry app) {
+    private View buildAppRow(final VirtualAppScanner.AppEntry app) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -267,8 +266,8 @@ public final class ScopePickerDialog {
         if (suggestion.contains(app.getPackageName())) {
             titleRow.addView(buildRecommendedTag());
         }
-        if (app.isSystem()) {
-            titleRow.addView(buildSystemTag());
+        if (!app.isApkPresent()) {
+            titleRow.addView(buildMissingTag());
         }
         texts.addView(titleRow);
 
@@ -319,9 +318,10 @@ public final class ScopePickerDialog {
         return tag;
     }
 
-    private TextView buildSystemTag() {
+    /** 引用安装（系统应用）没有 base.apk 副本，标出来，避免用户以为是导入失败。 */
+    private TextView buildMissingTag() {
         TextView tag = new TextView(activity);
-        tag.setText(" 系统 ");
+        tag.setText(" 无副本 ");
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         tag.setPadding(dp(6), 0, dp(6), 0);
         return tag;
@@ -329,15 +329,15 @@ public final class ScopePickerDialog {
 
     private String appsHeaderText() {
         if (suggestion.isEmpty()) {
-            return "已安装应用（" + apps.size() + "）";
+            return "BlackBox 内应用（" + apps.size() + "）";
         }
         int recommended = 0;
-        for (InstalledAppScanner.AppEntry app : apps) {
+        for (VirtualAppScanner.AppEntry app : apps) {
             if (suggestion.contains(app.getPackageName())) {
                 recommended++;
             }
         }
-        return "已安装应用（" + apps.size() + "），其中推荐 " + recommended + " 个";
+        return "BlackBox 内应用（" + apps.size() + "），其中推荐 " + recommended + " 个";
     }
 
     // ------------------------------------------------------------------

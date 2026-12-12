@@ -1,0 +1,260 @@
+#include "io/io.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common/util.h"
+
+#define BOX_IO_PATH_SLOTS 8
+
+// 重定向配置 + 已发布快照。
+//
+// C: 旧的 `std::mutex` → `pthread_mutex_t`；三个 `std::string` → `box_buf_t`（内容仍是
+//    任意长度字节串，分配语义与 std::string 一致）；`std::atomic<const Snapshot*>` →
+//    `_Atomic(const box_io_redirect_snapshot_t *)`，读写顺序保持 release / acquire。
+static pthread_mutex_t g_config_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_config_user_id = 0;
+static int g_config_vpid = -1;
+static box_buf_t g_config_internal = BOX_BUF_INIT;
+static box_buf_t g_config_external = BOX_BUF_INIT;
+static box_buf_t g_config_host = BOX_BUF_INIT;
+static _Atomic(const box_io_redirect_snapshot_t *) g_snapshot = NULL;
+
+// 每线程 kPathSlots 个槽循环取用（apply_redirect_buf 占 1 槽，redirect_at_path_buf 占
+// 2 槽）。
+typedef struct path_arena {
+    char slots[BOX_IO_PATH_SLOTS][PATH_MAX];
+    size_t next;
+} box_io_path_arena_t;
+
+// C: 旧的 thread_local PathArena 换成 _Thread_local（零初始化，next 从 0 开始）。
+static _Thread_local box_io_path_arena_t g_path_arena;
+
+static char *acquire_path_slot(void) {
+    char *slot = g_path_arena.slots[g_path_arena.next];
+    g_path_arena.next = (g_path_arena.next + 1) % BOX_IO_PATH_SLOTS;
+    return slot;
+}
+
+// C: 旧的 trim_trailing_slashes 返回一份去掉尾部 '/' 的 std::string 副本；这里改成
+//    只算长度、不复制也不改原缓冲（配置串保持原样，与旧实现的只读语义一致）。
+static void copy_trimmed(char *out, size_t capacity, const box_buf_t *value) {
+    size_t length = value->size;
+    while (length > 1 && value->data[length - 1] == '/') {
+        --length;
+    }
+    if (length >= capacity) {
+        length = capacity - 1;
+    }
+    if (length != 0) {
+        memcpy(out, value->data, length);
+    }
+    out[length] = '\0';
+}
+
+// 每次发布新快照，旧的不释放：vfork 子进程可能还在读。
+static void publish_snapshot_locked(void) {
+    box_io_redirect_snapshot_t *snapshot =
+            (box_io_redirect_snapshot_t *)calloc(1, sizeof(*snapshot));
+    if (snapshot == NULL) {
+        // C: 旧实现 `new` 失败会抛异常终止；这里只能放弃本次发布，旧快照继续生效。
+        return;
+    }
+    snapshot->user_id = g_config_user_id < 0 ? 0 : g_config_user_id;
+    snapshot->vpid = g_config_vpid;
+    copy_trimmed(snapshot->internal_prefix, sizeof(snapshot->internal_prefix),
+                 &g_config_internal);
+    copy_trimmed(snapshot->external_prefix, sizeof(snapshot->external_prefix),
+                 &g_config_external);
+    copy_trimmed(snapshot->host_package, sizeof(snapshot->host_package), &g_config_host);
+    atomic_store_explicit(&g_snapshot, snapshot, memory_order_release);
+}
+
+// 相对路径先解析成 guest 视角绝对路径；已是绝对路径时原样返回。
+static const char *resolve_absolute(const char *path, char *buffer) {
+    if (path[0] == '/') {
+        return path;
+    }
+    if (box_io_redirect_snapshot() == NULL) {
+        return NULL;
+    }
+    return box_io_resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : NULL;
+}
+
+// 命中写 out；未命中返回 NULL（相对路径仍归一成绝对路径）。
+static const char *redirect_path(char *out, size_t out_size, const char *path,
+                                 const box_io_redirect_snapshot_t *config) {
+    static _Thread_local char g_resolved[PATH_MAX];
+    const char *absolute = resolve_absolute(path, g_resolved);
+    if (absolute == NULL) {
+        return NULL;
+    }
+
+    if (box_io_map_guest_path(absolute, config, out, out_size)) {
+        box_util_normalize_path_in_place(out);
+        return out;
+    }
+    if (path[0] == '/') {
+        return NULL;
+    }
+    box_util_normalize_path_in_place(g_resolved);
+    return g_resolved;
+}
+
+// 把 C 字符串写进配置缓冲：等价于旧实现的 `g_config_x = value`。
+static void assign_config(box_buf_t *target, const char *value) {
+    box_buf_reset(target);
+    if (value != NULL) {
+        box_buf_append_cstr(target, value);
+    }
+}
+
+void box_io_set_redirect_user_id(int user_id) {
+    pthread_mutex_lock(&g_config_mutex);
+    g_config_user_id = user_id < 0 ? 0 : user_id;
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+void box_io_set_internal_directory_prefix(const char *prefix) {
+    pthread_mutex_lock(&g_config_mutex);
+    assign_config(&g_config_internal, prefix);
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+void box_io_set_external_directory_prefix(const char *prefix) {
+    pthread_mutex_lock(&g_config_mutex);
+    assign_config(&g_config_external, prefix);
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+void box_io_set_host_package_name(const char *package) {
+    pthread_mutex_lock(&g_config_mutex);
+    assign_config(&g_config_host, package);
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+void box_io_set_vpid(int vpid) {
+    pthread_mutex_lock(&g_config_mutex);
+    g_config_vpid = vpid;
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+const box_io_redirect_snapshot_t *box_io_redirect_snapshot(void) {
+    return atomic_load_explicit(&g_snapshot, memory_order_acquire);
+}
+
+void box_io_refresh_redirect_snapshot(void) {
+    pthread_mutex_lock(&g_config_mutex);
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
+const char *box_io_apply_redirect(const char *path, box_buf_t *storage) {
+    if (path == NULL || storage == NULL) {
+        return path;
+    }
+    const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config == NULL) {
+        return path;
+    }
+
+    static _Thread_local char g_mapped[PATH_MAX];
+    const char *result = redirect_path(g_mapped, sizeof(g_mapped), path, config);
+    if (result == NULL || strcmp(result, path) == 0) {
+        return path;
+    }
+    // C: 旧的 storage.assign(result) 换成 reset + append；append 失败（OOM）时
+    //    box_buf_cstr 返回空串，std::string 版在同样情况下会抛异常终止进程。
+    box_buf_reset(storage);
+    box_buf_append_cstr(storage, result);
+    return box_buf_cstr(storage);
+}
+
+const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_size) {
+    if (path == NULL || out == NULL || out_size == 0) {
+        return path;
+    }
+    out[0] = '\0';
+    const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config == NULL) {
+        return path;
+    }
+
+    const char *result = redirect_path(out, out_size, path, config);
+    if (result == NULL || strcmp(result, path) == 0) {
+        out[0] = '\0';
+        return path;
+    }
+    const size_t length = strlen(result);
+    if (length >= out_size) {
+        out[0] = '\0';
+        return path;
+    }
+    if (result != out) {
+        memmove(out, result, length + 1);
+    }
+    return out;
+}
+
+bool box_io_is_virtual_path(const char *path) {
+    const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    return config != NULL && box_io_path_is_virtual_under(path, config);
+}
+
+const char *box_io_reverse_redirect_into(const char *path, char *out, size_t out_size) {
+    const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config == NULL) {
+        return NULL;
+    }
+    return box_io_reverse_map_path(path, config, out, out_size);
+}
+
+const char *box_io_apply_redirect_buf(const char *path) {
+    if (path == NULL) {
+        return path;
+    }
+    // 每次占新槽：filter 回调里再次进入 open 时外层路径不被覆盖。
+    return box_io_apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
+}
+
+box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathname) {
+    box_io_at_path_view_t at;
+    at.dirfd = dirfd;
+    at.original = pathname;
+    at.mapped = NULL;
+    if (pathname == NULL) {
+        return at;
+    }
+
+    // full/mapped 必须独立：映射时边读边写，别名会破坏输入。
+    char *full = acquire_path_slot();
+    char *mapped = acquire_path_slot();
+
+    if (!box_io_resolve_at_path_into(dirfd, pathname, full, PATH_MAX)) {
+        return at;
+    }
+
+    if (box_io_apply_redirect_into(full, mapped, PATH_MAX) == mapped) {
+        at.mapped = mapped;
+        at.dirfd = AT_FDCWD;
+    } else if (full[0] != '\0' && strcmp(full, pathname) != 0) {
+        // 未命中映射但 full 是绝对路径：直接下发并归一 dirfd。
+        at.mapped = full;
+        at.dirfd = AT_FDCWD;
+    }
+    return at;
+}
+
+const char *box_io_at_path_view_path(const box_io_at_path_view_t *view) {
+    if (view == NULL) {
+        return NULL;
+    }
+    return view->mapped != NULL ? view->mapped : view->original;
+}

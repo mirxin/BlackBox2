@@ -21,12 +21,12 @@ extern "C"
          *
          * base 是 insns[0] 对应的真实地址，回调收到真实地址（base + index * 4）。
          */
-        typedef struct SvcCodeBuffer
+        typedef struct box_syscall_code_buffer_t
         {
                 const uint32_t *insns;
                 size_t count;
                 addr_t base;
-        } SvcCodeBuffer;
+        } box_syscall_code_buffer_t;
 
         /*
          * 扫描 buffer 里的 [first, end) 条指令，逐条回调 svc #0。
@@ -40,27 +40,27 @@ extern "C"
          *
          * 返回 false 表示参数非法或被回调中止。
          */
-        typedef bool (*SvcCallback)(const char *path, int syscall_number,
+        typedef bool (*box_syscall_svc_callback_t)(const char *path, int syscall_number,
                                     void *instruction, void *userdata);
 
-        bool search_syscall_buffer(const SvcCodeBuffer *buffer, size_t first, size_t end,
-                                   const char *path, SvcCallback callback, void *userdata);
+        bool box_syscall_search_buffer(const box_syscall_code_buffer_t *buffer, size_t first, size_t end,
+                                   const char *path, box_syscall_svc_callback_t callback, void *userdata);
 
         /*
          * 单条指令是否为控制流（ret / br / blr / b / bl / b.cond / cbz / cbnz /
          * tbz / tbnz）。供上层判断「函数是否在 16 字节内就结束」。
          */
-        bool is_control_flow_instruction(uint32_t insn);
+        bool box_syscall_is_control_flow_instruction(uint32_t insn);
 
         /*
          * 单条指令是否为「无条件转移、不再回落」的终止指令：ret / br / b。
          *
-         * 与 is_control_flow_instruction 的区别：bl / blr（调用后继续）、
+         * 与 box_syscall_is_control_flow_instruction 的区别：bl / blr（调用后继续）、
          * b.cond / cbz / cbnz / tbz / tbnz（条件分支，会落到下一条）都不算终止。
          * 判断函数入口用控制流是对的，但从函数内部某个 svc #0 站点往后看时，
          * 条件分支和调用都是函数体的正常组成，只有 ret / br / b 才真正结束代码。
          */
-        bool is_function_terminator(uint32_t insn);
+        bool box_syscall_is_function_terminator(uint32_t insn);
 
         /*
          * 判断 head[0..3]（目标地址起 4 条指令，共 16 字节）是否构成一个
@@ -70,11 +70,11 @@ extern "C"
          *
          * 只应传给函数入口地址。svc 站点、调用返回点都在函数内部，用这个判据
          * 会把紧随 svc 的错误处理尾（cmn x0,#-4095; b.hi; ret）当成短函数，
-         * 从而跳过绝大多数合法站点 —— 那种场景请用 has_terminator_in_head。
+         * 从而跳过绝大多数合法站点 —— 那种场景请用 box_syscall_has_terminator_in_head。
          *
          * 返回 true 表示函数过短，不应 instrument。
          */
-        bool is_short_function_head(const uint32_t head[4]);
+        bool box_syscall_is_short_function_head(const uint32_t head[4]);
 
         /*
          * 同上，但只认无条件终止指令（ret / br / b），忽略调用与条件分支。
@@ -83,7 +83,7 @@ extern "C"
          *
          * 返回 true 表示不应 instrument。
          */
-        bool has_terminator_in_head(const uint32_t head[4]);
+        bool box_syscall_has_terminator_in_head(const uint32_t head[4]);
 
 #ifdef __cplusplus
 }

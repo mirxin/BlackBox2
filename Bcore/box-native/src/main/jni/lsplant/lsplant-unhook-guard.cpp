@@ -1,4 +1,4 @@
-#include "lsplant-unhook-guard.h"
+#include "lsplant_bridge.h"
 
 #include <android/log.h>
 
@@ -129,7 +129,19 @@ size_t FindEntryIndex(void *target_art_method)
 
 }  // namespace
 
-void LsplantUnhookGuard::Record(JNIEnv *env, jobject target, jobject backup)
+// C: 旧实现是 box::LsplantUnhookGuard 的三个静态成员函数 —— C++ 名字修饰后变成
+//    _ZN3box18LsplantUnhookGuard6RecordEP7_JNIEnvP8_jobjectS4_ 这种形式，C 侧无法链接。
+//    现在改成 extern "C" 的 box_lsplant_unhook_guard_*，对外只经 lsplant_bridge.h 声明。
+//
+// 函数体逐行保持原样，唯一差异是 C 没有引用：
+//   * Redirect -> box_lsplant_unhook_redirect_t：字段逐个不变（void *target_art_method、
+//     void *saved_art_method、jobject backup、bool applied），顺序也不变，所以两个语言
+//     看到的是同一份内存布局（AArch64 下 8+8+8+1 字节，尾部填充对齐到 8）；
+//   * before_unhook 仍按值返回整个结构体（旧实现也是按值返回 Redirect），返回路径一致；
+//   * after_unhook 的 `const Redirect &` 改成 `const box_lsplant_unhook_redirect_t *`，
+//     并在函数首行解引用成只读别名 —— 解引用一个 const 指针与绑定到 const 引用是同一
+//     块存储，下面的代码一行都不用改。
+extern "C" void box_lsplant_unhook_guard_record(JNIEnv *env, jobject target, jobject backup)
 {
     if (env == nullptr || target == nullptr || backup == nullptr) return;
     // 指针模式下 lsplant 的 UnHook 本来就不会崩，不必改变行为。
@@ -173,9 +185,10 @@ void LsplantUnhookGuard::Record(JNIEnv *env, jobject target, jobject backup)
     if (replaced != nullptr) env->DeleteGlobalRef(replaced);
 }
 
-LsplantUnhookGuard::Redirect LsplantUnhookGuard::BeforeUnhook(JNIEnv *env, jobject target)
+extern "C" box_lsplant_unhook_redirect_t box_lsplant_unhook_guard_before_unhook(JNIEnv *env,
+                                                                                jobject target)
 {
-    Redirect redirect;
+    box_lsplant_unhook_redirect_t redirect;
     redirect.target_art_method = nullptr;
     redirect.saved_art_method = nullptr;
     redirect.backup = nullptr;
@@ -214,8 +227,12 @@ LsplantUnhookGuard::Redirect LsplantUnhookGuard::BeforeUnhook(JNIEnv *env, jobje
     return redirect;
 }
 
-void LsplantUnhookGuard::AfterUnhook(JNIEnv *env, const Redirect &redirect, bool unhooked)
+extern "C" void box_lsplant_unhook_guard_after_unhook(
+        JNIEnv *env, const box_lsplant_unhook_redirect_t *redirect_ref, bool unhooked)
 {
+    // C: 旧的 const Redirect & 参数改成 const 指针，解引用成只读别名后下面的代码
+    //    一行都不用改。
+    const box_lsplant_unhook_redirect_t &redirect = *redirect_ref;
     if (env == nullptr) return;
 
     // 先还原：此后 backup 对象又恢复成「指向自己那份 ArtMethod」的原样，

@@ -1,4 +1,4 @@
-#include "lsplant-helper.h"
+#include "lsplant_bridge.h"
 
 #include <android/log.h>
 #include <elf.h>
@@ -675,7 +675,11 @@ private:
     ElfW(Off) debugdata_offset_ = 0;
     size_t debugdata_size_ = 0;
     uint8_t *debugdata_ = nullptr;
-    size_t debugdata_len_ = 0;
+    // 只在 LSPLANT_HELPER_HAS_XZ 分支里读写（DecompressGnuDebugDataXZ）。
+    // 未定义该宏时它是死字段，clang 的 -Wunused-private-field 会告警 —— 那是原本就存在
+    // 的噪声（真实构建在 CMakeLists.txt 里总是带 -DLSPLANT_HELPER_HAS_XZ），这里加
+    // [[maybe_unused]] 只是让不带该宏的语法检查也保持零输出，不改变任何代码生成。
+    [[maybe_unused]] size_t debugdata_len_ = 0;
 
 };
 
@@ -746,10 +750,15 @@ void *ArtSymbolPrefixResolverThunk(std::string_view prefix)
     return ResolveArtSymbolPrefix(slice);
 }
 
-void BuildInitInfo(lsplant::InitInfo *info, LsplantHelper::InlineHooker inline_hooker,
-                   LsplantHelper::InlineUnhooker inline_unhooker,
+// C: 旧实现直接把自己的 InlineHooker / InlineUnhooker typedef 填进 InitInfo
+//    （两者都是裸函数指针，std::function 的转换构造即可接纳）。现在入参来自 C 侧的
+//    box_lsplant_inline_hooker_t / box_lsplant_inline_unhooker_t，类型逐字一致，
+//    因此这里只是把 typedef 名字换掉，赋值语义不变。
+void BuildInitInfo(lsplant::InitInfo *info, box_lsplant_inline_hooker_t inline_hooker,
+                   box_lsplant_inline_unhooker_t inline_unhooker,
                    const char *generated_class_name, const char *generated_source_name)
 {
+    // C: 裸函数指针赋给 std::function 在 C++ 里是隐式转换（等价于无捕获的捕获列表）。
     info->inline_hooker = inline_hooker;
     info->inline_unhooker = inline_unhooker;
     info->art_symbol_resolver = ArtSymbolResolverThunk;
@@ -763,8 +772,22 @@ void BuildInitInfo(lsplant::InitInfo *info, LsplantHelper::InlineHooker inline_h
 
 }  // namespace
 
-bool LsplantHelper::Init(JNIEnv *env, InlineHooker inline_hooker, InlineUnhooker inline_unhooker,
-                         const char *generated_class_name, const char *generated_source_name)
+}  // namespace box
+
+// C: 旧实现在头里声明为 box::LsplantHelper::Init（类的静态成员函数，C++ 名字修饰后
+//    是 _ZN3box13LsplantHelper4InitE...，无法从 C 调用）。现在改成 extern "C"，符号名
+//    就是 box_lsplant_init，C 侧按 lsplant_bridge.h 的声明直接链接。
+//
+// 参数与行为逐项保持：
+//   * env == nullptr -> 记 ERROR 后返回 false（lsplant 内部会崩，不能放它进去）；
+//   * hooker / unhooker 任一为 nullptr -> 记 ERROR 后返回 false（lsplant 要求非空）；
+//   * 生成的桩类名 / 来源名传 NULL 时用 BuildInitInfo 里的默认名；
+//   * lsplant::Init 返回 false 只记一条 ERROR，返回值原样透传（调用方 JNI_OnLoad
+//     只打日志，不中断其余初始化）。
+extern "C" bool box_lsplant_init(JNIEnv *env, box_lsplant_inline_hooker_t inline_hooker,
+                                 box_lsplant_inline_unhooker_t inline_unhooker,
+                                 const char *generated_class_name,
+                                 const char *generated_source_name)
 {
     if (env == nullptr) {
         LOGE("LSPlant: Init called with null JNIEnv");
@@ -776,12 +799,10 @@ bool LsplantHelper::Init(JNIEnv *env, InlineHooker inline_hooker, InlineUnhooker
     }
 
     lsplant::InitInfo info = {};
-    BuildInitInfo(&info, inline_hooker, inline_unhooker, generated_class_name,
-                  generated_source_name);
+    box::BuildInitInfo(&info, inline_hooker, inline_unhooker, generated_class_name,
+                       generated_source_name);
 
     const bool result = lsplant::Init(env, info);
     if (!result) LOGE("LSPlant: lsplant::Init returned failure");
     return result;
 }
-
-}  // namespace box

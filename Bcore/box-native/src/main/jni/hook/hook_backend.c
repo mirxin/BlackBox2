@@ -1,0 +1,308 @@
+#include "hook/hook.h"
+
+#include <stdint.h>
+#include <string.h>
+
+#include "hook/backends.h"
+#include "log.h"
+#include "syscall/syscall.h"
+
+// 入口改写记录。槽里存「地址 | 标记」，低 2 位空闲（入口至少 4 字节对齐）；两种标记
+// 都表示不能再当原始实现发布。
+#define BOX_HOOK_ENTRY_MARK_NONE 0
+#define BOX_HOOK_ENTRY_MARK_OURS 1
+#define BOX_HOOK_ENTRY_MARK_FOREIGN 2
+
+#define BOX_HOOK_ENTRY_CAPACITY 1024  /* 2 的幂 */
+#define BOX_HOOK_ENTRY_PROBE_LIMIT 64
+#define ENTRY_ADDRESS_MASK (~(uintptr_t) 3)
+
+static _Atomic(uintptr_t) g_entries[BOX_HOOK_ENTRY_CAPACITY];
+// 单调：一旦有地址没记住就 false，此后「不在表里」不能证明没改过。
+static _Atomic(bool) g_entry_record_complete = true;
+
+static size_t entry_slot(const void *target) {
+    uintptr_t value = (uintptr_t) target >> 2;
+    value ^= value >> 17;
+    value *= 0x9e3779b97f4a7c15ULL;
+    return (size_t) (value >> 40) & (BOX_HOOK_ENTRY_CAPACITY - 1);
+}
+
+static int entry_mark_of(uintptr_t slot_value, const void *target) {
+    if (slot_value == 0 || (slot_value & ENTRY_ADDRESS_MASK) != (uintptr_t) target) {
+        return BOX_HOOK_ENTRY_MARK_NONE;
+    }
+    return (int) (slot_value & ~ENTRY_ADDRESS_MASK);
+}
+
+static int lookup_entry(const void *target) {
+    const size_t base = entry_slot(target);
+    for (size_t probe = 0; probe < BOX_HOOK_ENTRY_PROBE_LIMIT; ++probe) {
+        const uintptr_t value =
+                atomic_load_explicit(&g_entries[(base + probe) & (BOX_HOOK_ENTRY_CAPACITY - 1)],
+                                     memory_order_acquire);
+        if (value == 0) {
+            return BOX_HOOK_ENTRY_MARK_NONE;
+        }
+        const int mark = entry_mark_of(value, target);
+        if (mark != BOX_HOOK_ENTRY_MARK_NONE) {
+            return mark;
+        }
+    }
+    return BOX_HOOK_ENTRY_MARK_NONE;
+}
+
+static void record_entry(const void *target, int mark) {
+    const uintptr_t address = (uintptr_t) target;
+    const size_t base = entry_slot(target);
+    for (size_t probe = 0; probe < BOX_HOOK_ENTRY_PROBE_LIMIT; ++probe) {
+        _Atomic(uintptr_t) *slot =
+                &g_entries[(base + probe) & (BOX_HOOK_ENTRY_CAPACITY - 1)];
+        uintptr_t expected = atomic_load_explicit(slot, memory_order_acquire);
+        for (;;) {
+            const int existing = entry_mark_of(expected, target);
+            if (existing == BOX_HOOK_ENTRY_MARK_OURS || existing == mark) {
+                return;  // 我们补过的不被「他人改写」覆盖
+            }
+            if (expected != 0 && existing == BOX_HOOK_ENTRY_MARK_NONE) {
+                break;  // 槽被别的地址占了
+            }
+            if (atomic_compare_exchange_weak_explicit(slot, &expected,
+                                                      address | (uintptr_t) mark,
+                                                      memory_order_acq_rel,
+                                                      memory_order_acquire)) {
+                return;
+            }
+        }
+    }
+    atomic_store_explicit(&g_entry_record_complete, false, memory_order_release);
+}
+
+static bool target_may_be_rewritten(const void *target) {
+    return lookup_entry(target) != BOX_HOOK_ENTRY_MARK_NONE ||
+           !atomic_load_explicit(&g_entry_record_complete, memory_order_acquire);
+}
+
+static box_hook_inline_outcome_t patch_inline_entry(const box_hook_install_t *request) {
+    box_hook_inline_outcome_t outcome = BOX_HOOK_INLINE_FAILED;
+
+#if BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_SHADOWHOOK
+    {
+        // ShadowHook 把入口页改成 rwxp 且从不还原：按 16 字节（最多跨 2 页）记权限，
+        // 成败都改回去。
+        box_syscall_code_page_protection_t pages[2];
+        const size_t page_count =
+                box_syscall_capture_code_pages((uintptr_t) request->target, 16, pages, 2);
+
+        if (box_hook_shadowhook_prepare()) {
+            outcome = box_hook_shadowhook_install(request);
+        }
+        if (page_count != 0) {
+            box_syscall_restore_code_pages_strict(pages, page_count);
+        }
+    }
+#elif BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_DOBBY
+    outcome = box_hook_dobby_install(request);
+#endif
+
+    if (outcome == BOX_HOOK_INLINE_INSTALLED) {
+        record_entry(request->target, BOX_HOOK_ENTRY_MARK_OURS);
+    } else if (outcome == BOX_HOOK_INLINE_HOOKED_BY_OTHER) {
+        record_entry(request->target, BOX_HOOK_ENTRY_MARK_FOREIGN);
+    }
+    return outcome;
+}
+
+static box_hook_inline_outcome_t patch_inline_once(const box_hook_install_t *request) {
+    box_syscall_patch_guard_t guard;
+
+    switch (lookup_entry(request->target)) {
+        case BOX_HOOK_ENTRY_MARK_OURS:
+            return BOX_HOOK_INLINE_ALREADY_HOOKED;
+        case BOX_HOOK_ENTRY_MARK_FOREIGN:
+            return BOX_HOOK_INLINE_HOOKED_BY_OTHER;
+        default:
+            break;
+    }
+
+    box_syscall_patch_guard_enter(&guard);
+
+    // 拿到锁后必须重查：并发线程可能刚在锁内补过同一入口，再补会写坏 trampoline。
+    switch (lookup_entry(request->target)) {
+        case BOX_HOOK_ENTRY_MARK_OURS:
+            box_syscall_patch_guard_leave(&guard);
+            return BOX_HOOK_INLINE_ALREADY_HOOKED;
+        case BOX_HOOK_ENTRY_MARK_FOREIGN:
+            box_syscall_patch_guard_leave(&guard);
+            return BOX_HOOK_INLINE_HOOKED_BY_OTHER;
+        default:
+            break;
+    }
+    {
+        const box_hook_inline_outcome_t outcome = patch_inline_entry(request);
+        box_syscall_patch_guard_leave(&guard);
+        return outcome;
+    }
+}
+
+// 「已被他人改写」不算成功：替换实现根本不会被执行，调用方必须保留保底路径。
+static bool install_inline_leg(const box_hook_install_t *request) {
+    const box_hook_inline_outcome_t outcome = patch_inline_once(request);
+    return outcome == BOX_HOOK_INLINE_INSTALLED ||
+           outcome == BOX_HOOK_INLINE_ALREADY_HOOKED;
+}
+
+static bool install_plt_leg(const box_hook_install_t *request) {
+    box_hook_install_t plt_request = *request;
+    if (target_may_be_rewritten(request->target)) {
+        plt_request.publish = NULL;
+    }
+
+    bool registered = false;
+#if BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_BYTEHOOK
+    box_hook_bytehook_install(&plt_request, &registered);
+#elif BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_LSPLT
+    box_hook_lsplt_install(&plt_request, &registered);
+#endif
+    return registered;
+}
+
+// 编译期策略查询。
+//
+// 原实现是 constexpr 成员函数，值来自两个宏；这里做成运行期函数只是为了满足头文件
+// 的 C 契约，编译器同样会把它们折叠成常量。
+bool box_hook_uses_inline(void) {
+    return BOX_HOOK_INLINE_FRAMEWORK != BOX_HOOK_INLINE_NONE;
+}
+
+bool box_hook_uses_plt(void) {
+    return BOX_HOOK_PLT_FRAMEWORK != BOX_HOOK_PLT_NONE;
+}
+
+const char *box_hook_inline_backend_name(void) {
+#if BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_DOBBY
+    return "dobby";
+#elif BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_SHADOWHOOK
+    return "shadowhook";
+#else
+    return "none";
+#endif
+}
+
+const char *box_hook_plt_backend_name(void) {
+#if BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_BYTEHOOK
+    return "bytehook";
+#elif BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_LSPLT
+    return "lsplt";
+#else
+    return "none";
+#endif
+}
+
+void box_hook_log_config(void) {
+    LOGI("hook backend: inline=%s plt=%s", box_hook_inline_backend_name(),
+         box_hook_plt_backend_name());
+    if (!box_hook_uses_inline()) {
+        LOGE("hook backend: BOX_HOOK_INLINE_FRAMEWORK is BOX_HOOK_INLINE_NONE; "
+             "no hook can be installed");
+    }
+}
+
+bool box_hook_prepare(void) {
+#if BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_SHADOWHOOK
+    if (!box_hook_shadowhook_prepare()) {
+        LOGE("hook backend: shadowhook (inline) is unavailable");
+    }
+#endif
+#if BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_BYTEHOOK
+    return box_hook_bytehook_prepare();
+#elif BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_LSPLT
+    return box_hook_lsplt_prepare();
+#else
+    return true;
+#endif
+}
+
+bool box_hook_install_request(const box_hook_install_t *request) {
+    if (request->replacement == NULL || request->symbol == NULL) {
+        LOGE("hook: invalid request (symbol=%s)",
+             request->symbol != NULL ? request->symbol : "?");
+        return false;
+    }
+    if (request->target == NULL) {
+        LOGE("hook %s: symbol not found", request->symbol);
+        return false;
+    }
+    if (!box_hook_uses_inline()) {
+        return false;
+    }
+
+    if (request->force_inline) {
+        return install_inline_leg(request);
+    }
+
+    // PLT 优先且不与 inline 叠加：登记成功即报成功，再补 inline 会重复拦截。
+    if (box_hook_uses_plt()) {
+        if (install_plt_leg(request)) {
+            return true;
+        }
+    }
+    return install_inline_leg(request);
+}
+
+void *box_hook_slot_get(const box_hook_slot_t *slot) {
+    return atomic_load_explicit(&slot->fn, memory_order_acquire);
+}
+
+// 两个别名槽（arm64 上 open / open64 可能不同址）取第一个已发布的。
+void *box_hook_slot_get2(const box_hook_slot_t *first, const box_hook_slot_t *second) {
+    void *value = atomic_load_explicit(&first->fn, memory_order_acquire);
+    return value != NULL ? value : atomic_load_explicit(&second->fn, memory_order_acquire);
+}
+
+void box_hook_slot_publish(box_hook_slot_t *slot, void *fn) {
+    if (fn == NULL) {
+        return;
+    }
+    void *expected = NULL;
+    atomic_compare_exchange_strong_explicit(&slot->fn, &expected, fn, memory_order_acq_rel,
+                                            memory_order_acquire);
+}
+
+bool box_hook_slot_available(const box_hook_slot_t *slot) {
+    return atomic_load_explicit(&slot->fn, memory_order_acquire) != NULL;
+}
+
+void box_hook_publish_to_slot(dobby_dummy_func_t original, void *context) {
+    box_hook_slot_t *slot = (box_hook_slot_t *) context;
+    if (slot != NULL) {
+        box_hook_slot_publish(slot, (void *) original);
+    }
+}
+
+bool box_hook_once_begin(box_hook_once_t *once) {
+    int expected = BOX_HOOK_ONCE_IDLE;
+    return atomic_compare_exchange_strong_explicit(&once->state, &expected,
+                                                   BOX_HOOK_ONCE_INSTALLING,
+                                                   memory_order_acq_rel,
+                                                   memory_order_acquire);
+}
+
+void box_hook_once_finish(box_hook_once_t *once) {
+    atomic_store_explicit(&once->state, BOX_HOOK_ONCE_DONE, memory_order_release);
+}
+
+bool box_hook_once_done(const box_hook_once_t *once) {
+    return atomic_load_explicit(&once->state, memory_order_acquire) == BOX_HOOK_ONCE_DONE;
+}
+
+box_hook_spec_t box_hook_make_spec(const char *symbol, dobby_dummy_func_t replacement,
+                                   box_hook_slot_t *slot, bool force_inline) {
+    box_hook_spec_t spec;
+    spec.symbol = symbol;
+    spec.publish = &box_hook_publish_to_slot;
+    spec.replacement = replacement;
+    spec.context = slot;
+    spec.force_inline = force_inline;
+    return spec;
+}

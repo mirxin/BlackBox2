@@ -23,7 +23,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.blackbox.plugin.xposed.manage.ScopeAdvisor;
 import com.blackbox.plugin.xposed.manage.ScopePickerDialog;
+import com.blackbox.plugin.xposed.manage.VirtualAppScanner;
 import com.blackbox.plugin.xposed.manage.XposedModuleEntry;
 import com.blackbox.plugin.xposed.manage.XposedModuleManager;
 
@@ -363,6 +365,7 @@ public final class XposedUiPage implements PluginUiPage {
         text.append("框架实现：API ").append(XposedBridge.XPOSED_BRIDGE_VERSION).append('\n');
         text.append("状态：").append(module.isEnabled() ? "已启用" : "已停用").append('\n');
         text.append("作用域：").append(module.getScopeText()).append('\n');
+        appendRecommendedApps(text, module);
         text.append("APK：").append(module.getApkName());
         if (module.getApkFile() != null && module.getApkFile().isFile()) {
             text.append("（").append(module.getApkFile().length()).append(" bytes）");
@@ -393,6 +396,34 @@ public final class XposedUiPage implements PluginUiPage {
                 .show();
     }
 
+    /**
+     * 把推荐作用域的包名补进详情。
+     *
+     * <p>作用域选择界面里推荐项只是一行小字，翻完整个列表才能知道有哪些；详情是用户
+     * 排查「为什么没生效」时最先打开的地方，所以这里把推荐包名直接列出来 —— 既有推荐
+     * 而未配置的，就是最该先试的那几个。列表为空说明模块没声明也没引用任何已装应用
+     * （纯 native 模块或目标未导入），此时不给误导性的空标题。</p>
+     */
+    private void appendRecommendedApps(StringBuilder text, XposedModuleEntry module) {
+        // 扫虚拟树 + 读 dex 在 UI 线程上是几十到几百毫秒，只在真的要显示详情时做
+        List<VirtualAppScanner.AppEntry> apps = VirtualAppScanner.scan(activity);
+        ScopeAdvisor.Suggestion suggestion = ScopeAdvisor.suggest(module.getApkFile(), apps);
+        if (suggestion.isEmpty()) {
+            return;
+        }
+        text.append("推荐应用：\n");
+        for (VirtualAppScanner.AppEntry app : apps) {
+            if (!suggestion.contains(app.getPackageName())) {
+                continue;
+            }
+            text.append("  ").append(app.getPackageName());
+            if (!app.getLabel().equals(app.getPackageName())) {
+                text.append("（").append(app.getLabel()).append("）");
+            }
+            text.append('\n');
+        }
+    }
+
     private void copyToClipboard(String text) {
         try {
             ClipboardManager clipboard =
@@ -406,7 +437,7 @@ public final class XposedUiPage implements PluginUiPage {
         }
     }
 
-    /** 打开作用域选择界面（已安装应用 + 手动输入 + 推荐标签）。 */
+    /** 打开作用域选择界面（BlackBox 内应用 + 手动输入 + 推荐标签）。 */
     private void showScopePicker(XposedModuleEntry module) {
         ScopePickerDialog.show(activity, module, new Runnable() {
             @Override

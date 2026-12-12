@@ -2,6 +2,7 @@
 #define BOX_COMMON_SYSCALL_UTIL_H
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -10,7 +11,9 @@
 #include <time.h>
 #include <unistd.h>
 
-namespace box {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // 裸 syscall 降级：这些 libc 函数正被 inline hook，trampoline 未发布时调同名函数会重入。
 
@@ -88,6 +91,8 @@ char *sys_getcwd(char *buf, size_t size);
 
 int sys_execve(const char *pathname, char *const argv[], char *const envp[]);
 
-}  // namespace box
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BOX_COMMON_SYSCALL_UTIL_H

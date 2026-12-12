@@ -2,160 +2,52 @@
 #define BOX_COMMON_UTIL_H
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "syscall_util.h"
+#include "common/syscall_util.h"
 
-namespace box {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-class Util {
-public:
-    static void format_decimal(int value, char *out, size_t capacity) {
-        if (out == nullptr || capacity == 0) {
-            return;
-        }
-        if (value < 0) {
-            value = 0;
-        }
-        char digits[16];
-        size_t count = 0;
-        do {
-            digits[count++] = static_cast<char>('0' + value % 10);
-            value /= 10;
-        } while (value > 0 && count < sizeof(digits));
+// 格式化十进制到定长缓冲（负值按 0 处理）。
+void box_util_format_decimal(int value, char *out, size_t capacity);
 
-        size_t written = 0;
-        while (count > 0 && written + 1 < capacity) {
-            out[written++] = digits[--count];
-        }
-        out[written] = '\0';
-    }
+// basename（不修改入参）。
+const char *box_util_base_name(const char *path);
 
-    static const char *base_name(const char *path) {
-        if (path == nullptr) {
-            return nullptr;
-        }
-        const char *slash = strrchr(path, '/');
-        return slash != nullptr ? slash + 1 : path;
-    }
+// 原地折叠 "//"、"."、".."，空绝对路径规范成 "/"。
+// hook 线程栈可能很小，不能另开缓冲；写指针不超读指针，搬迁用 memmove。
+void box_util_normalize_path_in_place(char *path);
 
-    // 原地折叠 "//"、"."、".."，空绝对路径规范成 "/"。
-    // hook 线程栈可能很小，不能另开缓冲；写指针不超读指针，搬迁用 memmove。
-    static void normalize_path_in_place(char *path) {
-        if (path == nullptr) {
-            return;
-        }
-        const bool absolute = path[0] == '/';
-        const size_t root_length = absolute ? 1 : 0;
-        size_t out = root_length;
+// 走裸 syscall：libc 的 pread 正是 crc 内存读 hook 的目标，检查可执行文件时不能重入。
+bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset);
 
-        const char *cursor = path;
-        while (*cursor != '\0') {
-            while (*cursor == '/') {
-                ++cursor;
-            }
-            if (*cursor == '\0') {
-                break;
-            }
-            const char *segment = cursor;
-            while (*cursor != '\0' && *cursor != '/') {
-                ++cursor;
-            }
-            const size_t length = static_cast<size_t>(cursor - segment);
-            if (length == 1 && segment[0] == '.') {
-                continue;
-            }
-            if (length == 2 && segment[0] == '.' && segment[1] == '.') {
-                if (out > root_length) {
-                    --out;
-                    while (out > root_length && path[out - 1] != '/') {
-                        --out;
-                    }
-                    if (out > root_length && path[out - 1] == '/') {
-                        --out;
-                    }
-                }
-                continue;
-            }
-            if (out > root_length && path[out - 1] != '/') {
-                path[out++] = '/';
-            }
-            memmove(path + out, segment, length);
-            out += length;
-        }
-
-        if (out == 0 && absolute) {
-            path[out++] = '/';
-        }
-        path[out] = '\0';
-    }
-
-    // 走裸 syscall：libc 的 pread 正是 crc 内存读 hook 的目标，检查可执行文件时不能重入。
-    static bool pread_exact(int fd, void *buffer, size_t count, off_t offset) {
-        char *out = static_cast<char *>(buffer);
-        size_t done = 0;
-        while (done < count) {
-            const ssize_t n = sys_pread(fd, out + done, count - done,
-                                        offset + static_cast<off_t>(done));
-            if (n <= 0) {
-                return false;
-            }
-            done += static_cast<size_t>(n);
-        }
-        return true;
-    }
-};
-
-// 定长追加缓冲。溢出后 ok 变 false 并停止写入，调用方用它决定是否降级。
-struct FixedBuffer {
+// ---------------------------------------------------------------------------
+// 定长追加缓冲。替代旧的 FixedBuffer 结构体：溢出后 ok 变 false 并停止写入，
+// 调用方用它决定是否降级。
+// ---------------------------------------------------------------------------
+typedef struct box_fixed_buffer {
     char *buffer;
     size_t capacity;
-    size_t length = 0;
-    bool ok = true;
+    size_t length;
+    bool ok;
+} box_fixed_buffer_t;
 
-    FixedBuffer(char *target, size_t size) : buffer(target), capacity(size) {
-        if (buffer != nullptr && capacity > 0) {
-            buffer[0] = '\0';
-        } else {
-            ok = false;
-        }
-    }
+// 构造（等价于旧的构造函数）。target 为空或 size == 0 时 ok 立即为 false。
+void box_fixed_buffer_init(box_fixed_buffer_t *buf, char *target, size_t size);
 
-    bool append(const char *text) {
-        if (text == nullptr) {
-            ok = false;
-            return false;
-        }
-        return append(text, strlen(text));
-    }
+bool box_fixed_buffer_append(box_fixed_buffer_t *buf, const char *text);
+bool box_fixed_buffer_append_span(box_fixed_buffer_t *buf, const char *text, size_t count);
+bool box_fixed_buffer_append_char(box_fixed_buffer_t *buf, char value);
+bool box_fixed_buffer_append_decimal(box_fixed_buffer_t *buf, int value);
 
-    bool append(const char *text, size_t count) {
-        if (!ok || text == nullptr) {
-            ok = false;
-            return false;
-        }
-        if (length >= capacity || count >= capacity - length) {
-            ok = false;
-            return false;
-        }
-        memcpy(buffer + length, text, count);
-        length += count;
-        buffer[length] = '\0';
-        return true;
-    }
-
-    bool append_char(char value) { return append(&value, 1); }
-
-    bool append_decimal(int value) {
-        char digits[16];
-        Util::format_decimal(value, digits, sizeof(digits));
-        return append(digits);
-    }
-};
-
-}  // namespace box
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BOX_COMMON_UTIL_H
