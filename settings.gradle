@@ -19,11 +19,13 @@ include ':plugin-kirito'
 include ':plugin-boxdebug'
 include ':plugin-example'
 include ':plugin-xposed'
+include ':plugin-cfxf'
 
 project(':plugin-kirito').projectDir = new File(settingsDir, 'plugins/plugin-kirito')
 project(':plugin-boxdebug').projectDir = new File(settingsDir, 'plugins/plugin-boxdebug')
 project(':plugin-example').projectDir = new File(settingsDir, 'plugins/plugin-example')
 project(':plugin-xposed').projectDir = new File(settingsDir, 'plugins/plugin-xposed')
+project(':plugin-cfxf').projectDir = new File(settingsDir, 'plugins/plugin-cfxf')
 
 dependencyResolutionManagement {
     // PREFER_SETTINGS：以这里的仓库为准，project 里若还残留 repositories{}

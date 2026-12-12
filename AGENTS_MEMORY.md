@@ -33,7 +33,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | `Bcore/box-native/` | native：`src/main/jni/{config,hook,common,io,exec,hide,syscall,crc,link,lsplant}/` + 根目录 `preload.{c,h}` / `vmcore.c` / `vm_vpid.h` / `prefix.h` / `prefix_vmcore.h` / `log.h`。**每个子目录只有一个 `<模块>.h`**（`config/config.h`、`hook/hook.h`+`hook/backends.h`、`common/util.h`+`common/syscall_util.h`+`common/containers.h`、`io/io.h`、`exec/exec.h`、`hide/hide.h`、`syscall/syscall.h`、`crc/crc.h`、`link/link.h`、`lsplant/lsplant_bridge.h`+`lsplant/lsplant-helper.h`+`lsplant/lsplant-unhook-guard.h`）。`jni/link/` 只放访客侧 + 两端共用（`link.h` + `link_client/link_hidden/link_registry/link_socket/link_shm.c`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
-| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，**Java space + Native space 双模式，自带 native（Dobby）**，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7） |
+| `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，**Java space + Native space 双模式，自带 native（Dobby）**，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7）、`plugin-cfxf`（超凡先锋碰撞体读取 + 悬浮窗，**纯自读内存、无 hook**，见 §5.14） |
 | `gradle/` | `consumer-rules.pro`（唯一 R8 规则）+ `package-plugin.gradle` + `plugin-common.gradle`（插件公共构建脚本） |
 | `docs/doc/` | 8 篇早期设计文档：`Hooks_About.md`、`Hooks_AboutBinder.md`、`proxyX-readme.md`、`plugin_ai.md`、`Server_manager-readme.md`、`AboutLaunchApk{,2}.md`、`README_UESLESS.md` |
 | `docs/` | `link.md`（native link 全量文档）、`new-struct.md`、`struct/`（44 篇架构文档，入口 `docs/struct/README.md`，见 §7） |
@@ -517,6 +517,94 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
   直到退出。插件的静态状态要自己保证幂等。
 - DexKit 在插件里用：`System.loadLibrary("dexkit")` 必须显式调（`DexKitCompat` 已封装），
   bridge 很贵，按需开、用完关、结果缓存。
+
+**命令行控制入口（`app/.../ControlApiReceiver`）**
+
+不走界面、纯 shell 驱动插件管理的广播入口：
+
+```
+adb shell am broadcast \
+  -n xin.micro.blackboxa64/xin.micro.blackboxa.ControlApiReceiver \
+  -a xin.micro.blackboxa64.API_CALL \
+  --es cmd "install_plugin" --es path "/sdcard/Download/kirito.zip"
+```
+
+> **`-n` 必须写类的全限定名，不能用 `.ControlApiReceiver` 简写。** 本工程
+> `applicationId = xin.micro.blackboxa64` 而 `namespace = xin.micro.blackboxa`，两者不同；
+> `ComponentName.unflattenFromString` 把 `pkg/.Cls` 展开成 `pkg + ".Cls"`，于是简写会变成
+> `xin.micro.blackboxa64.ControlApiReceiver` —— **这个类不存在**。AMS 不报错，只产生一条
+> `terminalCount=0` 的广播记录，命令行照常打印 `Broadcast completed: result=0`（无 data），
+> 与「接收者没匹配上」的表现完全一致。这是 2026-12 实际踩到的坑，排查时先看 `cmd=help`
+> 返回的 `component` 字段（运行时用 `getPackageName() + "/" + class.getName()` 拼的）。
+
+- `cmd`：`install_plugin` / `remove_plugin` / `enable_plugin` / `disable_plugin` /
+  `set_plugin_enabled`（配 `--ez enabled`）/ `list_plugins` / `ping` / `help`（缺省即 help）。
+- **`ping` 是故障分界线**：只回 `process`/`pid`/`package`/`ordered`/`sdk`/`time`/`stateDir`，
+  完全不碰 `PluginManager`。`ping` 都不回就说明广播/进程层面坏了，与插件无关。
+- **鉴权靠清单**：`<receiver android:permission="android.permission.DUMP">`。AMS 在
+  `BroadcastQueue` 的 `checkComponentPermission` 里用该属性校验**发送方**，而 DUMP 是
+  `signature|privileged|development`（shell 在 Shell.apk 里持有），所以只有 adb shell / root /
+  system 发得进来，普通应用被静默丢弃（命令里不判 uid）。
+- **结果回显**：`am broadcast` 恒为有序广播（`ActivityManagerShellCommand.runSendBroadcast`
+  写死 `ordered=true` 且 `waitForFinish()`），命令里 `goAsync()` 把 IO 挪到单线程池后
+  `setResultCode`/`setResultData`，命令行直接打印
+  `Broadcast completed: result=0, data="{\"ok\":true,...}"`；`result=0` 成功 / `1` 失败，
+  `data` 恒为 JSON。**`setResult*` 前必须 `isOrderedBroadcast()` 判定**，否则
+  `checkSynchronousHint` 抛 RuntimeException。
+- **`path` 处理**：绝对路径用 `Uri.fromFile` 包一层（`PluginManager` 走
+  `ContentResolver.openInputStream`，file scheme 直通 `FileInputStream`，不跨进程所以不会
+  `FileUriExposedException`）；`content://` / `file://` 原样传。`/sdcard` 上的文件需要
+  `MANAGE_EXTERNAL_STORAGE`，`canRead()` 为 false 时返回可读的错误提示。
+- **`id` 可选覆盖**：插件 ID 本来由 zip 文件名推导，脚本手里的文件名常不合规
+  （`download.zip`）。传 `--es id <合法 ID>` 时先拷成 `<cache>/control-api/<id>.zip` 再交给
+  `PluginManager.importPlugin`，用完删除中转副本。
+- 与 `PluginManagerActivity` 走的是同一套 `PluginManager` API，**不新增任何写盘逻辑**；
+  因此「装完要等虚拟应用下次启动才生效」「没有 unload」等语义完全一致。
+
+**为什么必须落盘（`ControlApiStore`）**
+
+`am broadcast` 恒为有序广播，且 `resultTo != null` 时**零接收者也会入队**、收尾用默认
+`resultCode=0` / `resultData=null`。于是下面四种完全不同的故障在命令行上是**同一个输出**
+`Broadcast completed: result=0`（无 data），无法区分：
+
+1. 接收者没匹配上（清单 / action / 包可见性）；
+2. 进程冷启动超时，接收者没跑完就被收尾；
+3. 接收者跑了但没写结果（异常被吞）；
+4. 进程在 `onReceive` 之前就死了（`App.onCreate` 里引擎初始化抛异常）。
+
+所以 `ControlApiReceiver` 把证据落到磁盘，目录 `control-api`（私有 `files/` 与
+`getExternalFilesDir(null)` 各存一份，外部那份可直接 `adb pull`）：
+
+| 文件 | 写入点 | 用途 |
+|---|---|---|
+| `last.json` | 每次命令结束（先落盘再 `setResult*`） | 最近一次 `result`/`time`/JSON |
+| `history.log` | 同上，追加 | 命令流水 |
+| `delivery.log` | `onReceive` 进入、`goAsync()` 之后 | 证明广播确实送达 |
+| `startup.log` | `App.attachBaseContext` / `App.onCreate` | 进程初始化阶段与失败栈 |
+
+三分法：`delivery.log` 无新行 + `startup.log` 无新行 ⇒ 进程没被拉起；
+`delivery.log` 有新行 + `last.json` 未更新 ⇒ 广播到了但工作线程被打断；
+`startup.log` 有异常栈 ⇒ 引擎初始化失败。
+
+**第四种情况（不写盘也查得到）**：`dumpsys activity broadcasts | grep -A20 "cmd="` 里
+广播记录若有 `terminalCount=0` 且**没有任何 receiver 条目**，说明在 enqueue 阶段就被丢了。
+此时用 `dumpsys package <pkg>` 确认接收器确实注册（`name=` 是全限定名，`exported=true`，
+`permission=android.permission.DUMP`）—— 若注册正常却 `terminalCount=0`，第一嫌疑就是
+`-n` 里的类名写错（见上面的简写坑）。
+
+**另一种「静默丢弃」：隐式广播被后台执行策略拦下。** 只写 `-a` 而不带 `-n` / `-p`
+时（`component == null && package == null && 无 FLAG_RECEIVER_INCLUDE_BACKGROUND`），
+`BroadcastQueue` 会走 `Background execution not allowed` 分支直接 skip（应用处于
+cached / standby bucket 10 时 `getAppStartModeLOSP` 不返回 NORMAL）。同样只表现为
+`result=0` 无 data。三种发法实测都可用：`-n <全限定组件>`（推荐，绕开一切策略）、
+`-p <包名>`、或 `-f 0x01000000`（`FLAG_RECEIVER_INCLUDE_BACKGROUND`）。
+注意别把 flag 值记错 —— 它和 `FLAG_RECEIVER_FROM_SHELL`（`0x00400000`）不是一个数。
+
+**顺序是刻意的**：`publish()` 先 `ControlApiStore.recordResult` 再 `setResultCode`。命令行
+超时或崩溃会丢掉 `data`，磁盘上的记录才是事后唯一证据。`App.onCreate` 的 `doCreate()`
+失败时先 `recordStartupFailure` 落栈**再原样抛出**，崩溃行为与改动前一致。
+
+> 早期版本的清单里**漏了** `android:permission`，与本文档描述不符；现已补上。
 
 ### 3.7 Xposed 支持（`plugins/plugin-xposed/`，**已插件化**）
 
@@ -2222,6 +2310,46 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
    `member.method`，匹配 `title` / `fullSignature` 的 toLowerCase contains），状态行显示
    `匹配 N / 总数 个方法`；四个控件挤一行在竖屏会被压成细条，所以拆两行。`searchFor(String)`
    （从收藏页跳转进来）会强制关掉方法模式，保证先看到类。
+
+### 5.14 plugin-cfxf：超凡先锋碰撞体悬浮窗（`0.9.6-W`）
+给目标游戏 `com.netease.cfxf.m4399`（libGame.so build `0x12E0`）做的碰撞体读取插件，只声明
+`clientEntryClass`（模板的 `MainEntry`/`ServiceEntry` 已删）。**纯自读内存、不 hook 任何东西**，
+所以没有 Dobby 依赖（对比 boxdebug 的 native space）。
+
+- `src/main/cpp/` 四个 TU + 一个头目录：`include/cfxf/collision_reader.h`（公共 API，开发者提供）、
+  `offsets.{h,cpp}`（`offsets::V55()` 返回 `Layout`，全字段 `std::size_t`）、`collision_reader.cpp`
+  （完整 Reader：15s 上限 / guard 复核 / 三角网格读取）、`snapshot_text.{h,cpp}`（场景定位 + 文本渲染）、
+  `jni_bridge.cpp`。产物 `libcfxf.so`。
+- **场景定位不依赖 hook**：`snapshot_text.cpp` 扫 `/proc/self/maps` 找 `libGame.so` 基址（**只认
+  `offset == 0` 的段**，加固/重排时首段不一定是基址），再按四轮扫 `imageBase+worldVtable`：
+  ①so 自身可读段（命中的**值**才是 world 指针）→ ②匿名可写堆 → ③其他可写映射 → ④剩余只读段
+  （②③④ 命中的**地址**即对象起点，因为对象首字段就是 vtable）。**这两种语义不能混**，早先统一
+  成「命中地址」导致模块段永远扫不到。校验用「vtable 正确 + 默认等级合法 + 等级 vtable 正确」。
+- 扫描预算 `Budget`：`kScanBudgetBytes = 1024MB` 与 `kScanBudgetMs = 4000` 墙钟，任一用尽即停；
+  失败后 `kScanCooldownMs = 5000` 冷却才重扫（每 2s 重扫整堆会把游戏卡死）。全失败还给
+  `firstCandidate`（首个 vtable 匹配的候选）做**降级读取**，让 `collision_reader` 报出链条断点，
+  比只显示 "scene unavailable" 有用得多。
+- **基址自检在扫描之前**：读 `imageBase + 0x12E0` 的 20 字节构建指纹，不匹配就直接返回「偏移表
+  V55 与游戏版本不符」+ 实际/期望指纹，不再浪费 4s 扫堆。
+- `/proc/self/maps` 用 `std::upper_bound` 二分做地址→映射查询（几千段线性扫会把时间全吃掉）；
+  失败时 `RenderFailure` 摊开全部中间量（基址/指纹/三轮扫描字节与命中/level 命中/首个候选/耗时/
+  读取通道计数），并 dump 候选地址前 64 字节供人工比对 vtable。
+- **自读内存必须走 raw syscall**：同 §5.11，`ReadSelf()` 用
+  `syscall(__NR_process_vm_readv, getpid(), ...)`，不能走 libc 版（被 crc 模块 hook）。
+- `options.maxMilliseconds = 5000`、`readTriangleMeshes = true`；`kMaxTextBodies = 40`、
+  `kMaxTextShapes = 8`，Java 侧传 `MAX_BODIES = 12`。
+- Java：`ClientEntry`（`onLoad` 只 load so，**即使 native 加载失败也 return true**，浮窗照样起来并显示
+  失败原因）→ `NativeBridge`（`System.load(<pluginDir>/lib/arm64-v8a/libcfxf.so)`）→
+  `CfxfOverlay`（收起态小胶囊 / 展开态面板，`REFRESH_INTERVAL_MS = 2000`，读取跑在
+  `HandlerThread("cfxf-capture")` 上，防重入）。挂载策略同 boxdebug：优先
+  `TYPE_APPLICATION_OVERLAY`，无权限退回 `android.R.id.content`。
+- **拖动与点击共存**：`installDrag` 消费 `ACTION_DOWN`（否则非 clickable 容器收不到后续 MOVE/UP），
+  未超过 slop 就抬手时自己补 `performClick()`；拖动量与 slop/起点/原点都存在 `float[2]`/`int[2]`/
+  `boolean[1]` 局部数组里，**不要改成 `AtomicBoolean` 或实例字段**（早期草稿留过 `dragged` 字段和
+  `dp(density, …)` 双参调用，都是编译不过的残留）。
+- `/proc/self/maps` 用 `fopen(path, "r")`，不是 `"re"`（`e` 是 GNU 扩展，缺少时 open 直接失败）。
+- 构建/安装脚本 `plugins/cfxf-build-install.sh`（`:plugin-cfxf:packagePlugin` → push zip →
+  `ControlApiReceiver` 的 `install` 广播）。
 
 ---
 
