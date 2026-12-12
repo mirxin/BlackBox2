@@ -27,7 +27,10 @@ public class App extends Application {
             BlackBoxLoadCallback callback = new BlackBoxLoadCallback();
             callback.attachBaseContext(context);
             callback.addLifecycleCallback();
+            ControlApiStore.recordStartupLine(this, "attachBaseContext ok, process="
+                    + ControlApiStore.processName());
         } catch (Exception e) {
+            ControlApiStore.recordStartupFailure(this, "App.attachBaseContext", e);
             e.printStackTrace();
         }
     }
@@ -35,7 +38,26 @@ public class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        BlackBoxCore.get().doCreate();
+        // doCreate() 里会拉起守护服务、预取系统服务、初始化插件，任何一步抛异常都会
+        // 让整个进程在 BroadcastReceiver 被调用之前就死掉 —— 那时 ControlApiReceiver
+        // 一条日志都来不及打，命令行只能看到 result=0 无 data。所以这里必须兜住并落盘，
+        // 否则「广播没送到」和「进程初始化炸了」永远分不清。
+        try {
+            BlackBoxCore.get().doCreate();
+            ControlApiStore.recordStartupLine(this, "doCreate ok, process="
+                    + ControlApiStore.processName());
+        } catch (Throwable error) {
+            // 先落盘再原样抛出：崩溃行为与改动前一致（该崩还是崩），但磁盘上留下了
+            // 栈，事后能确认「进程初始化炸了」而不是「广播没送到」。
+            ControlApiStore.recordStartupFailure(this, "App.onCreate/doCreate", error);
+            if (error instanceof RuntimeException) {
+                throw (RuntimeException) error;
+            }
+            if (error instanceof Error) {
+                throw (Error) error;
+            }
+            throw new RuntimeException(error);
+        }
         restorePerfMonitor();
     }
 

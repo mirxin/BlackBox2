@@ -37,6 +37,20 @@
         </activity>
         <activity android:name=".view.list.ListActivity" />
 
+        <!--
+            命令行控制入口。android:permission 是 AMS 对「发送方」做的校验
+            （BroadcastQueue.checkComponentPermission），DUMP 只授予 shell / root / system，
+            所以普通第三方应用发不进来，接收器内部不必再判 uid。
+        -->
+        <receiver
+            android:name=".ControlApiReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="${applicationId}.API_CALL" />
+            </intent-filter>
+        </receiver>
+
         <activity android:name=".view.main.MainActivity"
             android:exported="true">
             <intent-filter>
