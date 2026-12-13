@@ -66,7 +66,7 @@ static void log_hook_failure(const char *symbol, int error_number) {
 static void shadowhook_init_once(void) {
     // 诊断日志走 init 参数：init 内部会用该参数覆盖全局优先级，事后 set 会被冲掉。
     const bool previous_debuggable = shadowhook_get_debuggable();
-    const int status = shadowhook_init(SHADOWHOOK_MODE_MULTI, true);
+    const int status = shadowhook_init(SHADOWHOOK_MODE_MULTI, false);
     shadowhook_set_debuggable(previous_debuggable);
 
     if (status != 0) {
