@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "exec/exec.h"
 #include "hide/hide.h"
 #include "io/io.h"
 #include "link/link.h"
@@ -94,7 +95,10 @@ Java_xin_micro_blackbox_client_VMCore_native_1initIoRedirect(JNIEnv *env, jclass
     (void)clazz;
     g_vmcore.vmcore_class =
             (jclass)(*env)->NewGlobalRef(env, (*env)->FindClass(env, VMCORE_CLASS));
+    // execve hook 已从 io 的表里拆出来单列，宿主这条 JNI 路径要保持与
+    // preload 一致：先 io，再 exec（execve 读 io 发布的重定向快照）。
     box_io_init_file_redirect_hooks();
+    box_exec_preload_init();
 }
 
 // 覆写 android.os.Build 的静态字段

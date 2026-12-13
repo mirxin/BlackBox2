@@ -116,5 +116,3 @@ box_hook_slot_t g_io_llistxattr;
 box_hook_slot_t g_io_removexattr;
 box_hook_slot_t g_io_lremovexattr;
 box_hook_slot_t g_io_inotify_add_watch;
-
-box_hook_slot_t g_io_execve;

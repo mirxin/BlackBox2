@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "hook/hook.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,6 +52,18 @@ bool box_exec_is_elf_file_fast(const char *path);
 
 // 读 DT_RUNPATH（优先）或 DT_RPATH 原串（':' 未拆分），返回写入长度，无则 0。
 size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capacity);
+
+// execve 的原始实现槽：execve hook 由本模块独占安装，所以槽也放在这里，
+// io 模块不再持有也不安装它。
+extern box_hook_slot_t g_exec_execve;
+
+int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
+
+// 装 hook 前调一次：定位 shim、发布重定向快照（execve 在 vfork 子进程里不能分配/取锁）。
+void box_exec_prepare_hook(void);
+
+// preload 入口：先 prepare，再把 execve 装进 libc。
+void box_exec_preload_init(void);
 
 #ifdef __cplusplus
 }

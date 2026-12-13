@@ -9,6 +9,7 @@
 #include "common/syscall_util.h"
 #include "common/util.h"
 #include "exec/exec.h"
+#include "hook/hook.h"
 #include "io/io.h"
 #include "log.h"
 
@@ -22,6 +23,11 @@ static const char g_system_linker_path[] = "/system/bin/linker64";
 
 static _Atomic bool g_ready = false;
 static box_exec_shim_paths_t g_shim;
+
+// 原始实现槽与安装闸门都由本模块独占：execve 的 hook 归 exec 安装，
+// io 的表里不再有 execve 这一条。
+box_hook_slot_t g_exec_execve;
+static box_hook_once_t g_exec_install_once = BOX_HOOK_ONCE_INIT;
 
 typedef struct box_exec_argv_scratch {
     char *final_argv[BOX_EXEC_MAX_ARGV];
@@ -160,7 +166,7 @@ static bool build_argv(const box_exec_file_info_t *info, const char *program,
     return true;
 }
 
-void box_io_prepare_exec_hook(void) {
+void box_exec_prepare_hook(void) {
     if (atomic_load_explicit(&g_ready, memory_order_acquire)) {
         return;
     }
@@ -175,6 +181,28 @@ void box_io_prepare_exec_hook(void) {
     }
 
     atomic_store_explicit(&g_ready, true, memory_order_release);
+}
+
+static const box_hook_spec_t g_exec_hooks[] = {
+        {"execve", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_execve,
+         &g_exec_execve, false},
+};
+
+void box_exec_preload_init(void) {
+    if (!box_hook_once_begin(&g_exec_install_once)) {
+        return;
+    }
+    // prepare 必须在装 hook 之前：execve hook 在 vfork 子进程里跑，只能读现成的
+    // shim 路径与重定向快照。
+    box_exec_prepare_hook();
+
+    box_hook_installer_t installer;
+    box_hook_installer_init(&installer, "libc.so");
+    if (box_hook_installer_valid(&installer)) {
+        box_hook_installer_install(&installer, g_exec_hooks,
+                                   sizeof(g_exec_hooks) / sizeof(g_exec_hooks[0]));
+    }
+    box_hook_once_finish(&g_exec_install_once);
 }
 
 int hooked_execve(const char *pathname, char *const argv[], char *const envp[]) {

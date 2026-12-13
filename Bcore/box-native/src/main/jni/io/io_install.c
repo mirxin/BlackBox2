@@ -219,8 +219,6 @@ static const box_hook_spec_t g_path_hooks[] = {
          &g_io_lremovexattr, false},
         {"inotify_add_watch", &box_hook_publish_to_slot,
          (dobby_dummy_func_t) &hooked_inotify_add_watch, &g_io_inotify_add_watch, false},
-        {"execve", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_execve,
-         &g_io_execve, false},
 };
 
 static void install_all_hooks(void) {
@@ -237,13 +235,11 @@ void box_io_init_file_redirect_hooks(void) {
     if (!box_hook_once_begin(&g_install_once)) {
         return;
     }
-    // 先备好 shim 路径与快照：hook 本体只读这些常量，不在 vfork 子进程里分配。
-    box_io_prepare_exec_hook();
     install_all_hooks();
     box_hook_once_finish(&g_install_once);
 }
 
 void box_io_preload_init(void) {
-    // 配置不读环境变量：link（priority=0）已按 vpid 取回 clientconfig 写入快照。
+    // 配置不读环境变量：link（preload 里最先执行）已按 vpid 取回 clientconfig 写入快照。
     box_io_init_file_redirect_hooks();
 }

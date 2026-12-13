@@ -228,8 +228,6 @@ extern box_hook_slot_t g_io_removexattr;
 extern box_hook_slot_t g_io_lremovexattr;
 extern box_hook_slot_t g_io_inotify_add_watch;
 
-extern box_hook_slot_t g_io_execve;
-
 void box_io_set_redirect_user_id(int user_id);
 void box_io_set_internal_directory_prefix(const char *prefix);
 void box_io_set_external_directory_prefix(const char *prefix);
@@ -421,10 +419,6 @@ ssize_t hooked_llistxattr(const char *pathname, char *list, size_t size);
 int hooked_removexattr(const char *pathname, const char *name);
 int hooked_lremovexattr(const char *pathname, const char *name);
 int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
-
-int hooked_execve(const char *pathname, char *const argv[], char *const envp[]);
-// 装 hook 前调一次：定位 shim、发布快照（execve 在 vfork 子进程里不能分配/取锁）。
-void box_io_prepare_exec_hook(void);
 
 void box_io_init_file_redirect_hooks(void);
 
