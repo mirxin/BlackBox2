@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "common/syscall_util.h"
 #include "log.h"
 #include "syscall/syscall.h"
 
@@ -340,7 +341,7 @@ static bool path_is_openable(const char *path) {
     if (fd < 0) {
         return false;
     }
-    syscall(__NR_close, fd);
+    sys_close(fd);
     return true;
 }
 
@@ -360,14 +361,14 @@ static bool create_memfd_slot_locked(size_t index) {
         return false;
     }
     if (syscall(__NR_ftruncate, fd, image_container_size(&module)) != 0) {
-        syscall(__NR_close, fd);
+        sys_close(fd);
         return false;
     }
     slot->memfd = true;
     slot->stable_fd = fd;
     snprintf(slot->path, sizeof(slot->path), "/proc/self/fd/%d", fd);
     if (!path_is_openable(slot->path)) {
-        syscall(__NR_close, fd);
+        sys_close(fd);
         slot->stable_fd = -1;
         slot->memfd = false;
         slot->path[0] = '\0';
@@ -385,16 +386,22 @@ static bool refresh_memfd_locked(size_t index) {
         return false;
     }
     if (!fill_image_locked(index, temp)) {
-        syscall(__NR_close, temp);
+        sys_close(temp);
         return false;
     }
     // 用 dup3 原子替换：stable_fd 这个 fd 号始终有效，路径 "/proc/self/fd/<n>" 不变；
     // 已经打开的读者继续读旧文件（完整内容），之后打开的读者读新内容。
-    if (syscall(__NR_dup3, temp, slot->stable_fd, 0) != 0) {
-        syscall(__NR_close, temp);
+    //
+    // 走 sys_dup2 而不是裸 __NR_dup3：bionic 的 dup3 只维护 fdtrack，不碰 fdsan 的
+    // 属主表，覆盖 stable_fd 时会把**上一个**文件留下的 tag 原样留在这一格上。
+    //
+    // dup2/dup3 成功时返回 new_fd 本身，不是 0 —— 旧写法 `!= 0` 会把每一次成功都
+    // 当成失败（顺带在 stable_fd 已经被换掉之后报错返回）。
+    if (sys_dup2(temp, slot->stable_fd) != slot->stable_fd) {
+        sys_close(temp);
         return false;
     }
-    syscall(__NR_close, temp);
+    sys_close(temp);
     return true;
 }
 
@@ -406,7 +413,7 @@ static bool refresh_file_locked(size_t index) {
         return false;
     }
     bool filled = fill_image_locked(index, fd);
-    syscall(__NR_close, fd);
+    sys_close(fd);
     if (!filled) {
         syscall(__NR_unlinkat, AT_FDCWD, slot->temp_path, 0);
         return false;
@@ -490,7 +497,7 @@ static bool try_file_slot_locked(size_t index, const char *dir) {
         return false;
     }
     bool sized = syscall(__NR_ftruncate, fd, image_container_size(&module)) == 0;
-    syscall(__NR_close, fd);
+    sys_close(fd);
     if (!sized) {
         syscall(__NR_unlinkat, AT_FDCWD, slot->path, 0);
         slot->path[0] = '\0';

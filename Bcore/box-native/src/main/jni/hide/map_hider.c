@@ -646,8 +646,13 @@ static int hooked_close(int fd) {
     if (sink != NULL) {
         sink(fd);
     }
+    // libc 的 close() 固定以 expected_tag=0 走 android_fdsan_close_with_tag，任何挂
+    // 在 fd 号上的陈旧属主 tag（dup2 覆盖、别的库裸 syscall 关闭留下）都会让它
+    // fdsan_error 并 abort。这里先把表项清成 unowned，再交给原函数关。
+    sys_fd_forget_owner(fd);
     if (real == NULL) {
-        return (int)syscall(__NR_close, fd);
+        // 裸 close 不动 fdsan 的属主表，fd 号复用后会让别人的 close() 撞上陈旧 tag。
+        return sys_close(fd);
     }
     release_stream(fd);
     return real(fd);

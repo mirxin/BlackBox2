@@ -18,7 +18,29 @@ extern "C" {
 // 裸 syscall 降级：这些 libc 函数正被 inline hook，trampoline 未发布时调同名函数会重入。
 
 int sys_open(const char *pathname, int flags, mode_t mode);
+
+// 关闭 fd。**不是** `syscall(SYS_close)` 的裸封装：bionic 的 fdsan 在用户态维护一张
+// 「fd 号 -> 属主 tag」表，只有 libc 的 close()（内部走 android_fdsan_close_with_tag）
+// 才会把这一格清回 unowned。裸 syscall 关闭会留下陈旧 tag，fd 号被复用时任何
+// `close_with_tag(fd, 0)`（libbase 的 unique_fd、unwindstack、Parcel 都这么写）都会
+// 立刻 fatal abort。所以这里先查属主 tag，非 0 时用 close_with_tag 交出所有权再关。
 int sys_close(int fd);
+
+// 等价 dup2()，但先把 new_fd 这一格的陈旧 fdsan tag 清掉。bionic 的 dup2/dup3 只维护
+// fdtrack，完全不碰 fdsan 表：dup 覆盖一个带 tag 的 fd 号时，tag 会原样留给新文件，
+// 之后原属主 close 它就会命中别人的 fd。不能直接用 dup2/dup3 的场合（trampoline 未
+// 发布）用这个。
+int sys_dup2(int old_fd, int new_fd);
+
+// 把 fd 号这一格的 fdsan 属主记录清回 unowned（不关闭 fd）。
+//
+// 给 close 的 hook 用：bionic 的 close() 内部固定以「expected_tag = 0」调
+// android_fdsan_close_with_tag，只要这一格挂着任何属主 tag（dup2 覆盖、裸 syscall
+// 关闭、属主对象没按 tag 关都会留下），close() 就会 fdsan_error 并 abort —— 崩在
+// 完全无关的调用方身上。hook 里先调本函数再转交原函数，既不影响正常属主（它们的
+// tag 被清成 unowned 后 close 同样成功），又把这类陈旧记录就地抹平。
+void sys_fd_forget_owner(int fd);
+
 ssize_t sys_read(int fd, void *buf, size_t count);
 ssize_t sys_pread(int fd, void *buf, size_t count, off_t offset);
 int sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);

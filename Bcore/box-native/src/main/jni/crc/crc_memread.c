@@ -16,6 +16,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include "common/syscall_util.h"
 #include "hide/hide.h"
 #include "hook/hook.h"
 #include "log.h"
@@ -262,7 +263,12 @@ static ssize_t hooked_readv(int fd, const struct iovec *iov, int iovcnt) {
 static int hooked_close(int fd) {
     CloseFn real = (CloseFn)box_hook_slot_get(&g_close);
     on_fd_close(fd);
-    return real != NULL ? real(fd) : (int)syscall(__NR_close, fd);
+    // 见 common/syscall_util.c 的 fdsan 说明：libc 的 close() 以 expected_tag=0 检查
+    // 属主表，陈旧的属主 tag 会让它当场 abort，先清成 unowned 再关。
+    sys_fd_forget_owner(fd);
+    // libc 的 close() 自身会走 android_fdsan_close_with_tag，但 trampoline 尚未发布时
+    // 只能自己降级 —— 这条降级路径同样必须清 fdsan 属主表，不能裸 syscall。
+    return real != NULL ? real(fd) : sys_close(fd);
 }
 
 // hide 模块在非 maps fd 读完后回调这里。fd 偏移已经前进了 length。

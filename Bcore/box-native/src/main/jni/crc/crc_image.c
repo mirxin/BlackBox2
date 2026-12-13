@@ -22,6 +22,7 @@
 
 #include <inttypes.h>
 
+#include "common/syscall_util.h"
 #include "log.h"
 #include "syscall/syscall.h"
 
@@ -222,7 +223,10 @@ static bool raw_fstat(int fd, struct stat *st) {
 }
 
 static void raw_close(int fd) {
-    syscall(__NR_close, fd);
+    // 不能裸关：本文件拿到的 fd 号可能是刚从 Parcel / unique_fd 手里退出来的，靠
+    // android_fdsan_close_with_tag 关闭才能同时清掉用户态 tag 表。见
+    // common/syscall_util.c 顶部关于 fdsan 的说明。
+    sys_close(fd);
 }
 
 static bool pread_full(int fd, uint64_t offset, void *buffer, size_t length);

@@ -2130,6 +2130,36 @@ serial 还必须编成 `valuelen << 24`。第二轮把 `find`/`serial`/`wait` �
 **排查入口**：`LOGW "fake_prop: table full, drop ..."`、`LOGE "fake_prop: missing original for get=%d read=%d read_callback=%d"`（槽位空 → 透传失效 → 未伪造属性读成空串，属致命退化）、
 `LOGI "fake_prop: installed %zu hook(s)"`（现在是 3，日志里若还是 5/6 就是旧版本）。
 
+**Q. 本库的 fd 关闭必须清 fdsan 属主表，裸 `syscall(SYS_close)` 会毒化整张表**
+崩溃长相与崩溃点无关，极易误判：`E fdsan : failed to exchange ownership of file descriptor:
+fd N is owned by Parcel 0x..., was expected to be unowned` → `fdsan_error` → abort，栈顶
+落在 `libbase.so` 的 `unique_fd_impl::reset` / `ReadFileToString` / `unwindstack::Maps::Parse`，
+真正写坏表的地方在**之前**、完全另一处代码。
+
+机制（AOSP `libc/bionic/fdsan.cpp` + 设备 `libc.so` 反汇编确认）：
+- fdsan 在用户态维护稀疏表 `fd 号 -> uint64 属主 tag`（`FdTableImpl`，>128 时 mmap 二级表）。
+  tag 低 56 位是属主对象地址，高 8 位是类型（Parcel / unique_fd / FILE / ……），
+- 只有 `close()` 会清表：设备上 `close` 就是 `mov x1, xzr; bl android_fdsan_close_with_tag@plt`，
+  即**固定以 expected_tag=0 认领**后关。表项为 0 = unowned，非 0 且不等于 expected → `fdsan_error`；
+  应用默认级别 `ANDROID_FDSAN_ERROR_LEVEL_FATAL` → `async_safe_fatal`，进程当场 abort。
+- **`dup2`/`dup3` 完全不碰 fdsan 表**，只维护 fdtrack：dup 覆盖一个带 tag 的号时，tag 原样留给
+  新文件。裸 `syscall(SYS_close)` 同样绕开，内核关了 fd 但表项留着。fd 号随后被复用，任何假定
+  「新 fd 是 unowned」的代码（`unique_fd::reset`、`unwindstack`、`Parcel`）都会撞上这条陈旧记录。
+
+修法（`common/syscall_util.c` 顶部 fdsan 一节的 `fdsan_owner_tag` / `fdsan_forget_owner`）：
+- `sys_close()` 改为先 `android_fdsan_get_owner_tag(fd)` 取属主 tag，非 0 就
+  `close_with_tag(fd, tag)`，没有该符号（API < 29）才回落裸 `syscall(SYS_close)`。
+- `sys_open`/`sys_openat` 成功后 `fdsan_forget_owner(fd)`，把新 fd 号的陈旧 tag 清成 unowned。
+- 新增 `sys_dup2()`（先清 new_fd 的 tag 再 `__NR_dup3`），替换 `io/hooks_open.c` 的 `dup2` 与
+  `crc/crc_snapshot.c` 的裸 `__NR_dup3`。
+- `hide/map_hider.c` / `crc/crc_memread.c` 的 `hooked_close` 先 `sys_fd_forget_owner(fd)` 再转交
+  原函数（它们各自的 real 可能是 libc 或另一层 hook，不能假设已经清过）。
+- **`dup2`/`dup3` 成功返回的是 new_fd，不是 0**。`crc_snapshot.c:refresh_memfd_locked` 原来写
+  `if (syscall(__NR_dup3, temp, slot->stable_fd, 0) != 0)`，等于每次成功都当失败。
+**别改回去**：把 `sys_close` 写回 `syscall(SYS_close, fd)`；新增任何裸 `syscall(__NR_close)`；
+新增 `#include <android/fdsan.h>`（minSdk 23 下该头会把 29 的声明整段裁掉，只能自己写 weak
+声明：`extern int android_fdsan_close_with_tag(int, uint64_t) __attribute__((weak));`）。
+
 
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
@@ -2448,6 +2478,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 本版（待发） | — | **修 fdsan 陈旧属主 tag 导致的 `failed to exchange ownership of file descriptor` abort**（`Rendering Pool` 线程，栈顶落在 libbase `unique_fd_impl::reset` / `unwindstack::Maps::Parse`，与真实写坏表处无关）：`common/syscall_util.c` 新增 weak 引用的 `android_fdsan_*` 三件套 + `fdsan_owner_tag` / `fdsan_forget_owner`，`sys_close` 改为先查属主 tag 再 `close_with_tag`；`sys_open`/`sys_openat` 成功后清掉新 fd 的陈旧 tag；新增 `sys_dup2`（清 new_fd 的 tag 再 `__NR_dup3`）替换 `io/hooks_open.c` 的 `dup2` 与 `crc/crc_snapshot.c` 的裸 `__NR_dup3`；`hide/map_hider.c`、`crc/crc_memread.c` 的 `hooked_close` 先 `sys_fd_forget_owner(fd)` 再转交原函数；`crc/crc_image.c` 的 `raw_close` 改走 `sys_close`；`syscall/syscall_scan.c` 的裸 `SYS_close` 同样替换。顺带修 `crc_snapshot.c::refresh_memfd_locked` 把 `dup3` 成功返回值当失败的判断（`!= 0` → `!= stable_fd`）。详见 §5.7Q |
 | 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N。**同版另一块 —— 修启动期反复弹「BlackBox64 没有响应」**：ANR 对象是访客进程（唯一一次 SIGQUIT 落在访客主线程），根因是 `exec` 时 link socket 随 `SOCK_CLOEXEC` 关闭、`onLinkClientGone` 把还活着的进程的子孙记录摘掉 → 新镜像上报的父 vpid 正是刚被摘掉的那个号（`BOX_VPID` 由上一代镜像按自己的 vpid 写入）→ 注册被拒、退避重试、白等 3s bootstrap 超时，每个 `sh` 子进程固定 3.07s、严格串行地把启动主线程拖到被系统判无响应；改为「连接断开 ≠ 进程退出」，`onLinkClientGone` 先读 `/proc/<pid>/stat` 状态位（`Z`/`X` 算死）、活着就留记录，`createChildProcess` 里同 pid 且父号对得上时复用原记录，真退出后由 `sweepDeadChildRecordsLocked()` 顺手收。详见 §5.7O |
 | 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.c` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.c` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
 | 0.9.7-W（待发） | — | **访客 AOT/vdex 复用**：路径重定向放行 `/data/app/~~<hash>/<包名>-<后缀>/oat` 整层（`PathRedirect.isRealOatPath` + `redirect_map.c::is_real_oat_path`，两侧同步），让 ART 能打开系统安装期已有的 `base.odex|.vdex`，而不是退化成解释执行 APK 内 dex。实测已确认产物被 mmap（`r--p base.odex` + `rw-p base.vdex`），但**双 debuggable 闸门**（宿主 debug 包 → ART 忽略 AOT；访客 APK 带 `FLAG_DEBUGGABLE` → PMS 只给 `verify`）导致拿不到编译代码，**release 包 + 非 debuggable 访客才测得出收益**。新增诊断 `GuestOatProbe`（按文件名 stat，不能用 `listFiles()`：oat 目录是 0751）。详见 §4.3.1；**同版另一大块 —— 插件 ABI v2 + Xposed 插件化**：①插件 ABI 从 `box-client/.../client/plugins/` 搬到 `box-share/.../share/plugins/`（`box-client` 不可能被 `box-share` 反向依赖），入口签名改 `boolean onLoad(PluginApi api)`，`boxplugin.json` 的 `mainClass` 拆成 `clientEntryClass`/`mainEntryClass`/`serviceEntryClass`（可空、至少一个），`API_VERSION` 1→2；②加载点从 `ClientMain.init()` 下移到 `ProcessCore.init(Context)`，按 `ProcessType` 分流（Main 同步+加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因为 `ProcessCore.init` 早于 `VMCore.load()`）；③新增 `PluginEvent.BEFORE_APPLICATION_CREATE`（`LoadedApk.makeApplication` 之前，参数含访客 `ClassLoader` 与 `ApplicationInfo`），取代 `BClient` 里硬编码的 `XposedSupport.install(...)`；④新增 `PluginApi` / `PluginUiPage` / `PluginHost`，插件可在主进程 `registerUi(...)` 注册纯代码界面，宿主用通用 `PluginUiActivity` 承载；⑤**`Bcore/box-xposed` 整模块改为插件 `plugins/plugin-xposed`**（包名 `com.blackbox.plugin.xposed`，`de.robv.android.xposed.*` 不变），目录 `cache/xposed/` → `cache/plugin-data/xposed/` 并自动迁移，`app` 的 `XposedManagerActivity`/`XposedModuleAdapter`/`item_xposed_module.xml`/`menu_main.xml:main_xposed`/`strings.xml:xposed_*` 全删，`gradle/consumer-rules.pro` 删掉 xposed keep 段。详见 §3.6/§3.7 |

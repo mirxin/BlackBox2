@@ -20,6 +20,7 @@
 #include "../config/config.h"
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "common/syscall_util.h"
 
 // C: 旧文件是 box::Syscall 的静态成员 + 无名 namespace 里的辅助函数。C 里全部改成
 //    文件作用域 static 函数，对外接口按 syscall.h 的 box_syscall_* 声明实现。
@@ -780,7 +781,8 @@ bool box_syscall_for_each_maps_entry(box_syscall_maps_visitor_t visit, void *con
         maps_line_buffer_flush(&buffer, visit, context);
     }
 
-    syscall(SYS_close, fd);
+    // 裸 close 不动 fdsan 用户态属主表，fd 号复用后会让新的属主撞上陈旧 tag 并 abort。
+    sys_close(fd);
 
     if (read_failed) {
         LOGE("syscall scan: unable to read /proc/self/maps: errno=%d", errno);
