@@ -26,7 +26,11 @@
 //    - ScanGuard（RAII）-> 显式置位 / 复位，函数单出口 goto done。
 
 // 防止扫描过程中再次进入（扫描会读内存、可能触发别的 mprotect 路径）。
+//
+// 只在开关打开时有引用点，一起 `#if` 掉，避免 -Wunused-variable。
+#if BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK
 static _Thread_local bool g_in_mprotect_scan = false;
+#endif
 
 static pthread_mutex_t g_mprotect_mutex = PTHREAD_MUTEX_INITIALIZER;
 

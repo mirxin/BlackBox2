@@ -811,9 +811,21 @@ static void on_load_return(void *address, DobbyRegisterContext *context) {
     }
 
     // 先让同步观察者动手：它们要在「so 已被调用方拿到手、但还没被用」这
-    // 一刻把自己那一侧的准备工作做完。框架自己的 svc 扫描跟随其后。
+    // 一刻把自己那一侧的准备工作做完。这一步必须同步 —— crc 的 svc 站点插桩
+    // 与 LSPlt 的 GOT 重提交都是靠这个时间窗成立的。
     dispatch_library_load_observers(path);
-    scan_after_load(path);
+
+    // 框架自己的 svc 扫描**不在加载线程上做**：扫描要逐库解析 maps、按 64KB
+    // 分块读内存、逐条 svc 命中走 DobbyInstrument，而这里的调用者是访客的
+    // 启动主线程（`System.loadLibrary` / `android_dlopen_ext` 的返回点）。
+    // 访客有十几个 so（libil2cpp 上百 MB）时，这些钱全部叠在启动的同步路径上。
+    //
+    // 交给后台 worker：它用 dl_iterate_phdr 轮询到库就绪再扫，而「就绪」在
+    // 语义上早于调用方真正开始使用该 so，时序仍然成立。`0.7.86` 的真机日志
+    // 就是这条形态（每条 `... is mapped, scanning it now` / `-> N svc site(s)
+    // instrumented` 全在后台线程 TID 上，加载线程只打一条 `deferring the scan
+    // to the background worker` 就返回）。
+    enqueue_scan(path);
 }
 
 static void *resolve_symbol(const char *symbol) {
@@ -1034,6 +1046,35 @@ int box_syscall_install_raw_syscall_hook(void) {
     return installed;
 }
 
+// preload 阶段在后台线程补扫「已经加载好的应用 SO」。
+//
+// 必须异步：preload 是 `libvmpreload.so` 的构造函数，跑在宿主正同步等待的
+// `:p0` 主线程上（`BProcessManager.initProcessL` → `ProviderCall.callSafely(...,
+// "_VM_|_init_process_", ...)` 是同步 binder 调用，宿主这期间一直阻塞）。逐个库
+// 扫可执行段 = 逐库两遍全量 `/proc/self/maps` 解析 + 按 64KB 分块 `process_vm_readv`
+// + 每条 svc 命中的 `DobbyInstrument`，访客有十几个 so（其中 libil2cpp 上百 MB）时
+// 这笔钱直接变成启动空窗。放到后台线程后，扫描与 Java 侧的 bind 并行，且真正需
+// 要「so 加载完成」这个时刻的消费者（crc、LSPlt 重提交）走的是加载观察者那条同步
+// 通路，不依赖这里的补扫。
+static void *late_scan_thread(void *arg) {
+    (void) arg;
+    // 页面缓存是 thread_local 的，新线程里本来就是空的，不需要 reset。
+    box_syscall_record_virtual_application_libraries(hook_syscall_site);
+    return NULL;
+}
+
+static void spawn_late_scan(void) {
+    pthread_t thread;
+    // 不 join、不 detach 失败重试：线程活到进程结束或扫描结束，失败只降级为
+    // 「已加载的 so 不在 preload 阶段补扫」，后续 dlopen 的库照旧按加载事件扫。
+    if (pthread_create(&thread, NULL, late_scan_thread, NULL) != 0) {
+        LOGW("syscall hook: unable to start the preload scan worker; "
+             "already-loaded application SOs will not be scanned");
+        return;
+    }
+    pthread_detach(thread);
+}
+
 void box_syscall_preload_init(void) {
     box_syscall_install_raw_syscall_hook();
 
@@ -1044,8 +1085,8 @@ void box_syscall_preload_init(void) {
     }
 
     if (box_syscall_is_android_java_process()) {
-        reset_patch_page_cache();
-        box_syscall_record_virtual_application_libraries(hook_syscall_site);
+        // 宿主在等这一次调用返回，绝不能在当前线程上扫。
+        spawn_late_scan();
         return;
     }
 

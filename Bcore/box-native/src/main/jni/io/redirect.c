@@ -7,6 +7,15 @@
 
 #include "common/util.h"
 
+// 每线程的路径槽数量。**不要轻易加大**：这是 `_Thread_local` 定长数组，而 bionic 的
+// 静态 TLS 是从线程自己的栈里切出来的（§5.5 的栈预算约束）。每加 1 槽就是每线程多
+// PATH_MAX（4KB），加到 16 就是每线程 64KB，小栈线程会被直接顶死。
+//
+// 真正的嵌套压力不靠加槽解决，而是在下面「占槽之前先短路」：
+// PLT 腿在 `BOX_HOOK_PLT_SCOPE_ALL` 下把 libc 自己 GOT 里的槽也改了，libc 内部实现
+// 会再次回到 hooked_*，形成 `stat → libc stat → hooked_stat → libc stat → …` 的多层
+// 串联。这些重入帧拿到的都是上一层已经映射好的虚拟路径，一进来就命中短路、**一槽都
+// 不占**，所以 8 槽覆盖的是真正并行的深嵌套，而不是这条自激链。
 #define BOX_IO_PATH_SLOTS 8
 
 // 重定向配置 + 已发布快照。
@@ -187,6 +196,17 @@ const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_s
         return path;
     }
 
+    // 短路：路径已经在虚拟根里，映射结果必然是恒等。省掉 redirect_path 里的
+    // resolve_absolute（可能读 cwd）+ box_io_map_guest_path 的一串前缀比较。
+    //
+    // 这不是纯优化 —— PLT 腿在 `BOX_HOOK_PLT_SCOPE_ALL` 下把 libc 自己 GOT 里的槽
+    // 也改了，libc 内部实现会再次回到 hooked_*，形成
+    // `stat → libc stat → hooked_stat → libc stat → …` 的多层串联；每一层都会拿
+    // 到上一层已经映射好的路径，全部命中这个短路。
+    if (box_io_path_is_virtual_under(path, config)) {
+        return path;
+    }
+
     const char *result = redirect_path(out, out_size, path, config);
     if (result == NULL || strcmp(result, path) == 0) {
         out[0] = '\0';
@@ -220,6 +240,12 @@ const char *box_io_apply_redirect_buf(const char *path) {
     if (path == NULL) {
         return path;
     }
+    // 先短路再占槽：重入帧（libc 内部再次回到 hooked_*）拿到的已经是虚拟路径，
+    // 直接原样返回，不消耗槽位。见 BOX_IO_PATH_SLOTS 的注释。
+    const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config != NULL && box_io_path_is_virtual_under(path, config)) {
+        return path;
+    }
     // 每次占新槽：filter 回调里再次进入 open 时外层路径不被覆盖。
     return box_io_apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
 }
@@ -230,6 +256,13 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
     at.original = pathname;
     at.mapped = NULL;
     if (pathname == NULL) {
+        return at;
+    }
+
+    // 绝对路径且已在虚拟根里：映射是恒等，且 `at.original` 本身就够用
+    // （box_io_at_path_view_path 会回退到它）。这条短路对重入帧是常态 ——
+    // libc 内部把上一层映射好的虚拟路径再传回来，一进来就命中，一槽都不占。
+    if (pathname[0] == '/' && box_io_is_virtual_path(pathname)) {
         return at;
     }
 

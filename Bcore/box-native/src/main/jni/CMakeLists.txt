@@ -11,6 +11,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_subdirectory(../../../Dobby-latest dobby_build)
 
 # ---------------------------------------------------------------------------
+# xDL：dlopen/dlsym/dl_iterate_phdr 的增强实现（绕开 linker 命名空间，能查
+# hidden 符号）。vendored 在 Bcore/box-native/xDL，未做任何修改。
+#
+# 单独编成 STATIC 再链进 vmpreload / vmcore：xDL 自己带一份 xdl_lzma.c（从系统
+# liblzma.so 动态取符号，不是编译期依赖），与 box-native 链接的 xz::liblzma.so
+# 没有冲突。
+# ---------------------------------------------------------------------------
+set(XDL_SOURCE_DIR ${CMAKE_SOURCE_DIR}/../../../xDL)
+file(GLOB XDL_SOURCES CONFIGURE_DEPENDS "${XDL_SOURCE_DIR}/*.c")
+add_library(box_xdl STATIC ${XDL_SOURCES})
+target_include_directories(box_xdl PUBLIC
+        ${XDL_SOURCE_DIR}
+        ${XDL_SOURCE_DIR}/include
+)
+# xDL 上游用 -Weverything -Werror 自测；本仓库只要求编译通过，不接管它的告警级别。
+target_compile_options(box_xdl PRIVATE -Wall)
+
+# ---------------------------------------------------------------------------
 # 源码收集：按模块目录扫描，增删文件自动生效（CONFIGURE_DEPENDS）。
 # 注意：GLOB 不递归子目录，模块目录下若还有子目录需显式再 GLOB。
 # ---------------------------------------------------------------------------
@@ -74,10 +92,12 @@ target_link_libraries(box_lsplt_bridge PRIVATE lsplt::lsplt)
 
 target_include_directories(vmpreload PRIVATE
         ${CMAKE_SOURCE_DIR}/../../../Dobby-latest/include
+        ${XDL_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_include_directories(vmcore PRIVATE
         ${CMAKE_SOURCE_DIR}/../../../Dobby-latest/include
+        ${XDL_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
@@ -97,6 +117,7 @@ find_package(lsplt REQUIRED CONFIG)
 
 target_link_libraries(vmpreload
         PRIVATE
+        box_xdl
         box_lsplt_bridge
         # Hook Framework
         dobby
@@ -109,6 +130,7 @@ target_link_libraries(vmpreload
 # vmcore 依赖 vmpreload（DT_NEEDED），并直连 dobby。
 target_link_libraries(vmcore
         PRIVATE
+        box_xdl
         vmpreload
 
         # Lsplant Support

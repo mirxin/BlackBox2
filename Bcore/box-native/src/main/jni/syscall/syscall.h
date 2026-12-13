@@ -68,7 +68,19 @@ typedef bool (*box_syscall_maps_visitor_t)(const box_syscall_maps_entry_t *entry
 
 // mprotect 增加执行权限时扫描目标内存（只发现、不 hook）。编译期开关：
 // 关闭时整个 exec-mem 监听连同 226 的站点都不会装。
-#define BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK 1
+//
+// 默认 0：观察回调（`syscall/mprotect.c::observe_syscall_site`）是空壳，扫出来的站点
+// 一个都不用，但每次 `mprotect(+X)` 都要付两遍全量 `/proc/self/maps` 解析 + 按区间
+// 64KB 分块读内存 + 逐 4 字节扫 svc 的钱（`scan_before_exec_grant` →
+// `query_memory_range` → `scan_memory_range` 内部再 `query_memory_range` 一次）。
+// ART 的 vdex/JIT、linker 的重定位、Unity 的自解压都会在启动期大量 mprotect(+X)，
+// 这笔纯浪费直接落在访客 bind 的同步路径上。
+// 旧实现（`0.7.86` 及之前）对应的是运行期 `all_executive_mem_syscall_hook{false}`，
+// 即默认关闭；这里是把它恢复成默认关闭，并保留编译期打开的入口。
+// 打开它还会让 `box_syscall_install_hooks()` 无条件 `mark_intercepted(__NR_mprotect)`，
+// 从而让 `load_tracking_needed()` 恒真 —— 每次 dlopen 都要改写调用方（应用 SO）的
+// 返回点字节（§5.7C：AOB 特征码扫描失败）。
+#define BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK 0
 
 // DobbyInstrument 共用全局执行内存池并改写页表，不保证线程安全，所有安装路径必须
 // 串行。持锁期间不跑业务回调：回调再次 instrument 会在不可重入的 mutex 上自锁。

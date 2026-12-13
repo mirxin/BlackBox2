@@ -14,6 +14,7 @@
 | [06-crc.md](./06-crc.md) | `crc/` 对抗 libc/art 完整性校验：磁盘侧为主、四通道、三缓冲镜像、8 个 svc 观察者 | 理解完整性检测对抗、判断 crc 是否该启用的人 |
 | [07-link-channel.md](./07-link-channel.md) | `link/` native↔native 注册与互调（无 binder）：AF_UNIX 控制面 + 共享内存数据面 + 身份解析 | 改 link 协议、排查注册不上 / 800ms 超时 / fork 子进程漏注册的人 |
 | [08-vmcore-and-lsplant.md](./08-vmcore-and-lsplant.md) | `vmcore.cpp` JNI 入口（4 个 native）与 LSPlant 封装，以及两个 so 为什么分开 | 加 JNI native 方法、理解「lsplant 仅供插件」硬约束的人 |
+| [09-xdl.md](./09-xdl.md) | `Bcore/box-native/xDL` + `common/xdl-bridge.c`：绕开 linker 命名空间、查 hidden 符号（`.symtab`/`.gnu_debugdata`）的唯一入口 | 要解析系统库内部符号、排查 `dlopen` 被命名空间拒绝的人 |
 
 ## Native 层总览（ASCII）
 
@@ -25,7 +26,8 @@
 libvmpreload.so   全量注入访客原生进程（LD_PRELOAD；宿主从 DT_NEEDED 载入）
                   = BOX_CONFIG_SOURCES  → Bcore/box-native/src/main/jni/config/
                     BOX_HOOK_SOURCES    → Bcore/box-native/src/main/jni/hook/
-                    BOX_COMMON_SOURCES  → Bcore/box-native/src/main/jni/common/
+                    BOX_COMMON_SOURCES  → Bcore/box-native/src/main/jni/common/（含 xdl-bridge.c）
+                    + Bcore/box-native/xDL/（vendored xDL，编成 STATIC 后链入）
                     BOX_IO_SOURCES      → Bcore/box-native/src/main/jni/io/
                     BOX_EXEC_SOURCES    → Bcore/box-native/src/main/jni/exec/
                     BOX_HIDE_SOURCES    → Bcore/box-native/src/main/jni/hide/
@@ -81,7 +83,7 @@ libbmlink.so      宿主 :black link 服务端（Java System.loadLibrary("bmlink
 |---|---|
 | `BOX_CONFIG_SOURCES` | `config/`（`config.cpp`，`class box::Config`） |
 | `BOX_HOOK_SOURCES` | `hook/`（分发器 + 四个后端 + libc `Installer`，共 6 个 .cpp，平铺无子目录） |
-| `BOX_COMMON_SOURCES` | `common/`（`syscall_util.cpp`；`util.h` 是 header-only） |
+| `BOX_COMMON_SOURCES` | `common/`（`syscall_util.c` / `util.c` / `containers.c` / `xdl-bridge.c`；`util.h` 是 header-only） |
 | `BOX_IO_SOURCES` | `io/`（18 个 .cpp） |
 | `BOX_EXEC_SOURCES` | `exec/`（4 个 .cpp：`exec_util` / `exec_shim` / `exec_env` / `hooks_exec`） |
 | `BOX_HIDE_SOURCES` | `hide/`（5 个 .cpp，无 `hide_policy` / `memory_hider`） |
