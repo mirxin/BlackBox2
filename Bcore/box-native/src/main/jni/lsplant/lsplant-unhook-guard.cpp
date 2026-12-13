@@ -1,4 +1,4 @@
-#include "lsplant_bridge.h"
+#include "lsplant-bridge.h"
 
 #include <android/log.h>
 
@@ -131,7 +131,7 @@ size_t FindEntryIndex(void *target_art_method)
 
 // C: 旧实现是 box::LsplantUnhookGuard 的三个静态成员函数 —— C++ 名字修饰后变成
 //    _ZN3box18LsplantUnhookGuard6RecordEP7_JNIEnvP8_jobjectS4_ 这种形式，C 侧无法链接。
-//    现在改成 extern "C" 的 box_lsplant_unhook_guard_*，对外只经 lsplant_bridge.h 声明。
+//    现在改成 extern "C" 的 box_lsplant_unhook_guard_*，对外只经 lsplant-bridge.h 声明。
 //
 // 函数体逐行保持原样，唯一差异是 C 没有引用：
 //   * Redirect -> box_lsplant_unhook_redirect_t：字段逐个不变（void *target_art_method、

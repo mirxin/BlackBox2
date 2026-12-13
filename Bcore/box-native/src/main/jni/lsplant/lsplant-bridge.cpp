@@ -7,7 +7,7 @@
 // 为什么不能是 .c：lsplant::Hook / UnHook / IsHooked 的目标类型是
 // java.lang.reflect.Executable、返回值是 ART 内部构造的 Method 对象，
 // lsplant::Init 收的是 const InitInfo &（4 个 std::function + std::string_view），
-// 这些都没有 C 等价物。C 侧只经 lsplant_bridge.h 看到 box_*/InitLsplant 这几个符号。
+// 这些都没有 C 等价物。C 侧只经 lsplant-bridge.h 看到 box_*/InitLsplant 这几个符号。
 
 #include <jni.h>
 
@@ -16,7 +16,7 @@
 #include <dobby.h>
 #include <lsplant.hpp>
 
-#include "lsplant_bridge.h"
+#include "lsplant-bridge.h"
 
 #define LOG_TAG "LSPlantBridge"
 
@@ -30,7 +30,7 @@
 //
 // UnHook 前后包了一层 LsplantUnhookGuard（现在是对外名 box_lsplant_unhook_guard_*）：
 // v6.4 的 lsplant 在 java-debuggable 运行时（opaque JNI id）做 unhook 会 SIGSEGV，
-// 细节见 lsplant_bridge.h 与 lsplant-unhook-guard.cpp 的注释。
+// 细节见 lsplant-bridge.h 与 lsplant-unhook-guard.cpp 的注释。
 
 extern "C" {
 

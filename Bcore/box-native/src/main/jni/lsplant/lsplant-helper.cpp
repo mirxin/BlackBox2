@@ -1,4 +1,4 @@
-#include "lsplant_bridge.h"
+#include "lsplant-bridge.h"
 
 #include <android/log.h>
 #include <elf.h>
@@ -776,7 +776,7 @@ void BuildInitInfo(lsplant::InitInfo *info, box_lsplant_inline_hooker_t inline_h
 
 // C: 旧实现在头里声明为 box::LsplantHelper::Init（类的静态成员函数，C++ 名字修饰后
 //    是 _ZN3box13LsplantHelper4InitE...，无法从 C 调用）。现在改成 extern "C"，符号名
-//    就是 box_lsplant_init，C 侧按 lsplant_bridge.h 的声明直接链接。
+//    就是 box_lsplant_init，C 侧按 lsplant-bridge.h 的声明直接链接。
 //
 // 参数与行为逐项保持：
 //   * env == nullptr -> 记 ERROR 后返回 false（lsplant 内部会崩，不能放它进去）；

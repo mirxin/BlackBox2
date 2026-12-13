@@ -7,7 +7,7 @@
 #include "hide/hide.h"
 #include "io/io.h"
 #include "link/link.h"
-#include "lsplant/lsplant_bridge.h"
+#include "lsplant/lsplant-bridge.h"
 #include "preload.h"
 
 // libvmcore.so 的 JNI 入口。

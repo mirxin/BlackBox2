@@ -30,7 +30,7 @@ Android **应用虚拟化 / 多开框架**（VirtualApp 风格，自研）。宿
 | `Bcore/box-client/` | 客户端 hook 主体：`hook/`（框架 + `proxies/` 50 个目录 + `delegate/` + `fixer/`）、`provider/`、`env/`、`managers/`、`stub/`。**插件 ABI 已不在这里**（搬到 `box-share/plugins/`），只保留事件派发 |
 | `Bcore/box-share/.../share/plugins/` | **插件 ABI**（七类）：`BlackBoxPlugin` / `PluginApi` / `PluginDescriptor` / `PluginEvent` / `PluginManager` / `PluginUiPage` / `PluginHost`；加载点在 `ProcessCore.init()`，见 §3.6 |
 | `Bcore/box-share/` | `BEnvironmentX`、`PathRedirect`、实体类、`server/` 共享接口（26 个 `.aidl`）、`utils`（`ProcessCore`、`BuildCompat`…）、**`plugins/` 插件 ABI**（见上） |
-| `Bcore/box-native/` | native：`src/main/jni/{config,hook,common,io,exec,hide,syscall,crc,link,lsplant}/` + 根目录 `preload.{c,h}` / `vmcore.c` / `vm_vpid.h` / `prefix.h` / `prefix_vmcore.h` / `log.h`。**每个子目录只有一个 `<模块>.h`**（`config/config.h`、`hook/hook.h`+`hook/backends.h`、`common/util.h`+`common/syscall_util.h`+`common/containers.h`、`io/io.h`、`exec/exec.h`、`hide/hide.h`、`syscall/syscall.h`、`crc/crc.h`、`link/link.h`、`lsplant/lsplant_bridge.h`+`lsplant/lsplant-helper.h`+`lsplant/lsplant-unhook-guard.h`）。`jni/link/` 只放访客侧 + 两端共用（`link.h` + `link_client/link_hidden/link_registry/link_socket/link_shm.c`），**service 侧不在这里** |
+| `Bcore/box-native/` | native：`src/main/jni/{config,hook,common,io,exec,hide,syscall,crc,link,lsplant}/` + 根目录 `preload.{c,h}` / `vmcore.c` / `vm_vpid.h` / `prefix.h` / `prefix_vmcore.h` / `log.h`。**每个子目录只有一个 `<模块>.h`**（`config/config.h`、`hook/hook.h`+`hook/backends.h`、`common/util.h`+`common/syscall_util.h`+`common/containers.h`、`io/io.h`、`exec/exec.h`、`hide/hide.h`、`syscall/syscall.h`、`crc/crc.h`、`link/link.h`、`lsplant/lsplant-bridge.h`+`lsplant/lsplant-helper.h`+`lsplant/lsplant-unhook-guard.h`）。`jni/link/` 只放访客侧 + 两端共用（`link.h` + `link_client/link_hidden/link_registry/link_socket/link_shm.c`），**service 侧不在这里** |
 | `Bcore/android-mirror/` | `android.*` 隐藏 API 的反射镜像（`mirror.xxx` + `RefClass`/`RefMethod`/`Singleton`） |
 | `Bcore/lib-lsplant/` | LSPlant 依赖封装（**仅供插件使用**） |
 | `plugins/` | **全部插件源码**：`plugin-kirito`（QQ 检测修补，含 native）、`plugin-boxdebug`（调试浮窗，**Java space + Native space 双模式，自带 native（Dobby）**，包名 `com.boxdebug` 保持不动）、`plugin-example`（模板，三入口全声明 + 最小 native + 示例界面）、`plugin-xposed`（Xposed 支持，**原 `Bcore/box-xposed` 模块**，见 §3.7）、`plugin-cfxf`（超凡先锋碰撞体读取 + 悬浮窗，**纯自读内存、无 hook**，见 §5.14） |
@@ -829,7 +829,7 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 (`box_hook_*`)、`common/util.h`+`common/syscall_util.h`+`common/containers.h`(`box_util_*` / `sys_*` /
 `box_buf_t` 等容器)、`io/io.h`(`box_io_*`)、`exec/exec.h`(`box_exec_*`)、`hide/hide.h`(`box_hide_*`)、
 `syscall/syscall.h`(`box_syscall_*`)、`crc/crc.h`(`box_crc_*`)、`link/link.h`(`box_link_*`)、
-`preload.h`(`box_preload_*`)、`lsplant/lsplant_bridge.h`+`lsplant/lsplant-helper.h`+
+`preload.h`(`box_preload_*`)、`lsplant/lsplant-bridge.h`+`lsplant/lsplant-helper.h`+
 `lsplant/lsplant-unhook-guard.h`(`box_lsplant_*`)；宿主侧 `link_service.h`(`box_link_service_*`) /
 `link_ancestry.h`(`box_link_ancestry_*`)。命名规则见 §4.7a 与 `C_STYLE.md`。
 根目录另有 `preload.c`、`preload.h`、`vmcore.c`、`vm_vpid.h`、`log.h`（guard = `BOX_LOG_H`）、
@@ -1517,7 +1517,7 @@ Java → native 调用（毫秒到秒级），比轮询确定得多。
 | `jni/lsplant/lsplant-unhook-guard.cpp` | opaque JNI id 下的 `UnHook` 绕行层 | vmcore |
 
 这四个只做「C 结构体 ↔ C++ 类型」转换，对 C 侧只暴露 `extern "C"` 的 `box_*`（声明在
-`hook/lsplt_bridge.h`、`lsplant/lsplant_bridge.h`，这两个头本身能被 C 编译）。
+`hook/lsplt_bridge.h`、`lsplant/lsplant-bridge.h`，这两个头本身能被 C 编译）。
 **只有 `lsplt_bridge.cpp` 编成独立 STATIC 小库 `box_lsplt_bridge`**（为了让 vmpreload 的 C 侧保持
 纯 C 语义与 C PCH）；lsplant 的三个直接作为 vmcore 的源文件 —— vmcore 本来就必须链 `lsplant::lsplant`
 （C++ 库），抽库没有隔离收益。桥接 TU 一律不进 `target_precompile_headers`（C 的 PCH 不能被 C++ TU 复用）。
