@@ -37,8 +37,8 @@ import java.util.Map;
  * 就原样转发给真正的系统 binder。</p>
  *
  * <p><b>2026-11 维护</b>：编解码从本类内联实现迁到 {@link AidlParcelCodec}，与
- * {@link BinderInvocationStubX}（调用方侧）共用同一份「按声明类型编解码 + 编码变体自协商」
- * 实现。本类自身因此只保留「code → 方法名 → Hook」的路由，原来那份
+ * {@link NativeBinderRegistry}（native 拦截侧）共用同一份「按声明类型编解码 + 编码变体
+ * 自协商」实现。本类自身因此只保留「code → 方法名 → Hook」的路由，原来那份
  * {@code readArgs/readValue/writeResult/writeList} 与调用方侧那份互为副本、各自修 bug，
  * 已经出现过「一边修好另一边还错」的情况。行为上等价的部分：未命中/解码失败一律
  * {@code setDataPosition(0)} 后原样转发。</p>

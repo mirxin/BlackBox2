@@ -14,8 +14,9 @@ import java.io.FileDescriptor;
  *
  * <p>
  * {@link BinderInvocationStub} 只是 {@code implements IBinder}，
- * {@code BinderInvocationStubX#proxyBinder} 更是直接对 IBinder 做
- * {@code Proxy.newProxyInstance}。这两者都不是 {@code android.os.Binder} 的子类，
+ * 更早的 {@code BinderInvocationStubX#proxyBinder}（已删除，PackageManager 那套迁到 native
+ * 拦截后无人使用）更是直接对 IBinder 做 {@code Proxy.newProxyInstance}。这两者都不是
+ * {@code android.os.Binder} 的子类，
  * 没有 native binder 指针。一旦被 {@code Parcel.writeStrongBinder()} 写进 Parcel，
  * framework 会打印：
  *

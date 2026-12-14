@@ -17,6 +17,10 @@
 -keep class xin.micro.blackbox.client.hook.NativeBinderRegistry { *; }
 -keep class xin.micro.blackbox.client.hook.NativeBinderRegistry$Interface { *; }
 -keep class xin.micro.blackbox.client.hook.binder.** { *; }
+# IPackageManager 的 native 拦截登记：`PackageManagerStub.register()` 里构造了约 64 个
+# hook 实例并交给 NativeBinderRegistry；R8 把带 state 的 hook 类（VirtualOnlyHook /
+# ReplaceFirstPkgHook 等）合并或改名会破坏 `ThreadLocal` 判定与 `beforeHook` 的覆写关系。
+-keep class xin.micro.blackbox.client.hook.proxies.pm.PackageManagerStub { *; }
 -keep class xin.micro.blackbox.dexkit.** { *; }
 
 # Xposed 支持已经搬进 plugins/plugin-xposed 插件，宿主 APK 里不再有
@@ -72,4 +76,3 @@
 -keep class xin.micro.blackbox.server.link.ILinkManager { *; }
 -keep class xin.micro.blackbox.server.link.ILinkManager$Stub { *; }
 -keep class xin.micro.blackbox.server.link.ILinkManager$Stub$Proxy { *; }
-

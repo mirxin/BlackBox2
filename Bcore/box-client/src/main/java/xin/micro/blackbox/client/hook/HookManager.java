@@ -56,7 +56,6 @@ import xin.micro.blackbox.client.hook.proxies.permission.UriGrantsManagerStub;
 import xin.micro.blackbox.client.hook.proxies.persistent_data_block.PersistentDataBlockServiceStub;
 import xin.micro.blackbox.client.hook.proxies.phonesubinfo.PhoneSubInfoStub;
 import xin.micro.blackbox.client.hook.proxies.pm.LauncherAppsStub;
-import xin.micro.blackbox.client.hook.proxies.pm.LitePackageManagerStub;
 import xin.micro.blackbox.client.hook.proxies.pm.ShortcutManagerStub;
 import xin.micro.blackbox.client.hook.proxies.power.PowerManagerStub;
 import xin.micro.blackbox.client.hook.proxies.search.SearchManagerStub;
@@ -111,13 +110,14 @@ public class HookManager {
             addInjector(new DisplayManagerStub());
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
-            // PackageManagerStub（ClassInvocationStub 版，走 Java Proxy）已停用：它把
-            // java.lang.reflect.Proxy 写进 ActivityThread.packageManager，而
-            // ApplicationPackageManager#pm 会被 JNI 直接调用，CheckJNI 会因 proxy 的
-            // dex cache 错位而 abort（知识库 §3.3）。现在的实现是
-            // LitePackageManagerStub：对外暴露 dex 定义的真实
-            // IPackageManager$Stub$Proxy，hook 放在 BinderProxy 的 transact 上。
-            addInjector(new LitePackageManagerStub());
+            // PackageManager 不再有 Stub：整套 hook 已迁到 native binder 拦截，由本方法
+            // 最开头的 NativeBinderInterceptors.install() 登记（见 proxies/pm/PackageManagerStub）。
+            // 原来那套（LitePackageManagerStub / 更早的 PackageManagerStub）都要往
+            // ActivityThread.sPackageManager / ContextImpl.mPackageManager /
+            // ApplicationPackageManager#mPM 里写代理 —— 那是进程级替换，ApplicationPackageManager
+            // 会被 JNI 直接调用，CheckJNI 会因 reflect.Proxy 的 dex cache 错位而 abort
+            // （知识库 §3.3）。现在这些字段里装的是真实 IPackageManager，拦截发生在
+            // IPCThreadState::transact，注入链整段消失。
             addInjector(new SearchManagerStub());
             addInjector(new TelephonyManagerStub());
             addInjector(new TelephonyRegistryStub()); // 新增：代理 telephony.registry

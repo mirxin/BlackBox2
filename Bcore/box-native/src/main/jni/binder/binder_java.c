@@ -211,6 +211,17 @@ int box_binder_java_dispatch(const box_binder_interface_t *iface, uint32_t code,
     unwrap_parcel(env, data_object);
 
     if (!raised && handled == BOX_BINDER_HANDLED) {
+        // 本地完成的事务绕过了 waitForResponse()，因此必须自己补上真实现会做的
+        // 「把调用方指针复位」：
+        //   - reply：真实路径在 ipcSetDataReference() 里 initState() 把 mDataPos 置 0；
+        //     不置 0 的话 Java 侧 _reply.readException() / readTypedObject() 从写入末尾
+        //     开始读，本地返回的每一个结果都会被读成 null / 0。
+        //   - data：真实路径不改变调用方 data 的位置；这里解码时挪过它，要还原回
+        //     进入时的位置，与直通路径保持一致。
+        if (reply != NULL) {
+            box_binder_parcel_set_position(reply, 0);
+        }
+        box_binder_parcel_set_position(data, saved_position);
         return BOX_BINDER_HANDLED;
     }
 

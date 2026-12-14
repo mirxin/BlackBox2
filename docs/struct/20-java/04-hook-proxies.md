@@ -28,14 +28,21 @@ pm / power / search / session / storage_stats / system / telecom / telephony / u
 view / vm / wallpaper / wifi`。其中 `am/`（ActivityManager / ActivityTaskManager）、
 `context/providers/`（ContentProvider 桥接）、`notification/`（两套语义）是改动最频繁、坑最多的三处。
 
-`pm/` 是「应用可见性」的总入口，四个文件各有分工，改之前先分清：
+`pm/` 是「应用可见性」的总入口，改之前先分清：
 
 | 文件 | 基类 | 职责 |
 |---|---|---|
-| `pm/LitePackageManagerStub` | `BinderInvocationStubX` | **唯一**活着的 `IPackageManager` 代理。对外暴露 dex 真实的 `IPackageManager$Stub$Proxy`，hook 在 `BinderProxy.transact` 上，编解码走 `AidlParcelCodec` |
-| `pm/PackageManagerStub` | —（`@Deprecated` 空壳） | 旧 reflect.Proxy 版，已停用。它与上一行会互相覆盖（都写 `ActivityThread.sPackageManager`），且会被 JNI 调用导致 CheckJNI abort（§3.3） |
+| `pm/PackageManagerStub` | —（**不再继承 `BinderInvocationStub`**，只做 native 拦截登记） | `IPackageManager` 的全部 hook（约 64 个方法），走 native binder 拦截。类名沿用旧 `PackageManagerStub`，实现由原 `LitePackageManagerStub` 迁来，见 [../30-native/10-binder-interception.md](../30-native/10-binder-interception.md) |
+| *（已删除）* `pm/PackageManagerStub` | —（`@Deprecated` 空壳） | 旧 reflect.Proxy 版，早已停用；迁移完成后连空壳一起删除 |
 | `pm/LauncherAppsStub` | `BinderInvocationStub` | `ILauncherApps`：桌面看到的「已安装应用」列表、图标是否可用 |
 | `pm/ShortcutManagerStub` | `BinderInvocationStub` | `IShortcutService`：快捷方式读写与配额 |
+
+> `IPackageManager` 迁走之后，**进程里不再有任何 `ActivityThread.sPackageManager` /
+> `ContextImpl.mPackageManager` / `ApplicationPackageManager#mPM` 的替换** —— 那些字段装的是
+> 真实 `IPackageManager`，拦截发生在 `IPCThreadState::transact`。因此
+> `SearchManagerStub` 取「未被 hook 的 PM」也不再依赖注入前的快照（见该类的
+> `realComponentExists` 注释）。`BinderInvocationStubX` / `ReplaceBinderHooks` /
+> `ResultBinderHook` 同步删除：它们只为 PM 这一套存在。
 
 `pm` 的三条经验（详见 `AGENTS_MEMORY.md` §5.5-17..19）：① 带 `ComponentName` 的查询一旦参数解码少跳
 AIDL 的 presence int，就会整条静默退化成转发，现象就是「虚拟空间里的应用一个都查不到」；

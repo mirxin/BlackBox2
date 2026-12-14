@@ -13,9 +13,9 @@
 | [05-syscall.md](./05-syscall.md) | `syscall/` 应用 SO 里的 `svc #0` 观察点：按消费者插桩、四道校验、加载时同步插桩 | 排查 AOB 扫描失败 / SIGSEGV、新增 svc 观察者的人 |
 | [06-crc.md](./06-crc.md) | `crc/` 对抗 libc/art 完整性校验：磁盘侧为主、四通道、三缓冲镜像、8 个 svc 观察者 | 理解完整性检测对抗、判断 crc 是否该启用的人 |
 | [07-link-channel.md](./07-link-channel.md) | `link/` native↔native 注册与互调（无 binder）：AF_UNIX 控制面 + 共享内存数据面 + 身份解析 | 改 link 协议、排查注册不上 / 800ms 超时 / fork 子进程漏注册的人 |
-| [08-vmcore-and-lsplant.md](./08-vmcore-and-lsplant.md) | `vmcore.cpp` JNI 入口（4 个 native）与 LSPlant 封装，以及两个 so 为什么分开 | 加 JNI native 方法、理解「lsplant 仅供插件」硬约束的人 |
+| [08-vmcore-and-lsplant.md](./08-vmcore-and-lsplant.md) | `vmcore.cpp` JNI 入口（7 个 native）与 LSPlant 封装，以及两个 so 为什么分开 | 加 JNI native 方法、理解「lsplant 仅供插件」硬约束的人 |
 | [09-xdl.md](./09-xdl.md) | `Bcore/box-native/xDL` + `common/xdl-bridge.c`：绕开 linker 命名空间、查 hidden 符号（`.symtab`/`.gnu_debugdata`）的唯一入口 | 要解析系统库内部符号、排查 `dlopen` 被命名空间拒绝的人 |
-| [10-binder-interception.md](./10-binder-interception.md) | `binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，**取代 `java.lang.reflect.Proxy`**；只编进 `libvmcore.so` | 要迁一个 `BinderInvocationStub` 过来、排查「登记了但没拦到」的人 |
+| [10-binder-interception.md](./10-binder-interception.md) | `binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，**取代 `java.lang.reflect.Proxy`**；只编进 `libvmcore.so`。已迁完 `IDeviceIdentifiersPolicyService` 与整个 `IPackageManager` | 要迁一个 `BinderInvocationStubX` 过来、排查「登记了但没拦到」的人 |
 
 ## Native 层总览（ASCII）
 

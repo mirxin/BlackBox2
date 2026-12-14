@@ -1,6 +1,12 @@
 # 10 · binder 拦截（native 取代 java.lang.reflect.Proxy）
 
 > 本文讲 `Bcore/box-native/src/main/jni/binder/` 与它在 Java 侧的半边（`client/hook/NativeBinderInterceptor`、`NativeBinderRegistry`、`hook/binder/NativeBinderInterceptors`）。核心结论：**框架 AIDL 调用改在 native 的 `IPCThreadState::transact` 上拦截，不再需要 `java.lang.reflect.Proxy`，也不改动 `ServiceManager.sCache`**。
+>
+> 已迁完的接口：`IDeviceIdentifiersPolicyService`（`NativeBinderInterceptors`）、**整个 `IPackageManager`**
+> （`proxies/pm/PackageManagerStub`，约 64 个方法）。它原先是 `LitePackageManagerStub`
+> （继承 `BinderInvocationStubX`、走 reflect.Proxy），迁移后**沿用 `PackageManagerStub` 这个
+> 类名**（旧的重名 `@Deprecated` 空壳已删）；`BinderInvocationStubX` / `ReplaceBinderHooks` /
+> `ResultBinderHook` 因不再有用户一并删除。
 
 ## 为什么要换掉动态代理
 
@@ -54,7 +60,8 @@ _ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j
 | **不改 `ServiceManager.sCache`** | 没有代理对象需要伪装，`asInterface()` 拿到的就是系统原本那个 `Stub$Proxy` |
 | **对 native 调用方天然安全** | 整条链路上不存在 reflect.Proxy，CheckJNI 无从触发 |
 | **代价：需要 JNI** | 解参数要靠 Java 侧的 AIDL 编解码器，所以只能处理已 attach 到 ART 的线程上的调用；纯 native 线程一律直通 |
-| **代价：只能截断** | 拿不到目标 binder，无法「先调真实服务再改写结果」。需要 afterHook 语义的接口继续留在 `BinderInvocationStubX` 上 |
+| **代价：不能改写被转发的事务** | 未认领时转发的是调用方的**原始 Parcel**，Java 侧拿到的 `Object[]` 只是解码副本，改它不影响转发。要「带改写后的参数再问一次」必须由 hook 自己调真实服务 |
+| **能力：可以先取真实结果再加工** | `binder_hook.c` 有重入守卫：同一描述符已在本线程处理中时，嵌套 `transact` 直通系统服务。hook 因此在 `beforeHook` 里就能拿到真实结果并合并，不需要 afterHook（`proxies/pm/PackageManagerStub` 的列表类 hook 就是这么做的） |
 
 装的是 **inline hook**（`force_inline = true`）：`transact` 的调用点遍布 libbinder 自己以及每个直接持有 `IPCThreadState` 的库，PLT/GOT 腿只改「调用者自己的」GOT 槽，覆盖不到。
 
@@ -207,6 +214,7 @@ NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
 | `matched < parsed` | 描述符字符串与 AIDL 的 `DESCRIPTOR` 不一致，或 `register` 失败（看 `NativeBinderRegistry` 日志） |
 | `intercepted < matched` | Java 侧没认领：`code` 不认识、`decodeArgs` 失败（编码变体对不上）、或 `hook.isEnable()` 为 false |
 | hook 生效但值不对 | `beforeHook` 返回 null 且未覆写 `returnsNullResult()` 时本层无能为力（没有目标 binder 可转发），会退回直通 |
+| 需要合并真实结果 | hook 自己调真实服务：`ServiceManager.getService("...")` → `$Stub.asInterface` → 直接 invoke。重入守卫保证这次嵌套调用直通系统服务，不会回到 hook 表 |
 | 启动日志 `Parcel.obtain(long) is not accessible` | 非 SDK 接口限制没解除。`BlackBoxCore.doAttachBaseContext()` 里的 `HiddenApiBypass.addHiddenApiExemptions("")` 必须早于本模块 |
 
 ## 硬规则
@@ -215,7 +223,8 @@ NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
 2. **不得在热路径推进 `data` 的读写位置后不还原** —— 转发出去的事务会带错长度或错内容。`binder_java.c` 是所有位置改动的唯一责任方。
 3. **`NativeBinderInterceptor.onTransact` 的名字、参数顺序、签名不得改** —— native 按三者硬编码缓存 methodID；`gradle/consumer-rules.pro` 已有 keep 规则。
 4. **新增拦截接口不需要改 native** —— 只在 `NativeBinderInterceptors` 里登记。native 不认识任何具体接口。
-5. **需要 afterHook 语义（先调真实服务再改写结果）的接口不要迁过来** —— 本层拿不到目标 binder，那类接口继续留在 `BinderInvocationStubX`。
+5. **需要「先调真实服务再改写结果」的接口照样能迁，但写法必须是 ask-real 而不是 afterHook** —— 在 `beforeHook` 里经 `ServiceManager` 取真实 binder 再调一次并把结果作为返回值；不要指望改 `args` 后由 native 转发（转发送的是调用方的原始 Parcel）。
+6. **一个 hook 实例只挂一个方法名** —— `BinderMethodHook` 只给 `Object[]`，不给 `Method`。需要方法名（例如 ask-real）的 hook 由注册处传入，不能复用一个实例挂多个不同方法。
 
 ## 延伸阅读
 

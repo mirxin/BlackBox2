@@ -118,7 +118,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 
 | 风险 / 规则 | 原因（机制） | 现状 / 违反后果 |
 |---|---|---|
-| `BinderInvocationStub`（legacy，`queryLocalInterface()` 返回 reflect.Proxy）仍被**约 60 个次要服务**继承 | 这些服务不会被 native 直接调用，暂不迁移；`ActivityTaskManagerStub` 已改 `ClassInvocationStub`+`InvocationBridgeBinder`，`BinderInvocationStubX.parseParamsFromParcel` 接口描述符错位已修 | 别以为「全项目已无 Proxy」；一旦某个次要服务被 native 调到，仍会触发 §C 的 abort |
+| `BinderInvocationStub`（legacy，`queryLocalInterface()` 返回 reflect.Proxy）仍被**约 60 个次要服务**继承 | 这些服务不会被 native 直接调用，暂不迁移；`ActivityTaskManagerStub` 已改 `ClassInvocationStub`+`InvocationBridgeBinder`；`BinderInvocationStubX`（PM 那套）**已随 `IPackageManager` 迁到 native 拦截而删除** | 别以为「全项目已无 Proxy」；一旦某个次要服务被 native 调到，仍会触发 §C 的 abort。迁法见 `30-native/10-binder-interception.md` 与 `proxies/pm/PackageManagerStub` |
 | 重复安装同一 `(symbol, callee)` **不去重** | `box::Hook::install()` 直接返回 `bool`，没有安装记录表（曾声称的 `g_install_records` 从未存在，`InstallResult` 的 `duplicate`/`conflict` 已删除） | 会静默再登记一条 ByteHook 任务（不改 GOT，只在回调报 `GOT_VERIFY` 失败）；当前 io 表无重复项，**别以为去重已生效** |
 | release 首次真正走 R8（0.8.00）**需回归** | 首次启用混淆，多处字符串反射/JNI 查找 | 必测：宿主启动、插件加载（`boxplugin.json *EntryClass`）、`StubActivity`/`Service`/`ContentProvider` 跳转、mirror 层取隐藏 API、app 自定义 View inflate |
 | io hook 表 79 → 100 条**未经真机回归** | 扩张后未验证 | 重点看 `mount`/`chroot`/`quota`、`mktemp` 家族、`scandir` 自实现、`statvfs` 字段转换 |

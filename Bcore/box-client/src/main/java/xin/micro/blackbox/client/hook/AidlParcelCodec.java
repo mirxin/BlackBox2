@@ -20,11 +20,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
- * AIDL {@link Parcel} 编解码器（供 {@link BinderInvocationStubX} / {@link InvocationBridgeBinder}
+ * AIDL {@link Parcel} 编解码器（供 {@link InvocationBridgeBinder} / {@link NativeBinderRegistry}
  * 共用）。
  *
  * <p>两套 binder 级 hook 之前各写了一份「按参数类型读 Parcel / 按运行时类型写结果」的代码，
- * 其中 {@code BinderInvocationStubX} 那份有明显缺陷：</p>
+ * 其中 {@code BinderInvocationStubX} 那份（已删除，PackageManager 那套迁到 native 拦截后
+ * 无人使用）有明显缺陷：</p>
  *
  * <ul>
  *   <li>Parcelable 参数（{@code ComponentName} / {@code Intent} / {@code VersionedPackage}）
@@ -224,6 +225,13 @@ public final class AidlParcelCodec {
         }
         if (List.class.isAssignableFrom(rawType)) {
             return readList(data, genericType, info);
+        }
+        if (Map.class.isAssignableFrom(rawType)) {
+            // AIDL 的 Map 是 Java-only 类型（例如 notifyDexLoad 的
+            // classLoaderContextMap），线上格式是 Parcel#writeMap：先写元素个数，再逐项
+            // writeValue，**没有** Parcelable 那种 presence 位。这里不能套用
+            // VARIANT_PARCELABLE_PRESENCE，否则会把元素个数当成 presence 读掉。
+            return data.readHashMap(AidlParcelCodec.class.getClassLoader());
         }
         if (rawType.isArray()) {
             return readArray(data, rawType.getComponentType());

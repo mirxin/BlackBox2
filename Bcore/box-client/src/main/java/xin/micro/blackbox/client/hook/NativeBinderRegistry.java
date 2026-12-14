@@ -18,13 +18,21 @@ import xin.micro.blackbox.client.VMCore;
  * {@link NativeBinderInterceptor#onTransact}；本类负责把事务号翻译成 AIDL 方法并在本地完成
  * 解码 / 跑 hook / 写回复。</p>
  *
- * <p><b>与 {@code BinderInvocationStubX} 的分工</b>：那一套拦的是 Java 层的
- * {@code IBinder.transact}，能拿到真实 binder 所以支持「先调远端再改写结果」；本类拦的是
- * native 的 {@code IPCThreadState::transact}，事务还没出进程，因此<b>只能实现截断型 hook</b>
- * （直接给出返回值）。需要 afterHook 语义的接口继续留在 {@code BinderInvocationStubX} 上。</p>
- *
  * <p><b>没有未命中转发的能力</b>：本类拿不到目标 binder，未认领的事务一律返回
- * {@link NativeBinderInterceptor#NOT_HANDLED}，由 native 原样转发。</p>
+ * {@link NativeBinderInterceptor#NOT_HANDLED}，由 native 原样转发。由此有两条设计约束，
+ * 迁接口过来时必须知道：</p>
+ *
+ * <ul>
+ *   <li><b>不能靠改 {@code args} 影响转发</b>：转发送出的是调用方的原始 Parcel，
+ *       {@code dispatch} 里拿到的 {@code Object[]} 只是解码出来的副本。需要「带改写后的
+ *       参数再问一次」的 hook，必须自己调真实服务（见下一条）。</li>
+ *   <li><b>「先取真实结果再加工」可以做到</b>：{@code binder_hook.c} 对「同一描述符已在
+ *       本线程处理中」的嵌套调用会直通给系统服务（重入守卫），所以 hook 在
+ *       {@code beforeHook} 里用 {@code ServiceManager} 取真实 binder 再调一次，拿到的就是
+ *       真实结果，合并后作为本次事务的返回值 —— 不需要 afterHook。{@code dispatch} 本身
+ *       不提供这个入口，也不应该提供：那需要持有目标 binder 并重编码事务，等于把转发
+ *       逻辑做两遍。</li>
+ * </ul>
  */
 public final class NativeBinderRegistry {
     private static final String TAG = "NativeBinderRegistry";

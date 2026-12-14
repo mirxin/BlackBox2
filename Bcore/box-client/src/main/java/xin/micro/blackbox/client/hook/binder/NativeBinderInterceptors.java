@@ -8,6 +8,7 @@ import java.util.Map;
 import mirror.android.os.IDeviceIdentifiersPolicyService;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.proxies.pm.PackageManagerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Md5Utils;
 
@@ -39,15 +40,23 @@ public final class NativeBinderInterceptors {
 
     /** 装 hook 并登记全部走 native 拦截的接口。幂等。 */
     public static void install() {
-        NativeBinderRegistry.install();
-        if (!NativeBinderRegistry.isInstalled()) {
-            // native 拦截装不上：这些接口在本进程里就完全没有 hook 了。明确打日志，
-            // 别让「设备序列号没被伪造」变成一个需要靠猜的现象。
-            Log.w(TAG, "native binder interception is unavailable; "
-                    + "the interfaces below stay un-hooked in this process");
-            return;
+        try {
+            NativeBinderRegistry.install();
+            if (!NativeBinderRegistry.isInstalled()) {
+                // native 拦截装不上：这些接口在本进程里就完全没有 hook 了。明确打日志，
+                // 别让「设备序列号没被伪造」变成一个需要靠猜的现象。
+                Log.w(TAG, "native binder interception is unavailable; "
+                        + "the interfaces below stay un-hooked in this process");
+                return;
+            }
+            registerDeviceIdentifiers();
+            PackageManagerStub.register();
+        } catch (Throwable t) {
+            // 本方法是 HookManager.init() 的第一句，且在其 try 之外（addInjector/injectAll
+            // 的防护还没生效）。抛出去会让整轮注入一个 stub 都不装，代价远大于「这套钩子
+            // 不生效」。各组登记内部已各自降级，这里是最后一道。
+            Log.e(TAG, "native binder interception setup failed; all binder hooks stay off", t);
         }
-        registerDeviceIdentifiers();
     }
 
     /**
@@ -72,7 +81,7 @@ public final class NativeBinderInterceptors {
             @Override
             protected Object beforeHook(Object[] args) {
                 // 与旧实现逐字一致：不看参数，直接给宿主包名的 md5。
-                // 用 beforeHook（而不是 ResultBinderHook）是为了保持「每次调用现算」的语义，
+                // 用 beforeHook（而不是预先算好、固定返回值的 hook）是为了保持「每次调用现算」的语义，
                 // 不引入「必须在某处初始化完成后才能登记」的隐藏时序依赖。
                 return Md5Utils.md5(ProcessCore.getInstance().getHostPackageName());
             }
