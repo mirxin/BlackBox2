@@ -17,6 +17,8 @@
 
 #include <lsplant.hpp>
 
+#include "common/xdl-bridge.h"
+
 #if defined(LSPLANT_HELPER_HAS_XZ)
 #include <lzma.h>
 #endif
@@ -51,19 +53,6 @@ bool SliceEquals(Slice slice, Slice other)
 bool SliceHasPrefix(Slice text, Slice prefix)
 {
     return text.size >= prefix.size && memcmp(text.data, prefix.data, prefix.size) == 0;
-}
-
-// text 为 NUL 结尾，needle 可含任意字节；返回首次出现的位置，找不到返回 nullptr。
-const char *FindSlice(const char *text, Slice needle)
-{
-    const size_t text_size = strlen(text);
-    if (needle.size == 0) return text;
-    if (needle.size > text_size) return nullptr;
-    const char *last = text + text_size - needle.size;
-    for (const char *cursor = text; cursor <= last; ++cursor) {
-        if (memcmp(cursor, needle.data, needle.size) == 0) return cursor;
-    }
-    return nullptr;
 }
 
 char *DupString(const char *text, size_t size)
@@ -133,63 +122,46 @@ private:
     // 模块定位
     // -----------------------------------------------------------------------
 
-    struct LinkerQuery {
-        Slice wanted;
-        char *path;
-        uintptr_t base;
-        bool found;
-    };
-
-    static int LinkerCallback(struct dl_phdr_info *info, size_t, void *data)
+    bool FindInLinker(const char *wanted_name)
     {
-        LinkerQuery *query = static_cast<LinkerQuery *>(data);
-        if (info == nullptr || info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') {
-            return 0;
-        }
-        if (FindSlice(info->dlpi_name, query->wanted) == nullptr) return 0;
+        // 定位改走 xDL：它按名字在已加载的 ELF 里找，不经过 linker 的命名空间检查，
+        // 所以在 APEX / 插件独立命名空间里同样能拿到 libart。
+        void *handle = box_xdl_open(wanted_name, XDL_DEFAULT);
+        if (handle == nullptr) return false;
 
+        const char *path = nullptr;
+        uintptr_t load_bias = 0;
+        const void *phdr = nullptr;
+        size_t phnum = 0;
+        const bool info_ok =
+                box_xdl_library_info(handle, &path, &load_bias, &phdr, &phnum);
+        // 路径先拷出来：句柄一关，info.dli_fname 指向的就是 xdl_t 内部的字符串。
+        char *copy = (info_ok && path != nullptr) ? DupString(path, strlen(path)) : nullptr;
+        box_xdl_close(handle);
+
+        if (copy == nullptr) return false;
+
+        // base_ 是「ELF 头所在的地址」：dlpi_addr 是装载基址，但首个 PT_LOAD 的
+        // p_vaddr 未必等于 p_offset，所以 base = dlpi_addr + p_vaddr - p_offset。
+        uintptr_t base = load_bias;
+        const ElfW(Phdr) *headers = static_cast<const ElfW(Phdr) *>(phdr);
         const ElfW(Phdr) *first_load = nullptr;
-        for (int i = 0; i < info->dlpi_phnum; ++i) {
-            const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        for (size_t i = 0; i < phnum; ++i) {
+            const ElfW(Phdr) *ph = &headers[i];
             if (ph->p_type != PT_LOAD) continue;
             if (first_load == nullptr || ph->p_vaddr < first_load->p_vaddr) first_load = ph;
         }
-        if (first_load == nullptr) return 0;
-
-        // dlpi_addr 是装载基址，但首个 PT_LOAD 的 p_vaddr 未必等于 p_offset，
-        // 所以 base = dlpi_addr + p_vaddr - p_offset。
-        char *path = DupString(info->dlpi_name, strlen(info->dlpi_name));
-        if (path == nullptr) return 0;
-
-        free(query->path);
-        query->path = path;
-        query->base = static_cast<uintptr_t>(info->dlpi_addr) +
-                      static_cast<uintptr_t>(first_load->p_vaddr) -
-                      static_cast<uintptr_t>(first_load->p_offset);
-        query->found = true;
-
-        const char *base_name = strrchr(info->dlpi_name, '/');
-        base_name = base_name != nullptr ? base_name + 1 : info->dlpi_name;
-        // 同名模块优先返回，否则继续遍历（两者都接受时保留最后一个）。
-        return SliceEquals(SliceOf(base_name), query->wanted) ? 1 : 0;
-    }
-
-    bool FindInLinker(const char *wanted_name)
-    {
-        LinkerQuery query;
-        query.wanted = SliceOf(wanted_name);
-        query.path = nullptr;
-        query.base = 0;
-        query.found = false;
-
-        dl_iterate_phdr(&LinkerCallback, &query);
-
-        if (!query.found) {
-            free(query.path);
+        if (first_load == nullptr) {
+            // 没有 PT_LOAD 的 ELF 不存在；宁可当作定位失败，也不要算出错误基址去
+            // SymbolAddress() 里做加法（那会把每个符号都算到一个无关地址上）。
+            free(copy);
             return false;
         }
-        path_ = query.path;
-        base_ = query.base;
+        base += static_cast<uintptr_t>(first_load->p_vaddr) -
+                static_cast<uintptr_t>(first_load->p_offset);
+
+        path_ = copy;
+        base_ = base;
         return true;
     }
 

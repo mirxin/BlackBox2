@@ -168,8 +168,8 @@ void box_syscall_collect_exec_elf_ranges(const char *path, uintptr_t load_bias,
 bool box_syscall_collect_loaded_library_ranges(const char *path,
                                                box_syscall_exec_range_list_t *out);
 
-// dl_iterate_phdr 需要 linker 锁，加载线程还卡在 dlopen 里时这里会阻塞，返回即说明
-// 加载已完成，可当作就绪判据。
+// 枚举 linker 表需要 linker 锁（box_xdl_iterate 内部仍然走 dl_iterate_phdr），加载
+// 线程还卡在 dlopen 里时这里会阻塞，返回即说明加载已完成，可当作就绪判据。
 bool box_syscall_is_library_linked(const char *path);
 
 // main executable 的可执行区间。返回 false 表示它是系统程序（app_process /

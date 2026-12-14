@@ -57,6 +57,35 @@ public class VMCore {
      */
     public static native void native_fakeBuild();
 
+    /**
+     * 安装 native binder 拦截：inline hook {@code libbinder} 的
+     * {@code IPCThreadState::transact}，让框架 AIDL 调用在本进程内就地完成，
+     * 不再依赖 {@code java.lang.reflect.Proxy}。
+     *
+     * <p>必须在 {@link #native_registerBinderInterface(String)} 之前调用一次 —— 登记项
+     * 要携带这一步才造得出的 Java 令牌。返回 {@code false} 表示拦截装不上（缺 libbinder
+     * 符号、inline hook 失败等），此时 Java 层应退回原有的 {@code BinderInvocationStub}
+     * 路径，而不是中断启动。</p>
+     */
+    public static native boolean native_initBinderInterceptor();
+
+    /**
+     * 登记一个要被拦截的 AIDL 接口描述符（{@code DESCRIPTOR} 常量，全限定接口名）。
+     *
+     * <p>只有登记过的描述符才会被接管；其余事务在 native 侧只是「解个信封再直通」。
+     * 返回 {@code false} 表示 native 拒绝（未安装 / 表满 / 描述符非法）。</p>
+     */
+    public static native boolean native_registerBinderInterface(String descriptor);
+
+    /**
+     * binder 拦截的计数快照：{@code [transacts, parsed, matched, intercepted]}。
+     *
+     * <p>排查「为什么这条调用没被拦」时看这四个数：{@code parsed < transacts} 说明大部分
+     * 事务不是 AIDL 信封（RPC / 手写 Parcel）；{@code matched < parsed} 说明描述符没登记；
+     * {@code intercepted < matched} 说明 Java 侧没认领（code 不认识 / 解码失败 / hook 未启用）。
+     * 未安装时返回 null。</p>
+     */
+    public static native long[] native_binderStats();
 
     /** 库是否已经加载成功（加载失败时广播/自杀入口不可用）。 */
     public static boolean isLoaded() {

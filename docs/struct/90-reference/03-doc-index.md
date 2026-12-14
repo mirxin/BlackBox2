@@ -66,6 +66,8 @@
 | [06-crc.md](../30-native/06-crc.md) | `crc/` 镜像文件、`ImageTable` 三缓冲、磁盘侧伪装 |
 | [07-link-channel.md](../30-native/07-link-channel.md) | `link/` socket 控制面 + 共享内存数据面（完整版见 [`docs/link.md`](../../link.md)） |
 | [08-vmcore-and-lsplant.md](../30-native/08-vmcore-and-lsplant.md) | `vmcore.cpp` JNI 入口与 LSPlant 封装边界 |
+| [09-xdl.md](../30-native/09-xdl.md) | `xDL` + `common/xdl-bridge.c`：绕命名空间查 hidden 符号的唯一入口 |
+| [10-binder-interception.md](../30-native/10-binder-interception.md) | `binder/` native 拦 `IPCThreadState::transact`，取代 `java.lang.reflect.Proxy` |
 
 ### 40-plugins/ — 插件体系
 

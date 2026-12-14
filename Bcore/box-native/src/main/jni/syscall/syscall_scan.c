@@ -20,6 +20,7 @@
 #include "../config/config.h"
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "common/xdl-bridge.h"
 #include "common/syscall_util.h"
 
 // C: 旧文件是 box::Syscall 的静态成员 + 无名 namespace 里的辅助函数。C 里全部改成
@@ -275,7 +276,7 @@ static int scan_ranges(const char *source, const box_syscall_exec_range_list_t *
 }
 
 // ---------------------------------------------------------------------------
-// dl_iterate_phdr 定位已加载模块
+// 按名字定位已加载模块（box_xdl_iterate）
 // ---------------------------------------------------------------------------
 
 typedef struct box_syscall_library_match {
@@ -339,7 +340,13 @@ static bool find_library_match(const char *path, box_syscall_library_match_t *ou
     memset(&query, 0, sizeof(query));
     query.wanted = wanted;
     query.wanted_name = box_syscall_basename_of(wanted);
-    dl_iterate_phdr(library_callback, &query);
+    // 走 xDL 的枚举：它按 linker 的普通视图给出条目，但**不经过 linker 的命名空间
+    // 检查**，所以在 APEX / 独立命名空间的进程里同样能拿到 libart 一类库。
+    //
+    // XDL_FULL_PATHNAME 是必须的：默认模式下系统库的 dlpi_name 只有 basename，而这里
+    // 的第一判据是完整路径相等。开了之后 xDL 会去 /proc/self/maps 补齐路径（只对
+    // 非绝对路径的条目做，纯应用 so 一次都不会多读）。
+    box_xdl_iterate(library_callback, &query, XDL_FULL_PATHNAME);
 
     if (query.exact.found) {
         if (out != NULL) {
@@ -552,31 +559,6 @@ static bool read_self_exe(char *out, size_t size) {
     }
     out[length] = '\0';
     return true;
-}
-
-typedef struct box_syscall_main_lookup {
-    uintptr_t bias;
-    const void *phdr;
-    size_t phnum;
-    bool found;
-} box_syscall_main_lookup_t;
-
-static int main_phdr_callback(struct dl_phdr_info *info, size_t size, void *data) {
-    (void)size;
-    box_syscall_main_lookup_t *lookup = (box_syscall_main_lookup_t *)data;
-    if (info == NULL || lookup == NULL) {
-        return 1;
-    }
-    // 主程序在 dl_iterate_phdr 里是第一个条目，且 dlpi_name 为空。
-    if (info->dlpi_name != NULL && info->dlpi_name[0] != '\0') {
-        return 0;
-    }
-
-    lookup->bias = (uintptr_t)info->dlpi_addr;
-    lookup->phdr = info->dlpi_phdr;
-    lookup->phnum = (size_t)info->dlpi_phnum;
-    lookup->found = true;
-    return 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,10 +1028,12 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
         return false;
     }
 
-    box_syscall_main_lookup_t lookup;
-    memset(&lookup, 0, sizeof(lookup));
-    dl_iterate_phdr(main_phdr_callback, &lookup);
-    if (!lookup.found) {
+    // 主可执行映像不走 box_xdl_iterate：xDL 会把「dlpi_name 为空」的条目当无效 ELF
+    // 丢掉，而主程序正是这一条。桥接层的 box_xdl_main_executable 单独处理这一种。
+    void *phdr = NULL;
+    size_t phnum = 0;
+    uintptr_t bias = 0;
+    if (!box_xdl_main_executable(&phdr, &phnum, &bias)) {
         LOGW("syscall scan: main executable is not in dl_iterate_phdr");
         return false;
     }
@@ -1057,10 +1041,10 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
     // bias != 0：PIE 主程序，load bias 落在 offset 0 的映射里，可反查路径。
     // bias == 0：非 PIE，地址 0 没法反查，退回 /proc/self/exe。
     char executable[PATH_MAX] = {0};
-    if (lookup.bias != 0) {
+    if (bias != 0) {
         box_syscall_resolve_path_context_t ctx;
         memset(&ctx, 0, sizeof(ctx));
-        ctx.address = lookup.bias;
+        ctx.address = bias;
         ctx.out = executable;
         ctx.size = sizeof(executable);
         box_syscall_for_each_maps_entry(visit_containing_entry, &ctx);
@@ -1075,7 +1059,7 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
         return false;
     }
 
-    box_syscall_collect_exec_elf_ranges(executable, lookup.bias, lookup.phdr, lookup.phnum, out);
+    box_syscall_collect_exec_elf_ranges(executable, bias, phdr, phnum, out);
     if (path_out != NULL && path_capacity > 0) {
         // C: 旧实现是 `*path = executable`（std::string，必然容得下）；C 里调用方给
         //    容量，超长按截断处理而不是留空，保证返回值与 path 一致。

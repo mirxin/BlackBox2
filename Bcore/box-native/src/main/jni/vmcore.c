@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "binder/binder.h"
+#include "binder/binder_java.h"
 #include "exec/exec.h"
 #include "hide/hide.h"
 #include "io/io.h"
@@ -26,6 +28,8 @@
 //   Java_xin_micro_blackbox_client_VMCore_native_1initIoRedirect
 //   Java_xin_micro_blackbox_client_VMCore_native_1fakeBuild
 //   Java_xin_micro_blackbox_client_VMCore_native_1setVpid
+//   Java_xin_micro_blackbox_client_VMCore_native_1initBinderInterceptor
+//   Java_xin_micro_blackbox_client_VMCore_native_1registerBinderInterface
 
 #define VMCORE_CLASS "xin/micro/blackbox/client/VMCore"
 #define LOG_TAG "VMCoreJNI"
@@ -120,4 +124,82 @@ Java_xin_micro_blackbox_client_VMCore_native_1setVpid(JNIEnv *env, jclass clazz,
     (void)clazz;
     // C: static_cast<int32_t> -> (int32_t)；/*wait_for_config=*/ 注释保留，true 原样传。
     box_link_set_vpid((int32_t)vpid, /*wait_for_config=*/true);
+}
+
+// 安装 binder 拦截：在 native 层拦 IPCThreadState::transact，取代 Java 层的
+// java.lang.reflect.Proxy（见 binder/binder.h 顶部关于稳定性动机的说明）。
+//
+// 必须先调这个、再用 native_registerBinderInterface 登记要拦的描述符：attach 与装 hook
+// 都在这里完成，登记项要携带 attach 阶段才造得出的 Java 令牌。
+//
+// 失败不抛异常：装不上只是「这一套 hook 不生效」，原有的 BinderInvocationStub 路径仍
+// 照常工作，Java 侧会按返回值打日志。
+JNIEXPORT jboolean JNICALL
+Java_xin_micro_blackbox_client_VMCore_native_1initBinderInterceptor(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    // attach 必须在 Java 线程上做：FindClass 用的是调用线程的 ClassLoader，
+    // 从 native 线程进来会只看到 boot classpath。
+    if (!box_binder_java_attach(env)) {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                            "initBinderInterceptor: java bridge attach failed");
+        return JNI_FALSE;
+    }
+    if (!box_binder_install()) {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                            "initBinderInterceptor: hook installation failed");
+        return JNI_FALSE;
+    }
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                        "initBinderInterceptor: interception active");
+    return JNI_TRUE;
+}
+
+// 登记一个要被拦截的 AIDL 接口描述符（AIDL 的 DESCRIPTOR 常量，全限定接口名）。
+//
+// 只有登记过的描述符才会被接管；其余事务在 native 侧只是「解个信封再直通」。
+JNIEXPORT jboolean JNICALL
+Java_xin_micro_blackbox_client_VMCore_native_1registerBinderInterface(JNIEnv *env, jclass clazz,
+                                                                     jstring descriptor) {
+    (void)clazz;
+    if (descriptor == NULL) {
+        return JNI_FALSE;
+    }
+
+    const char *chars = (*env)->GetStringUTFChars(env, descriptor, NULL);
+    if (chars == NULL) {
+        // GetStringUTFChars 失败时已经挂了 OOM，这里只需把异常留在栈上让 Java 侧看见。
+        return JNI_FALSE;
+    }
+
+    const bool registered = box_binder_register_interface(chars);
+    (*env)->ReleaseStringUTFChars(env, descriptor, chars);
+    return registered ? JNI_TRUE : JNI_FALSE;
+}
+
+// binder 拦截的计数快照：[transacts, parsed, matched, intercepted]。
+//
+// 四个数分开递增，不是同一瞬间的一致快照 —— 只用于排查，不值得为它加锁。未安装时返回
+// null，让 Java 侧能把「没装上」与「装了但一条没拦」区分开。
+JNIEXPORT jlongArray JNICALL
+Java_xin_micro_blackbox_client_VMCore_native_1binderStats(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    if (!box_binder_installed()) {
+        return NULL;
+    }
+
+    box_binder_stats_t stats;
+    box_binder_get_stats(&stats);
+
+    jlongArray array = (*env)->NewLongArray(env, 4);
+    if (array == NULL) {
+        return NULL;
+    }
+    const jlong values[4] = {
+            (jlong) stats.transacts,
+            (jlong) stats.parsed,
+            (jlong) stats.matched,
+            (jlong) stats.intercepted,
+    };
+    (*env)->SetLongArrayRegion(env, array, 0, 4, values);
+    return array;
 }

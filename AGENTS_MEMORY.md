@@ -927,6 +927,46 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 **`xdl_lzma.c` 运行期从 `/system/lib64/liblzma.so` 取符号**，不是编译期依赖 →
 不需要 `find_package(xz)`，插件也不需要 xz prefab。
 
+**桥接层的第二批入口（`0.9.33`）**：初始化阶段会成百次地问同一批符号，`open/close` 式
+入口不适合，按意图分三条 ——
+
+| 想找什么 | 用哪个 | 关键事实 |
+|---|---|---|
+| 系统库导出符号（`dlopen`/`android_dlopen_ext`/`mprotect`/`dl_iterate_phdr`/`__system_property_*`） | `box_xdl_system_sym` | **API 24 之前这些由 `libdl.so` 导出，之后才并进 `libc.so`**（NDK stub 已验证：api23 的 libc.so 里一个都没有）。所以必须按 libc → libdl 两个都试，否则 API 23 设备上加载监听整体失效 |
+| linker 私有符号（`__loader_dl_iterate_phdr`/`__loader_dlopen`/`__dl__ZL10g_dl_mutex`） | `box_xdl_linker_sym` | 只在 `ld-android.so`/`linker64`/`linker` 里；libc 里那条只是**4 字节 `b` 跳板**，装不下 Dobby 的 12/16 字节补丁 —— 这正是 `phdr_hider` 保底路径存在的原因 |
+| 任意库普通符号（安装器按 library 名查） | `box_xdl_system_handle` + `box_xdl_sym_export` | 句柄按 5 个槽位（libc/libdl/linker64/linker/ld-android）缓存，失败也缓存 |
+
+外加：`box_xdl_is_system_library`（安装器的系统集合回退判据）、`box_xdl_probe_loadable`
+（`XDL_TRY_FORCE_LOAD` 探测，仅诊断）、`box_xdl_library_info`（句柄 → 路径/load bias/phdr）、
+`box_xdl_main_executable`（主可执行映像）。
+
+**三个必须记住的语义差异（踩过就会崩）**：
+
+1. **`xdl_iterate_phdr` 会跳过主可执行映像**。`xdl_iterate_by_linker_cb` 里
+   `'\0' == info->dlpi_name[0]` 直接 `return 0`，而 bionic 给 main executable 的
+   `l_name` 就是空串 → 想拿主程序那一行必须用 `box_xdl_main_executable`。
+2. **`xdl_iterate_phdr` 默认只给 basename**。`crc/crc_image.c::collect_module` 按
+   `dlpi_name[0] == '/'` 判磁盘模块、`syscall_scan.c::find_library_match` 第一判据是
+   完整路径相等 —— 这两处**必须传 `XDL_FULL_PATHNAME`**，否则系统库全被当成「没有磁盘
+   文件」，crc 的索引直接是空的。开了之后 xDL 只对**非绝对路径**的条目去 maps 补路径。
+3. **xDL 的 `dli_fbase` 是 load bias，不是 ELF 头地址**。bionic `dladdr` 的 `dli_fbase`
+   是 `soinfo::base`（首个 PT_LOAD 的 `p_vaddr` 非 0 时两者不同）。按 `dli_fbase + e_phoff`
+   去读程序头在 `p_vaddr != 0` 的 so 上是错的 —— 要 phdr 就用 `box_xdl_library_info`。
+
+**`xdl_addr` 的缓存链表无锁，必须自己串行化**。`xdl.c` 里 `handle->next = *cache;
+*cache = handle;` 是两个线程同时写表头就坏。所以 `box_xdl_address_info` 内部有一把
+**静态初始化**的互斥锁（`PTHREAD_MUTEX_INITIALIZER`，**不是** `pthread_once`：本库会被
+LD_PRELOAD 进会 fork 的访客进程，fork 落在 `pthread_once` 的 in-progress 窗口里时子进程
+会永久卡住 —— 与 `preload.c` 里「幂等不用 pthread_once」是同一条约束）。
+它也**不可重入**：不能在 hook 掉 `dl_iterate_phdr` 之后、再从那条回调路径里调它。
+
+**`hide/phdr_hider.c` 的「回调是否属于框架」判据从 `dladdr` 换成了地址区间**：安装时用
+一次 `box_xdl_address_info` 拿到自己的 `dli_fbase` + `dlpi_phdr`/`dlpi_phnum`，按 PT_LOAD
+算出 `[g_own_low, g_own_high)` 存下来；每次枚举回调只做一次整数比较。这同时消灭了上面
+那条重入 —— `xdl_addr` 内部那次枚举的回调指针也落在本库区间里，一样被判成「框架自己的」，
+于是直接透传、不再进反查。（注意用的是 xDL 的 `dli_fbase` = load bias，与 bionic `dladdr`
+的 `dli_fbase` = `soinfo::base` 不是一回事，见上面第 3 条。）
+
 ### 4.1 preload 框架（`preload.c`）
 
 - `register_builtin_modules()`（`preload.c:73`）注册 **4 个模块**，**priority 决定顺序**：
@@ -964,7 +1004,7 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 | `hook/shadowhook_backend.c` | inline 后端 B：`box_hook_shadowhook_prepare`（`shadowhook_init(MULTI)`，`pthread_once`）/ `shadowhook_install`（`shadowhook_hook_func_addr_2` + `SHADOWHOOK_HOOK_WITH_MULTI_MODE`；errno 分类：island 耗尽 40/41/42、DUP 20/36、MODE_CONFLICT 43） |
 | `hook/bytehook_backend.c` | PLT/GOT 后端 A：`shadowhook_prepare()` + `bytehook_init(MANUAL)` + `bytehook_hook_partial(all)` 长期任务；新 so 靠 ShadowHook 的 dl-init 监视自动补 |
 | `hook/lsplt_backend.c` | PLT/GOT 后端 B：`lsplt::RegisterHook(dev, inode, symbol, replacement, nullptr)` + `CommitHook()`。按 (dev,inode) 定位、没有 dl-init 监视（靠 `box_syscall_register_library_load_observer()` 重新提交）、忽略 `callee` 与 `backup` |
-| `hook/libc_hook.c` | `box_hook_installer_t` 的实现：`dlopen("libc.so")`+`dlsym`、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `box_hook_spec_t` 表 |
+| `hook/libc_hook.c` | `box_hook_installer_t` 的实现：**`box_xdl_system_handle` 拿缓存句柄 + `box_xdl_sym_export` 查符号**（不再 `dlopen`/`dlsym`，见 §4.0a）、查不到时对系统库走 `box_xdl_system_sym` 回退（API 24 之前的 libdl 导出）、函数过短放弃、无 trampoline 回滚。纯 inline 配置下**同地址去重**（arm64 上 `stat64`/`creat64`/`scandir64` 常与基础符号同地址，重复补丁会失败）；有 PLT 腿时原样放行（别名对应不同 GOT 槽，必须逐个装）。业务侧只写 `box_hook_spec_t` 表 |
 | `hook/README.md` | 后端选型与踩坑笔记 |
 
 > 旧文件 `hook/hook_slot.h` / `hook/hook_once.h` / `hook/hook_config.h` / `hook/hook_backend.h` /
@@ -1009,8 +1049,9 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 `box_hook_slot_publish` 只认第一次，先发布入口地址会让 inline 的 trampoline 永远写不进槽 → 自递归。
 
 **`force_inline` 的使用点（PLT 腿覆盖不到）**：`syscall/mprotect.c:141`（`box_hook_install()` 调用，授可执行权限
-的调用可能来自任何 ELF）、`hide/phdr_hider.c:164`（`Installer::hook("dl_iterate_phdr", ..., /*force_inline=*/true)`）
-与 `hide/phdr_hider.c:196`（`box_hook_install()` 调用 `__loader_dl_iterate_phdr`，`callee = "ld-android.so"`，符号在 linker 里不在 libc 里）。
+的调用可能来自任何 ELF）、`hide/phdr_hider.c`（`box_hook_installer_hook("dl_iterate_phdr", ..., /*force_inline=*/true)`）
+与同文件后面的 `box_hook_install_request()`（`symbol = "__loader_dl_iterate_phdr"`，`callee = "ld-android.so"`，
+符号在 linker 里不在 libc 里，用 `box_xdl_linker_sym` 取）。
 落地成功时**不能**把 dlsym 地址当原始实现发布（入口已被改成跳替换实现 → 无限递归）。
 
 ⚠️ **`io/io_install.c` 里现在一条 `force_inline` 都没有**：`const box_hook_spec_t g_path_hooks[]`（`:11`，100 条 `box_hook_make_spec`）里 `getdents64` 与 `execve` 都是
@@ -1358,11 +1399,18 @@ privileged+OOB 应用才置 `ONLY_USE_SYSTEM_OAT_FILES`），所以 oat 可以�
 
 **`phdr_hider`**：hook `dl_iterate_phdr`（优先 libc 符号 → `__loader_dl_iterate_phdr` → 从 libc 入口的 `b`
 解目标），对**外部回调**隐藏本库目录与 `/virtual/cache|system`、`/files/.shim/` 下的模块；框架自己的
-回调（`dladdr` 在宿主库目录内）直通，否则 syscall 模块自己也扫不到访客 so。
+回调（**地址落在本库 PT_LOAD 区间内**）直通，否则 syscall 模块自己也扫不到访客 so。
+判据是安装时用一次 `box_xdl_address_info` 拿到的 `dli_fbase` + `dlpi_phdr`/`dlpi_phnum` 算好的
+`[g_own_low, g_own_high)`，每次回调一次整数比较（旧实现是 `dladdr` + 目录前缀比较，每个回调都要做
+一次符号反查，而且 `dladdr` 只认 `.dynsym`）。这同时消灭了一个重入：
+`xdl_addr` 缓存未命中时会枚举 linker 表 → 回到本文件 hook 的 `dl_iterate_phdr`，而那次枚举的回调
+指针也落在本库区间里，于是直接透传、不再进反查。
 `filtered_callback` 传给回调的 `size` 必须是**复制后的大小**（对方头文件更新会导致回调读越界）。
 **没有开关了**：伪装无条件生效（旧「关掉时不碰 `dlpi_name`」的分支已删除）。
 安装：`box_hook_installer_t installer = BOX_HOOK_INSTALLER_INIT;` + `box_hook_installer_init(&installer, "libc.so")` → `box_hook_installer_hook(&installer, "dl_iterate_phdr", &hooked_iterate, g_original, /*force_inline=*/true)`；
-失败退路 `dlsym(RTLD_DEFAULT, "__loader_dl_iterate_phdr")` / `dlopen("ld-android.so")` / 从 libc 入口 `decode_branch_target`，
+失败退路 `box_xdl_linker_sym("__loader_dl_iterate_phdr")`（**不是** `dlsym(RTLD_DEFAULT, ...)` /
+`dlopen("ld-android.so")` —— 那两条在独立命名空间里都被拒） / 从 `box_xdl_system_sym("dl_iterate_phdr")`
+入口 `decode_branch_target`，
 再走 `box_hook_Install{"__loader_dl_iterate_phdr", "ld-android.so", target, &hooked_iterate, &box_hook_publish_to_slot, &g_original, /*force_inline=*/true}`（`:189-197`）→ `box_hook_install(request)`（`:198`）；
 全失败只 `LOGW("hide: hook dl_iterate_phdr failed; module list stays visible")`。
 
@@ -1434,7 +1482,8 @@ install_phdr_hider(dir)    ④ dl_iterate_phdr 伪装
   **为什么不是全量**：全量插桩会改写应用 so 里每一个 svc 站点的字节，Mod / 加固壳按 AOB 特征扫描
   （`expected 1 match, found 0`）就会失败 → 后续 patch 落错位置 → 数秒后 SIGSEGV（§5.7C）。
   全量插桩的 A/B 开关已删除，现为固定「按消费者插桩」。
-- **就绪判据必须是 `is_library_linked()`**（`syscall_scan.c:665`，一次 `dl_iterate_phdr`，返回即加载结束），
+- **就绪判据必须是 `is_library_linked()`**（`syscall_scan.c::find_library_match`，一次
+  `box_xdl_iterate(..., XDL_FULL_PATHNAME)` —— 底层仍是 `dl_iterate_phdr`，需要 linker 锁，返回即加载结束），
   不能用「maps 里出现执行段就 patch」：「等 linker 可见」这条假设已被真机推翻过一次，但**直接按 maps
   可执行段 patch 更糟**（会把还在自解密/校验的库改坏）。
 - **安装前四道校验**（`instrument_with_checks`）：4 字节对齐 → 16 字节窗口（`kInstrumentPatchSize`）落在
@@ -1887,8 +1936,67 @@ bionic robust mutex 跨进程在低版本有坑）。fd 用 `syscall(__NR_memfd_
    `prefix.h` 去掉了 `<string_view>` / `<ctime>`；`log.h` 的 guard 是 `BOX_LOG_H`。
 9. **改了行为的地方**：`hide` 的 maps VMA 合并、内存换匿名页（`memory_hider`）、跨进程过滤
    **永久删除**；`io` 的 path tracing **整个特性删除**；`VMCore` 的两个 hide JNI 删除，
-   `vmcore.c` 只剩 **4 个 native**；`exec/` 从 `io/` 独立出来（`io/io.h` 仍声明 `box_io_hooked_execve` /
-   `box_io_prepare_exec_hook`，实现搬到 `exec/hooks_exec.c`）。
+   `vmcore.c` 从 **4 个 native** 增至 7 个（2026-12 加了 binder 拦截的 3 个）；`exec/` 从 `io/` 独立出来
+   （`io/io.h` 仍声明 `box_io_hooked_execve` / `box_io_prepare_exec_hook`，实现搬到 `exec/hooks_exec.c`）。
+
+### 4.10 `binder/`（native 拦 `IPCThreadState::transact`，取代 reflect.Proxy，`0.9.35-W` 起）
+
+**动机**：见 §3.3 与 §5.1。`BinderInvocationStub` 把 `java.lang.reflect.Proxy` 塞进
+`ServiceManager.sCache`，一旦有 native 代码通过 JNI 回调那个 proxy，CheckJNI 因 proxy 的
+`GetDexCache()` 与接口方法 `dex_method_index` 不同源而 abort，Java 层无解。
+
+**做法**：`IPCThreadState::transact` 在 `BpBinder::transact` 之下、`writeTransactionData` 之上，
+`data`/`reply` 都是完整 `Parcel`，请求还没进驱动 —— 在这里就地写好 reply 并返回 `NO_ERROR`，
+对调用方与「真的往返了一趟内核」完全等价，因此**不需要回答「谁是真正的 IBinder」**，也就不需要
+proxy、不需要改 `sCache`。一次拦截同时覆盖同步与 oneway（oneway 只是 `flags` 带 `TF_ONE_WAY`）。
+
+**关键事实（改它之前必读）**：
+
+1. **只编进 `libvmcore.so`**。`binder_java.c` 直接 `#include <jni.h>`，而 `libvmpreload.so` 会被
+   `LD_PRELOAD` 进没有 ART 的 fork 子进程 —— 所以 `binder/` **刻意不在 `CMakeLists.txt` 的
+   `VM_C_SOURCE_DIRS` 里**（那一组全部编进 vmpreload），单独 GLOB 后只挂 `vmcore`。
+   `hook/` 与 `common/` 的符号由 vmcore 通过 `DT_NEEDED → libvmpreload.so` 拿到，不重复编译。
+2. **符号名**：`_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j`，在
+   `frameworks/native/libs/binder/libbinder.arm64.map` 的 version script 里，Android 8→16 逐版本核对未变。
+   走 `box_xdl_open("libbinder.so", XDL_DEFAULT)` + `box_xdl_sym_export`（不需要 `.symtab` 兜底）。
+3. **必须 `force_inline = true`**：`transact` 的调用点遍布 libbinder 自己与每个直接持有
+   `IPCThreadState` 的库，PLT/GOT 腿只改「调用者自己的」GOT 槽，覆盖不到。
+4. **事务头（`Parcel::writeInterfaceToken`，非 RPC）**：`int32 strictModePolicy | int32
+   callingWorkSourceUid | int32 kHeader` + `String16 描述符`。`kHeader` 是
+   `B_PACK_CHARS('S','Y','S','T')`（系统）或 `'V','N','D','R'`（`__ANDROID_VNDK__`）。
+   String16 = `int32 len` + `char16_t[len]` + `' '` + 补齐到 4 字节。**用纯字节解析，绝不能用
+   `Parcel::readInt32`/`readString16`** —— 那些会推进 `mDataPos`，而 `writeTransactionData` 送出的
+   长度是 `ipcDataSize() == max(mDataSize, mDataPos)`，指针被挪过就送错长度。
+5. **空 Parcel 必须直通**：`BpBinder::getInterfaceDescriptor()` 的 `INTERFACE_TRANSACTION` 就是
+   `data() == NULL`。`hooked_transact` 第一条分支专门挡这个，没有它第一次解引用就段错误。
+6. **Parcel 是 C++ 类，成员私有**，只能用导出的访问器：`_ZNK7android6Parcel4dataEv` /
+   `8dataSizeEv` / `12dataPositionEv` / `15setDataPositionEm`（都是 const 成员，注意 `_ZNK` 前缀）。
+   注意 `setDataPosition` 还会清 `mNextObjectHint`/`mObjectsSorted`，越少调越好。
+7. **Java 侧必须复用真实 `Parcel*`**，用 `Parcel.obtain(long nativePtr)`（`@hide` protected static，
+   JNI `GetStaticMethodID` 不看修饰符，但非 SDK 限制要靠 `BlackBoxCore.doAttachBaseContext()` 的
+   `HiddenApiBypass.addHiddenApiExemptions("")` 先解除）。包装出的对象 `mOwnsNativeParcelObject
+   == false`，`recycle()` 只回 `sHolderPool`，不会销毁我们的 Parcel。
+   **不能改成「复制字节 + unmarshall」**：`android_os_Parcel_unmarshall` 只 memcpy 数据、**不重建
+   object 表**，带 binder 参数的事务读出来就是 null；而 `marshall()` 本身在 `objectsCount() != 0`
+   时直接抛异常。
+8. **同接口重入闸门**（`_Thread_local` 活动描述符栈，深度上限 8）：Java hook 可能为了拿真实值再取
+   同一个服务调同名方法，那个调用会重新走到 replacement，不加闸门就无限递归。
+9. **槽未就位时 `forward()` 返回 `UNKNOWN_TRANSACTION`（`-EBADMSG`）而不是调空指针**：安装窗口内
+   别的线程可能已在跑新入口而 trampoline 尚未发布。
+10. **能力边界（决定了哪些接口能迁）**：只能截断型 hook —— 拿不到目标 binder，「先调真实服务再改写
+    结果」的 afterHook 语义做不到（那类继续留在 `BinderInvocationStubX` 上）；且只对已 attach 到 ART
+    的线程生效，纯 native 线程一律直通。
+11. **新增被拦接口不用改 native**：只在 `client/hook/binder/NativeBinderInterceptors` 里
+    `NativeBinderRegistry.register(...)`，描述符必须与 AIDL 的 `DESCRIPTOR` 逐字一致。
+    `NativeBinderInterceptor.onTransact` 的**名字 / 参数顺序 / 签名**被 native 的 methodID 缓存硬编码，
+    `gradle/consumer-rules.pro` 已加 keep。
+12. **`HookManager.init()` 第一行就是 `NativeBinderInterceptors.install()`**，早于任何
+    `BinderInvocationStub`；装不上只 `Log.w` 并让这些接口在本进程无 hook，绝不中断启动。
+
+**排查**：`NativeBinderInterceptor.dumpStats()` 打 `{transacts, parsed, matched, intercepted}`。
+`transacts` 不涨 = hook 没装上；`parsed < transacts` = 多数事务不是 AIDL 信封（正常）；
+`matched < parsed` = 描述符没登记上；`intercepted < matched` = Java 侧没认领（code 不认识 /
+`decodeArgs` 变体对不上 / `hook.isEnable()` 为 false）。
 
 ## 5. 已知风险 / TODO
 
@@ -1901,6 +2009,16 @@ native 调用会触发 §3.3 的 CheckJNI abort），**已改为 `ClassInvocatio
 放弃 hook 退回纯转发。
 > `BinderInvocationStub`（返回 reflect.Proxy 的那套）仍被约 60 个次要服务继承，那些服务不会被 native
 > 直接调用，暂不逐个迁移。
+
+**2026-12 新增第二条路线：native binder 拦截（`jni/binder/`）。** 不再经过 `java.lang.reflect.Proxy`，
+也不改 `ServiceManager.sCache`：inline hook `libbinder` 的 `IPCThreadState::transact`
+（`_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j`，Android 8→16 修饰名未变），在请求
+进驱动之前就地解参数、跑 Java hook、写好 reply 并返回 `NO_ERROR`。因为整条链路里根本没有 proxy
+对象流到 JNI，§3.3 的 CheckJNI abort 从根上消失。已迁移 `IDeviceIdentifiersPolicyService`
+（原 `DeviceIdentifiersPolicyStub` 已删）。**只编进 `libvmcore.so`**（`binder_java.c` include
+`<jni.h>`，不能进 `libvmpreload.so`），因此 CMake 里刻意不放 `VM_C_SOURCE_DIRS`。能力边界：
+只能做**截断型** hook（拿不到目标 binder，无法「先调真实服务再改写结果」），且只对已 attach 到
+ART 的线程生效。详见 §4.10 与 `docs/struct/30-native/10-binder-interception.md`。
 
 ### 5.2 独立原生崩溃（与框架 hook 无直接关系，需符号）
 - `cn.kuwo.player:service` 的 `libp2p.so` SIGABRT（TP2P native），无 Java 帧。
@@ -2103,6 +2221,10 @@ errno 12 只有一个来源：`shadowhook.c` 的 `if (0 != sh_linker_init()) GOT
   能成功的宿主进程一起弄坏。** 现在这个库只由 `sh_linker_init()` 自己首次加载；`probe_library_loadable()`
   只在 `SHADOWHOOK_ERRNO_INIT_LINKER` 分支里、init 已失败之后调用，纯粹用于区分「库加载不了」和
   「soinfo 布局扫描失败」两种日志。
+  **探测本身不用 `dlopen`（0.9.33 起）**：改为 `box_xdl_probe_loadable()` —— 先查 linker 的已加载表，
+  未加载时走 xDL 的 `XDL_TRY_FORCE_LOAD`（找到 linker 的 `do_dlopen` 并用**系统库的** caller addr 调）。
+  `dlopen("libshadowhook_nothing.so")` 在插件那种独立命名空间里必然失败，会把「库没解包」误报成
+  「扫描失败」；xDL 这条路径两种原因分得开。
 - b. 系统 linker 不是 AArch64（Houdini / 32 位兼容层）→ `sh_linker_check_arch()` 拒绝。进程内无法修，
   只能接受「纯 inline」。
 - c. linker 的 soinfo 布局扫描失败（新 Android 改了 `call_constructors` 附近字段）→ 只能等 ShadowHook 升级；
@@ -2597,8 +2719,10 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.35-W（待发） | — | **新增 `jni/binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，取代 `java.lang.reflect.Proxy`**（稳定性驱动的重构）。`BinderInvocationStub` 把 reflect.Proxy 塞进 `ServiceManager.sCache`，只要有一段 native 代码通过 JNI 回调那个 proxy，CheckJNI 就因 proxy 的 `GetDexCache()` 与接口方法 `dex_method_index` 不同源而 abort，**Java 层无解**。新路线把拦截点挪到 `IPCThreadState::transact`（`_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j`，Android 8→16 修饰名未变）：它在 `BpBinder::transact` 之下、`writeTransactionData` 之上，请求还没进驱动，就地解参数 → 跑 Java hook → 写好 reply 并返回 `NO_ERROR`，与「真的往返了一趟内核」等价，因此不需要「谁是真正的 IBinder」，既不碰 proxy 也不改 `sCache`。文件：`binder_parcel.{h,c}`（**纯字节**解析 AIDL 信封 `strictModePolicy\|workSourceUid\|'SYST'/'VNDR'\|String16 描述符`，绝不用 `readInt32`/`readString16` —— 会推进 `mDataPos` 而 `writeTransactionData` 送的长度是 `max(mDataSize,mDataPos)`）、`binder_registry.c`（定长静态表，读无锁）、`binder_java.c`（`Parcel.obtain(long)` 复用真实 `Parcel*`，不能用 unmarshall：它不重建 object 表）、`binder_hook.c`（replacement + `_Thread_local` 同接口重入闸门 + 空 Parcel 直通）、`binder_api.c`。CMake 上**刻意不进 `VM_C_SOURCE_DIRS`**（`binder_java.c` include `<jni.h>`，不能进被 `LD_PRELOAD` 到无 ART 子进程的 `libvmpreload.so`），单独 GLOB 只挂 `vmcore`。Java 侧 `NativeBinderInterceptor` / `NativeBinderRegistry` / `hook/binder/NativeBinderInterceptors`，`AidlParcelCodec` 原样复用；`HookManager.init()` 第一行装它。已迁移 `IDeviceIdentifiersPolicyService`（`DeviceIdentifiersPolicyStub` 已删）。`vmcore.c` native 4→7。能力边界：只能截断型 hook、只对已 attach ART 的线程生效。详见 §4.10 / §5.1 / `docs/struct/30-native/10-binder-interception.md` |
 | 0.9.33-W（待发） | — | **修访客冷启动长空窗（`guest apk` → `MultiDex: Installing application` 从 18ms 退化到 8~20s，随后宿主 `launch timed out` + SIG 9）**：四处都是「新版把老版的默认值/时机改了」的行为回归，全部与 Java 侧互等无关。①`syscall/syscall.h` 的 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` **1 → 0**：老版 `0.7.86` 对应运行期 `all_executive_mem_syscall_hook{false}`，C 化时被改成编译期无条件打开；打开时每次 `mprotect(+X)` 都跑 `scan_before_exec_grant()`（两遍全量 `/proc/self/maps` + 64KB 分块 `process_vm_readv` + 逐 4 字节扫 svc），而观察回调 `observe_syscall_site()` 是空壳、扫出来的站点全部丢弃；它还会让 `load_tracking_needed()` 恒真 → 每次 dlopen 都改写调用方（应用 SO）的返回点字节。②`box_syscall_preload_init()` 里「补扫已加载的访客 SO」**移出 preload 构造线程**（新增 `late_scan_thread` + `pthread_create`/`detach`）：那是宿主 `ProviderCall.callSafely(..., "_VM_|_init_process_", ...)` 正在同步等待的线程，而新版真的逐库扫 + 每站点 `DobbyInstrument`（老版同名函数只打一行 `scanning them at preload is not implemented` 就 return）。③`on_load_return()` 不再同步 `scan_after_load()`，改为 `enqueue_scan()` 交给后台 worker —— 这一步的调用者是访客启动主线程（`System.loadLibrary` / `android_dlopen_ext` 的返回点），同步扫描等于把「逐库 maps 解析 + 分块读内存 + 每站点 DobbyInstrument」全叠在启动路径上；`0.7.86` 真机日志就是后台形态（每条 `is mapped, scanning it now` / `-> N svc site(s)` 都在后台 TID 上，加载线程只打一条 `deferring the scan to the background worker`）。`dispatch_library_load_observers()` 仍保持同步（crc 插桩 / LSPlt 重提交靠那个时间窗）。④`io/redirect.c` 的三处入口（`apply_redirect_into` / `apply_redirect_buf` / `redirect_at_path_buf`）都加「已在虚拟根里就直接返回」短路，且**放在占路径槽之前**：`BOX_HOOK_PLT_SCOPE_ALL` 下 bytehook 连 libc 自己 GOT 都改，`stat → libc stat → hooked_stat → libc stat → …` 多层串联，每层都重复映射并吃槽位；短路后重入帧一槽都不占（所以槽数仍是 8，不加大 —— bionic 静态 TLS 从线程栈切，加槽是在烧 §5.5 的栈预算）。⑤`hooked_realpath` 去掉 `box_buf_t`（堆分配）改 `_Thread_local` 定长缓冲：在 hook 里 malloc 会拖住 ART 的 GC/uffd 线程。另在 `BClient.handleBindApplication` 加**分步耗时日志**（`bind step <阶段>: <N>ms` + 末尾 `bind finished in <N>ms`）：下一次真机日志即可定位这 8~20s 落在哪一步。详见 §4.3 / §4.5 |
 | 0.9.34-W（待发） | — | **plugin-xposed 补齐 `android.content.res.*` 资源 API**：模块按 api82 引用 `XModuleResources`/`XResources`/`XResForwarder`/`AndroidAppHelper`，这些类不在 boot classpath，模块父加载器不放行就 `NoClassDefFoundError` 导致整个 handleLoadPackage 失败（真机 VHax：hook 数为 0）。新增这 4 个类（`XResources` 为部分实现：替换表 + 12 个取资源方法 + `getFakeResId`/`addResource`/`DrawableLoader`/`DimensionReplacement`；`setSystemWideReplacement` 空实现、`hookLayout` 未实现），`XposedFrameworkParentLoader` 白名单改为支持**精确类名**（`isFrameworkClass` 区分 `.` 结尾的包前缀与精确类名），`handleInitPackageResources` 改为真正调用（`resparam.res` 恒 null），`currentApplication` 由 `ClientEntry` 在 `AFTER_APPLICATION_CREATE` 注入。详见 §3.7 |
+| 0.9.33-W（待发） | — | **把 xDL 真正铺到 JNI native 全链路**（0.9.31 只是引入了 vendored 库 + 桥接层，业务模块仍全是 `dlopen`/`dlsym`/`dladdr`/`dl_iterate_phdr`）：①桥接层新增按意图分层的入口 —— `box_xdl_system_handle` / `box_xdl_is_system_library` / `box_xdl_system_sym`（**libc → libdl**，因为 API 24 之前 `dlopen`/`dl_iterate_phdr`/`android_dlopen_ext` 全部由 `libdl.so` 导出，已验证 NDK stub）/ `box_xdl_linker_sym`（`__loader_dl_iterate_phdr` 等，先 `.dynsym` 后 `.symtab`）/ `box_xdl_probe_loadable`（`XDL_TRY_FORCE_LOAD` 诊断）/ `box_xdl_library_info` / `box_xdl_main_executable`；②**9 个模块换掉直接调用**：`hook/libc_hook.c`（安装器的 `dlopen`+`dlsym` → 缓存句柄 + `box_xdl_sym_export`，外加系统集合回退；`hook.h` 的 `box_hook_installer_t` 加 `system_library` 字段）、`hook/backend-dobby.c`（符号边界判据 `dladdr` → `box_xdl_address_info`，能看见 hidden 符号）、`hook/backend-shadowhook.c`（探测库 `dlopen` → `box_xdl_probe_loadable`）、`hide/phdr_hider.c`（`dlsym`/`dlopen` 保底链 → `box_xdl_linker_sym`/`box_xdl_system_sym`；「回调是否属于框架」从 `dladdr`+目录前缀改成**安装时算好的地址区间**，顺带消灭 `xdl_addr` 内部枚举回到本 hook 的重入）、`hide/hide_init.c` + `exec/hooks_exec.c`（`dladdr` → `box_xdl_address_info`，LD_PRELOAD 注入库的符号不在 `.dynsym` 时 `dladdr` 会返回 0）、`syscall/mprotect.c` + `syscall/syscall_hook.c`（`dlsym(RTLD_DEFAULT)` → `box_xdl_system_sym`）、`syscall/syscall_scan.c`（`dl_iterate_phdr` → `box_xdl_iterate` + `XDL_FULL_PATHNAME`；主可执行映像改走 `box_xdl_main_executable`，删掉 `main_phdr_callback`）、`crc/crc_image.c`（两处 `dl_iterate_phdr` → `box_xdl_iterate`，**必须带 `XDL_FULL_PATHNAME`** 否则 `collect_module` 的 `dlpi_name[0]=='/'` 判据让索引为空）、`lsplant/lsplant-helper.cpp`（`FindInLinker` 的 `dl_iterate_phdr`+`LinkerCallback` → `box_xdl_open` + `box_xdl_library_info`，删掉 `FindSlice`）。③`box_xdl_address_info` 加**静态互斥锁**（不用 `pthread_once`，fork 安全）：xDL 的 `xdl_addr` 缓存链表是无锁的，并发写会坏。④文档 `docs/struct/30-native/09-xdl.md` 补「三类查找入口怎么选」「`dl_iterate_phdr` 两个坑」「`dli_fbase` 是 load bias 不是 ELF 头」与排查表。详见 §4.0a |
 | 0.9.32-W（待发） | — | **native 引入 xDL**（`Bcore/box-native/xDL`，MIT 2.4.0 vendored，编成 STATIC `box_xdl` 链进 `vmpreload`+`vmcore`）+ 桥接层 `common/xdl-bridge.c`：`dlopen`/`dlsym`/`dl_iterate_phdr` 的**唯一入口**（`box_xdl_*`），解决「APEX 里的库被 linker 命名空间拒绝」与「hidden 符号不在 `.dynsym`、`.symtab` 只在磁盘文件里」两条真机限制。查找顺序固定「先 `.dynsym` 后 `.symtab`/`.gnu_debugdata`」；`xdl_addr` 的 cache 参数不能传 NULL；`xdl_close` 返回 linker handle 不是 NULL；`xdl_lzma.c` 运行期取系统 liblzma，无需链接 xz。`plugin-xposed` 的 `check_jni.c` 随之改为 `xdl_open`+`xdl_sym`/`xdl_dsym`，删掉手写的 maps/PT_DYNAMIC/符号表解析（插件有独立命名空间，xDL 必须编进 `libxposed.so` 自己）。详见 §4.0a 与 `docs/struct/30-native/09-xdl.md` |
 | 0.9.31-W（待发） | — | **修 plugin-xposed 加载 Xposed 模块时访客进程 SIGABRT**（`a.txt`：`JNI DETECTED ERROR ... the return type of CallVoidMethodV does not match java.lang.Throwable java.lang.Throwable.initCause(...)`，`from void dev.debugger.VHax.XposedInit.handleLoadPackage(...)` → `Fatal signal 6`，栈顶 `libart CheckJNI::CallMethodV` / `CheckMethodAndSig`）：根因是宿主 debuggable → AMS 给进程加 `Zygote.DEBUG_ENABLE_CHECKJNI` → 访客带 `-Xcheck:jni`，模块 native 代码不是 CheckJNI-clean 就当场 abort（Java 侧 catch 不到）。新增 `plugins/plugin-xposed/src/main/cpp/check_jni.c`（`libxposed.so`，插件唯一 native 库）+ `CheckJniSupport`：读 `/apex/.../libart.so` **文件**、按 section header 查 `.symtab`（`.dynsym` → `.gnu_debugdata` 依次兜底）拿到 `art::JavaVMExt::SetCheckJniEnabled(false)` 覆盖所有线程（兜底 `art::GetJniNativeInterface()` 换当前线程函数表），在 `ClientEntry.onLoad` 里、任何模块入口之前执行。**符号解析踩了三轮**：`dlopen("libart.so")` 被 classloader-namespace 拒绝（`library "libart.so" not found`）；解析内存 `.dynsym` 也不含 hidden 的 ART 内部符号（`.symtab` 只在磁盘文件里，内存里没映射）。为此插件新增 native（链 `xz::liblzma.so` prefab 以解 `.gnu_debugdata`），`boxplugin.json` versionCode → 2。详见 §3.7 |
 | 本版（待发） | — | **修 fdsan 陈旧属主 tag 导致的 `failed to exchange ownership of file descriptor` abort**（`Rendering Pool` 线程，栈顶落在 libbase `unique_fd_impl::reset` / `unwindstack::Maps::Parse`，与真实写坏表处无关）：`common/syscall_util.c` 新增 weak 引用的 `android_fdsan_*` 三件套 + `fdsan_owner_tag` / `fdsan_forget_owner`，`sys_close` 改为先查属主 tag 再 `close_with_tag`；`sys_open`/`sys_openat` 成功后清掉新 fd 的陈旧 tag；新增 `sys_dup2`（清 new_fd 的 tag 再 `__NR_dup3`）替换 `io/hooks_open.c` 的 `dup2` 与 `crc/crc_snapshot.c` 的裸 `__NR_dup3`；`hide/map_hider.c`、`crc/crc_memread.c` 的 `hooked_close` 先 `sys_fd_forget_owner(fd)` 再转交原函数；`crc/crc_image.c` 的 `raw_close` 改走 `sys_close`；`syscall/syscall_scan.c` 的裸 `SYS_close` 同样替换。顺带修 `crc_snapshot.c::refresh_memfd_locked` 把 `dup3` 成功返回值当失败的判断（`!= 0` → `!= stable_fd`）。详见 §5.7Q |

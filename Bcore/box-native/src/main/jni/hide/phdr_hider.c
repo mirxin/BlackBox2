@@ -4,7 +4,6 @@
 
 #include "hide/hide.h"
 
-#include <dlfcn.h>
 #include <limits.h>
 #include <link.h>
 #include <stdatomic.h>
@@ -13,6 +12,7 @@
 #include <string.h>
 
 #include "common/util.h"
+#include "common/xdl-bridge.h"
 #include "config/config.h"
 #include "hook/hook.h"
 #include "log.h"
@@ -25,14 +25,52 @@ static _Atomic bool g_installed = false;
 // 运行期由其它模块（link）追加的伪装判定。
 static _Atomic(box_hide_extra_disguise_matcher_t) g_extra_matcher = NULL;
 
-// 本库所在目录（以 '/' 结尾，可能是空串）与本库加载基址。
+// 本库所在目录（以 '/' 结尾，可能是空串）。
 // C: 旧实现用 std::string 保存目录；这里用定长数组 + 实际长度，空串就是长度 0。
 static char g_own_directory[PATH_MAX];
 static size_t g_own_directory_length = 0;
-static void *g_own_base = NULL;
+
+// 本库自己的地址区间（含所有 PT_LOAD 的那一段，绝对地址）。由安装时解析自己的程序
+// 头得到。0/0 表示没解析出来 —— 此时判定一律回退到「算框架自己的」。
+static uintptr_t g_own_low = 0;
+static uintptr_t g_own_high = 0;
 
 static bool own_directory_is_empty(void) {
     return g_own_directory_length == 0;
+}
+
+// 从程序头算出本库所有 PT_LOAD 覆盖的地址区间。只在安装时跑一次。
+//
+// 注意 load_bias 是 `dlpi_addr`（**不是** ELF 头地址）：首个 PT_LOAD 的 p_vaddr 未必
+// 等于 0，所以每个段的绝对地址是 `load_bias + p_vaddr`。这也是不能用
+// `xdl_info.dli_fbase` 当 ELF 头直接读 e_phoff 的原因 —— xDL 的 dli_fbase 是 load
+// bias（与 bionic dladdr 的 dli_fbase 语义不同，后者是 soinfo::base）。
+static void resolve_own_range(uintptr_t load_bias, const void *phdr, size_t phnum) {
+    if (phdr == NULL || phnum == 0) {
+        return;
+    }
+    const ElfW(Phdr) *headers = (const ElfW(Phdr) *)phdr;
+    uintptr_t low = UINTPTR_MAX;
+    uintptr_t high = 0;
+    for (size_t i = 0; i < phnum; ++i) {
+        const ElfW(Phdr) *ph = &headers[i];
+        if (ph->p_type != PT_LOAD) {
+            continue;
+        }
+        const uintptr_t begin = load_bias + (uintptr_t)ph->p_vaddr;
+        const uintptr_t end = begin + (uintptr_t)ph->p_memsz;
+        if (begin < low) {
+            low = begin;
+        }
+        if (end > high) {
+            high = end;
+        }
+    }
+    if (low == UINTPTR_MAX || high <= low) {
+        return;
+    }
+    g_own_low = low;
+    g_own_high = high;
 }
 
 // 需要在外部枚举者眼里“改个名字”的模块。
@@ -69,18 +107,21 @@ static const char *disguised_name(const char *path, char *buffer, size_t size) {
 //
 // 不能用“调用者返回地址”判断：dl_iterate_phdr 可能被内联/尾调用，返回地址不一定
 // 可信；而回调函数指针是稳定的，且框架自己的回调都在本库里。
+//
+// 判据是**地址区间**，不是 dli_fname 前缀：本库所有代码都在 [g_own_low, g_own_high)
+// 里，一次整数比较就够。旧实现用 dladdr + 目录前缀比较，在每次枚举回调上都要做一次符号反查；
+// 换成 xDL 之后这条路径更贵（xdl_addr 首次未命中要枚举 linker 表，而那次枚举会再次
+// 回到**本函数 hook 的** dl_iterate_phdr —— 没有防重入就是无限递归）。
+//
+// 区间判定同时解决了这个重入问题：xdl_addr 内部那次枚举的回调指针也落在本库里，
+// 一样被判成「框架自己的」，于是直接原样透传，不再进 resolve。
 static bool callback_is_framework(const void *callback) {
-    Dl_info info;
-    memset(&info, 0, sizeof(info));
-    if (dladdr(callback, &info) == 0 || info.dli_fbase == NULL) {
+    if (g_own_low == 0 || g_own_high <= g_own_low) {
         // 解析不出来时宁可不过滤，避免把框架自己的扫描也藏掉。
         return true;
     }
-    if (!own_directory_is_empty() && info.dli_fname != NULL &&
-        strncmp(info.dli_fname, g_own_directory, g_own_directory_length) == 0) {
-        return true;
-    }
-    return info.dli_fbase == g_own_base;
+    const uintptr_t address = (uintptr_t)callback;
+    return address >= g_own_low && address < g_own_high;
 }
 
 // 解一条 ARM64 无条件直接跳转 b <imm26>，返回目标地址；不是 b 则返回 NULL。
@@ -149,10 +190,23 @@ int box_hide_install_phdr_hider(const char *own_directory) {
         g_own_directory_length = length;
     }
 
-    Dl_info info;
+    // 求本库自己的 load bias 与程序头。这一步必须在装 hook 之前做 —— xdl_addr 缓存
+    // 未命中时会枚举 linker 表，而那次枚举会走到本文件马上就要 hook 的
+    // dl_iterate_phdr 上。装好之后再反查就会撞上重入（旧实现靠 thread_local 标记挡，
+    // 现在靠下面 callback_is_framework 的地址区间挡）。
+    //
+    // 一次 xdl_addr 就够：它同时给出 dli_fbase（load bias）、dlpi_phdr 与 dlpi_phnum，
+    // 不需要再按路径 open 一遍。
+    //
+    // ⚠️ 用的是 xDL 的 dli_fbase（= load_bias = dlpi_addr），**不是** bionic dladdr 的
+    // dli_fbase（= soinfo::base = load_bias + 首个 PT_LOAD 的 p_vaddr）。两者在
+    // p_vaddr != 0 的 so 上差一个常量，按 ELF 头去读 e_phoff 就是越界。
+    // 这里直接用它配合 dlpi_phdr 算区间，不做任何 ELF 头解析，所以没有这个问题。
+    xdl_info_t info;
     memset(&info, 0, sizeof(info));
-    if (dladdr((void *)(void (*)(void))&box_hide_install_phdr_hider, &info) != 0) {
-        g_own_base = info.dli_fbase;
+    if (box_xdl_address_info((void *)(void (*)(void))&box_hide_install_phdr_hider, &info)) {
+        // 逐个 PT_LOAD 算出本库的地址区间：后续每次枚举回调都要用。
+        resolve_own_range((uintptr_t)info.dli_fbase, info.dlpi_phdr, info.dlpi_phnum);
     }
 
     bool hooked = false;
@@ -173,18 +227,17 @@ int box_hide_install_phdr_hider(const char *own_directory) {
 
     // 退路：直接 hook linker 的真实实现 __loader_dl_iterate_phdr。libc 的那条 4 字节
     // b 仍然会落到这里，所以对外行为一致。
+    //
+    // __loader_dl_iterate_phdr 只在 linker 自己里（ld-android.so / linker64），libc 的
+    // .dynsym 没有这个符号 —— 所以走 box_xdl_linker_sym，它按 linker 的库查 .dynsym
+    // 与 .symtab。旧实现先 dlsym(RTLD_DEFAULT) 再 dlopen("ld-android.so")，
+    // 这两条在独立命名空间的进程里都会被拒。
     if (!hooked) {
-        void *target = dlsym(RTLD_DEFAULT, "__loader_dl_iterate_phdr");
+        void *target = box_xdl_linker_sym("__loader_dl_iterate_phdr", NULL);
         if (target == NULL) {
-            void *handle = dlopen("ld-android.so", RTLD_NOW | RTLD_LOCAL);
-            if (handle != NULL) {
-                target = dlsym(handle, "__loader_dl_iterate_phdr");
-            }
-        }
-        if (target == NULL) {
-            // 最坏情况：dlsym 拿不到 linker 符号，就直接从 libc 的 dl_iterate_phdr
-            // 入口解 b 的目标地址。
-            void *libc_entry = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
+            // 最坏情况：连 linker 的导出表都拿不到，就直接从 libc 的
+            // dl_iterate_phdr 入口解那条 b 的目标地址。
+            void *libc_entry = box_xdl_system_sym("dl_iterate_phdr", NULL);
             target = decode_branch_target(libc_entry);
             if (target == libc_entry) {
                 target = NULL;

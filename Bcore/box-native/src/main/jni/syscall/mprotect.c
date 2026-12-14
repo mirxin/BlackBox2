@@ -4,7 +4,6 @@
 
 #include "syscall.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +12,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "common/xdl-bridge.h"
 #include "hook/hook.h"
 #include "log.h"
 
@@ -118,9 +118,11 @@ int box_syscall_install_mprotect_hook(void) {
         return 1;
     }
 
-    void *target = dlsym(RTLD_DEFAULT, "mprotect");
+    // mprotect 是 libc 的导出符号，按库查（不经调用者命名空间）比 dlsym 稳：
+    // 虚拟化环境下访客 so 可以导出同名符号，dlsym(RTLD_DEFAULT) 会先命中它。
+    void *target = box_xdl_system_sym("mprotect", NULL);
     if (target == NULL) {
-        LOGW("syscall hook: unable to resolve mprotect: %s", dlerror());
+        LOGW("syscall hook: unable to resolve mprotect (not exported by libc.so)");
         pthread_mutex_unlock(&g_mprotect_mutex);
         return 0;
     }

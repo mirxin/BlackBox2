@@ -6,6 +6,17 @@
 -keep class xin.micro.blackbox.share.plugins.** { *; }
 -keep class xin.micro.blackbox.lsplant.** { *; }
 -keep class xin.micro.blackbox.client.hook.BinderProxy { *; }
+
+# native binder 拦截：native 侧（box-native/src/main/jni/binder/binder_java.c）按
+# 类名 + 方法名 + 方法签名三者硬编码调用 NativeBinderInterceptor.onTransact，
+# R8 改名或改签名就是 NoSuchMethodError。
+#
+# onTransact 的方法名与参数顺序被 native 的 methodID 缓存固定住，不要重命名它。
+# NativeBinderRegistry$Interface 也一并保留：它握着 code→方法名 / 方法名→Method 的冻结表。
+-keep class xin.micro.blackbox.client.hook.NativeBinderInterceptor { *; }
+-keep class xin.micro.blackbox.client.hook.NativeBinderRegistry { *; }
+-keep class xin.micro.blackbox.client.hook.NativeBinderRegistry$Interface { *; }
+-keep class xin.micro.blackbox.client.hook.binder.** { *; }
 -keep class xin.micro.blackbox.dexkit.** { *; }
 
 # Xposed 支持已经搬进 plugins/plugin-xposed 插件，宿主 APK 里不再有

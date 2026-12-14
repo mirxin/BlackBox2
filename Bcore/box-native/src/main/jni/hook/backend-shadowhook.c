@@ -1,12 +1,10 @@
 #include "hook/backends.h"
 
-#include <dlfcn.h>
-#include <limits.h>
 #include <pthread.h>
-#include <string.h>
 
 #include <shadowhook.h>
 
+#include "common/xdl-bridge.h"
 #include "log.h"
 
 // ShadowHook inline 后端（MULTI 模式）。
@@ -19,32 +17,15 @@ static _Atomic(bool) g_ready = false;
 
 // 只有首次加载才触发 linker soinfo 扫描：提前 dlopen 会让 constructors_called 非 0
 // 而失败，故仅在 init 报 12 后探测。
+//
+// 探测不直接用 dlopen：它的唯一目的是把「库没被解包」与「linker 扫不到」区分开，
+// 而 dlopen 在插件那种独立命名空间里必然失败，会把前一种误报成后一种。
+// box_xdl_probe_loadable 先查已加载表，再走 xDL 的 force-load（用系统库的 caller
+// addr 调 linker 的 do_dlopen），两种原因分得开。
 static const char g_probe_library_name[] = "libshadowhook_nothing.so";
 
 static bool probe_library_loadable(void) {
-    if (dlopen(g_probe_library_name, RTLD_NOW) != NULL) {
-        return true;
-    }
-
-    Dl_info info;
-    memset(&info, 0, sizeof(info));
-    if (dladdr((void *) &probe_library_loadable, &info) == 0 || info.dli_fname == NULL) {
-        return false;
-    }
-    const char *slash = strrchr(info.dli_fname, '/');
-    if (slash == NULL) {
-        return false;
-    }
-    const size_t directory_length = (size_t) (slash - info.dli_fname);
-    if (directory_length + 1 + sizeof(g_probe_library_name) > PATH_MAX) {
-        return false;
-    }
-
-    char path[PATH_MAX];
-    memcpy(path, info.dli_fname, directory_length);
-    path[directory_length] = '/';
-    memcpy(path + directory_length + 1, g_probe_library_name, sizeof(g_probe_library_name));
-    return dlopen(path, RTLD_NOW) != NULL;
+    return box_xdl_probe_loadable(g_probe_library_name);
 }
 
 static void log_hook_failure(const char *symbol, int error_number) {

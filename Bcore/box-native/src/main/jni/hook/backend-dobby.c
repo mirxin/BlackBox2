@@ -1,9 +1,9 @@
 #include "hook/backends.h"
 
-#include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
 
+#include "common/xdl-bridge.h"
 #include "log.h"
 
 // Dobby inline 后端的薄封装。
@@ -24,9 +24,12 @@ size_t box_hook_dobby_patch_size(const void *from, const void *to) {
 //
 // 判据：补丁前后两端都必须落在同一个「dladdr 认得的符号」里。
 bool box_hook_dobby_has_room(const void *target, size_t patch_size) {
-    Dl_info self;
+    xdl_info_t self;
     memset(&self, 0, sizeof(self));
-    if (dladdr(target, &self) == 0 || self.dli_saddr == NULL) {
+    // 用 box_xdl_address_info 而不是 dladdr：系统库里那些「刚够放 12/16 字节补丁」的
+    // 符号常常是 hidden 的（.symtab 里才有），dladdr 只查 .dynsym，对它们返回 0，
+    // 于是这里会把本来装得下的目标误判成「装不下」。
+    if (!box_xdl_address_info((void *)target, &self) || self.dli_saddr == NULL) {
         return false;
     }
     if (self.dli_saddr != target) {
@@ -34,9 +37,9 @@ bool box_hook_dobby_has_room(const void *target, size_t patch_size) {
     }
 
     const char *last_byte = (const char *) target + patch_size - 1;
-    Dl_info last;
+    xdl_info_t last;
     memset(&last, 0, sizeof(last));
-    if (dladdr(last_byte, &last) == 0 || last.dli_saddr == NULL) {
+    if (!box_xdl_address_info((void *)last_byte, &last) || last.dli_saddr == NULL) {
         return false;
     }
     return last.dli_saddr == self.dli_saddr;

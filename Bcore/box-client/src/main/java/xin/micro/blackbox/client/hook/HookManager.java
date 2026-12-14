@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import mirror.android.app.ILocaleManager;
+import xin.micro.blackbox.client.hook.binder.NativeBinderInterceptors;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
 import xin.micro.blackbox.client.hook.proxies.accessibility.AccessibilityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.account.AccountManagerStub;
@@ -48,7 +49,6 @@ import xin.micro.blackbox.client.hook.proxies.media.router.MediaRouterServiceStu
 import xin.micro.blackbox.client.hook.proxies.net.ConnectivityManagerStub;
 import xin.micro.blackbox.client.hook.proxies.network.NetworkManagementStub;
 import xin.micro.blackbox.client.hook.proxies.notification.NotificationManagerStub;
-import xin.micro.blackbox.client.hook.proxies.os.DeviceIdentifiersPolicyStub;
 import xin.micro.blackbox.client.hook.proxies.os.UserManagerStub;
 import xin.micro.blackbox.client.hook.proxies.os.storage.StorageManagerStub;
 import xin.micro.blackbox.client.hook.proxies.permission.PermissionManagerStub;
@@ -101,6 +101,13 @@ public class HookManager {
 
     public void init() {
         if (ProcessCore.getInstance().isVirtualProcess()) {
+            // native binder 拦截（取代 java.lang.reflect.Proxy 的那条路线）先装。
+            //
+            // 必须在任何 BinderInvocationStub 之前：装了之后，被登记的描述符在本进程的
+            // IPCThreadState::transact 上就地完成，不再需要往 ServiceManager.sCache 里
+            // 塞 proxy。放最前面也让「装不上」这件事在日志最开头就可见。
+            NativeBinderInterceptors.install();
+
             addInjector(new DisplayManagerStub());
             addInjector(new OsStub());
             addInjector(new ActivityManagerStub());
@@ -246,7 +253,9 @@ public class HookManager {
             // 8.0
             if (BuildCompat.isOreo()) {
                 addInjector(new AutofillManagerStub());
-                addInjector(new DeviceIdentifiersPolicyStub());
+                // device_identifiers 不再在这里注入：它已经迁到 native binder 拦截，
+                // 由 NativeBinderInterceptors.install()（本方法最开头）统一登记，
+                // 不再经过 java.lang.reflect.Proxy 与 ServiceManager.sCache。
             }
             // 7.1
             if (BuildCompat.isN_MR1()) {

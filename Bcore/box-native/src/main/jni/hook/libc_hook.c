@@ -1,9 +1,9 @@
 #include "hook/hook.h"
 
-#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/xdl-bridge.h"
 #include "log.h"
 
 // libc（或任意库）符号安装器。非线程安全：由单次安装线程独占。
@@ -23,16 +23,28 @@ static bool contains_address(void *const *addresses, size_t count, const void *t
 void box_hook_installer_init(box_hook_installer_t *installer, const char *library_name) {
     memset(installer, 0, sizeof(*installer));
     installer->library = library_name != NULL ? library_name : "libc.so";
-    installer->handle = dlopen(installer->library, RTLD_NOW | RTLD_LOCAL);
+    // 不再 dlopen：安装器的调用方全是 libc.so，而 dlopen("libc.so") 走的还是应用
+    // 自己的命名空间 —— 一个被 System.load 建了独立命名空间的插件进程里，这条调用
+    // 会被 linker 直接拒绝（`library "libc.so" not found`），安装器随之整体失效。
+    // xDL 直接解析已加载的 ELF，没有这个限制。
+    installer->system_library = box_xdl_is_system_library(installer->library);
+    if (installer->system_library) {
+        installer->handle = box_xdl_system_handle(installer->library);
+    } else {
+        // 系统库以外的库名（调用方极少用）。句柄同样不释放：trampoline 指向该库内部
+        // 的代码，关掉即崩（见 box_hook_installer_close）。
+        installer->handle = box_xdl_open(installer->library, XDL_DEFAULT);
+    }
     if (installer->handle == NULL) {
-        LOGE("hook install: dlopen %s failed: %s", installer->library, dlerror());
+        LOGE("hook install: %s is not loaded in this process", installer->library);
     }
 }
 
-// 不 dlclose：trampoline 指向这个库里的代码，关掉即崩溃。
+// 不关句柄：trampoline 指向这个库里的代码，句柄失效即崩溃。
 //
-// 原实现是空析构函数（成员只是自动释放），这里保持「关闭不做任何事」的语义，
-// 由调用方保证 handle 在进程结束前一直有效。
+// 系统库句柄由桥接层缓存到进程结束，根本不该关；系统库以外的句柄虽然由本安装器
+// open，但 trampoline 指向那个库里的代码，关掉同样会崩 —— 所以这里一律不关，与旧
+// 实现的空析构语义一致。
 void box_hook_installer_close(box_hook_installer_t *installer) {
     (void) installer;
 }
@@ -52,7 +64,15 @@ static void *installer_resolve(box_hook_installer_t *installer, const char *name
     if (name == NULL || installer->handle == NULL) {
         return NULL;
     }
-    void *target = dlsym(installer->handle, name);
+    // dlsym 的语义（只查 .dynsym）。安装器只装导出符号，这里不需要退到 .symtab：
+    // 那要读一次磁盘、还可能解 xz，而结果一定是 NULL。
+    void *target = box_xdl_sym_export(installer->handle, name, NULL);
+    if (target == NULL && installer->system_library) {
+        // API 24 之前 dlopen / dl_iterate_phdr / android_dlopen_ext 由 libdl.so 导出，
+        // 而安装器统一按 "libc.so" 初始化；dl_iterate_phdr 的保底路径（hook linker 的
+        // __loader_dl_iterate_phdr）在那种设备上就靠这一行了。
+        target = box_xdl_system_sym(name, NULL);
+    }
     if (target == NULL) {
         return NULL;
     }

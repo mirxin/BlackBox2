@@ -36,9 +36,12 @@
 | `vmcore.cpp:70` | `native_initIoRedirect` | `NewGlobalRef(FindClass(VMCORE_CLASS))` + `box::Io::init_file_redirect_hooks()` |
 | `vmcore.cpp:79` | `native_fakeBuild` | `box::Hide::apply_fake_build(env)`，失败 `LOGW("fakeBuild: some Build fields were not applied")` |
 | `vmcore.cpp:92` | `native_setVpid(jint)` | `box::Link::set_vpid(vpid, /*wait_for_config=*/true)` —— **阻塞到 service 下发 clientconfig** |
-| `vmcore.cpp:10` | `extern "C" bool InitLsplant(JNIEnv*)` | lsplant 初始化声明（实现在 `lsplant/lsplant-helper.cpp`） |
+| `vmcore.c` | `native_initBinderInterceptor` | `box_binder_java_attach(env)` + `box_binder_install()`；**必须在 Java 线程上调**（`FindClass` 用调用线程的 ClassLoader） |
+| `vmcore.c` | `native_registerBinderInterface(jstring)` | `box_binder_register_interface()`；描述符即 AIDL 的 `DESCRIPTOR` |
+| `vmcore.c` | `native_binderStats` | `long[4] = {transacts, parsed, matched, intercepted}`，未安装返回 NULL |
+| `vmcore.c:10` | `extern "C" bool InitLsplant(JNIEnv*)` | lsplant 初始化声明（实现在 `lsplant/lsplant-helper.cpp`） |
 
-> **JNI native 方法只有 4 个**。曾经的 `native_setHideFeatures(int)` / `native_getHideFeatures()` **已彻底删除** —— hide 不再有任何运行期配置入口，能力集合是编译期常量（见 [04-hide.md](./04-hide.md)）。
+> **JNI native 方法共 7 个**（原有 4 个 + binder 拦截 3 个；后者的完整说明见 [10-binder-interception.md](./10-binder-interception.md)）。曾经的 `native_setHideFeatures(int)` / `native_getHideFeatures()` **已彻底删除** —— hide 不再有任何运行期配置入口，能力集合是编译期常量（见 [04-hide.md](./04-hide.md)）。
 
 > **JNI `FindClass` 只有两处**：`xin/micro/blackbox/client/VMCore`（`vmcore.cpp:65`/`:72`）与 `android/os/Build`（`hide/fake_build.cpp:33`，`SetStaticObjectField` 覆写 `static final` 字段，JNI 写 final 是合法的）。加新 JNI 类前先确认这个边界。
 
@@ -46,7 +49,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `client/VMCore.java` | `load()`（`System.loadLibrary("vmcore")` + `native_initPreload()`，`synchronized` + `volatile loaded` 幂等）；**4 个 native**：`native_setVpid(int)`（:42）、`native_initPreload()`（:49）、`native_initIoRedirect()`（:51）、`native_fakeBuild()`（:58）；`isLoaded()` |
+| `client/VMCore.java` | `load()`（`System.loadLibrary("vmcore")` + `native_initPreload()`，`synchronized` + `volatile loaded` 幂等）；**7 个 native**：`native_setVpid(int)`、`native_initPreload()`、`native_initIoRedirect()`、`native_fakeBuild()`，以及 binder 拦截的 `native_initBinderInterceptor()` / `native_registerBinderInterface(String)` / `native_binderStats()`；`isLoaded()` |
 | `client/native-README.md` | Native 侧使用说明 |
 | `dexkit/DexKitCompat.java` | DexKit 兼容封装（插件扫描访客 dex 用，需显式 `System.loadLibrary("dexkit")`） |
 | `lsplant/HookCallbackBridge.java` | LSPlant 回调桥 |

@@ -4,7 +4,6 @@
 
 #include "syscall.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -17,6 +16,7 @@
 
 #include "../log.h"
 #include "BinarySyscallFinder.h"
+#include "common/xdl-bridge.h"
 
 // C: 旧文件是 box 命名空间下的无名 namespace + Syscall 静态成员。C 里的对应关系：
 //    - std::atomic<T>            -> _Atomic T + atomic_*_explicit
@@ -832,9 +832,14 @@ static void *resolve_symbol(const char *symbol) {
     if (symbol == NULL) {
         return NULL;
     }
-    void *target = dlsym(RTLD_DEFAULT, symbol);
+    // 加载入口在导出表里：24 之前由 libdl.so 导出，之后并进 libc.so，两种都由
+    // box_xdl_system_sym 覆盖。不能用 dlsym(RTLD_DEFAULT, ...) —— 它按**调用者**
+    // 所属的命名空间查，而本库是 LD_PRELOAD 进来的，在 APEX / 独立命名空间的进程里
+    // 拿到的是别人放的桩函数（下面 target_in_system_mapping 那条检查就是为它写的）。
+    void *target = box_xdl_system_sym(symbol, NULL);
     if (target == NULL) {
-        LOGW("syscall hook: unable to resolve %s: %s", symbol, dlerror());
+        LOGW("syscall hook: unable to resolve %s (not exported by libc.so / libdl.so)",
+             symbol);
     }
     return target;
 }
@@ -866,8 +871,10 @@ static bool visit_system_mapping_entry(const box_syscall_maps_entry_t *entry, vo
 }
 
 // 入口符号（dlopen / android_dlopen_ext）必须解析到系统 linker/libc 的映射
-// 里。虚拟化环境下 dlsym(RTLD_DEFAULT, "dlopen") 可能被 guest so 的桩污染，
-// 返回 guest so 里某个短函数，对那里下 16 字节 patch 会跨函数改写，SIGILL。
+// 里。解析本身已经改走 box_xdl_system_sym（按库查 .dynsym，不经过调用者命名空间），
+// 但这里仍然保留这道检查：虚拟化环境下访客可能**重定义**同名导出符号，而 xDL 是按
+// 「已加载的库」找的，同名 so 出现多份时谁先被遍历到并不由我们控制。落点若不是系统
+// 映射就直接放弃 —— 对 guest so 里的短函数下 16 字节 patch 会跨函数改写，SIGILL。
 static bool target_in_system_mapping(uintptr_t address) {
     box_syscall_system_mapping_context_t ctx;
     memset(&ctx, 0, sizeof(ctx));

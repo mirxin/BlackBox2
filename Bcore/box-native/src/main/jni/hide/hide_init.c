@@ -1,9 +1,9 @@
 #include "hide/hide.h"
 
-#include <dlfcn.h>
 #include <limits.h>
 #include <string.h>
 
+#include "common/xdl-bridge.h"
 #include "log.h"
 
 // 本库所在目录，以 '/' 结尾；解析失败返回空串。
@@ -13,9 +13,12 @@ static void own_library_dir(char *out, size_t capacity) {
     }
     out[0] = '\0';
 
-    Dl_info info;
+    // 反查用 xDL 而不是 dladdr：dladdr 只认 .dynsym，而本库是 LD_PRELOAD 进来的
+    // 注入库，某些构建下它的符号不在导出表里，dladdr 会返回 0 —— 那样 own_directory
+    // 变成空串，own_directory_is_empty() 恒真，hide 的「自有目录」判定就整体失效。
+    xdl_info_t info;
     memset(&info, 0, sizeof(info));
-    if (dladdr((void *)(void (*)(void))&box_hide_preload_init, &info) == 0 ||
+    if (!box_xdl_address_info((void *)(void (*)(void))&box_hide_preload_init, &info) ||
         info.dli_fname == NULL) {
         return;
     }

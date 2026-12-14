@@ -94,6 +94,10 @@ typedef struct box_hook_spec {
 typedef struct box_hook_installer {
     const char *library;
     void *handle;
+    // true = library 属于系统库集合（libc.so / libdl.so / linker），安装器会在自己的
+    // 句柄查不到符号时退到集合整体再查一遍。API 24 之前 dlopen / dl_iterate_phdr
+    // 由 libdl.so 导出，而安装器统一按 "libc.so" 初始化，非这个回退就查不到。
+    bool system_library;
     void *seen[BOX_HOOK_MAX_SEEN];
     size_t seen_count;
     size_t installed_count;

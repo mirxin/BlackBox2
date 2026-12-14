@@ -23,6 +23,7 @@
 #include <inttypes.h>
 
 #include "common/syscall_util.h"
+#include "common/xdl-bridge.h"
 #include "log.h"
 #include "syscall/syscall.h"
 
@@ -485,7 +486,10 @@ static void log_module_mappings(void) {
         phdr_probe_t probe;
         memset(&probe, 0, sizeof(probe));
         probe.path = table->modules[i].path;
-        dl_iterate_phdr(probe_phdr, &probe);
+        // 走 xDL 的枚举：这里的用途是「同一 libc 出现多条 offset==0 映射」这类诊断，
+        // 而命名空间受限的进程里 dl_iterate_phdr 本身就可能给出残缺结果。
+        // XDL_FULL_PATHNAME：probe_phdr 按完整路径比较，默认模式只有 basename。
+        box_xdl_iterate(probe_phdr, &probe, XDL_FULL_PATHNAME);
         LOGI("crc: module %s: maps entries=%zu, indexed ranges=%zu, maps base=%#" PRIxPTR
              ", phdr base=%#" PRIxPTR "%s",
              table->modules[i].name, entries[i], ranges_per_module[i], table->modules[i].base,
@@ -566,7 +570,14 @@ size_t box_crc_prepare_images(void) {
     memset(draft, 0, sizeof(*draft));
     scan_state_t state;
     state.draft = draft;
-    dl_iterate_phdr(collect_module, &state);
+
+    // XDL_FULL_PATHNAME 不是可选项：collect_module 的入参判据是 `dlpi_name[0] == '/'`
+    // （它要按路径 open 模块文件），而 linker 默认只给 basename —— 默认模式下这条会
+    // 把所有系统库都判成「没有磁盘模块」，索引直接是空的。
+    //
+    // 走 xDL 而不是 dl_iterate_phdr 的原因：libc / libart 在 APEX 里，命名空间受限的
+    // 进程里 linker 自己那条枚举可能拿不到它们；xDL 直接读 phdr + maps，不受限制。
+    box_xdl_iterate(collect_module, &state, XDL_FULL_PATHNAME);
 
     if (draft->range_count == 0) {
         pthread_mutex_unlock(&g_table_mutex);

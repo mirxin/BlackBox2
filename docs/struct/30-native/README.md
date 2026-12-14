@@ -15,6 +15,7 @@
 | [07-link-channel.md](./07-link-channel.md) | `link/` native↔native 注册与互调（无 binder）：AF_UNIX 控制面 + 共享内存数据面 + 身份解析 | 改 link 协议、排查注册不上 / 800ms 超时 / fork 子进程漏注册的人 |
 | [08-vmcore-and-lsplant.md](./08-vmcore-and-lsplant.md) | `vmcore.cpp` JNI 入口（4 个 native）与 LSPlant 封装，以及两个 so 为什么分开 | 加 JNI native 方法、理解「lsplant 仅供插件」硬约束的人 |
 | [09-xdl.md](./09-xdl.md) | `Bcore/box-native/xDL` + `common/xdl-bridge.c`：绕开 linker 命名空间、查 hidden 符号（`.symtab`/`.gnu_debugdata`）的唯一入口 | 要解析系统库内部符号、排查 `dlopen` 被命名空间拒绝的人 |
+| [10-binder-interception.md](./10-binder-interception.md) | `binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，**取代 `java.lang.reflect.Proxy`**；只编进 `libvmcore.so` | 要迁一个 `BinderInvocationStub` 过来、排查「登记了但没拦到」的人 |
 
 ## Native 层总览（ASCII）
 
@@ -93,6 +94,12 @@ libbmlink.so      宿主 :black link 服务端（Java System.loadLibrary("bmlink
 | `BOX_PRELOAD_SOURCES` | `preload.cpp` |
 
 **新增 `.cpp` 必须同步改 CMake 对应变量，否则链接期 undefined。** 这条没有 glob 自动收集兜底。
+
+> 已改为 C11 后，各模块目录实际上由 `file(GLOB ... CONFIGURE_DEPENDS "${dir}/*.c")`
+> 自动收集（增删 `.c` 不必改 CMake，但 **GLOB 不递归子目录**）。唯一例外是新加的
+> `binder/`：它**刻意不在 `VM_C_SOURCE_DIRS` 里**，因为那一组全部编进
+> `libvmpreload.so`（会给无 ART 的 fork 子进程拖入 `jni.h` 依赖）。`binder/` 单独 GLOB
+> 后只挂到 `vmcore`，见 [10-binder-interception.md](./10-binder-interception.md)。
 
 ## 延伸阅读
 

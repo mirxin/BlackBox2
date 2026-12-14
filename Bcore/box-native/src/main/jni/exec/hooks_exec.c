@@ -1,4 +1,3 @@
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -8,6 +7,7 @@
 
 #include "common/syscall_util.h"
 #include "common/util.h"
+#include "common/xdl-bridge.h"
 #include "exec/exec.h"
 #include "hook/hook.h"
 #include "io/io.h"
@@ -173,9 +173,12 @@ void box_exec_prepare_hook(void) {
 
     box_io_refresh_redirect_snapshot();
 
-    Dl_info info;
+    // 反查本库所在目录：execve 要在 vfork 子进程里把访客 ELF 换成 linker64 + shim，
+    // 而 shim 与本库同目录。用 xDL 而不是 dladdr —— 本库是 LD_PRELOAD 注入的，
+    // dladdr 只认 .dynsym，拿不到时 shim 路径会整体缺失。
+    xdl_info_t info;
     memset(&info, 0, sizeof(info));
-    if (dladdr((void *)(void (*)(void))&hooked_execve, &info) != 0 &&
+    if (box_xdl_address_info((void *)(void (*)(void))&hooked_execve, &info) &&
         info.dli_fname != NULL) {
         box_exec_resolve_guest_shim(info.dli_fname, &g_shim);
     }

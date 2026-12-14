@@ -57,6 +57,21 @@ set(VM_ROOT_C_SOURCES
         preload.c
 )
 
+# ---------------------------------------------------------------------------
+# binder/：IPCThreadState::transact 拦截（取代 Java 层的 java.lang.reflect.Proxy）。
+#
+# **刻意不进 VM_C_SOURCE_DIRS**：那一组源文件全部编进 libvmpreload.so，而后者被
+# LD_PRELOAD 进访客进程 —— 包括大量没有 ART 的 fork 子进程。binder 拦截需要 JNI
+# （binder_java.c 直接 include <jni.h>）与 Java 侧的编解码器，只对 libvmcore.so 有意义，
+# 在 shim 里既加载不了也没用。
+#
+# 依赖方向：binder 调用 hook/ 与 common/ 的符号，这些由 vmcore 通过 DT_NEEDED 从
+# libvmpreload.so 拿到（见下面 target_link_libraries(vmcore ... vmpreload)），不重复编译。
+# ---------------------------------------------------------------------------
+file(GLOB VM_BINDER_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/binder/*.c"
+)
+
 # lsplt 桥接的 C++ TU 单独列出（它是独立 STATIC 库的源）。
 set(VM_LSPLT_BRIDGE_SOURCE
         hook/lsplt_bridge.cpp
@@ -75,9 +90,11 @@ add_library(vmpreload SHARED
         ${VM_ROOT_C_SOURCES}
 )
 
-# 宿主库：JNI 入口 + lsplant 三个 C++ TU；io/exec/hide/preload 复用 libvmpreload.so。
+# 宿主库：JNI 入口 + binder 拦截 + lsplant 三个 C++ TU；
+# io/exec/hide/preload/hook/common 复用 libvmpreload.so。
 add_library(vmcore SHARED
         vmcore.c
+        ${VM_BINDER_SOURCES}
         ${VM_LSPLANT_BRIDGE_SOURCES}
 )
 
