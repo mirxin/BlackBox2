@@ -52,6 +52,18 @@ public final class XposedFrameworkParentLoader extends ClassLoader {
             "xin.micro.blackbox.",
             "com.blackbox.plugin.xposed.",
             "org.apache.http.",
+            // Xposed 提供的「android.* 包里的框架类」。它们不是 Android 的一部分
+            // （boot classpath 里没有），模块却按 android.* 全限定名引用，所以必须
+            // 显式放行，否则模块一 import 就是 NoClassDefFoundError。
+            //
+            // 真机踩到：VHax 的 handleLoadPackage 第一行就引用
+            // android.content.res.XModuleResources，整个入口直接失败、一个 hook
+            // 都挂不上。只放行到具体类，不要放行整个 android.content.res ——
+            // 那个包里全是真正的 framework 类，必须由 BootClassLoader 提供。
+            "android.content.res.XModuleResources",
+            "android.content.res.XResources",
+            "android.content.res.XResForwarder",
+            "android.app.AndroidAppHelper",
     };
 
     private final ClassLoader frameworkLoader;
@@ -85,7 +97,10 @@ public final class XposedFrameworkParentLoader extends ClassLoader {
 
     private static boolean isFrameworkClass(String className) {
         for (String prefix : FRAMEWORK_PREFIXES) {
-            if (className.startsWith(prefix)) {
+            // 前缀表里既有「包前缀」（以 '.' 结尾）也有「精确类名」（Xposed 塞进
+            // android.* 的那几个类，见 FRAMEWORK_PREFIXES 的注释）。精确类名不能用
+            // startsWith：那会把 XModuleResourcesFoo 之类也算进来。
+            if (prefix.endsWith(".") ? className.startsWith(prefix) : className.equals(prefix)) {
                 return true;
             }
         }

@@ -1,5 +1,6 @@
 package com.blackbox.plugin.xposed;
 
+import android.app.Application;
 import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
@@ -29,11 +30,25 @@ public final class ClientEntry implements BlackBoxPlugin {
             return false;
         }
         XposedPaths.init(api.getPluginDataDir(), api.getVirtualRoot());
+        // 必须在任何模块入口跑起来之前关掉 CheckJNI：模块的 native 代码普遍不是
+        // CheckJNI-clean 的（VHax 的 CallVoidMethod(initCause) 就会让 ART 在进入 Java
+        // 之前 abort 整个访客进程，Java 侧 catch 不到）。详见 CheckJniSupport。
+        CheckJniSupport.disable(api.getPluginDir());
         return true;
     }
 
     @Override
     public void onEvent(PluginEvent event, Object... args) {
+        if (event == PluginEvent.AFTER_APPLICATION_CREATE) {
+            // 访客 Application 就绪：交给 AndroidAppHelper，模块通过
+            // android.app.AndroidAppHelper.currentApplication() 就能拿到。
+            // 官方 Xposed 是从 ActivityThread.mInitialApplication 反射取的，
+            // 本框架是虚拟化环境、那个字段指向宿主，只能由宿主在事件里给。
+            if (args.length > 2 && args[2] instanceof Application) {
+                android.app.AndroidAppHelper.setCurrentApplication((Application) args[2]);
+            }
+            return;
+        }
         if (event != PluginEvent.BEFORE_APPLICATION_CREATE) {
             return;
         }

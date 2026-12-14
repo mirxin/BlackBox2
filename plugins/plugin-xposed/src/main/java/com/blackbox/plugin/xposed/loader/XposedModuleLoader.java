@@ -169,11 +169,13 @@ final class XposedModuleLoader {
         if (instance instanceof IXposedHookInitPackageResources) {
             module.addResourceHook((IXposedHookInitPackageResources) instance);
             matched = true;
-            // 资源 hook 目前没有实现点，加载时就明确告诉开发者，
-            // 免得模块作者以为是 hook 没生效
+            // 资源 hook 会被调用（见 XposedSupport.installModule），但 res 恒为 null
+            // —— 本框架没有 zygote，换不掉访客的 Resources。提前说清楚，
+            // 免得模块作者以为是 hook 没生效。
             XposedLog.stage(moduleId, XposedLog.LOADER, "入口 " + entryName
-                    + " 实现了 IXposedHookInitPackageResources，但本框架不支持资源替换，"
-                    + "该入口不会被调用");
+                    + " 实现了 IXposedHookInitPackageResources：该入口会被调用，但 "
+                    + "resparam.res 恒为 null（本框架没有 zygote 注入点，换不掉访客的 "
+                    + "Resources）。模块自己的资源（XModuleResources）可用");
         }
         if (!matched) {
             XposedLog.stage(moduleId, XposedLog.LOADER, "入口 " + entryName

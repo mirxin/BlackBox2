@@ -19,8 +19,111 @@
 - **入口**：`clientEntryClass = "com.blackbox.plugin.xposed.ClientEntry"`、
   `mainEntryClass = "com.blackbox.plugin.xposed.MainEntry"`，**没有** `serviceEntryClass`
   （`:black` 里不需要装模块）。
-- **无 native**：方法 hook 走宿主 `box-native` 的 LSPlant（`compileOnly` 引
-  `project(':Bcore:box-native')`）。
+- **native 只有一个库** `libxposed.so`（`src/main/cpp/check_jni.c`），唯一职责是
+  **关掉本进程的 ART CheckJNI**（见下文「CheckJNI」）。方法 hook 仍然走宿主
+  `box-native` 的 LSPlant（`compileOnly` 引 `project(':Bcore:box-native')`），
+  插件不引 Dobby、不引 lsplant。
+
+### CheckJNI：模块 native 代码的致命杀手
+
+宿主 APK 是 debuggable 包，AMS 的 `ProcessList` 因此给进程 runtimeFlags 加上
+`Zygote.DEBUG_ENABLE_CHECKJNI`，访客进程一启动就带着 `-Xcheck:jni`。而 Xposed 模块的
+native 代码普遍不是 CheckJNI-clean 的 —— 真机踩到的是 VHax（`libsdhbd.so`）在
+`handleLoadPackage` 里用 `CallVoidMethod` 调 `Throwable.initCause`（声明返回
+`Throwable`）：
+
+```
+JNI DETECTED ERROR IN APPLICATION: the return type of CallVoidMethodV does not match
+java.lang.Throwable java.lang.Throwable.initCause(java.lang.Throwable)
+    in call to CallVoidMethodV
+    from void dev.debugger.VHax.XposedInit.handleLoadPackage(...)
+→ Fatal signal 6 (SIGABRT)
+```
+
+abort 在 ART 的 `CheckMethodAndSig`，也就是**进入 Java 之前**，`XposedSupport` 那圈
+`try/catch (Throwable)` 接不住，整个访客进程直接死。
+
+- `CheckJniSupport.disable(pluginDir)` 在 `ClientEntry.onLoad` 里调用（早于任何模块
+  入口），加载 `lib/arm64-v8a/libxposed.so` 并调
+  `art::JavaVMExt::SetCheckJniEnabled(false)`（符号 `_ZN3art9JavaVMExt18SetCheckJniEnabledEb`）。
+  这条路会把线程表里**每个线程**的函数表一起换掉，模块自己起的线程也覆盖。
+  `JavaVMExt` 单继承 `JavaVM` 且 `JavaVM` 只有 `functions` 一个成员，所以
+  `GetJavaVM()` 拿到的指针可直接当 `JavaVMExt*` 用。
+- **符号解析用 xDL**（`Bcore/box-native/xDL`，MIT，vendored；桥接层
+  `common/xdl-bridge.c`，文档见 [30-native/09-xdl.md](../30-native/09-xdl.md)）。
+  前两版都失败，别再走：
+  1. `dlopen("libart.so") + dlsym` —— libart 在 APEX，linker 按
+     classloader-namespace 拒绝（`W linker: ... is not accessible for the
+     namespace: [name="clns-10", ...]`）；
+  2. 自己从内存解析 `.dynsym` —— ART 用 hidden visibility，这些 C++ 内部符号不在
+     `.dynsym`，而在 `.symtab` / `.gnu_debugdata`，那两处只在**磁盘文件**里
+     （`e_shoff` 指向文件尾部，那些页不属于任何 `PT_LOAD`，按内存读就是 SIGSEGV）。
+  xDL 内部 `xdl_sym` 查 `.dynsym`、`xdl_dsym` 查 `.symtab` + `.gnu_debugdata`，
+  按需 mmap 文件、必要时解 xz —— 这套逻辑不要手写。
+- **xDL 必须编进 `libxposed.so` 自己**，不能指望从宿主 `libvmcore.so` 解析 `xdl_*`：
+  插件是 `System.load(绝对路径)` 加载的，linker 给它建**独立命名空间**
+  （`clns-10`，`default_library_paths` 只有插件目录），宿主的库不在里面。做法同
+  `plugin-kirito` 直接编入 `Dobby-latest`（路径深度也是 5 层：
+  `../../../../../Bcore/box-native/xDL`）。
+- xDL 的 `xdl_lzma.c` 在**运行期**从 `/system/lib64/liblzma.so` 取符号，所以插件
+  **不需要** `find_package(xz)` 也不需要 xz prefab 包。
+- 兜底：`SetCheckJniEnabled` 解析不到时，用 `art::GetJniNativeInterface()`
+  （`_ZN3art21GetJniNativeInterfaceEv`）换掉当前线程 `env` 的函数表（只当前线程）。
+- 两条都失败只记 ERROR + `XposedSupport` 里一条 `[loader]` 警告，**不阻止加载** ——
+  Xposed 是可选能力。
+- 这恢复的是真实环境的样子：CheckJNI 只对 debuggable 应用打开，正常发布的应用进程
+  没有它；虚拟化只是把宿主的 debuggable 属性传染给了访客。
+
+### 资源 API（`android.content.res.*`）
+
+模块按 api82 编译时，`XModuleResources` / `XResources` / `XResForwarder` /
+`AndroidAppHelper` 这几个类的全限定名是**固定 ABI**，但它们不在 boot classpath 里
+（是 Xposed 提供的，不是 Android 的），而模块的父加载器只放行框架前缀、其余全交给
+BootClassLoader —— 于是模块一 import 就是 `NoClassDefFoundError`，**整个
+`handleLoadPackage` 直接失败、一个 hook 都挂不上**。真机踩到的 VHax：
+
+```
+NoClassDefFoundError: Didn't find class "android.content.res.XModuleResources"
+  at dev.debugger.VHax.XposedInit.handleLoadPackage(Native Method)
+  → [vhax_1.0.23][loader] 已装载但未生效：入口跑完了却没有注册任何 hook
+```
+
+**落点两处，缺一不可**：
+
+1. **`XposedFrameworkParentLoader.FRAMEWORK_PREFIXES`** 里加这 4 个精确类名
+   （`android.content.res.XModuleResources` / `XResources` / `XResForwarder` /
+   `android.app.AndroidAppHelper`）。`isFrameworkClass` 因此要区分两种条目：
+   以 `.` 结尾的是包前缀（`startsWith`），否则是精确类名（`equals`）——
+   精确类名用 `startsWith` 会把 `XModuleResourcesFoo` 也算进来。
+   **只放行到具体类，不要放行整个 `android.content.res.`**：那个包里全是真正的
+   framework 类，必须由 BootClassLoader 提供。
+2. **插件里实现这几个类**（`plugins/plugin-xposed/src/main/java/android/...`）。
+   包名必须是 `android.content.res` / `android.app` —— 不是能选的，模块按全限定名
+   引用。同包还有个实际好处：`AssetManager` 的构造器是包级私有（`@hide`），
+   只有同包才能 `new AssetManager()`。
+
+**实现到什么程度（诚实说明）**：
+
+| 类 | 状态 |
+|---|---|
+| `XResForwarder` | 完整（两个 final 字段 + 两个 getter，与官方逐字段一致） |
+| `XModuleResources` | 完整：`createInstance(path, origRes)` + `fwd(id)`。`addAssetPath` 是 `@hide`，走反射；失败只打日志并返回空资源视图，**不抛异常**（抛了会打断整个 `handleLoadPackage`） |
+| `XResources` | **部分**：替换表 + 12 个取资源方法的重写（`getString`/`getText`/`getBoolean`/`getInteger`/`getColor`/`getColorStateList`/`getDimension*`/`getDrawable`/`getTextArray`/`getStringArray`/`getIntArray`）+ `getFakeResId`/`addResource`/`DrawableLoader`/`DimensionReplacement`。**`setSystemWideReplacement` 是空实现**（需要 zygote 换系统 Resources）；`hookLayout` 未实现 |
+| `AndroidAppHelper` | 只实现 `addActiveResource`/`getActiveResource`/`currentApplication`。官方的 `currentActivityThread`/`currentPackageName` 等**故意不实现** —— 虚拟化环境里 `ActivityThread` 看到的是宿主信息，照抄会给出**错的答案** |
+
+**`XModuleResources` 继承 `XResources` 而不是 `Resources`**：对模块兼容（`XResources`
+也是 `Resources`），额外多给 `setReplacement` 能力（模块对自己的资源做替换时能用）。
+官方继承的是构建时生成的 `XResourcesSuperClass` dummy 类，目的是替换系统
+`Resources`；本框架没有 zygote 注入点，做不到，也就不需要那个 dummy。
+
+**资源 hook 入口的语义**：`handleInitPackageResources` **会被调用**，但
+`resparam.res` 恒为 `null`（换不掉访客的 `Resources`）。模块写
+`resparam.res.setReplacement(...)` 会 NPE —— 加载时 `XposedModuleLoader` 会打一条
+警告说明，这是已知限制而非 bug。
+
+**`currentApplication()` 的来源**：`ClientEntry` 在
+`PluginEvent.AFTER_APPLICATION_CREATE` 里调 `AndroidAppHelper.setCurrentApplication(...)`
+注入。官方是从 `ActivityThread.mInitialApplication` 反射取的，本框架那个字段指向宿主。
 
 ### 它曾经是核心模块
 

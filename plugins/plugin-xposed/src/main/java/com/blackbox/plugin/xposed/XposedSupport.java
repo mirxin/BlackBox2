@@ -8,8 +8,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
+import de.robv.android.xposed.IXposedHookInitPackageResources;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
+import de.robv.android.xposed.callbacks.XC_InitPackageResources;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import com.blackbox.plugin.xposed.config.XposedConfig;
 import com.blackbox.plugin.xposed.hook.XposedHookEngine;
@@ -123,6 +125,14 @@ public final class XposedSupport {
         }
 
         List<String> installed = new ArrayList<>();
+        if (!CheckJniSupport.isDisabled()) {
+            // 没有 CheckJNI 的话模块的 native 代码不会被 ART 拦；一旦它还在开，
+            // 模块里任何一条签名对不上的 JNI 调用都会把访客进程直接 abort（见
+            // CheckJniSupport）。这里只警告一次，不阻止加载。
+            XposedLog.w(XposedLog.LOADER + "本进程 CheckJNI 仍处于开启状态（libxposed.so "
+                    + "未加载或关闭失败）：模块的 native 代码若有越界 JNI 调用会直接 abort "
+                    + "整个访客进程，Java 侧 catch 不到");
+        }
         for (XposedModuleConfig candidate : candidates) {
             // 已装载的模块不再重复初始化（表本身就做去重，这里只是提前短路）
             if (XposedModuleRegistry.find(candidate.getId()) != null) {
@@ -199,6 +209,27 @@ public final class XposedSupport {
         }
         int hookCountAfter = XposedHookEngine.hookedMethodCount();
         int added = hookCountAfter - hookCountBefore;
+
+        // 3) handleInitPackageResources：资源 hook 入口。
+        //
+        // 真实 Xposed 在 zygote 里换掉系统 Resources，所以能拿到非 null 的 resparam.res；
+        // 本框架没有 zygote，res 恒为 null（见 XC_InitPackageResources 的注释）。
+        // 这里仍然调用入口：很多模块把「创建自己的 XModuleResources」写在 initZygote 里，
+        // 但也有模块在 handleInitPackageResources 里做别的初始化，调用它比不调用更接近
+        // 真实行为；异常同样吞掉。
+        for (IXposedHookInitPackageResources hook : module.getResourceHooks()) {
+            XC_InitPackageResources.InitPackageResourcesParam resparam =
+                    new XC_InitPackageResources.InitPackageResourcesParam();
+            resparam.packageName = guestPackageName;
+            resparam.res = null;
+            try {
+                hook.handleInitPackageResources(resparam);
+            } catch (Throwable t) {
+                XposedLog.stageError(moduleId, XposedLog.LOADER,
+                        "handleInitPackageResources 抛异常（" + XposedLog.describe(t) + "）", t);
+            }
+        }
+
         // 「有没有真的挂上 hook」是排查的第三个关键点：模块能不报错地跑完
         // handleLoadPackage，但一个 hook 都没挂（通常是用到了 api82 里没有的方法/
         // 类，异常被上层 catch 掉了）。

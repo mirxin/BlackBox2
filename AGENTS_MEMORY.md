@@ -671,6 +671,33 @@ Xposed 存在**。完整文档见 `docs/struct/40-plugins/04-plugin-xposed.md`�
   base context → `QFixApplication.onCreate` NPE → `Unable to makeApplication`。
   `XposedHookEngine.defaultValue(Member)` 已随之删除，别再加回来。
 
+**资源 API（`android.content.res.*`，`0.9.34-W`）**
+- 模块按 api82 编译时 `android.content.res.XModuleResources` / `XResources` /
+  `XResForwarder` / `android.app.AndroidAppHelper` 是**固定全限定名 ABI**，但它们不在
+  boot classpath 里（Xposed 提供的，不是 Android 的），而模块父加载器只放行框架前缀、
+  其余交给 BootClassLoader → 模块一 import 就 `NoClassDefFoundError`，**整个
+  handleLoadPackage 失败、hook 数为 0**。真机踩到 VHax：
+  `NoClassDefFoundError: Didn't find class "android.content.res.XModuleResources"`。
+- 修法两处**缺一不可**：① `XposedFrameworkParentLoader.FRAMEWORK_PREFIXES` 加这 4 个
+  **精确类名**，且 `isFrameworkClass` 要区分「`.` 结尾 = 包前缀用 startsWith」与
+  「否则 = 精确类名用 equals」（精确类名用 startsWith 会把 `XModuleResourcesFoo` 也算进来）；
+  **只放行到具体类，别放行整个 `android.content.res.`**（那里全是真 framework 类）；
+  ② 插件里实现这几个类（`plugins/plugin-xposed/src/main/java/android/...`）。
+  包名不能改 —— 同包还顺便解决了「`AssetManager` 构造器是包级私有 `@hide`」。
+- **`XResources` 只是部分实现**：替换表 + 12 个取资源方法重写 + `getFakeResId` /
+  `addResource` / `DrawableLoader` / `DimensionReplacement`；**`setSystemWideReplacement`
+  是空实现**（要 zygote 换系统 Resources）、`hookLayout` 未实现。`XModuleResources`
+  继承 `XResources`（对模块兼容，且多给 setReplacement），官方的 `XResourcesSuperClass`
+  dummy 类不需要。
+- **`handleInitPackageResources` 会被调用，但 `resparam.res` 恒为 null**（换不掉访客的
+  Resources）。模块写 `resparam.res.setReplacement(...)` 会 NPE，加载时打警告说明。
+- **`AndroidAppHelper` 只实现 `addActiveResource`/`getActiveResource`/`currentApplication`**；
+  官方的 `currentActivityThread`/`currentPackageName` 等**故意不实现** —— 虚拟化环境里
+  `ActivityThread` 看到的是宿主信息，照抄会给错答案。`currentApplication` 由 `ClientEntry`
+  在 `AFTER_APPLICATION_CREATE` 里注入。
+- `XModuleResources.createInstance` 里 `addAssetPath` 走反射，失败**只打日志返回空视图**，
+  绝不抛 —— 抛了会打断整个 handleLoadPackage。
+
 **api82 二进制签名（「模块装了但不生效」的头号原因）**
 模块按官方 api82 jar 编译，调用点在链接期绑定签名，**返回类型对不上就是 `NoSuchMethodError`**。已核对：
 `XposedBridge.XPOSED_BRIDGE_VERSION` = `public static final int` **82**；`getXposedVersion()` 返回 **int**
@@ -757,6 +784,38 @@ Serializable`，`serialVersionUID = 1L` 包装任意对象塞进 Bundle）。**�
   `handleLoadPackage` 抛异常 → **新增 hook 目标 0 个**（最后这条最能区分「模块跑了但没挂上 hook」）。
   `XposedLog.describe(Throwable)` 打异常链（最内层原因才是真因），
   `XposedHookEngine.hookedMethodCount()` 看当前进程挂了多少目标。
+- **CheckJNI 必须由插件主动关掉（`0.9.31-W` 新增，真机踩到的访客直接 SIGABRT）**：
+  宿主 APK 是 debuggable 包 → AMS `ProcessList` 给进程 runtimeFlags 加
+  `Zygote.DEBUG_ENABLE_CHECKJNI` → 访客进程带着 `-Xcheck:jni`。Xposed 模块的 native 代码
+  普遍不是 CheckJNI-clean 的：VHax（`libsdhbd.so`）在 `handleLoadPackage` 里
+  `CallVoidMethod` 调 `Throwable.initCause`（声明返回 `Throwable`），ART 的
+  `CheckMethodAndSig` 在**进入 Java 之前** abort：
+  `JNI DETECTED ERROR ... the return type of CallVoidMethodV does not match
+  java.lang.Throwable java.lang.Throwable.initCause(java.lang.Throwable)` →
+  `Fatal signal 6`。栈顶 `libart CheckJNI::CallMethodV`，Java 侧 `try/catch (Throwable)`
+  接不住。落点：`plugins/plugin-xposed/src/main/cpp/check_jni.c`（`libxposed.so`，插件里
+  **唯一** native 库）→ `art::JavaVMExt::SetCheckJniEnabled(false)`（符号
+  `_ZN3art9JavaVMExt18SetCheckJniEnabledEb`；`JavaVMExt` 单继承 `JavaVM` 且 `JavaVM`
+  只有 `functions` 一个成员，`GetJavaVM()` 的指针可直接当 `JavaVMExt*` 传），覆盖线程表里
+  每个线程；兜底 `_ZN3art21GetJniNativeInterfaceEv` 换当前线程函数表。Java 侧
+  `CheckJniSupport.disable(pluginDir)` 在 `ClientEntry.onLoad` 里调，**必须早于任何模块入口**。
+  **符号解析用 xDL（`Bcore/box-native/xDL`，MIT，vendored 2.4.0）+ 桥接层
+  `common/xdl-bridge.c`**（文档 `docs/struct/30-native/09-xdl.md`）。前两条路都是死路：
+  ① `dlopen("libart.so")` —— libart 在 APEX，linker 按 classloader-namespace 拒绝
+  （`W linker: ... is not accessible for the namespace: [name="clns-10", ...]`），
+  绝对路径也不行；② 自己解析**内存里**的 `.dynsym` —— ART 用 hidden visibility，
+  这些 C++ 内部符号不在 `.dynsym`，而在 `.symtab` / `.gnu_debugdata`，那两处只在
+  **磁盘文件**里（`e_shoff` 指向文件尾部，那些页不属于任何 `PT_LOAD`，按内存读就是
+  SIGSEGV）。xDL 的 `xdl_sym` 查 `.dynsym`、`xdl_dsym` 查 `.symtab`+`.gnu_debugdata`，
+  按需 mmap 文件、必要时解 xz —— **这套逻辑不要手写**。
+  **插件里的 xDL 必须编进 `libxposed.so` 自己**：`System.load(绝对路径)` 会给插件建
+  独立命名空间，宿主的 `libvmcore.so` 不在里面，`xdl_*` 解析不到（同 plugin-kirito
+  直接编 Dobby 的做法，路径 `../../../../../Bcore/box-native/xDL`）。
+  `xdl_lzma.c` 是运行期从 `/system/lib64/liblzma.so` 取符号，插件**不需要** xz prefab。
+  两条都失败时只记 ERROR + `XposedSupport` 打一条 `[loader]` 警告，不阻止加载。
+  **别改成在 `XposedSupport.install` 里关**（那时 `handleLoadPackage` 已经要跑了）；
+  **也别指望 `System.loadLibrary`**（插件 native 目录不在宿主搜索路径，只能
+  `System.load(绝对路径)`）。
 - **模块「加载完成」不等于「生效」**：入口全部抛异常时 `[hook] 新增 0 个` 以前也是 I 级日志、看着像成功。
   现在 0 个走 `stageError` 明确报「已装载但未生效」。
 - **管理界面要显示模块 API 版本**：读 APK manifest 的 `xposedminversion`（`manage/XposedApkMetadata`，
@@ -818,6 +877,9 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 `BOX_SYSCALL_SOURCES` / `BOX_CRC_SOURCES` / `BOX_LINK_SOURCES` / `BOX_PRELOAD_SOURCES`。
 **新增 .c 必须同步改 CMake，否则链接期 undefined。**
 
+另有 **vendored 第三方库 `Bcore/box-native/xDL/`**（MIT，2.4.0），编成 STATIC `box_xdl` 后链进
+`vmpreload` + `vmcore`。详见 §4.0a。
+
 产物：
 - `libvmpreload.so` = config + hook + common + io + exec + hide + syscall + crc + link + preload 全量
   （LD_PRELOAD 进访客原生进程）。
@@ -834,6 +896,36 @@ CMake 里源文件是**显式列举**的，共 **10 组** `BOX_*_SOURCES`：`BOX
 `link_ancestry.h`(`box_link_ancestry_*`)。命名规则见 §4.7a 与 `C_STYLE.md`。
 根目录另有 `preload.c`、`preload.h`、`vmcore.c`、`vm_vpid.h`、`log.h`（guard = `BOX_LOG_H`）、
 `prefix.h`、`prefix_vmcore.h`、`CMakeLists.txt`。**`vmcore.hpp` 已删除。**
+
+### 4.0a xDL（`Bcore/box-native/xDL` + `common/xdl-bridge.c`）
+
+`dlopen` / `dlsym` / `dl_iterate_phdr` 的增强实现，**仓库内 vendored 上游 2.4.0，未修改**。
+完整文档 `docs/struct/30-native/09-xdl.md`。
+
+**硬规则：任何模块都不直接调 `dlopen` / `dlsym` / `dl_iterate_phdr`，也不直接调 `xdl_*`，
+一律走 `common/xdl-bridge.h` 的 `box_xdl_*`。**
+
+两条真机踩出来的限制：
+1. **linker 命名空间**：Android 7 起 APEX / 系统私有路径下的库不在应用命名空间里，
+   `dlopen` 按名字和绝对路径都被拒（`W linker: ... is not accessible for the namespace:
+   [name="clns-10", ...]`）。插件自己的 so 更极端：`System.load(绝对路径)` 会建**独立
+   命名空间**，连宿主 `libvmcore.so` 都不在里面 → 插件要用 xDL 必须把 xDL **编进自己
+   的 so**（`plugins/plugin-xposed/src/main/cpp/CMakeLists.txt`，路径
+   `../../../../../Bcore/box-native/xDL`，与 plugin-kirito 编 Dobby 同款深度）。
+2. **hidden 符号不在 `.dynsym`**：ART 用 hidden visibility，C++ 内部符号只在 `.symtab`
+   / `.gnu_debugdata`。而 `.symtab` **只在磁盘文件里**（`e_shoff` 指向文件尾部，那些页
+   不属于任何 `PT_LOAD`，进程内存无映射，按内存读 SIGSEGV）→ 必须按需 mmap 文件。
+
+桥接层 API：`box_xdl_open/close`、`box_xdl_sym`（**先 `.dynsym` 后 `.symtab`**，顺序固定，
+反过来每次查询都要读盘/解 xz）、`box_xdl_sym_export` / `box_xdl_sym_hidden`、
+`box_xdl_lookup*`（一次 open+sym+close，低频用）、`box_xdl_address_info`、`box_xdl_iterate`、
+`box_xdl_is_loaded`。
+
+**`xdl_addr` 的 `cache` 参数不能传 NULL**（`xdl.c` 里 `*(xdl_t **)cache = handle` 会解引用），
+`box_xdl_address_info` 用函数级 `static void *cache` 满足它。
+**`xdl_close` 返回的是内部 linker handle**（`FORCE_LOAD` 时非 NULL），不是 NULL，原样透传。
+**`xdl_lzma.c` 运行期从 `/system/lib64/liblzma.so` 取符号**，不是编译期依赖 →
+不需要 `find_package(xz)`，插件也不需要 xz prefab。
 
 ### 4.1 preload 框架（`preload.c`）
 
@@ -1044,7 +1136,7 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
 | `io/io.h` | **唯一公共头**，全部 `box_io_*` + `hooked_*`：~60 个函数指针 typedef、`box_io_redirect_snapshot_t`（`:246`）、`box_io_at_path_view_t`（`:262`）、5 个 filter typedef（`box_io_open_path_filter_t` `:295` / `box_io_fd_stat_filter_t` `:301` / `box_io_fd_statx_filter_t` `:302` / `box_io_path_view_filter_t` `:303` / `box_io_dirent_hide_filter_t` `:304`）、**100 个 `extern box_hook_slot_t g_io_xxx` 槽声明**、全部 `hooked_*` 声明、`BOX_IO_DIRENT_FILTER_RETRIES = 8`（`:318`）、`box_io_init_file_redirect_hooks()` / `box_io_preload_init()` |
 | `io/io_install.c` | 100 项 `g_path_hooks[]`+ `install_all_hooks()`（`:227`）+ `box_io_preload_init()`（`:247`）（不读任何环境变量，配置由 link 提前写进快照）。**全文 0 处 `force_inline`** |
 | `io/io_state.c` | **100 个 `box_hook_slot_t g_io_xxx` 的定义**（这是 100 个槽的唯一定义处，别的 .c 只 include 头） |
-| `io/redirect.c` | 配置与快照发布（`g_path_hooks` 之外的唯一可变状态）、`thread_local PathArena`（`:25`/`:30`，8 槽 × PATH_MAX）、`apply_redirect`（`:141`）/ `apply_redirect_into`（`:159`）/ `apply_redirect_buf`（`:198`）/ `redirect_at_path_buf`（`:206`）/ `reverse_redirect_into` / `is_virtual_path` |
+| `io/redirect.c` | 配置与快照发布（`g_path_hooks` 之外的唯一可变状态）、`thread_local PathArena`（8 槽 × PATH_MAX，**不要加**：bionic 静态 TLS 从线程栈切，见 §5.5 栈预算）、`apply_redirect` / `apply_redirect_into` / `apply_redirect_buf` / `redirect_at_path_buf` / `reverse_redirect_into` / `is_virtual_path` |
 | `io/redirect_map.c` | **纯函数**：`box_io_map_guest_path`（`:161`）/ `path_is_virtual_under`（`:237`）/ `reverse_map_path`（`:245`），与 `box-share/.../PathRedirect.java` 一一对应 |
 | `io/path_util.c` | `box_io_resolve_at_path_into`（`:67`，dirfd + 相对路径 → guest 绝对路径，走 `/proc/self/fd/%d`）、`take_open_mode`、`open_flags_from_fopen_mode`、`fallback_realpath`（`:146`） |
 | `io/open_filter.c` | crc 用的 open 专属路径替换钩子（只被 open 家族 7 个入口调用） |
@@ -1070,8 +1162,23 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
   `if (original)` / `else sys_*` 分支。
 - `apply_redirect`（std::string 版）被 stat/access/xattr/chmod 等大量入口共用，**不能**在里面塞
   「同一路径换一份内容」的逻辑；那类需求走 `open_filter.h` 的 `set_open_path_filter`。
-  三个入口实体在 `:171`（`apply_redirect_into`）与 `:248`（`apply_redirect_buf`），
-  `PathArena` 在 `:30`、`thread_local g_path_arena` 在 `:35`。
+  三个入口实体在 `redirect.c` 的 `apply_redirect_into` / `apply_redirect_buf`，
+  `PathArena` 在 `:28`、`thread_local g_path_arena` 在 `:39`。
+- **`apply_redirect_into` 开头有一段「已在虚拟根里就直接返回原路径」的短路（`0.9.31-W`）**：
+  PLT 腿在 `BOX_HOOK_PLT_SCOPE_ALL` 下用 `bytehook_hook_all` 把 **libc 自己 GOT 里的槽**也改了，
+  `stat()` 会走 `libc stat → (PLT) hooked_stat → libc stat → (PLT) hooked_stat → …` 的多层串联，
+  每一层都重复做一次映射。短路之后只有「真实路径首次翻译」那一帧真正跑映射，其余全命中。
+  **不能**按「路径里含 `/virtual`」判：那会把宿主与真机上合法的同名真实目录一起短路掉，
+  必须用 `box_io_path_is_virtual_under()`（严格按本配置的两个前缀做边界比较）。
+  这类「libc 内部再回到我们」的嵌套同时也会吃 `PathArena` 的槽位，所以 8 槽在两层嵌套后就
+  会回头覆盖外层路径 —— 已提到 16 槽。
+- `hooked_realpath`（`io/hooks_perm.c`）**用 `_Thread_local` 定长缓冲，不用 `box_buf_t`**：
+  realpath 在 posix_spawn/exec 链与 ART 的 dex 路径解析里反复调用，在 hook 里 malloc 会拖住
+  ART 的 GC / uffd 线程（`userfaultfd: MOVE ioctl seems unsupported: Connection timed out`）。
+  它必须用 `box_io_apply_redirect_into()` 写自己的缓冲，**不能用 `apply_redirect_buf()`**：
+  realpath 内部逐组件调 lstat/readlink，会反复推进环形槽覆盖外层的路径。
+  `hooked_chdir` 在 ENOENT 时回退到未重定向真实路径那半是**既定行为**（访客的 `/sdcard`
+  这类不在虚拟树里的目录要能进），不要顺手删掉。
 - 三个入口按分配语义分工：`apply_redirect_into`（调用方缓冲）/ `apply_redirect_buf`（线程局部槽，
   vfork 安全）/ `apply_redirect`（std::string，**禁止 vfork**）。`AtPath::original` 不能删 ——
   `storage` 为空时 `path()` 返回它。
@@ -1341,29 +1448,41 @@ install_phdr_hider(dir)    ④ dl_iterate_phdr 伪装
   `/virtual/cache/`（插件解包目录）、`/virtual/system/`、`/files/.shim/`。按目录而不是文件名
   （插件名由用户自定，可能与访客 so 重名）。⚠️ 曾为对抗某个检测器给 `/virtual/cache/` 开过例外，
   **已按要求整段撤销**；框架目录不扫描是既定行为。副作用：检测 so 若落在框架虚拟化目录里就不会被插桩。
-- 观察者表 `BOX_SYSCALL_MAX_SVC_OBSERVERS`=16（`syscall/syscall.h:65`）；位图 `BOX_SYSCALL_MASK_BITS`=512（`:66`）；库里加载观察者 `BOX_SYSCALL_MAX_LIBRARY_LOAD_OBSERVERS`=4（`:67`）；编译期宏 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK`（默认 1）。
+- 观察者表 `BOX_SYSCALL_MAX_SVC_OBSERVERS`=16（`syscall/syscall.h:65`）；位图 `BOX_SYSCALL_MASK_BITS`=512（`:66`）；库里加载观察者 `BOX_SYSCALL_MAX_LIBRARY_LOAD_OBSERVERS`=4（`:67`）；编译期宏 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK`（**默认 0**，见下一节）。
   表满时 `register_svc_observer` 返回 false 并 LOGW。
 - 模块正常时**完全静默**：只保留 LOGE 与真正的异常 LOGW（Dobby 安装失败、区间不可读不可执行、
   visitor 未注册、worker 超时、request 无匹配 so 等）。排障要看流程日志时用
   `git show d89ec25:.../syscall_hook.c`（`0.7.95` 之前带诊断日志）。
 - **代价**：被插桩的 svc 站点每次多一次 Dobby relay（保存/恢复整组寄存器）+ 一条位图查询。当前默认
-  配置下**没有消费者**（open 日志已删除、crc 默认不注册），实际开销为零。
-  ⚠️ 但 `mprotect` 那条是例外：`box_syscall_Hooks::install_hooks()`（`syscall/hooks.c:12`）会无条件
-  `mark_syscall_intercepted(__NR_mprotect)` —— 那是编译期常量 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_SYSCALL_HOOK = true`
-  的固定行为（见下条）。
-- `mprotect` 的 libc inline hook **现在是无条件安装的**（本次重构把策略改成编译期常量）：
-  `box_syscall_Hooks::install_hooks()`（`syscall/hooks.c:12`）开头是 `if constexpr (!BOX_SYSCALL_ALL_EXECUTIVE_MEM_SYSCALL_HOOK) return;`
-  然后 `mark_syscall_intercepted(__NR_mprotect)` + `install_mprotect_hook()`；
-  `box_syscall_install_mprotect_hook()` 在 `syscall/mprotect.c`，`force_inline=true` 的
-  `box_hook_install()` 调用点与 `on_mprotect_syscall`、`scan_before_exec_grant()` 同文件
-  （后者用 `#if BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` 包住）。
+  配置下**没有消费者**（open 日志已删除、crc 默认不注册），实际开销为零。`mprotect` 那条自
+  **`0.9.31-W` 起重新变回「默认不装」**（见下条）。
+- **`BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` 已改回默认 0（`0.9.31-W`，`syscall/syscall.h:83`）**：
+  打开时 `box_syscall_install_hooks()`（`syscall/hooks.c:15`）会无条件
+  `mark_syscall_intercepted(__NR_mprotect)` + `box_syscall_install_mprotect_hook()`，于是
+  **每次 `mprotect(+X)` 都跑 `scan_before_exec_grant()`**：一遍全量 `/proc/self/maps`
+  （`box_syscall_query_memory_range`）+ `box_syscall_scan_memory_range`（内部**再**解析一遍 maps）
+  + 按 64KB 分块 `process_vm_readv` + 逐 4 字节找 `svc #0`。而观察回调
+  `syscall/mprotect.c::observe_syscall_site()` 是**空壳**（`(void)` 三个参数后 `return true`），
+  **扫出来的站点直接被丢弃** —— 纯粹的白跑。ART 的 vdex/JIT、linker 重定位、Unity 自解压
+  都会在启动期大量 `mprotect(+X)`，这笔钱全落在访客 bind 的同步路径上。
+  历史对照：`0.7.86`（`40003c6`）里对应的是运行期 `std::atomic<bool>
+  all_executive_mem_syscall_hook{false}`，即**默认关闭**；C 化时语义被改成「编译期无条件打开」，
+  这是一次行为回归。**打开它的第二个副作用**：`load_tracking_needed()`（`syscall_hook.c:97`）
+  = `any_intercepted_syscall() || any_library_load_observer()`，前者因 mprotect 恒真 → 每次
+  dlopen 都 `record_pending_load` + `instrument_return_site` = **改写调用方（应用 SO）的返回点
+  字节**，正是 §5.7C 的 AOB 特征码扫描失败成因。
+  要重新打开：改 `syscall/syscall.h:83` 的常量重编，**不要**指望运行期 API（§4.9.3 已把那些开关全删）。
+- `mprotect` 的 libc inline hook 安装点（`syscall/mprotect.c::box_syscall_install_mprotect_hook`）：
+  编译期开关关闭时**整段 `#if` 掉**，`force_inline=true` 的 `box_hook_install()` 调用点、
+  `observe_syscall_site()`、`scan_before_exec_grant()` 一起消失（`#if
+  BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` 包住，`mprotect.c:41`/`:52`）。
+  开关打开时的历史坑仍要记住：`DobbyHook(mprotect)` 在某些机型上「一次运行成功、下一次以地址 0
+  调 mprotect 崩在 `DobbyCodePatch+208`」，所以 `install_mprotect_hook()` 里保留了
+  `box_hook_slot_available` 幂等检查 + `dlsym(RTLD_DEFAULT, "mprotect")` + `query_memory_range`
+  校验可执行，三条任一不满足就只 LOGW 不装。
   **旧的那一整套运行期开关全部删除**：`box_syscall_set_all_executive_mem_syscall_hook` /
   `is_all_executive_mem_syscall_hook_enabled` / `set_exec_mem_hook_installer` / `ExecMemHookInstaller` /
   `box_vm_set_all_executive_mem_syscall_hook` / `box_vm_is_all_executive_mem_syscall_hook_enabled`。
-  **历史坑仍要记住**：`DobbyHook(mprotect)` 在某些机型上「一次运行成功、下一次以地址 0 调 mprotect 崩在
-  `DobbyCodePatch+208`」，所以 `install_mprotect_hook()` 里保留了 `box_hook_slot_available` 幂等检查 +
-  `dlsym(RTLD_DEFAULT, "mprotect")` + `query_memory_range` 校验可执行，三条任一不满足就只 LOGW 不装。
-  要关掉得改 `syscall/syscall.h:63` 的常量重编，不要指望运行期 API。
 - `syscall/hooks/open.cpp`：**整个文件已删除**（`0.8.24`，连带 `syscall/hooks/` 子目录一起没了），没有空壳残留。它曾登记 `__NR_openat`/`__NR_openat2`
   的 svc 观察者并打印 `open: openat at 0x...`；会为打印给应用 SO 的 openat 站点插桩（破坏完整性校验 /
   AOB 扫描），已整体移除。**不要重新加回来，也不要改成 hook libc `open`**：后者会影响 bionic 的命名空间
@@ -2478,6 +2597,10 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.9.33-W（待发） | — | **修访客冷启动长空窗（`guest apk` → `MultiDex: Installing application` 从 18ms 退化到 8~20s，随后宿主 `launch timed out` + SIG 9）**：四处都是「新版把老版的默认值/时机改了」的行为回归，全部与 Java 侧互等无关。①`syscall/syscall.h` 的 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` **1 → 0**：老版 `0.7.86` 对应运行期 `all_executive_mem_syscall_hook{false}`，C 化时被改成编译期无条件打开；打开时每次 `mprotect(+X)` 都跑 `scan_before_exec_grant()`（两遍全量 `/proc/self/maps` + 64KB 分块 `process_vm_readv` + 逐 4 字节扫 svc），而观察回调 `observe_syscall_site()` 是空壳、扫出来的站点全部丢弃；它还会让 `load_tracking_needed()` 恒真 → 每次 dlopen 都改写调用方（应用 SO）的返回点字节。②`box_syscall_preload_init()` 里「补扫已加载的访客 SO」**移出 preload 构造线程**（新增 `late_scan_thread` + `pthread_create`/`detach`）：那是宿主 `ProviderCall.callSafely(..., "_VM_|_init_process_", ...)` 正在同步等待的线程，而新版真的逐库扫 + 每站点 `DobbyInstrument`（老版同名函数只打一行 `scanning them at preload is not implemented` 就 return）。③`on_load_return()` 不再同步 `scan_after_load()`，改为 `enqueue_scan()` 交给后台 worker —— 这一步的调用者是访客启动主线程（`System.loadLibrary` / `android_dlopen_ext` 的返回点），同步扫描等于把「逐库 maps 解析 + 分块读内存 + 每站点 DobbyInstrument」全叠在启动路径上；`0.7.86` 真机日志就是后台形态（每条 `is mapped, scanning it now` / `-> N svc site(s)` 都在后台 TID 上，加载线程只打一条 `deferring the scan to the background worker`）。`dispatch_library_load_observers()` 仍保持同步（crc 插桩 / LSPlt 重提交靠那个时间窗）。④`io/redirect.c` 的三处入口（`apply_redirect_into` / `apply_redirect_buf` / `redirect_at_path_buf`）都加「已在虚拟根里就直接返回」短路，且**放在占路径槽之前**：`BOX_HOOK_PLT_SCOPE_ALL` 下 bytehook 连 libc 自己 GOT 都改，`stat → libc stat → hooked_stat → libc stat → …` 多层串联，每层都重复映射并吃槽位；短路后重入帧一槽都不占（所以槽数仍是 8，不加大 —— bionic 静态 TLS 从线程栈切，加槽是在烧 §5.5 的栈预算）。⑤`hooked_realpath` 去掉 `box_buf_t`（堆分配）改 `_Thread_local` 定长缓冲：在 hook 里 malloc 会拖住 ART 的 GC/uffd 线程。另在 `BClient.handleBindApplication` 加**分步耗时日志**（`bind step <阶段>: <N>ms` + 末尾 `bind finished in <N>ms`）：下一次真机日志即可定位这 8~20s 落在哪一步。详见 §4.3 / §4.5 |
+| 0.9.34-W（待发） | — | **plugin-xposed 补齐 `android.content.res.*` 资源 API**：模块按 api82 引用 `XModuleResources`/`XResources`/`XResForwarder`/`AndroidAppHelper`，这些类不在 boot classpath，模块父加载器不放行就 `NoClassDefFoundError` 导致整个 handleLoadPackage 失败（真机 VHax：hook 数为 0）。新增这 4 个类（`XResources` 为部分实现：替换表 + 12 个取资源方法 + `getFakeResId`/`addResource`/`DrawableLoader`/`DimensionReplacement`；`setSystemWideReplacement` 空实现、`hookLayout` 未实现），`XposedFrameworkParentLoader` 白名单改为支持**精确类名**（`isFrameworkClass` 区分 `.` 结尾的包前缀与精确类名），`handleInitPackageResources` 改为真正调用（`resparam.res` 恒 null），`currentApplication` 由 `ClientEntry` 在 `AFTER_APPLICATION_CREATE` 注入。详见 §3.7 |
+| 0.9.32-W（待发） | — | **native 引入 xDL**（`Bcore/box-native/xDL`，MIT 2.4.0 vendored，编成 STATIC `box_xdl` 链进 `vmpreload`+`vmcore`）+ 桥接层 `common/xdl-bridge.c`：`dlopen`/`dlsym`/`dl_iterate_phdr` 的**唯一入口**（`box_xdl_*`），解决「APEX 里的库被 linker 命名空间拒绝」与「hidden 符号不在 `.dynsym`、`.symtab` 只在磁盘文件里」两条真机限制。查找顺序固定「先 `.dynsym` 后 `.symtab`/`.gnu_debugdata`」；`xdl_addr` 的 cache 参数不能传 NULL；`xdl_close` 返回 linker handle 不是 NULL；`xdl_lzma.c` 运行期取系统 liblzma，无需链接 xz。`plugin-xposed` 的 `check_jni.c` 随之改为 `xdl_open`+`xdl_sym`/`xdl_dsym`，删掉手写的 maps/PT_DYNAMIC/符号表解析（插件有独立命名空间，xDL 必须编进 `libxposed.so` 自己）。详见 §4.0a 与 `docs/struct/30-native/09-xdl.md` |
+| 0.9.31-W（待发） | — | **修 plugin-xposed 加载 Xposed 模块时访客进程 SIGABRT**（`a.txt`：`JNI DETECTED ERROR ... the return type of CallVoidMethodV does not match java.lang.Throwable java.lang.Throwable.initCause(...)`，`from void dev.debugger.VHax.XposedInit.handleLoadPackage(...)` → `Fatal signal 6`，栈顶 `libart CheckJNI::CallMethodV` / `CheckMethodAndSig`）：根因是宿主 debuggable → AMS 给进程加 `Zygote.DEBUG_ENABLE_CHECKJNI` → 访客带 `-Xcheck:jni`，模块 native 代码不是 CheckJNI-clean 就当场 abort（Java 侧 catch 不到）。新增 `plugins/plugin-xposed/src/main/cpp/check_jni.c`（`libxposed.so`，插件唯一 native 库）+ `CheckJniSupport`：读 `/apex/.../libart.so` **文件**、按 section header 查 `.symtab`（`.dynsym` → `.gnu_debugdata` 依次兜底）拿到 `art::JavaVMExt::SetCheckJniEnabled(false)` 覆盖所有线程（兜底 `art::GetJniNativeInterface()` 换当前线程函数表），在 `ClientEntry.onLoad` 里、任何模块入口之前执行。**符号解析踩了三轮**：`dlopen("libart.so")` 被 classloader-namespace 拒绝（`library "libart.so" not found`）；解析内存 `.dynsym` 也不含 hidden 的 ART 内部符号（`.symtab` 只在磁盘文件里，内存里没映射）。为此插件新增 native（链 `xz::liblzma.so` prefab 以解 `.gnu_debugdata`），`boxplugin.json` versionCode → 2。详见 §3.7 |
 | 本版（待发） | — | **修 fdsan 陈旧属主 tag 导致的 `failed to exchange ownership of file descriptor` abort**（`Rendering Pool` 线程，栈顶落在 libbase `unique_fd_impl::reset` / `unwindstack::Maps::Parse`，与真实写坏表处无关）：`common/syscall_util.c` 新增 weak 引用的 `android_fdsan_*` 三件套 + `fdsan_owner_tag` / `fdsan_forget_owner`，`sys_close` 改为先查属主 tag 再 `close_with_tag`；`sys_open`/`sys_openat` 成功后清掉新 fd 的陈旧 tag；新增 `sys_dup2`（清 new_fd 的 tag 再 `__NR_dup3`）替换 `io/hooks_open.c` 的 `dup2` 与 `crc/crc_snapshot.c` 的裸 `__NR_dup3`；`hide/map_hider.c`、`crc/crc_memread.c` 的 `hooked_close` 先 `sys_fd_forget_owner(fd)` 再转交原函数；`crc/crc_image.c` 的 `raw_close` 改走 `sys_close`；`syscall/syscall_scan.c` 的裸 `SYS_close` 同样替换。顺带修 `crc_snapshot.c::refresh_memfd_locked` 把 `dup3` 成功返回值当失败的判断（`!= 0` → `!= stable_fd`）。详见 §5.7Q |
 | 0.9.14-W（待发） | — | **修 lsplant `UnHook` 在 debug 构建下的 SIGSEGV**：AAR 是模块化后的构建产物、已含 `05289b5` 但缺 `06bd341`（maven/tag 顶到 v6.4，无修复版可升）→ 新增 `jni/lsplant/lsplant-unhook-guard.{h,cpp}`，靠「`Executable#artMethod` 与 `mirror::Executable::art_method_` 同一块存储」在 UnHook 前把 backup 的 artMethod 临时指向 target、之后还原，等价于上游修复；只在 opaque JNI id 下生效，指针模式短路。详见 §5.7N。**同版另一块 —— 修启动期反复弹「BlackBox64 没有响应」**：ANR 对象是访客进程（唯一一次 SIGQUIT 落在访客主线程），根因是 `exec` 时 link socket 随 `SOCK_CLOEXEC` 关闭、`onLinkClientGone` 把还活着的进程的子孙记录摘掉 → 新镜像上报的父 vpid 正是刚被摘掉的那个号（`BOX_VPID` 由上一代镜像按自己的 vpid 写入）→ 注册被拒、退避重试、白等 3s bootstrap 超时，每个 `sh` 子进程固定 3.07s、严格串行地把启动主线程拖到被系统判无响应；改为「连接断开 ≠ 进程退出」，`onLinkClientGone` 先读 `/proc/<pid>/stat` 状态位（`Z`/`X` 算死）、活着就留记录，`createChildProcess` 里同 pid 且父号对得上时复用原记录，真退出后由 `sweepDeadChildRecordsLocked()` 顺手收。详见 §5.7O |
 | 0.9.10-W（待发） | — | **新增 LSPlt 作为第二个 PLT/GOT 后端**（`PltFramework::kLsplt`，`hook/lsplt/lsplt_backend.{h,cpp}`）：按 `(dev, inode)` 定位 ELF、`RegisterHook` + `CommitHook()` 两段式；LSPlt 没有 dl-init 监视，靠 `syscall_hook::register_library_load_observer()` 在每次 so 加载后重提交（`syscall_hook.c` 的门控从「有 svc 消费者」放宽成 `load_tracking_needed()`）。依赖 `org.lsposed.lsplt:lsplt:2.1`（AAR 只有 prefab、无 `jni/`，不需要 pickFirsts）。同版还包含：`hook_backend.c` 的 `install()` 扁平化重写（返回 `bool`、删除 `InstallResult`）、`g_inline_patched` 换成 `g_entries` + `EntryMark`、**修 `shadowhook_init failed: 12`**（`preload_probe_library()` 提前 dlopen 探测库会让 `constructors_called != 0`，`sh_linker_init()` 的 load_bias 扫描必然失败；0.9.2 引入、本版删除，只在 init 失败后当作诊断用）。详见 §4.2.1 / §5.7H |
