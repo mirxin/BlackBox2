@@ -1,70 +1,86 @@
 package xin.micro.blackbox.client.hook.proxies.vibrator;
 
-import android.content.Context;
-import android.os.IBinder;
 import android.os.Process;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.os.IVibratorService;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceCallingPkgMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.vibrator.VibratorStub}.
+ * Legacy vibrator service ({@code vibrator})，走 native binder 拦截。
  *
- * <p>Fixes the uid/pkgs passed to the vibrator service so a vapp cannot be identified by the uid it
- * vibrates with (and so vibration actually works under the host uid).</p>
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.vibrator.VibratorStub}. Only used before Android 12; the
+ * interface is {@code android.os.IVibratorService} (there is no .aidl in the rec tree because the
+ * service itself was removed in S+). On ROMs without the interface {@link
+ * NativeCalls#interfaceOf(String)} returns null and the hooks are skipped.</p>
  */
-public class VibratorStub extends BinderInvocationStub {
+public final class VibratorStub {
+    private static final String TAG = "VibratorStub";
+    /** AIDL 的 {@code DESCRIPTOR}（老 ROM 上 {@code IVibratorService} 的定义）。 */
+    private static final String DESCRIPTOR = "android.os.IVibratorService";
+    /** ServiceManager 里的名字（{@code Context.VIBRATOR_SERVICE}）。 */
+    private static final String SERVICE = "vibrator";
 
-    public VibratorStub() {
-        super(ServiceManager.getService.call(Context.VIBRATOR_SERVICE));
+    private VibratorStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(Context.VIBRATOR_SERVICE);
-        if (binder == null || IVibratorService.Stub.asInterface == null) {
-            return null;
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; vibrator hooks stay un-installed");
+            return;
         }
-        return IVibratorService.Stub.asInterface.call(binder);
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            // Samsung 的四个振动入口；签名都是 (uid, ..., packageName, ...)。
+            hooks.put("vibrateMagnitude", new VibrateHook("vibrateMagnitude"));
+            hooks.put("vibratePatternMagnitude", new VibrateHook("vibratePatternMagnitude"));
+            hooks.put("vibrate", new VibrateHook("vibrate"));
+            hooks.put("vibratePattern", new VibrateHook("vibratePattern"));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register vibrator hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.VIBRATOR_SERVICE);
-    }
+    /**
+     * {@code (uid, ...)}：把第一个 int 参数归一成宿主 uid，再把第一个包名参数换成宿主包名，
+     * 然后问真实服务。
+     */
+    static final class VibrateHook extends BinderMethodHook {
+        private final String method;
 
-    @Override
-    public boolean isBadEnv() {
-        // 关键：Stub 类或 asInterface 方法不存在时，直接判定为不支持
-        return (IVibratorService.Stub.TYPE == null || IVibratorService.Stub.asInterface == null);
-    }
-
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        // Samsung
-        addMethodHook(new VibrateMethodHook("vibrateMagnitude"));
-        addMethodHook(new VibrateMethodHook("vibratePatternMagnitude"));
-        addMethodHook(new VibrateMethodHook("vibrate"));
-        addMethodHook(new VibrateMethodHook("vibratePattern"));
-    }
-
-    private static final class VibrateMethodHook extends ReplaceCallingPkgMethodHook {
-
-        private VibrateMethodHook(String name) {
-            super(name);
+        VibrateHook(String method) {
+            this.method = method;
         }
 
         @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+        protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof Integer) {
                 args[0] = Process.myUid();
             }
-            return super.hook(who, method, args);
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            try {
+                return NativeCalls.call(SERVICE, method, args);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 }

@@ -1,22 +1,23 @@
 package xin.micro.blackbox.client.hook.proxies.wallpaper;
 
 import android.content.Context;
-import android.os.IBinder;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.app.IWallpaperManager;
-import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.StaticMethodHook;
+import xin.micro.blackbox.client.hook.AidlParcelCodec;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
- * 壁纸服务（{@code IWallpaperManager}）代理。
+ * 壁纸服务（{@code IWallpaperManager}），走 native binder 拦截。
  *
- * <p>之前<b>没有</b>这个 stub，访客一调壁纸相关接口就带着访客包名落到系统：</p>
+ * <p>之前访客一调壁纸相关接口就带着访客包名落到系统：</p>
  *
  * <ul>
  *   <li>{@code isWallpaperSupported(callingPackage)} /
@@ -29,76 +30,123 @@ import xin.micro.blackbox.share.process.ProcessCore;
  *   <li>{@code clearWallpaper(callingPackage, which, userId)} 同理。</li>
  * </ul>
  *
- * <p>这里把 callingPackage 一族统一换成宿主包名（访客本来就在宿主 uid 下运行，
- * 壁纸归属宿主是正确语义），其余接口原样透传。</p>
+ * <p>这里把 callingPackage 换成宿主包名（访客本来就在宿主 uid 下运行，壁纸归属宿主是正确语义），
+ * 改写后<b>自己问一次真实服务</b> —— native 拦截不能「改参数后放行」（未认领时转发的就是调用方
+ * 原始 Parcel，契约 §1）。</p>
+ *
+ * <h3>out 参数（契约 §6.3，本类必须有）</h3>
+ *
+ * <p>{@code getWallpaper} / {@code getWallpaperWithFeature} / {@code setWallpaper} 各有一个
+ * {@code out Bundle}。AIDL 的 out 参数<b>不在 data 里</b>（Stub 侧造空对象），按「全部 in」
+ * 解码会从错位处继续往下、末尾校验失败，整条 hook 静默失效。方向表按
+ * {@code frameworks/base/core/java/android/app/IWallpaperManager.aidl:48-76} 逐位写全：</p>
+ *
+ * <pre>
+ * setWallpaper(String name, String callingPackage, in Rect cropHint, boolean allowBackup,
+ *              out Bundle extras, int which, IWallpaperManagerCallback completion, int userId)
+ *              → IN IN IN IN OUT IN IN IN
+ * getWallpaper(String callingPkg, IWallpaperManagerCallback cb, int which,
+ *              out Bundle outParams, int userId)
+ *              → IN IN IN OUT IN
+ * getWallpaperWithFeature(String callingPkg, String callingFeatureId, IWallpaperManagerCallback cb,
+ *              int which, out Bundle outParams, int userId)
+ *              → IN IN IN IN OUT IN
+ * </pre>
+ *
+ * <p>写 reply 时 {@code writeResult} 会按方向表把这几个 Bundle 用带 presence 的
+ * {@code writeTypedObject} 形式写回，与 Stub 生成的顺序一致。</p>
+ *
+ * <h3>callingPackage 的识别方式（保持旧语义）</h3>
+ *
+ * <p>不直接扫全部 String：{@code setWallpaper} 的第 0 个参数是壁纸文件名，
+ * {@code getWallpaperWithFeature} 的第 1 个是 {@code featureId}。规则仍是「把每个<b>等于已安装
+ * 访客包名</b>的 String 换成宿主包名」，既精确又不会误伤文件名 / featureId。</p>
  */
-public class WallpaperManagerStub extends BinderInvocationStub {
+public final class WallpaperManagerStub {
 
-    public static final String TAG = "WallpaperManagerStub";
+    private static final String TAG = "WallpaperManagerStub";
 
-    private static final String SERVICE_NAME = Context.WALLPAPER_SERVICE;
+    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWallpaperManager.aidl。 */
+    private static final String DESCRIPTOR = "android.app.IWallpaperManager";
 
-    public WallpaperManagerStub() {
-        super(ServiceManager.getService.call(SERVICE_NAME));
+    /** {@code ServiceManager} 里的名字。 */
+    private static final String SERVICE = Context.WALLPAPER_SERVICE;
+
+    private WallpaperManagerStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(SERVICE_NAME);
-        if (binder == null || IWallpaperManager.Stub.asInterface == null) {
-            return null;
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; wallpaper hooks stay un-installed");
+            return;
         }
-        return IWallpaperManager.Stub.asInterface.call(binder);
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("setWallpaper", new CallingPackageHook("setWallpaper"));
+            hooks.put("getWallpaper", new CallingPackageHook("getWallpaper"));
+            hooks.put("getWallpaperWithFeature", new CallingPackageHook("getWallpaperWithFeature"));
+            hooks.put("clearWallpaper", new CallingPackageHook("clearWallpaper"));
+            hooks.put("isWallpaperSupported", new CallingPackageHook("isWallpaperSupported"));
+            hooks.put("isSetWallpaperAllowed", new CallingPackageHook("isSetWallpaperAllowed"));
+            hooks.put("setWallpaperComponentChecked",
+                    new CallingPackageHook("setWallpaperComponentChecked"));
+            hooks.put("setDimensionHints", new CallingPackageHook("setDimensionHints"));
+            hooks.put("setDisplayPadding", new CallingPackageHook("setDisplayPadding"));
+
+            final Map<String, int[]> outParams = new HashMap<>();
+            outParams.put("setWallpaper", new int[]{
+                    AidlParcelCodec.DIR_IN,    // String name
+                    AidlParcelCodec.DIR_IN,    // String callingPackage
+                    AidlParcelCodec.DIR_IN,    // Rect cropHint
+                    AidlParcelCodec.DIR_IN,    // boolean allowBackup
+                    AidlParcelCodec.DIR_OUT,   // out Bundle extras
+                    AidlParcelCodec.DIR_IN,    // int which
+                    AidlParcelCodec.DIR_IN,    // IWallpaperManagerCallback completion
+                    AidlParcelCodec.DIR_IN,    // int userId
+            });
+            outParams.put("getWallpaper", new int[]{
+                    AidlParcelCodec.DIR_IN,    // String callingPkg
+                    AidlParcelCodec.DIR_IN,    // IWallpaperManagerCallback cb
+                    AidlParcelCodec.DIR_IN,    // int which
+                    AidlParcelCodec.DIR_OUT,   // out Bundle outParams
+                    AidlParcelCodec.DIR_IN,    // int userId
+            });
+            outParams.put("getWallpaperWithFeature", new int[]{
+                    AidlParcelCodec.DIR_IN,    // String callingPkg
+                    AidlParcelCodec.DIR_IN,    // String callingFeatureId
+                    AidlParcelCodec.DIR_IN,    // IWallpaperManagerCallback cb
+                    AidlParcelCodec.DIR_IN,    // int which
+                    AidlParcelCodec.DIR_OUT,   // out Bundle outParams
+                    AidlParcelCodec.DIR_IN,    // int userId
+            });
+
+            NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
+                    DESCRIPTOR, interfaceClass, hooks, outParams));
+        } catch (Throwable t) {
+            // 注册期异常在 HookManager.init() 的早期路径上，抛出去会打断后面所有服务。
+            Log.e(TAG, "unable to register wallpaper hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE_NAME);
-    }
+    /** 把参数里「等于已安装访客包名」的 String 换成宿主包名，再问真实服务。 */
+    static final class CallingPackageHook extends BinderMethodHook {
 
-    @Override
-    public boolean isBadEnv() {
-        return IWallpaperManager.Stub.TYPE == null
-                || IWallpaperManager.Stub.asInterface == null;
-    }
+        private final String methodName;
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new CallingPackageHook("setWallpaper"));
-        addMethodHook(new CallingPackageHook("getWallpaper"));
-        addMethodHook(new CallingPackageHook("getWallpaperWithFeature"));
-        addMethodHook(new CallingPackageHook("clearWallpaper"));
-        addMethodHook(new CallingPackageHook("isWallpaperSupported"));
-        addMethodHook(new CallingPackageHook("isSetWallpaperAllowed"));
-        addMethodHook(new CallingPackageHook("setWallpaperComponentChecked"));
-        addMethodHook(new CallingPackageHook("setDimensionHints"));
-        addMethodHook(new CallingPackageHook("setDisplayPadding"));
-    }
-
-    /**
-     * 把参数里的「callingPackage」换成宿主包名。
-     *
-     * <p>不直接扫全部 String：{@code setWallpaper(name, callingPackage, ...)} 的第一个参数是
-     * 壁纸文件名，{@code getWallpaperWithFeature(callingPkg, callingFeatureId, ...)} 的第二个是
-     * {code featureId}。规则是「把每个<b>等于已安装访客包名</b>的 String 换成宿主包名」，
-     * 既精确又不会误伤文件名 / featureId。</p>
-     */
-    private static final class CallingPackageHook extends StaticMethodHook {
-
-        private CallingPackageHook(String name) {
-            super(name);
+        CallingPackageHook(String methodName) {
+            this.methodName = methodName;
         }
 
         @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+        protected Object beforeHook(Object[] args) {
             if (args != null) {
-                String host = ProcessCore.getInstance().getHostPackageName();
+                final String host = ProcessCore.getInstance().getHostPackageName();
                 for (int i = 0; i < args.length; i++) {
                     if (!(args[i] instanceof String)) {
                         continue;
                     }
-                    String value = (String) args[i];
+                    final String value = (String) args[i];
                     if (value.equals(host)) {
                         continue;
                     }
@@ -107,7 +155,18 @@ public class WallpaperManagerStub extends BinderInvocationStub {
                     }
                 }
             }
-            return super.hook(who, method, args);
+            return NativeCalls.callQuietly(SERVICE, methodName, args);
+        }
+
+        /**
+         * 有 {@code void} 方法（{@code setWallpaperComponentChecked} / {@code setDimensionHints} /
+         * {@code setDisplayPadding} / {@code clearWallpaper}）也有「正确答案是 null / false」的
+         * 查询，而改写必须生效：一律声明「返回 null 也算已处理」，否则 {@code dispatch} 会把
+         * 它判成「不认领」并退回带访客包名的原始转发（契约 §6.1）。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 }

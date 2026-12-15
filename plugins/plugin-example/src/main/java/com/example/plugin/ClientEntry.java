@@ -49,10 +49,6 @@ public final class ClientEntry implements BlackBoxPlugin {
                 Log.i(TAG, "AFTER_APPLICATION_CREATE " + args[0]
                         + " app=" + (guest == null ? "null" : guest.getClass().getName()));
                 break;
-            case ON_PREPARE_PROXY:
-                // args[0] = 代理 Class, args[1] = 真实 Class
-                Log.i(TAG, "ON_PREPARE_PROXY " + args[0] + " -> " + args[1]);
-                break;
             default:
                 // 主进程 / 服务进程的事件不会派发到本入口
                 break;

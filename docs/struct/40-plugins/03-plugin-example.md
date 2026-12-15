@@ -35,8 +35,9 @@ ClientEntry implements BlackBoxPlugin                    ClientEntry.java
              native_hello() → JNI Java_com_example_plugin_NativeBridge_native_1hello
              失败则 Log.e 后返回 false（宿主丢弃且不重试）
    onEvent(PluginEvent, Object...)
-      └─ 打印 ON_CLIENT_INIT / ON_CLIENT_BIND_APPLICATION /
-             BEFORE_APPLICATION_CREATE / AFTER_APPLICATION_CREATE / ON_PREPARE_PROXY
+      └─ switch 处理 ON_CLIENT_INIT / ON_CLIENT_BIND_APPLICATION /
+             BEFORE_APPLICATION_CREATE / AFTER_APPLICATION_CREATE
+             （default 分支注释说明：主/服务进程事件不会派发到本入口）
 
 MainEntry implements BlackBoxPlugin                      MainEntry.java
    onLoad(PluginApi api)

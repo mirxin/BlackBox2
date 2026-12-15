@@ -17,9 +17,13 @@ extern "C" {
 // 所以设计成：定长静态数组 + 单调发布的计数，读**无锁、无分配**，写只在初始化阶段发生。
 // 登记项永不删除、永不重排 —— 正在读的线程可能持有指向某个元素的指针。
 //
-// 为什么不做哈希表：登记项只有个位数（一个服务一条），线性 strcmp 比算哈希更省。
-// 真到几十条再换，届时也用同样的「发布后只读」模型。
-#define BOX_BINDER_MAX_INTERFACES 64
+// 为什么不做哈希表：登记项是「一个服务一条」，几十条量级，线性 strcmp 比算哈希更省 ——
+// 每条目的描述符首字符分散度不低，命中时几条 memcmp 就结束。真到几百条再换，
+// 届时也用同样的「发布后只读」模型。
+//
+// 容量 128：`hook/proxies` 全量迁到 native 拦截后的实际登记数（约 70 条）留一倍余量。
+// **改这个数必须同步改 Java 侧 `NativeBinderRegistry.INTERFACES` 的长度**，两边表同构。
+#define BOX_BINDER_MAX_INTERFACES 128
 
 typedef struct box_binder_interface {
     char descriptor[BOX_BINDER_MAX_DESCRIPTOR];

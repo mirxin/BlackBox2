@@ -59,7 +59,7 @@ loadPluginsFor(Context, ProcessType)                              PluginManager.
 | `BlackBoxPlugin` | `boolean onLoad(PluginApi api)`、`default void onEvent(PluginEvent event, Object... args)` | 插件入口接口；一个插件最多三个入口类，都实现它 |
 | `PluginApi` | `getPluginId` / `getPluginDir` / `getPluginDataDir` / `getVirtualRoot` / `getHostContext` / `getProcessType` / `isMainProcess` / `isClientProcess` / `isServerProcess` / `getHostPackageName` / `getDescriptor` / `registerUi` | 传给入口的 API 门面（**实例**，每插件每进程一份） |
 | `PluginDescriptor` | `apiVersion / id / name / description / versionCode / dex / clientEntryClass / mainEntryClass / serviceEntryClass` + `enabled`；`getEntryClass(ProcessType)` | `boxplugin.json` 解析结果；`enabled` 由文件名推导，不在 json 里 |
-| `PluginEvent` | `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT` / `ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `BEFORE_APPLICATION_CREATE` / `AFTER_APPLICATION_CREATE` / `ON_PREPARE_PROXY` | 事件枚举；`args` 的参数约定写在类注释 |
+| `PluginEvent` | `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT` / `ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `BEFORE_APPLICATION_CREATE` / `AFTER_APPLICATION_CREATE`（**六个**，`ON_PREPARE_PROXY` 已删除） | 事件枚举；`args` 的参数约定写在类注释 |
 | `PluginManager` | `API_VERSION`、`loadPlugins(Context)`、`loadPluginsFor(Context,ProcessType)`、`dispatchEvent(PluginEvent, Object...)`、`readDescriptor(...)`、`getUiPage(...)`、`getPluginDataDir(...)` | 宿主侧：安装 / 启停 / files→cache 同步 / 解压 / 反射加载 / 派发事件 / 界面注册表 |
 | `PluginUiPage` | `getTitle(Context)` / `createView(Activity)` / `default onAttachHost(PluginHost)` | 插件注册给宿主的一块界面（纯代码 View） |
 | `PluginHost` | `pickFile(String, FilePickCallback)` / `toast(CharSequence)` | 宿主提供给插件页面的能力 |
@@ -193,7 +193,7 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 | [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) | Java 层插件 ABI：七个类、三进程入口、事件派发点、加载时机 |
 | [10-modules/plugins.md](../10-modules/plugins.md) | Gradle 模块视角的插件概览、三铁律、zip 产物 |
 | [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) | Native hook 后端（Dobby / ShadowHook / ByteHook）总览 |
-| [doc/plugin_ai.md](../../../doc/plugin_ai.md) | 插件系统需求原文与 `boxplugin.json` 规范示例 |
+| [doc/plugin_ai.md](../../doc/plugin_ai.md) | 插件系统需求原文与 `boxplugin.json` 规范示例 |
 | [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | 插件公共构建约定：native 自动判定、compileOnly、不混淆、arm64-v8a |
 | [gradle/package-plugin.gradle](../../../gradle/package-plugin.gradle) | `registerPluginPackageTask`：把 APK 抽成插件 zip |
 | [AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) | §2.1 插件构建 / §3.6 插件系统 / §3.7 Xposed 插件 |

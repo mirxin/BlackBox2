@@ -954,7 +954,7 @@ public class BClient extends IBClient.Stub {
                 .get(contentProviderClient);
         if (iInterface == null)
             return null;
-        IInterface proxyIInterface = new ContentProviderStub().wrapper(iInterface,
+        IInterface proxyIInterface = ContentProviderStub.wrap(iInterface,
                 ProcessCore.getInstance().getHostPackageName());
         return proxyIInterface.asBinder();
     }

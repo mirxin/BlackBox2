@@ -35,10 +35,6 @@ public final class Entry implements BlackBoxPlugin {
 
     @Override
     public void onEvent(PluginEvent event, Object... args) {
-        if (event == PluginEvent.ON_PREPARE_PROXY) {
-            ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1]);
-            return;
-        }
         if (event == PluginEvent.AFTER_APPLICATION_CREATE) {
             // args[2] 是访客 Application。插件加载器看不到访客 APK 的类，需要用它的
             // ClassLoader 去解析 com.tencent.mobileqq.*（类名被混淆时再走 DexKit 兜底）。

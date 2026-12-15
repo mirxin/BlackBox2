@@ -27,7 +27,7 @@ ABI 住在 **`box-share`** 而不是 `box-client`：`ProcessCore` 在 `box-share
 | `BlackBoxPlugin` | `boolean onLoad(PluginApi api)`；`default void onEvent(PluginEvent, Object...)` | 插件入口接口。`onLoad` 返回 `false` = 「本进程不需要我」，宿主安静跳过 |
 | `PluginApi` | `getPluginId / getPluginDir / getPluginDataDir / getVirtualRoot / getHostContext / getProcessType / isMainProcess / isClientProcess / isServerProcess / getHostPackageName / getDescriptor / registerUi` | 传给入口的 API 门面；**实例**，每插件每进程一份 |
 | `PluginDescriptor` | `final` 字段 `apiVersion / id / name / description / versionCode / dex / clientEntryClass / mainEntryClass / serviceEntryClass` + `enabled`；`getEntryClass(ProcessType)` / `hasAnyEntry()` / `describeEntries()` | `boxplugin.json` 解析结果；`enabled` 由**文件名**推导 |
-| `PluginEvent` | `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT` / `ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `BEFORE_APPLICATION_CREATE` / `AFTER_APPLICATION_CREATE` / `ON_PREPARE_PROXY` | 事件枚举；参数约定写在类 javadoc |
+| `PluginEvent` | `ON_MAIN_PROCESS_INIT` / `ON_SERVICE_INIT` / `ON_CLIENT_INIT` / `ON_CLIENT_BIND_APPLICATION` / `BEFORE_APPLICATION_CREATE` / `AFTER_APPLICATION_CREATE` | 事件枚举（**六个**）；参数约定写在类 javadoc。`ON_PREPARE_PROXY` 已删除 |
 | `PluginManager` | `API_VERSION=2`、`loadPlugins(Context)`、`loadPluginsFor(Context,ProcessType)`、`dispatchEvent(...)`、`readDescriptor(...)`、`getUiPage(...)`、`getPluginDataDir(...)` | 目录管理、同步、加载、启用/禁用、事件派发、界面注册表 |
 | `PluginUiPage` | `getTitle(Context)` / `createView(Activity)` / `default onAttachHost(PluginHost)` | 插件注册给宿主的一块界面（纯代码 View） |
 | `PluginHost` | `pickFile(String, FilePickCallback)` / `toast(CharSequence)` | 宿主提供给插件页面的能力（插件没有自己的 Activity） |
@@ -179,7 +179,12 @@ Activity 清单项，宿主无法 inflate 插件的布局。所以 `PluginUiPage
 | `ON_CLIENT_BIND_APPLICATION` | BAppClient | `[0]` packageName、`[1]` processName | `BClient.bindApplication` 第一行 |
 | `BEFORE_APPLICATION_CREATE` | BAppClient | `[0]` pkg、`[1]` proc、`[2]` 访客 `ClassLoader`、`[3]` 访客 `ApplicationInfo` | `BClient.handleBindApplication`，在 `LoadedApk.makeApplication` **之前**、`VMCore.load()` 之后 |
 | `AFTER_APPLICATION_CREATE` | BAppClient | `[0]` pkg、`[1]` proc、`[2]` 访客 `Application` | `BClient.handleBindApplication`，`retryDeferredProviders` 之后 |
-| `ON_PREPARE_PROXY` | BAppClient | `[0]` 代理 `Class`、`[1]` 真实 `Class` | `ClassInvocationStub` / `BinderInvocationStubX`（后者会连发两次） |
+
+> **已删除：`ON_PREPARE_PROXY`**。它原先是 `[0]` 代理 `Class`、`[1]` 真实 `Class`，派发点在
+> `ClassInvocationStub.injectHook()`（`BinderInvocationStubX` 路径下会连发两次）。这两个类随
+> 全量 native binder 迁移一起删除，**该事件已无派发点，枚举值本身也已从 `PluginEvent` 里删掉**。
+> 原本唯一的消费者是 plugin-kirito 的 `ClassNameCompat.register(...)`（靠这个事件登记
+> 「代理类名 → 真实类名」），现在它没有任何调用方 —— 因为不再有 `$ProxyN` 需要伪装了。
 
 `BEFORE_APPLICATION_CREATE` 是**新增事件**，也是「插件装 Xposed 类框架」的唯一正确时机：
 模块的 `handleLoadPackage` 常常直接 hook 访客的 Application / 首个 Activity，晚于
@@ -209,7 +214,9 @@ Activity 清单项，宿主无法 inflate 插件的布局。所以 `PluginUiPage
 - **持久化只能用 `getPluginDataDir()`**：`getPluginDir()` 每次插件升级都会被删掉重建。
 - **`onEvent` 不在主线程**，单插件异常只 catch；要访问访客类必须用事件带来的访客
   `ClassLoader` / `Application.getClassLoader()`。
-- `ON_PREPARE_PROXY` 在 `BinderInvocationStubX` 路径下**会连发两次**，插件事件处理要幂等。
+- **事件只有六个**，`ON_PREPARE_PROXY` 已随动态代理体系删除；插件若还在 `case
+  ON_PREPARE_PROXY`，编译期就会报错（枚举值不存在）。
+- 事件仍可能重复派发（`dispatchEvent` 无去重），插件事件处理保持幂等。
 - 行号锚点：用符号名 grep（`readDescriptor`、`syncInstalledPlugins`、`loadPluginsFor`、
   `dispatchEvent`、`getEntryClass`、`registerUiPage`），别依赖旧版行号。
 
@@ -220,6 +227,6 @@ Activity 清单项，宿主无法 inflate 插件的布局。所以 `PluginUiPage
 - 插件体系总览：[40-plugins/README.md](../40-plugins/README.md)
 - 内置插件：[40-plugins/01-plugin-kirito.md](../40-plugins/01-plugin-kirito.md)、[40-plugins/02-plugin-boxdebug.md](../40-plugins/02-plugin-boxdebug.md)、[40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md)、[40-plugins/04-plugin-xposed.md](../40-plugins/04-plugin-xposed.md)
 - 插件模块与构建：[10-modules/plugins.md](../10-modules/plugins.md)、[gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle)
-- 插件作者指引：[doc/plugin_ai.md](../../../doc/plugin_ai.md)
-- 同目录：[01-core-entry.md](./01-core-entry.md)（`ClientMain.init()` 现在**不再**加载插件）、[03-hook-framework.md](./03-hook-framework.md)（`ON_PREPARE_PROXY` 派发）、[07-share-layer.md](./07-share-layer.md)（`ProcessCore` / `BEnvironmentX`）
+- 插件作者指引：[doc/plugin_ai.md](../../doc/plugin_ai.md)
+- 同目录：[01-core-entry.md](./01-core-entry.md)（`ClientMain.init()` 现在**不再**加载插件）、[03-hook-framework.md](./03-hook-framework.md)（Hook 框架与 native binder 拦截）、[07-share-layer.md](./07-share-layer.md)（`ProcessCore` / `BEnvironmentX`）
 - 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.6「插件系统」、§3.7「Xposed 插件」

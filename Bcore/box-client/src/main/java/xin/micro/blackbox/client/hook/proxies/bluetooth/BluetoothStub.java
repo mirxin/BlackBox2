@@ -1,100 +1,86 @@
 package xin.micro.blackbox.client.hook.proxies.bluetooth;
 
-import android.os.Build;
-import android.os.IInterface;
+import android.util.Log;
 
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.bluetooth.IBluetooth;
-import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.config.DeviceConfig;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.bluetooth.BluetoothStub}.
+ * 蓝牙服务（{@code IBluetooth}），走 native binder 拦截。
  *
- * <p>BlackBox previously had no Bluetooth hook, so a vapp could read the device's real Bluetooth
- * MAC (a stable hardware identifier) via {@code BluetoothAdapter.getAddress()}. VirtualBox fakes
- * this from {@code VDeviceConfig}; BlackBox has no device-config subsystem, so this port returns a
- * fixed non-routable locally-administered address, matching BlackBox's existing blank-identifier
- * policy in {@code TelephonyManagerStub}.</p>
+ * <p>Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.bluetooth.BluetoothStub}。
+ * BlackBox 以前完全没有蓝牙 hook，访客能通过 {@code BluetoothAdapter.getAddress()} 读到设备的
+ * 真实蓝牙 MAC（稳定的硬件标识符）。这里返回固定的不可路由本地管理地址，与
+ * {@code TelephonyManagerStub} / {@code WifiManagerStub} 的标识符策略一致。</p>
  *
- * <p>Note: VirtualBox's own {@code ResultBinderMethodProxy} never invokes the wrapped method (it
- * extends {@code AutoResultStaticMethodProxy}), so this port calls the original itself before
- * wrapping the returned {@code IBluetooth}.</p>
+ * <h3>按契约 §7.3：删掉 {@code registerAdapter} 那层 Proxy 包装</h3>
+ *
+ * <p>旧实现 hook {@code registerAdapter}，把返回的 adapter binder 包一层
+ * {@code java.lang.reflect.Proxy} 来接管它的 {@code getAddress}。新做法是
+ * <b>直接登记 {@code android.bluetooth.IBluetooth}</b>：任何 adapter binder 的调用都经过同一个
+ * {@code IPCThreadState::transact} 入口，不需要包一层对象。这同时消除了 reflect.Proxy 流到 JNI
+ * 的风险（{@code AGENTS_MEMORY} §3.3 的 CheckJNI abort）。</p>
+ *
+ * <h3>服务名</h3>
+ *
+ * <p>旧代码按 {@code SDK_INT >= JELLY_BEAN_MR1} 在 {@code bluetooth_manager} / {@code bluetooth}
+ * 之间选。本模块 {@code minSdkVersion} 是 23（Android 6），分支恒真，统一用
+ * {@code bluetooth_manager}；描述符与 {@code ServiceManager} 名字是独立的两个东西，
+ * 描述符恒为 {@code android.bluetooth.IBluetooth}。</p>
  */
-public class BluetoothStub extends BinderInvocationStub {
+public final class BluetoothStub {
+    private static final String TAG = "BluetoothStub";
+
+    /** AIDL 的 {@code DESCRIPTOR}：16 的 .aidl 不在 frameworks/base 标准路径，以 mirror 的
+     * {@code RefClass.load("android.bluetooth.IBluetooth")} 为准（运行期由 framework 类名反查）。 */
+    private static final String DESCRIPTOR = "android.bluetooth.IBluetooth";
+
+    private static final String SERVICE = "bluetooth_manager";
 
     private static final String FAKE_ADDRESS = "02:00:00:00:00:00";
 
-    private static String fakeAddress() {
-        DeviceConfig config = DeviceConfig.get();
-        return config.hasBluetoothMac() ? config.bluetoothMac : FAKE_ADDRESS;
+    private BluetoothStub() {
     }
 
-    private static final String SERVER_NAME =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1
-                    ? "bluetooth_manager" : "bluetooth";
-
-    public BluetoothStub() {
-        super(ServiceManager.getService.call(SERVER_NAME));
-    }
-
-    @Override
-    protected Object getWho() {
-        if (IBluetooth.Stub.asInterface == null) {
-            return null;
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; bluetooth hooks stay un-installed");
+            return;
         }
-        return IBluetooth.Stub.asInterface.call(ServiceManager.getService.call(SERVER_NAME));
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("getAddress", new GetAddressHook());
+
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            // 注册期异常在 HookManager.init() 的早期路径上，抛出去会打断后面所有服务。
+            Log.e(TAG, "unable to register bluetooth hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVER_NAME);
+    private static String fakeAddress() {
+        return DeviceConfig.get().bluetoothMacOr(FAKE_ADDRESS);
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new MethodHook() {
-            @Override
-            protected String getMethodName() {
-                return "getAddress";
-            }
-
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                return fakeAddress();
-            }
-        });
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            addMethodHook(new MethodHook() {
-                @Override
-                protected String getMethodName() {
-                    return "registerAdapter";
-                }
-
-                @Override
-                protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                    final IInterface base = (IInterface) method.invoke(who, args);
-                    if (base == null) {
-                        return null;
-                    }
-                    return Proxy.newProxyInstance(base.getClass().getClassLoader(),
-                            base.getClass().getInterfaces(), new InvocationHandler() {
-                                @Override
-                                public Object invoke(Object proxy, Method m, Object[] a) throws Throwable {
-                                    if ("getAddress".equals(m.getName())) {
-                                        return fakeAddress();
-                                    }
-                                    return m.invoke(base, a);
-                                }
-                            });
-                }
-            });
+    /**
+     * {@code getAddress()} —— 直接给伪地址。
+     *
+     * <p>注意这是<b>截断型</b>：真实服务返回的地址是宿主的硬件 MAC，绝不能让它漏出去。
+     * 声明了 {@link #returnsNullResult()} 只是为了防御「伪地址被配成 null」这种配置错误 ——
+     * 那时仍然本地截断，不回落到真实值。</p>
+     */
+    static final class GetAddressHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final String address = fakeAddress();
+            return address != null ? address : FAKE_ADDRESS;
         }
     }
 }

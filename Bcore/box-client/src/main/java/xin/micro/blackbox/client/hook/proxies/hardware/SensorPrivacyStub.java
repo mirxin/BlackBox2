@@ -1,58 +1,79 @@
 package xin.micro.blackbox.client.hook.proxies.hardware;
 
-import android.os.IBinder;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
 /**
- * Ported from the upstream snapshot's {@code service/ISensorPrivacyManagerProxy}.
+ * Sensor-privacy service ({@code sensor_privacy})，走 native binder 拦截。
  *
- * <p>Android 12+ added a global "sensor privacy" toggle that can block microphone and camera access
- * for every app. The toggle is a user/host setting; a virtual app must not inherit it, otherwise the
- * guest is denied the mic/camera even though it holds the permission. The {@code sensor_privacy}
- * service is hooked so the guest always sees the toggle as off. The interface is resolved
- * reflectively and the stub is skipped entirely on ROMs without the service.</p>
+ * <p>Ported from the upstream snapshot's {@code service/ISensorPrivacyManagerProxy}. The guest must
+ * never inherit the host's global sensor toggles, otherwise it is denied mic/camera even though it
+ * holds the permission.</p>
+ *
+ * <p><b>AIDL 方法名核对（AOSP 16 / rec）</b>：{@code ISensorPrivacyManager.aidl} 上只有
+ * {@code isSensorPrivacyEnabled()} 与 {@code isIndividualSensorPrivacyEnabled(int userId, int
+ * sensor)}；旧代码登记的 {@code isSensorPrivacyEnabledForUser} /
+ * {@code isSensorPrivacyEnabledForProfile} / {@code isSensorPrivacyEnabledForCurrentUser} 在该
+ * AIDL 里不存在（是更早期/厂商形态）。现在按实际方法名登记：{@code SensorPrivacyManager
+ * .isSensorPrivacyEnabled(sensor, userId)} 调的是 {@code isIndividualSensorPrivacyEnabled}，
+ * 一并回答 {@code false}。</p>
  */
-public class SensorPrivacyStub extends BinderInvocationStub {
+public final class SensorPrivacyStub {
+    private static final String TAG = "SensorPrivacyStub";
+    /** AIDL 的 {@code DESCRIPTOR}。 */
+    private static final String DESCRIPTOR = "android.hardware.ISensorPrivacyManager";
+    /** ServiceManager 里的名字（{@code Context.SENSOR_PRIVACY_SERVICE}）。 */
+    private static final String SERVICE = "sensor_privacy";
 
-    private static final String SERVICE_NAME = "sensor_privacy";
-    private static final String STUB_CLASS = "android.hardware.ISensorPrivacyManager$Stub";
-
-    public SensorPrivacyStub() {
-        super(ServiceManager.getService.call(SERVICE_NAME));
+    private SensorPrivacyStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(SERVICE_NAME);
-        if (binder == null) {
-            return null;
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; sensor privacy hooks stay un-installed");
+            return;
         }
         try {
-            Class<?> stubClass = Class.forName(STUB_CLASS);
-            Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
-            return asInterface.invoke(null, binder);
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("isSensorPrivacyEnabled", new ConstantHook(Boolean.FALSE));
+            hooks.put("isIndividualSensorPrivacyEnabled", new ConstantHook(Boolean.FALSE));
+            // setSensorPrivacy / setIndividualSensorPrivacy* stay untouched (forwarded to host).
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
-            return null;
+            Log.e(TAG, "unable to register sensor privacy hooks", t);
         }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE_NAME);
-    }
+    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
+    static final class ConstantHook extends BinderMethodHook {
+        private final Object result;
+        private final boolean interceptNull;
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ResultStaticMethodHook("isSensorPrivacyEnabled", false));
-        addMethodHook(new ResultStaticMethodHook("isSensorPrivacyEnabledForUser", false));
-        addMethodHook(new ResultStaticMethodHook("isSensorPrivacyEnabledForProfile", false));
-        addMethodHook(new ResultStaticMethodHook("isSensorPrivacyEnabledForCurrentUser", false));
-        // setSensorPrivacy / setSensorPrivacyForProfile stay untouched (forwarded to the host).
+        ConstantHook(Object result) {
+            this(result, false);
+        }
+
+        ConstantHook(Object result, boolean interceptNull) {
+            this.result = result;
+            this.interceptNull = interceptNull;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return result;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return interceptNull;
+        }
     }
 }

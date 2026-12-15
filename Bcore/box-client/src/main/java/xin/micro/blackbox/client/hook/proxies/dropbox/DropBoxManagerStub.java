@@ -1,45 +1,71 @@
 package xin.micro.blackbox.client.hook.proxies.dropbox;
 
-import android.content.Context;
-import android.os.IInterface;
+import android.util.Log;
 
-import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.os.IDropBoxManagerService;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
-import xin.micro.blackbox.share.process.ProcessCore;
+import java.util.HashMap;
+import java.util.Map;
+
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.dropbox.DropBoxManagerStub}.
+ * DropBox service ({@code dropbox})，走 native binder 拦截。
  *
- * <p>Prevents a vapp from reading the system dropbox (crash/ANR logs leaking other apps).</p>
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.dropbox.DropBoxManagerStub}. Prevents a vapp from reading the
+ * system dropbox (crash/ANR logs leaking other apps).</p>
+ *
+ * <p>迁移后不再写 {@code ServiceManager.sCache}，也不再反射写 {@code DropBoxManager.mService}。</p>
  */
-public class DropBoxManagerStub extends BinderInvocationStub {
+public final class DropBoxManagerStub {
+    private static final String TAG = "DropBoxManagerStub";
+    /** AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.os} 包下）。 */
+    private static final String DESCRIPTOR = "com.android.internal.os.IDropBoxManagerService";
+    /** ServiceManager 里的名字（{@code Context.DROPBOX_SERVICE}）。 */
+    private static final String SERVICE = "dropbox";
 
-    public DropBoxManagerStub() {
-        super(ServiceManager.getService.call(Context.DROPBOX_SERVICE));
+    private DropBoxManagerStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return IDropBoxManagerService.Stub.asInterface.call(ServiceManager.getService.call(Context.DROPBOX_SERVICE));
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.DROPBOX_SERVICE);
-        android.os.DropBoxManager dm = (android.os.DropBoxManager)
-                ProcessCore.getInstance().getContext().getSystemService(Context.DROPBOX_SERVICE);
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; dropbox hooks stay un-installed");
+            return;
+        }
         try {
-            mirror.android.os.DropBoxManager.mService.set(dm, (IInterface) proxyInvocation);
-        } catch (Throwable e) {
-            // ignore, the ServiceManager cache replacement is enough on some ROMs
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("getNextEntry", new ConstantHook(null, true));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register dropbox hooks", t);
         }
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ResultStaticMethodHook("getNextEntry", null));
+    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
+    static final class ConstantHook extends BinderMethodHook {
+        private final Object result;
+        private final boolean interceptNull;
+
+        ConstantHook(Object result) {
+            this(result, false);
+        }
+
+        ConstantHook(Object result, boolean interceptNull) {
+            this.result = result;
+            this.interceptNull = interceptNull;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return result;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return interceptNull;
+        }
     }
 }

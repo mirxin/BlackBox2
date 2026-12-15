@@ -1,46 +1,84 @@
 package xin.micro.blackbox.client.hook.proxies.fingerprint;
 
-import android.content.Context;
+import android.util.Log;
 
-import mirror.android.hardware.fingerprint.IFingerprintService;
-import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
+import java.util.HashMap;
+import java.util.Map;
+
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
- * Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.fingerprint.FingerprintManagerStub}.
+ * Fingerprint service ({@code fingerprint})，走 native binder 拦截。
  *
- * <p>Fingerprint service. Rewrites the calling package for detection/enrollment/authentication
- * calls.</p>
- * WARN: Context.FINGERPRINT_SERVICE has removed, I use "fingerprint" instead.
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.fingerprint.FingerprintManagerStub}. Rewrites the last
+ * calling-package argument for detection/enrollment/authentication calls.</p>
  */
-public class FingerprintManagerStub extends BinderInvocationStub {
+public final class FingerprintManagerStub {
+    private static final String TAG = "FingerprintManagerStub";
+    /** AIDL 的 {@code DESCRIPTOR}。 */
+    private static final String DESCRIPTOR = "android.hardware.fingerprint.IFingerprintService";
+    /** ServiceManager 里的名字（{@code Context.FINGERPRINT_SERVICE}）。 */
+    private static final String SERVICE = "fingerprint";
 
-    private static final String FINGERPRINT_SERVICE = "fingerprint";
-    public FingerprintManagerStub() {
-        super(ServiceManager.getService.call(FINGERPRINT_SERVICE));
+    private FingerprintManagerStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return IFingerprintService.Stub.asInterface.call(
-                ServiceManager.getService.call(FINGERPRINT_SERVICE));
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; fingerprint hooks stay un-installed");
+            return;
+        }
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("isHardwareDetected", new ReplaceLastPkgHook("isHardwareDetected"));
+            hooks.put("hasEnrolledFingerprints",
+                    new ReplaceLastPkgHook("hasEnrolledFingerprints"));
+            hooks.put("authenticate", new ReplaceLastPkgHook("authenticate"));
+            hooks.put("cancelAuthentication", new ReplaceLastPkgHook("cancelAuthentication"));
+            hooks.put("getEnrolledFingerprints", new ReplaceLastPkgHook("getEnrolledFingerprints"));
+            hooks.put("getAuthenticatorId", new ReplaceLastPkgHook("getAuthenticatorId"));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register fingerprint hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(FINGERPRINT_SERVICE);
-    }
+    /**
+     * 把最后一个 String 参数（callingPackage / opPackageName）换成宿主包名后问真实服务。
+     *
+     * <p>始终认领：旧实现无论是否发生改写都会调真实服务，返回 null（例如 cancel* 这类 void
+     * 方法）时必须靠 {@code returnsNullResult} 让 native 不重复转发原始参数。</p>
+     */
+    static final class ReplaceLastPkgHook extends BinderMethodHook {
+        private final String method;
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ReplaceLastPkgMethodHook("isHardwareDetected"));
-        addMethodHook(new ReplaceLastPkgMethodHook("hasEnrolledFingerprints"));
-        addMethodHook(new ReplaceLastPkgMethodHook("authenticate"));
-        addMethodHook(new ReplaceLastPkgMethodHook("cancelAuthentication"));
-        addMethodHook(new ReplaceLastPkgMethodHook("getEnrolledFingerprints"));
-        addMethodHook(new ReplaceLastPkgMethodHook("getAuthenticatorId"));
+        ReplaceLastPkgHook(String method) {
+            this.method = method;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceLastAppPkg(args);
+            try {
+                return NativeCalls.call(SERVICE, method, args);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
     }
 }

@@ -145,8 +145,8 @@ ClientMain.getInstance().init()
 文件：`Bcore/box-share/src/main/java/xin/micro/blackbox/share/model/ProcessType.java`（`enum:6`）
 —— 三个值 `Server` / `BAppClient` / `Main`，分别对应 `:black` / `:pN` / `:app`。
 
-`isVirtualProcess()` 是**整个 Hook 框架的唯一判据**：`HookManager.init():100`、`MethodHook.isEnable()`
-（`MethodHook.java:31`）、`BinderMethodHook.isEnable()`（`BinderMethodHook.java:24`）都用它，
+`isVirtualProcess()` 是**整个 Hook 框架的唯一判据**：`HookManager.init()` 用它决定要不要
+`NativeBinderInterceptors.install()` 与 `addInjector`，`BinderMethodHook.isEnable()` 也用它，
 保证「宿主 / 服务端进程里不装、也不启用任何访客 Hook」。
 
 ---
@@ -204,7 +204,7 @@ BlackBoxCore.doAttachBaseContext()  ── HiddenApiBypass / ProcessCore.init / 
 - **初始化分两段**：`doAttachBaseContext()` 在每个进程都跑；`doCreate()` 是主 Activity 时机，
   不要误以为所有进程都会走到 `initService()`——它只在 `!isServerProcess()` 时执行。
 - **`isVirtualProcess()` 是 Hook 的唯一开关**：任何新 Hook 都不要自己用进程名硬判，统一走
-  `ProcessCore` / `MethodHook.isEnable()`。
+  `ProcessCore` / `BinderMethodHook.isEnable()`。
 - 行号会漂移，按符号名（如 `doAttachBaseContext`、`injectAll`、`isVirtualProcess`）grep 才是可靠锚点。
 
 ---
@@ -215,5 +215,5 @@ BlackBoxCore.doAttachBaseContext()  ── HiddenApiBypass / ProcessCore.init / 
 - 一次完整启动链路：[50-guides/01-launch-flow.md](../50-guides/01-launch-flow.md)
 - Bcore 模块依赖：[10-modules/Bcore.md](../10-modules/Bcore.md)
 - 同目录：[02-server.md](./02-server.md)（服务端）、[03-hook-framework.md](./03-hook-framework.md)（Hook 框架）、[06-plugin-system.md](./06-plugin-system.md)（插件加载）
-- 既有文档：[doc/AboutLaunchApk2.md](../../../doc/AboutLaunchApk2.md)（启动访客 App 的完整调用栈）、[Bcore/module.md](../../../Bcore/module.md)
+- 既有文档：[doc/AboutLaunchApk2.md](../../doc/AboutLaunchApk2.md)（启动访客 App 的完整调用栈）、[Bcore/module.md](../../../Bcore/module.md)
 - 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.1「进程模型与初始化」

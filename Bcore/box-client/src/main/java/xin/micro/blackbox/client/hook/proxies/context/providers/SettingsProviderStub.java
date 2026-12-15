@@ -1,22 +1,17 @@
 package xin.micro.blackbox.client.hook.proxies.context.providers;
 
-import android.os.Build;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Process;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
 import mirror.android.providers.Settings;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.hook.ClassInvocationStub;
 import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/8/21.
@@ -25,10 +20,18 @@ import xin.micro.blackbox.utils.Slog;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>虚拟 {@code settings} provider 的 wrapper 与虚拟读写逻辑。</p>
+ *
+ * <p>迁移后（契约 §7.2）不再是 {@code ClassInvocationStub} / {@code java.lang.reflect.Proxy}：
+ * {@link #wrap(IInterface, String)} 与 {@link ContentProviderStub#wrap} 同形，交给
+ * {@link ProviderCallBridge}（{@code settings} 模式）。bridge 在 {@code call} 事务里先调
+ * {@link #handleCall(String, String, Bundle)}：命中就本地回 {@code Bundle}、不访问系统
+ * provider；未命中才带着改写后的宿主身份转发。</p>
  */
-public class SettingsProviderStub extends ClassInvocationStub implements VContentProvider {
+public final class SettingsProviderStub {
+
     private static final String TAG = "SettingsProviderStub";
-    private IInterface base;
 
     // SettingsProvider 的 call 协议常量（对应 android.provider.Settings 中的 CALL_METHOD_*）
     private static final String KEY_VALUE = "value";                       // NameValueTable.VALUE
@@ -45,35 +48,28 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
     private static final Map<String, String> virtualSettings =
             Collections.synchronizedMap(new HashMap<String, String>());
 
-    private static final Object NOT_HANDLED = new Object();
-
-    @Override
-    public IInterface wrapper(IInterface contentProviderProxy, String appPkg) {
-        base = contentProviderProxy;
-        injectHook();
-        return (IInterface) getProxyInvocation();
+    private SettingsProviderStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return base;
+    /**
+     * 把真实 {@code settings} provider 包成带虚拟读写的代理。
+     *
+     * @param provider        真实 provider
+     * @param hostPackageName 宿主包名
+     * @return 可直接赋给 {@code IContentProvider} 字段的对象（包装失败返回原 provider）
+     */
+    public static IInterface wrap(IInterface provider, String hostPackageName) {
+        return ProviderCallBridge.wrap(provider, hostPackageName, true);
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-
-    }
-
-    @Override
-    protected void onBindMethod() {
-
+    /** 该 provider 是否已被包装（与 {@link ContentProviderStub#isWrapped} 同义）。 */
+    public static boolean isWrapped(IInterface provider) {
+        return ProviderCallBridge.isWrapped(provider);
     }
 
     /**
      * 判断字符串是否是 SettingsProvider 的 call 命令。
      * 命令形如 GET_system / PUT_system / DELETE_secure / SET_ALL_config 等。
-     * 用户传入的 settings key 也可能以这些前缀开头，但命令参数总是排在 key 之前，
-     * 因此扫描到的第一个匹配项一定是命令本身。
      */
     private static boolean isSettingsCommand(String value) {
         return value.startsWith("GET_") || value.startsWith("PUT_")
@@ -111,38 +107,20 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
     /**
      * 拦截并本地处理 settings 的读写命令。
      *
-     * @return 处理后的返回值；返回 {@link #NOT_HANDLED} 表示需要继续交给系统 provider。
+     * <p>{@code IContentProvider.call} 的参数顺序是 {@code (authority, method, stringArg,
+     * extras)}；旧实现是在 {@code Object[] args} 里扫「第一个命令串 + 其后一个 String」，
+     * 现在 bridge 直接解出这三个值传进来，语义等价：{@code method} 是命令，{@code stringArg}
+     * 是 settings key。</p>
+     *
+     * @return 处理后的返回值（Bundle）；返回 {@code null} 表示交给真实 provider。
      */
-    private Object handleSettingsCall(Object[] args) {
-        int cmdIndex = -1;
-        String command = null;
-        for (int i = 0; i < args.length; i++) {
-            Object arg = args[i];
-            if (arg instanceof String && isSettingsCommand((String) arg)) {
-                cmdIndex = i;
-                command = (String) arg;
-                break;
-            }
+    static Bundle handleCall(String method, String name, Bundle extras) {
+        if (method == null || !isSettingsCommand(method)) {
+            return null;
         }
-        if (command == null) {
-            return NOT_HANDLED;
-        }
-
-        String name = null;
-        if (cmdIndex + 1 < args.length && args[cmdIndex + 1] instanceof String) {
-            name = (String) args[cmdIndex + 1];
-        }
-
-        Bundle extras = null;
-        for (Object arg : args) {
-            if (arg instanceof Bundle) {
-                extras = (Bundle) arg;
-                break;
-            }
-        }
-
-        String namespace = namespaceOf(command);
-        int userId = extras != null ? extras.getInt(KEY_USER, BClient.getUserId())
+        final String command = method;
+        final String namespace = namespaceOf(command);
+        final int userId = extras != null ? extras.getInt(KEY_USER, BClient.getUserId())
                 : BClient.getUserId();
 
         // Config 的批量写入（Android 14+）
@@ -182,10 +160,10 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
                     return result;
                 }
             }
-            return NOT_HANDLED;
+            return null;
         }
 
-        return NOT_HANDLED;
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -235,148 +213,6 @@ public class SettingsProviderStub extends ClassInvocationStub implements VConten
             }
         } catch (Throwable ignored) {
             // 不同 Android 版本 NameValueCache 的内部字段可能不同，忽略即可
-        }
-    }
-
-    /**
-     * 替换 AttributionSource 中的包名和 UID 为宿主应用的值
-     * Android 12+ 引入了 AttributionSource 来验证调用者身份
-     */
-    private void replaceAttributionSource(Object[] args) {
-        if (args == null || args.length == 0) return;
-
-        for (int i = 0; i < args.length; i++) {
-            Object arg = args[i];
-            if (arg == null) continue;
-
-            String className = arg.getClass().getName();
-            if ("android.content.AttributionSource".equals(className)) {
-                try {
-                    Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
-                    stateField.setAccessible(true);
-                    Object state = stateField.get(arg);
-
-                    if (state != null) {
-                        if (state.getClass().isArray()) {
-                            Object[] stateArray = (Object[]) state;
-                            for (Object stateItem : stateArray) {
-                                replaceAttributionSourceState(stateItem);
-                            }
-                        } else {
-                            replaceAttributionSourceState(state);
-                        }
-                    }
-                } catch (Exception e) {
-                    Slog.e(TAG, "Failed to replace AttributionSource: " + e.getMessage(), e);
-                }
-                break;
-            }
-        }
-    }
-
-    /**
-     * 递归替换 AttributionSourceState 中的身份信息
-     */
-    private void replaceAttributionSourceState(Object state) {
-        if (state == null) return;
-
-        if (state.getClass().isArray()) {
-            Object[] stateArray = (Object[]) state;
-            for (Object stateItem : stateArray) {
-                replaceAttributionSourceState(stateItem);
-            }
-            return;
-        }
-
-        try {
-            Field[] fields = state.getClass().getDeclaredFields();
-            for (Field field : fields) {
-                field.setAccessible(true);
-                String fieldName = field.getName();
-
-                if (fieldName.toLowerCase().contains("uid")) {
-                    // 这里必须使用真实进程 UID，才能通过 AttributionSource.enforceCallingUid 的校验
-                    field.setInt(state, Process.myUid());
-                    Slog.d(TAG, "Replaced UID field: " + fieldName + " = " + field.getInt(state));
-                } else if ("packageName".equals(fieldName)) {
-                    field.set(state, ProcessCore.getInstance().getHostPackageName());
-                    Slog.d(TAG, "Replaced packageName: " + field.get(state));
-                } else if ("next".equals(fieldName)) {
-                    Object nextState = field.get(state);
-                    if (nextState != null) {
-                        replaceAttributionSourceState(nextState);
-                    }
-                } else if (field.getType().isArray()) {
-                    Object arrayField = field.get(state);
-                    if (arrayField != null && arrayField.getClass().getComponentType() != null) {
-                        Object[] array = (Object[]) arrayField;
-                        for (Object item : array) {
-                            replaceAttributionSourceState(item);
-                        }
-                    }
-                }
-            }
-
-            // 验证替换结果
-            for (Field field : fields) {
-                field.setAccessible(true);
-                // Slog.d(TAG, "Field " + field.getName() + " = " + field.get(state));
-            }
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to replace AttributionSourceState dynamically: " + e.getMessage(), e);
-        }
-    }
-
-    @Override
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        // asBinder & call
-        // Slog.d(TAG, "Invoking method: " + method.getName());
-        // if (args != null) {
-        //     for (int i = 0; i < args.length; i++) {
-        //         Slog.d(TAG, "Arg[" + i + "]: " + args[i]);
-        //     }
-        // }
-
-        if ("asBinder".equals(method.getName())) {
-            // 这个 wrapper 会随 ContentProviderHolder 一起被序列化进访客进程，
-            // 只能带一个真正的 Binder 过去；把 call 事务引回本对象，settings 的
-            // 虚拟读写才不会因为宿主没有 WRITE_SETTINGS 而失败。
-            IBinder raw = (IBinder) method.invoke(base, args);
-            return ProviderCallBridge.wrap(raw, this);
-        }
-
-        // settings 的读写优先在容器内部完成，避免宿主缺少 WRITE_SETTINGS 权限被系统拒绝
-        if ("call".equals(method.getName()) && args != null && args.length > 0) {
-            Object handled = handleSettingsCall(args);
-            if (handled != NOT_HANDLED) {
-                return handled;
-            }
-        }
-
-        if (args != null && args.length > 0) {
-            if (Build.VERSION.SDK_INT >= 31) {
-                replaceAttributionSource(args);
-            } else {
-                if (args[0] instanceof String) {
-                    args[0] = ProcessCore.getInstance().getHostPackageName();
-                }
-            }
-        }
-
-        try {
-            return method.invoke(base, args);
-        } catch (Throwable e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof SecurityException) {
-                // 未在本地处理的 settings 操作仍可能被系统 provider 拒绝，
-                // 这里吞掉异常，返回 null，避免在初始化阶段导致宿主崩溃。
-                Slog.w(TAG, "Ignored SecurityException in SettingsProviderStub.call: " + cause.getMessage(), cause);
-                return null;
-            }
-            if (cause != null) {
-                throw cause;
-            }
-            throw e;
         }
     }
 }

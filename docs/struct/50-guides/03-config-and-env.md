@@ -48,11 +48,13 @@
 
 #### 1.4 R8 / 混淆：只有两份规则文件
 
-- `gradle/consumer-rules.pro`：当前源码实测 **64 行**（含空行/注释；`0.9.7-W` 之前是 33 行，Xposed keep 段删掉、插件 ABI 包名改了之后又加了解释性注释）。内容：`-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod` + keep 分组（`xin.micro.blackbox.share.plugins.**` / `lsplant.**` / `client.hook.BinderProxy` / `dexkit.**` / `client.hook.provider.**` / `client.VMCore` / `client.stub.**` / `mirror.**` / `android.accounts.**` / `android.app.**` / `android.content.**` / `android.database.**` / `android.location.**` / `android.net.**` / `android.os.**` / `com.android.internal.**` / `BlackBoxCore` / `entity.**`），以及 native link 段（keep `server.link.LinkNative` / `LinkEncapsulation` / `BLinkManagerService` / `ILinkManager` / `ILinkManager$Stub` / `ILinkManager$Stub$Proxy`，注释「JNI 按类名/方法名/签名查找，R8 改名后 `FindClass`/`GetMethodID` 都会失败」）。
+- `gradle/consumer-rules.pro`：当前源码实测 **84 行**（含空行/注释；`0.9.7-W` 之前是 33 行，之后陆续加了解释性注释与 native binder 段）。内容：`-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod` + keep 分组（`xin.micro.blackbox.share.plugins.**` / `lsplant.**` / `kotlin.**` / `kotlinx.coroutines.**` / `dexkit.**` / `client.hook.provider.**` / `client.VMCore` / `client.stub.**` / `mirror.**` / `android.accounts.**` / `android.app.**` / `android.content.**` / `android.database.**` / `android.location.**` / `android.net.**` / `android.os.**` / `com.android.internal.**` / `BlackBoxCore` / `entity.**`），**native binder 拦截段**（keep `client.hook.NativeBinderInterceptor` / `NativeBinderRegistry` / `NativeBinderRegistry$Interface` / `client.hook.binder.**` / `client.hook.proxies.pm.PackageManagerStub`，并新增 `-keep class * extends xin.micro.blackbox.client.hook.BinderMethodHook { *; }` —— R8 合并/改名 hook 子类会破坏 `beforeHook` 的覆写关系与 `returnsNullResult()` 判定），以及 native link 段（keep `server.link.LinkNative` / `LinkEncapsulation` / `BLinkManagerService` / `ILinkManager` / `ILinkManager$Stub` / `ILinkManager$Stub$Proxy`，注释「JNI 按类名/方法名/签名查找，R8 改名后 `FindClass`/`GetMethodID` 都会失败」）。
+
+> **已删除的 keep 规则**：`client.hook.BinderProxy`（该类随动态代理体系整体删除）。
 - `app/proguard-rules.pro`：实测 **8 行**：`-keep class xin.micro.blackboxa.widget.**` / `App` / `view.**` / `databinding.**`、`-keepattributes SourceFile,LineNumberTable`、`-renamesourcefileattribute SourceFile`、`-dontwarn **`。
 - **5 个库模块统一挂** `consumerProguardFiles = [rootProject.file('gradle/consumer-rules.pro')]`：`Bcore/build.gradle:17`、`Bcore/box-client/build.gradle:13`、`Bcore/box-share/build.gradle:13`、`Bcore/box-native/build.gradle:16`、`Bcore/android-mirror/build.gradle:19`。
 - **`app` release 是全项目唯一 `minifyEnabled true`**（`app/build.gradle:39`；`debug minifyEnabled false` `:30`）；`shrinkResources` 刻意没开。已删除 `Bcore/{,box-client,box-share,android-mirror}/consumer-rules.pro`、`Bcore/proguard-rules.pro`、`android-mirror/proguard-rules.pro`。
-- JNI 全仓只有两处 `FindClass`：`xin/micro/blackbox/client/VMCore` 与 `android/os/Build`；框架自身没有 `Class.forName("xin.micro...")`，唯三字符串类名在 `StubManifest.java:36,40,44`；`hook.proxies.**` 不需整包 keep（`HookManager.injectAll()` 全是 `new XxxStub()` 显式构造）。
+- JNI 全仓只有两处 `FindClass`：`xin/micro/blackbox/client/VMCore` 与 `android/os/Build`；框架自身没有 `Class.forName("xin.micro...")`，唯三字符串类名在 `StubManifest.java`；`hook.proxies.**` 不需要**整包** keep（`NativeBinderInterceptors` 全是 `XxxStub.register()` 显式调用），但 `BinderMethodHook` 的**子类**需要（见上面那条 `-keep class * extends …BinderMethodHook`）。
 
 #### 1.5 其它构建期硬项
 
@@ -140,7 +142,11 @@
 - **只有 `BOX_VPID` 一个环境变量**：`grep getenv` 全仓只剩三处 —— `preload.cpp:106`、`link/link_client.cpp:418`（都读 `box::kVpidEnvName`）与 `crc/crc_snapshot.cpp:408-409`（标准临时目录探测，不是框架配置）。任何新加的环境变量都会重新变成「配置散落在环境里」的老问题，应当走 clientconfig。
 - **exec 链必须丢弃调用方旧 `BOX_VPID`**：bionic `getenv` 取第一个匹配项，不丢会被父进程旧值盖住新下发的值。
 - **R8 规则只有两份、release 只有 `app` 开混淆**：给库模块单独加 `minifyEnabled`、另建规则文件、或删 `consumer-rules.pro` 的 native link 段，都会让 `FindClass` / `GetMethodID` 在 release 崩。
-- **`gradle/consumer-rules.pro` 行数**：当前源码 64 行（`0.9.7-W` 前 33 行）；别按旧行数去核对文件是否被改过。
+- **`gradle/consumer-rules.pro` 行数**：当前源码 84 行（`0.9.7-W` 前 33 行）；别按旧行数去核对文件是否被改过。
+- **`BinderMethodHook` 子类的 keep 规则不能删**：`hook/proxies/**` 下 61 个文件里有 150 多处
+  `extends BinderMethodHook` 的 hook 类，它们带 `ThreadLocal` 状态、靠 `returnsNullResult()`
+  覆写判定截断语义，R8 合并/改名会让 hook 静默失效（且不报错）。规则是
+  `-keep class * extends xin.micro.blackbox.client.hook.BinderMethodHook { *; }`。
 - **`_GNU_SOURCE` / CMake 显式源文件列表 / `pickFirsts.add` / 注入库三处** 都是构建期硬项，详见 [02-hard-rules.md](./02-hard-rules.md) §E。
 - **hide 没有运行期开关**：7 位掩码、`normalize()` 两不变量、`native_setHideFeatures` / `native_getHideFeatures` 全部删除，能力集合是编译期常量。要改隐藏行为只能改 `hide/` 源码重编。
 - **不要再加运行期 boolean 开关**：`set_map_hider_enabled` / `set_path_trace_enabled` / `set_all_executive_mem_syscall_hook` / `file_redirect_enabled` 都是被显式删掉的，别加回来。

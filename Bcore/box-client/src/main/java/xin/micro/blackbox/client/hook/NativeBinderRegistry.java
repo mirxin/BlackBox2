@@ -43,7 +43,14 @@ public final class NativeBinderRegistry {
      * <p>{@code dispatch} 跑在 binder 线程上，每一笔被拦的事务都要查一次，所以这里不放
      * {@code HashMap}（装箱 + 可能的 resize），也不加锁。</p>
      */
-    private static final Interface[] INTERFACES = new Interface[64];
+    /**
+     * 与 native 侧 {@code binder_registry.h} 的 {@code BOX_BINDER_MAX_INTERFACES} 同值。
+     *
+     * <p>{@code hook/proxies} 全量迁移后的实际登记数约 70 条，128 留一倍余量。两个数字
+     * <b>必须同时改</b>：native 表先满会拒绝登记（日志 "native refused"），Java 表先满会
+     * 打出 "interface table is full"，两种都表现为「某几个服务静默没有 hook」。</p>
+     */
+    private static final Interface[] INTERFACES = new Interface[128];
     private static volatile int interfaceCount = 0;
 
     private static volatile boolean installed = false;
@@ -144,6 +151,8 @@ public final class NativeBinderRegistry {
         private final Map<Integer, String> codeToName;
         private final Map<String, Method> nameToMethod;
         private final Map<String, BinderMethodHook> nameToHook;
+        /** 方法名 → 参数方向表；只对<b>确实有 out/inout 参数</b>的方法登记，其余走「全部 in」。 */
+        private final Map<String, int[]> nameToDirections;
 
         /**
          * @param descriptor     AIDL 的 {@code DESCRIPTOR}（全限定接口名）
@@ -152,6 +161,24 @@ public final class NativeBinderRegistry {
          */
         public Interface(String descriptor, Class<?> interfaceClass,
                          Map<String, BinderMethodHook> hooks) {
+            this(descriptor, interfaceClass, hooks, null);
+        }
+
+        /**
+         * @param descriptor     AIDL 的 {@code DESCRIPTOR}（全限定接口名）
+         * @param interfaceClass AIDL 接口类（不是 {@code $Stub}）
+         * @param hooks          方法名 → hook；只有这里的名字才会被本地处理
+         * @param outParams      方法名 → 每个参数的方向（{@link AidlParcelCodec#DIR_IN} /
+         *                       {@link AidlParcelCodec#DIR_OUT} / {@link AidlParcelCodec#DIR_INOUT}）。
+         *                       <b>只有带 out 参数的方法才需要登记</b>：AIDL 的 out 参数不在 data 里，
+         *                       按「全部 in」解码会从错位处继续往下、末尾校验失败，整条 hook 静默
+         *                       退化。带 out 参数的接口很少（Wallpaper / Location 的
+         *                       {@code sendExtraCommand} / WindowSession 的 {@code relayout} 等），
+         *                       方向抄自对应 {@code .aidl} 的声明。传 {@code null} 表示全是 in。
+         */
+        public Interface(String descriptor, Class<?> interfaceClass,
+                         Map<String, BinderMethodHook> hooks,
+                         Map<String, int[]> outParams) {
             if (descriptor == null || interfaceClass == null) {
                 throw new IllegalArgumentException("descriptor / interfaceClass must not be null");
             }
@@ -162,6 +189,9 @@ public final class NativeBinderRegistry {
             this.nameToHook = hooks == null
                     ? Collections.<String, BinderMethodHook>emptyMap()
                     : Collections.unmodifiableMap(new HashMap<>(hooks));
+            this.nameToDirections = outParams == null
+                    ? Collections.<String, int[]>emptyMap()
+                    : Collections.unmodifiableMap(new HashMap<>(outParams));
         }
 
         /**
@@ -189,8 +219,9 @@ public final class NativeBinderRegistry {
             }
 
             // 写入点之前的解码必须无副作用：解码失败时 reply / data 都要保持原样。
+            final int[] directions = nameToDirections.get(name);
             data.setDataPosition(argsOffset);
-            final Object[] args = AidlParcelCodec.decodeArgs(data, method);
+            final Object[] args = AidlParcelCodec.decodeArgs(data, method, directions);
             if (args == null) {
                 // decodeArgs 失败时已把指针还原。native 侧还会再还原一次，双保险。
                 return NativeBinderInterceptor.NOT_HANDLED;
@@ -215,7 +246,7 @@ public final class NativeBinderRegistry {
             }
             try {
                 reply.writeNoException();
-                AidlParcelCodec.writeResult(reply, method, result);
+                AidlParcelCodec.writeResult(reply, method, result, directions, args);
             } catch (Throwable t) {
                 Log.w(TAG, "unable to write the reply of " + name, t);
                 return NativeBinderInterceptor.NOT_HANDLED;

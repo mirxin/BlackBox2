@@ -46,8 +46,8 @@ artifacts.add("default", file("lsplant-6.4-331-standalone.aar"))
 - **仅供插件使用，主项目（`Bcore`）内禁止使用**（[`../../../DEVELOPER.md`](../../../DEVELOPER.md)）：
   > 「lsplant 是供插件使用的，在主项目(Bcore)内极其不建议(禁止)使用（如果有调试需要可以临时使用）」
 
-  原因：BlackBox 主框架的 Hook 是**Java 层代理 + Native 后端**（`BinderInvocationStub` /
-  `MethodHook` + Dobby/ShadowHook/ByteHook）这套机制，LSPlant 是另一套 ART 层面的
+  原因：BlackBox 主框架的 Hook 是**native binder 拦截 + Native 后端**（`NativeBinderRegistry` /
+  `BinderMethodHook` + Dobby/ShadowHook/ByteHook）这套机制，LSPlant 是另一套 ART 层面的
   method Hook，引入它会带来 ART 内部结构的额外复杂度与冲突风险；调试可临时使用。
 - `vmpreload.so` 刻意**不**链接 lsplant/xz（避免在没有 ART 的 guest 原生进程里解析 ART 符号）；
   lsplant 只挂在 `libvmcore.so` 一侧（`find_package(lsplant REQUIRED CONFIG)` +

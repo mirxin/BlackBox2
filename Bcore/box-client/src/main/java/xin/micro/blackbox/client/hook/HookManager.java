@@ -43,7 +43,6 @@ import xin.micro.blackbox.client.hook.proxies.imms.MmsStub;
 import xin.micro.blackbox.client.hook.proxies.input.InputMethodManagerStub;
 import xin.micro.blackbox.client.hook.proxies.isms.ISmsStub;
 import xin.micro.blackbox.client.hook.proxies.isub.ISubStub;
-import xin.micro.blackbox.client.hook.proxies.libcore.OsStub;
 import xin.micro.blackbox.client.hook.proxies.location.LocationManagerStub;
 import xin.micro.blackbox.client.hook.proxies.media.router.MediaRouterServiceStub;
 import xin.micro.blackbox.client.hook.proxies.net.ConnectivityManagerStub;
@@ -73,7 +72,6 @@ import xin.micro.blackbox.client.hook.proxies.vibrator.VibratorManagerStub;
 import xin.micro.blackbox.client.hook.proxies.vibrator.VibratorStub;
 import xin.micro.blackbox.client.hook.proxies.view.AutofillManagerStub;
 import xin.micro.blackbox.client.hook.proxies.view.GraphicsStatsStub;
-import xin.micro.blackbox.client.hook.proxies.vm.WindowManagerStub;
 import xin.micro.blackbox.client.hook.proxies.wallpaper.WallpaperManagerStub;
 import xin.micro.blackbox.client.hook.proxies.wifi.WifiManagerStub;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -86,12 +84,43 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * 丶 つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <h3>本类的形态在「全量迁到 native binder 拦截」之后变了</h3>
+ *
+ * <p>以前这里是一长串 {@code addInjector(new XxxStub())}：每个 Stub 都是
+ * {@code BinderInvocationStub} / {@code ClassInvocationStub}，构造时 {@code getWho()} 取真实服务、
+ * 造一个 {@code java.lang.reflect.Proxy}、再写回系统单例或 {@code ServiceManager.sCache}。
+ * 那条路线有 {@code AGENTS_MEMORY} §3.3 记的硬伤：reflect.Proxy 对象一旦流到 JNI（native 库、
+ * 厂商 so、framework 的 JNI 都会），ART 的 CheckJNI 取 shorty 时会索引到别的 dex 上并 abort。</p>
+ *
+ * <p>现在拦截发生在更下面一层：{@code libbinder} 的 {@code IPCThreadState::transact} 被 inline
+ * hook（见 {@link NativeBinderInterceptors} 与 {@code jni/binder/}），命中登记描述符的事务在
+ * <b>进驱动之前</b>就地完成并返回 {@code NO_ERROR}。整条链路上没有 proxy 对象，也没有任何系统
+ * 单例/缓存被替换，所以：</p>
+ *
+ * <ul>
+ *   <li>{@code proxies/} 下所有服务 Stub 都改成 {@code public static void register()}，由
+ *       {@link NativeBinderInterceptors#install()} 统一登记，<b>不再进 {@link #injectors}</b>；</li>
+ *   <li>{@link #injectors} 只剩<b>不做 Binder 代理</b>的那几个注入器（{@link HCallbackStub}
+ *       的 Handler 回调、{@link AppInstrumentation} 的 Instrumentation、{@link PermissionCacheCompat}
+ *       的反射式权限缓存修正）；</li>
+ *   <li>{@code LockSettingsStub} / {@code SystemUpdateStub} / {@code WifiScannerStub} 是
+ *       「服务不存在时往 {@code sCache} 塞假实现」的兜底，语义上无法用描述符拦截表达
+ *       （服务为 null 时调用方在 {@code transact} 之前就 NPE），但它们注入的是<b>真实 Binder
+ *       子类</b>、不是反射代理，所以仍走 {@link #injectors}。</li>
+ * </ul>
  */
 public class HookManager {
     public static final String TAG = "HookManager";
 
     private static HookManager hookManager = new HookManager();
 
+    /**
+     * 只装「不是 Binder 代理」的 {@link IInjectHook}。
+     *
+     * <p>Binder 服务的 hook 全部在 {@link NativeBinderInterceptors#install()} 里按描述符登记，
+     * 不再经过这里 —— 见类注释。</p>
+     */
     private Map<Class<?>, IInjectHook> injectors = new HashMap<>();
 
     public static HookManager get() {
@@ -100,205 +129,35 @@ public class HookManager {
 
     public void init() {
         if (ProcessCore.getInstance().isVirtualProcess()) {
-            // native binder 拦截（取代 java.lang.reflect.Proxy 的那条路线）先装。
+            // 第一步：装 native binder 拦截并按描述符登记全部服务的 hook。
             //
-            // 必须在任何 BinderInvocationStub 之前：装了之后，被登记的描述符在本进程的
-            // IPCThreadState::transact 上就地完成，不再需要往 ServiceManager.sCache 里
-            // 塞 proxy。放最前面也让「装不上」这件事在日志最开头就可见。
+            // 顺序是语义性的：NativeBinderInterceptors.install() 内部会先 native attach + 装
+            // inline hook，再下发描述符（登记项要携带 attach 阶段才造得出的 Java 令牌）。
+            // 它自己吞掉所有异常 —— 装不上只意味着「本进程这一套 hook 不生效」，绝不能中断启动。
             NativeBinderInterceptors.install();
 
-            addInjector(new DisplayManagerStub());
-            addInjector(new OsStub());
-            addInjector(new ActivityManagerStub());
-            // PackageManager 不再有 Stub：整套 hook 已迁到 native binder 拦截，由本方法
-            // 最开头的 NativeBinderInterceptors.install() 登记（见 proxies/pm/PackageManagerStub）。
-            // 原来那套（LitePackageManagerStub / 更早的 PackageManagerStub）都要往
-            // ActivityThread.sPackageManager / ContextImpl.mPackageManager /
-            // ApplicationPackageManager#mPM 里写代理 —— 那是进程级替换，ApplicationPackageManager
-            // 会被 JNI 直接调用，CheckJNI 会因 reflect.Proxy 的 dex cache 错位而 abort
-            // （知识库 §3.3）。现在这些字段里装的是真实 IPackageManager，拦截发生在
-            // IPCThreadState::transact，注入链整段消失。
-            addInjector(new SearchManagerStub());
-            addInjector(new TelephonyManagerStub());
-            addInjector(new TelephonyRegistryStub()); // 新增：代理 telephony.registry
+            // 第二步：剩下的非 Binder-代理注入器。
+            //
+            // HCallbackStub 换的是 ActivityThread.mH 的 Handler.Callback（消息分发，不是 binder）；
+            // AppInstrumentation 换的是 Instrumentation（生命周期插桩）；
+            // PermissionCacheCompat 只做反射式权限缓存修正。三者在旧模型下也是 IInjectHook，
+            // 与 Binder 代理无关，保持不变。
             addInjector(new HCallbackStub());
-            addInjector(new AppOpsManagerStub());
-            addInjector(new AccountManagerStub());
+            addInjector(AppInstrumentation.get());
+            addInjector(new PermissionCacheCompat());
 
-            // Samsung SMT app-ops service (present only on some Samsung ROMs)
-            if (mirror.com.android.internal.app.ISmtOpsService.TYPE != null) {
-                addInjector(new SmtOpsManagerStub());
-            }
-            // Meizu Flyme permission service
-            if (mirror.oem.IFlymePermissionService.TYPE != null) {
-                addInjector(new FlymePermissionServiceStub());
-            }
-            addInjector(new NotificationManagerStub());
-            addInjector(new AlarmManagerStub());
-            addInjector(new AppWidgetManagerStub());
-            addInjector(new ContentServiceStub());
-            addInjector(new WindowManagerStub());
-            addInjector(new UserManagerStub());
-            addInjector(new RestrictionsManagerStub());
-            addInjector(new MediaSessionManagerStub());
-            addInjector(new LocationManagerStub());
-            addInjector(new StorageManagerStub());
-            addInjector(new LauncherAppsStub());
-            // 角色管理（默认浏览器 / 短信 / 桌面）：10+ 才有。之前完全没有代理，
-            // 访客问「我是不是默认浏览器」时带着自己的包名落到真实服务，要么
-            // SecurityException，要么恒 false。见 RoleManagerStub 的类注释。
-            addInjector(new RoleManagerStub());
-            // 壁纸服务：callingPackage 一族必须换成宿主包名，否则 Android 14+ 上
-            // isWallpaperSupported / isSetWallpaperAllowed 恒 false、"设为壁纸"永久禁用。
-            addInjector(new WallpaperManagerStub());
-            addInjector(new JobServiceStub());
-            addInjector(new AccessibilityManagerStub());
-            addInjector(new ConnectivityManagerStub());
-            addInjector(new ClipBoardStub());
-            addInjector(new PowerManagerStub());
-            addInjector(new DropBoxManagerStub());
-            addInjector(new NetworkManagementStub());
-
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                // 该类自 Android 12 (API 31) 起被 VibratorManagerService 取代，不再存在。
-                addInjector(new VibratorStub());
-            } else {
-                // S+ 的替代服务。之前这里什么都不加，等于 S+ 上访客完全没有人接管振动：
-                // 系统按 (uid, opPkg) 查 OP_VIBRATE 时对不上，振动静默失效，部分 ROM 直接抛
-                // SecurityException。见 VibratorManagerStub 的类注释。
-                addInjector(new VibratorManagerStub());
-            }
-
-            // 5.0+
-            if (BuildCompat.isL()) {
-                addInjector(new UsageStatsManagerStub());
-                addInjector(new PersistentDataBlockServiceStub());
-            }
-            // 8.0+
-            if (BuildCompat.isOreo()) {
-                addInjector(new StorageStatsStub());
-            }
-
-            // Telephony / device identity cluster (VirtualBox port)
-            addInjector(new ISmsStub());
-            addInjector(new PhoneSubInfoStub());
-            addInjector(new InputMethodManagerStub());
-            // 5.0+
-            if (BuildCompat.isL()) {
-                addInjector(new ISubStub());
-                addInjector(new MmsStub());
-                addInjector(new TelecomManagerStub());
-            }
-            // 6.0+
-            if (BuildCompat.isM()) {
-                addInjector(new FingerprintManagerStub());
-            }
-
-            // Huawei-only telephony service
-            if (BuildCompat.isEmui()) {
-                addInjector(new HwTelephonyStub());
-            }
-
-            // Audio / policy / backup cluster (VirtualBox port)
-            addInjector(new AudioManagerStub());
-            addInjector(new DevicePolicyManagerStub());
-            addInjector(new BackupManagerStub());
-            // 7.0+
-            if (BuildCompat.isN()) {
-                addInjector(new BatteryStatsHub());
-            }
-            // 8.0+
-            if (BuildCompat.isOreo()) {
-                addInjector(new ContextHubServiceStub());
-            }
-
-            // System fallbacks for ROMs that lack these services (VirtualBox port)
+            // 第三步：「系统缺这个服务」的兜底。
+            //
+            // 这三个的语义是「ServiceManager.checkService(name) == null 时往 sCache 塞一个假实现」。
+            // native 拦截<b>做不到</b>这件事：服务为 null 时调用方在 transact 之前就可能 NPE。
+            // 但它们塞进去的是真实 Binder 子类（Xxx.Stub 的匿名子类），不是反射代理，
+            // 不违反「无动态代理」的目标，所以保留在 injectors 里。
             if (BuildCompat.isN()) {
                 addInjector(new WifiScannerStub());
             }
             if (BuildCompat.isPie()) {
                 addInjector(new SystemUpdateStub());
                 addInjector(new LockSettingsStub());
-            }
-
-            // Permission isolation (VirtualBox port)
-            addInjector(new UriGrantsManagerStub());
-            addInjector(new WifiManagerStub());
-            addInjector(new BluetoothStub());
-            addInjector(new MediaRouterServiceStub());
-            // 11.0+
-            if (BuildCompat.isR()) {
-                addInjector(new PermissionManagerStub());
-            }
-
-            // 13.0 per-app locale (LocaleManager)，否则 vapp 在 <clinit> 里
-            // 调 setApplicationLocales 会因 uid/包名不匹配抛 SecurityException。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                    && ILocaleManager.TYPE != null) {
-                addInjector(new LocaleManagerStub());
-            }
-
-            addInjector(AppInstrumentation.get());
-
-            // 10.0（Q 起才有 activity_task 服务）。这里原来还多了一个独立的
-            // `if (BuildCompat.isR()) addInjector(new ActivityTaskManagerStub());`：
-            // 同一个 HashMap key 第二次 put 会覆盖第一次，等于每次注入都白构造一个
-            // 多余的 Stub 对象，删掉即可，R+ 仍然走这条分支。
-            if (BuildCompat.isQ()) {
-                addInjector(new ActivityTaskManagerStub());
-            }
-            // 9.0
-            if (BuildCompat.isPie()) {
-            }
-            // 8.0
-            if (BuildCompat.isOreo()) {
-                addInjector(new AutofillManagerStub());
-                // device_identifiers 不再在这里注入：它已经迁到 native binder 拦截，
-                // 由 NativeBinderInterceptors.install()（本方法最开头）统一登记，
-                // 不再经过 java.lang.reflect.Proxy 与 ServiceManager.sCache。
-            }
-            // 7.1
-            if (BuildCompat.isN_MR1()) {
-                addInjector(new ShortcutManagerStub());
-            }
-            // 7.0
-            if (BuildCompat.isN()) {
-            }
-            // 6.0
-            if (BuildCompat.isM()) {
-                addInjector(new GraphicsStatsStub());
-            }
-            // 5.0
-            //
-            // 这里原来又 addInjector(new JobServiceStub()) 一次：同一个 HashMap key 第二次
-            // put 会把上面（:132，JobServiceStub 的正式注册点）那个实例覆盖掉，等于凭空多
-            // 构造一个 Stub、并把它自己重新注入一次（JobServiceStub 会把代理写进
-            // ActivityManagerService 相关单例，重复注入会套两层代理）。与 :217 那处被删掉的
-            // ActivityTaskManagerStub 重复注册是同一类问题，一并删掉。
-
-            // ---------------------------------------------------------------------------------
-            // Process-wide compatibility fix that does not proxy a Binder object. The former
-            // lsplant-based static-method hooks (Settings.Secure Android ID, FeatureFlagUtils,
-            // Class.forName) were removed together with the lsplant dependency; only the
-            // reflection-only permission-cache fix remains. Order relative to the Binder stubs is
-            // irrelevant.
-            // ---------------------------------------------------------------------------------
-            addInjector(new PermissionCacheCompat());
-
-            // Google Play services broker (skipped when GMS classes / the service are unavailable).
-            addInjector(new GmsServiceStub());
-
-            // 12.0 sensor-privacy toggle (must never mask the guest's own mic/camera permission).
-            if (BuildCompat.isS()) {
-                addInjector(new SensorPrivacyStub());
-            }
-            // 14.0 sensitive-content protection service.
-            if (Build.VERSION.SDK_INT >= 34) {
-                addInjector(new SensitiveContentProtectionStub());
-            }
-            // Xiaomi MIUI/HyperOS vendor security service (skipped when absent).
-            if (BuildCompat.isMiui()) {
-                addInjector(new MiuiSecurityStub());
             }
         }
         injectAll();
@@ -319,14 +178,12 @@ public class HookManager {
     void injectAll() {
         for (IInjectHook value : injectors.values()) {
             try {
-                // isBadEnv() 只用于打日志：环境不佳时也要注入一次，各 Stub 拿不到服务会在
-                // getWho() 处安全退化（见 ClassInvocationStub#injectHook），不会中断整轮注入。
                 value.injectHook();
                 if (value.isBadEnv()) {
                     Log.e(TAG, "injectAll: " + value.getClass().getSimpleName() + " is bad env");
                 }
             } catch (Throwable t) {
-                // One broken stub must not prevent the remaining services from being hooked.
+                // One broken injector must not prevent the remaining ones from being installed.
                 Log.e(TAG, "injectHook failed: " + value.getClass().getSimpleName(), t);
             }
         }

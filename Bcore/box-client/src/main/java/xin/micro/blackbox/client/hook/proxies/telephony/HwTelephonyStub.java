@@ -1,13 +1,13 @@
 package xin.micro.blackbox.client.hook.proxies.telephony;
 
-import android.os.IBinder;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.telephony.IHwTelephony;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.telephony.HwTelephonyStub}.
@@ -15,42 +15,50 @@ import xin.micro.blackbox.client.hook.MethodHook;
  * <p>Huawei-specific telephony service ({@code phone_huawei}). {@code getUniqueDeviceId} is a
  * device-identifier leak; consistent with BlackBox's {@code TelephonyManagerStub} it returns an
  * empty string rather than VirtualBox's {@code VDeviceConfig} fake id.</p>
+ *
+ * <p><b>描述符来源说明</b>：{@code IHwTelephony} 是华为厂商接口，AOSP 源码目录
+ * {@code /media/micro/WorkSpace/rec} 下没有对应的 {@code IHwTelephony.aidl}；这里的描述符
+ * {@code com.android.internal.telephony.IHwTelephony} 取自旧代码的 mirror
+ * {@code mirror.com.android.internal.telephony.IHwTelephony}（其类名字符串即接口全限定名）。
+ * 没有该接口的 ROM 上 {@code interfaceOf} 会返回 null，本类自动跳过登记。</p>
  */
-public class HwTelephonyStub extends BinderInvocationStub {
-
+public final class HwTelephonyStub {
+    private static final String TAG = "HwTelephonyStub";
+    /** 接口全限定名（AOSP rec 下无此 AIDL，取自旧 mirror 的类名）。 */
+    private static final String DESCRIPTOR = "com.android.internal.telephony.IHwTelephony";
+    /** ServiceManager 里的名字。 */
     private static final String SERVICE = "phone_huawei";
 
-    public HwTelephonyStub() {
-        super(ServiceManager.getService.call(SERVICE));
+    private HwTelephonyStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(SERVICE);
-        if (binder == null || IHwTelephony.Stub.asInterface == null) {
-            return null;
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable (vendor interface); huawei telephony hooks stay un-installed");
+            return;
         }
-        return IHwTelephony.Stub.asInterface.call(binder);
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("getUniqueDeviceId", new ConstantHook(""));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register huawei telephony hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE);
-    }
+    /** 截断型：恒返回空串（与旧实现一致）。 */
+    static final class ConstantHook extends BinderMethodHook {
+        private final Object result;
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new MethodHook() {
-            @Override
-            protected String getMethodName() {
-                return "getUniqueDeviceId";
-            }
+        ConstantHook(Object result) {
+            this.result = result;
+        }
 
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                return "";
-            }
-        });
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return result;
+        }
     }
 }

@@ -11,7 +11,6 @@ package xin.micro.blackbox.share.plugins;
  * BEFORE_APPLICATION_CREATE   (String packageName, String processName,
  *                              ClassLoader guestClassLoader, ApplicationInfo appInfo)
  * AFTER_APPLICATION_CREATE    (String packageName, String processName, Application application)
- * ON_PREPARE_PROXY            (Class&lt;?&gt; proxyClass, Class&lt;?&gt; baseClass)
  * </pre>
  *
  * <p>插件必须对参数做防御性判断（{@code args.length}、{@code instanceof}）：事件是
@@ -41,12 +40,5 @@ public enum PluginEvent {
      */
     BEFORE_APPLICATION_CREATE,
     /** 访客 {@code Application} 创建完成。 */
-    AFTER_APPLICATION_CREATE,
-    /**
-     * 宿主正在生成一个动态代理类（Binder / Java 层）。
-     *
-     * <p>插件可用它把代理类的运行时类名伪装成被代理的真实类（见 kirito 插件的
-     * {@code ClassNameCompat}）。</p>
-     */
-    ON_PREPARE_PROXY
+    AFTER_APPLICATION_CREATE
 }

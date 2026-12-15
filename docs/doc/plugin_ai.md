@@ -81,7 +81,10 @@ EVENT 包含
 | `ON_CLIENT_BIND_APPLICATION` | `BClient.bindApplication(packageName, processName)` 第一行 | `packageName` / `processName` |
 | `BEFORE_APPLICATION_CREATE` | `BClient.handleBindApplication`，在 `LoadedApk.makeApplication` **之前** | `packageName` / `processName` / 访客 `ClassLoader` / 访客 `ApplicationInfo` |
 | `AFTER_APPLICATION_CREATE` | 访客 `Application` 创建之后 | `packageName` / `processName` / 访客 `Application` |
-| `ON_PREPARE_PROXY` | `ClassInvocationStub` / `BinderInvocationStubX` | 代理 `Class` / 真实 `Class` |
+
+> 早期版本的 `ON_PREPARE_PROXY`（代理 `Class` / 真实 `Class`）**已删除**：它的派发点
+> `ClassInvocationStub` / `BinderInvocationStubX` 随全量 native binder 迁移一起删掉了，
+> 现在事件只有上面六个。
 
 > `BEFORE_APPLICATION_CREATE` 是插件装 Xposed 类框架的**唯一正确时机**：晚于
 > `makeApplication` 就会错过访客 `Application` 的 `attachBaseContext`。

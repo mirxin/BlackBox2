@@ -1,80 +1,90 @@
 package xin.micro.blackbox.client.hook.proxies.clipboard;
 
-import android.content.Context;
-import android.os.Build;
-import android.os.IBinder;
-import android.os.IInterface;
+import android.util.Log;
 
-import mirror.android.content.ClipboardManager;
-import mirror.android.content.ClipboardManagerOreo;
-import mirror.android.content.IClipboard;
-import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceLastPkgMethodHook;
-import xin.micro.blackbox.share.process.ProcessCore;
+import java.util.HashMap;
+import java.util.Map;
+
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.clipboard.ClipBoardStub}.
+ * Clipboard service ({@code clipboard})，走 native binder 拦截。
  *
- * <p>Isolates the clipboard per virtual app by rewriting the calling package to the host package,
- * so a vapp can never observe the host clipboard through the system service.</p>
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.clipboard.ClipBoardStub}. Isolates the clipboard per virtual app
+ * by rewriting the calling package to the host package.</p>
+ *
+ * <p>迁移后不再反射 {@code ClipboardManager.mService} / {@code ClipboardManagerOreo.mService} /
+ * {@code sService}，也不再 {@code replaceSystemService}。</p>
  */
-public class ClipBoardStub extends BinderInvocationStub {
+public final class ClipBoardStub {
+    private static final String TAG = "ClipBoardStub";
+    /** AIDL 的 {@code DESCRIPTOR}。 */
+    private static final String DESCRIPTOR = "android.content.IClipboard";
+    /** ServiceManager 里的名字（{@code Context.CLIPBOARD_SERVICE}）。 */
+    private static final String SERVICE = "clipboard";
 
-    private static final IBinder binder = ServiceManager.getService.call(Context.CLIPBOARD_SERVICE);
-
-    public ClipBoardStub() {
-        super(binder);
+    private ClipBoardStub() {
     }
 
-    private static IInterface getInterface() {
-        // android < 26
-        if (ClipboardManager.getService != null) {
-            return ClipboardManager.getService.call();
-        } else if (ClipboardManagerOreo.mService != null) {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                    ProcessCore.getInstance().getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            return ClipboardManagerOreo.mService.get(cm);
-        } else if (ClipboardManagerOreo.sService != null) {
-            // samsung
-            return ClipboardManagerOreo.sService.get();
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; clipboard hooks stay un-installed");
+            return;
         }
-        return null;
-    }
-
-    @Override
-    protected Object getWho() {
-        IInterface iInterface = getInterface();
-        if (iInterface == null && binder != null && IClipboard.Stub.asInterface != null) {
-            iInterface = IClipboard.Stub.asInterface.call(binder);
-        }
-        return iInterface;
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.CLIPBOARD_SERVICE);
-        if (ClipboardManagerOreo.mService != null) {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                    ProcessCore.getInstance().getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipboardManagerOreo.mService.set(cm, (IInterface) proxyInvocation);
-        } else if (ClipboardManagerOreo.sService != null) {
-            // samsung 8.0
-            ClipboardManagerOreo.sService.set((IInterface) proxyInvocation);
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("getPrimaryClip", new ReplaceLastPkgHook("getPrimaryClip"));
+            hooks.put("setPrimaryClip", new ReplaceLastPkgHook("setPrimaryClip"));
+            hooks.put("getPrimaryClipDescription",
+                    new ReplaceLastPkgHook("getPrimaryClipDescription"));
+            hooks.put("hasPrimaryClip", new ReplaceLastPkgHook("hasPrimaryClip"));
+            hooks.put("addPrimaryClipChangedListener",
+                    new ReplaceLastPkgHook("addPrimaryClipChangedListener"));
+            hooks.put("removePrimaryClipChangedListener",
+                    new ReplaceLastPkgHook("removePrimaryClipChangedListener"));
+            hooks.put("hasClipboardText", new ReplaceLastPkgHook("hasClipboardText"));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register clipboard hooks", t);
         }
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ReplaceLastPkgMethodHook("getPrimaryClip"));
-        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            addMethodHook(new ReplaceLastPkgMethodHook("setPrimaryClip"));
-            addMethodHook(new ReplaceLastPkgMethodHook("getPrimaryClipDescription"));
-            addMethodHook(new ReplaceLastPkgMethodHook("hasPrimaryClip"));
-            addMethodHook(new ReplaceLastPkgMethodHook("addPrimaryClipChangedListener"));
-            addMethodHook(new ReplaceLastPkgMethodHook("removePrimaryClipChangedListener"));
-            addMethodHook(new ReplaceLastPkgMethodHook("hasClipboardText"));
+    /**
+     * 把最后一个 String 参数（调用方包名）换成宿主包名后问真实服务。
+     *
+     * <p>始终认领：旧实现无论是否发生改写都会调真实服务；void 返回值靠
+     * {@code returnsNullResult} 让 native 不重复转发原始参数。</p>
+     */
+    static final class ReplaceLastPkgHook extends BinderMethodHook {
+        private final String method;
+
+        ReplaceLastPkgHook(String method) {
+            this.method = method;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceLastAppPkg(args);
+            try {
+                return NativeCalls.call(SERVICE, method, args);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 }

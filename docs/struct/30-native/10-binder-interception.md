@@ -2,15 +2,23 @@
 
 > 本文讲 `Bcore/box-native/src/main/jni/binder/` 与它在 Java 侧的半边（`client/hook/NativeBinderInterceptor`、`NativeBinderRegistry`、`hook/binder/NativeBinderInterceptors`）。核心结论：**框架 AIDL 调用改在 native 的 `IPCThreadState::transact` 上拦截，不再需要 `java.lang.reflect.Proxy`，也不改动 `ServiceManager.sCache`**。
 >
-> 已迁完的接口：`IDeviceIdentifiersPolicyService`（`NativeBinderInterceptors`）、**整个 `IPackageManager`**
-> （`proxies/pm/PackageManagerStub`，约 64 个方法）。它原先是 `LitePackageManagerStub`
-> （继承 `BinderInvocationStubX`、走 reflect.Proxy），迁移后**沿用 `PackageManagerStub` 这个
-> 类名**（旧的重名 `@Deprecated` 空壳已删）；`BinderInvocationStubX` / `ReplaceBinderHooks` /
-> `ResultBinderHook` 因不再有用户一并删除。
+> **迁移已全量完成**：`hook/proxies/` 下 **62 个服务 stub** 全部改成
+> `public final class XxxStub { public static void register() }`，由
+> `hook/binder/NativeBinderInterceptors.install()` 统一登记；`hook/` 根目录下的
+> `BinderInvocationStub` / `ClassInvocationStub` / `InvocationBridgeBinder` / `BinderProxy` /
+> `MethodHook` / `BinderInvocationStubX` 与 `hook/base/**` 全部删除（`ReplaceBinderHooks` /
+> `ResultBinderHook` 随 `BinderInvocationStubX` 一起删除）。项目里不再出现
+> `java.lang.reflect.Proxy` 形式的接口对象。
+>
+> `proxies/pm/PackageManagerStub` 是这次迁移的**范本**（约 64 个方法）：它原先是
+> `LitePackageManagerStub`（继承 `BinderInvocationStubX`、走 reflect.Proxy），迁移后沿用
+> `PackageManagerStub` 这个类名（旧的重名 `@Deprecated` 空壳已删）。
 
 ## 为什么要换掉动态代理
 
-`BinderInvocationStub` 那一套的链路是：把 `java.lang.reflect.Proxy` 造出来的「假 `IInterface`」塞回 `ServiceManager.sCache`，靠 `queryLocalInterface()` 让 `IInterface.Stub.asInterface()` 返回它。
+> 本节描述的是**已删除**的旧链路（`BinderInvocationStub` / `ClassInvocationStub`），保留它是为了解释「为什么现在一条 Proxy 都没有」。
+
+旧链路：把 `java.lang.reflect.Proxy` 造出来的「假 `IInterface`」塞回 `ServiceManager.sCache`，靠 `queryLocalInterface()` 让 `IInterface.Stub.asInterface()` 返回它。
 
 只要有一段 **native 代码**（系统库、厂商 so、framework 的 JNI）通过 JNI 拿到这个对象再回调，就会踩到 reflect.Proxy 的结构性问题：
 
@@ -61,9 +69,13 @@ _ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j
 | **对 native 调用方天然安全** | 整条链路上不存在 reflect.Proxy，CheckJNI 无从触发 |
 | **代价：需要 JNI** | 解参数要靠 Java 侧的 AIDL 编解码器，所以只能处理已 attach 到 ART 的线程上的调用；纯 native 线程一律直通 |
 | **代价：不能改写被转发的事务** | 未认领时转发的是调用方的**原始 Parcel**，Java 侧拿到的 `Object[]` 只是解码副本，改它不影响转发。要「带改写后的参数再问一次」必须由 hook 自己调真实服务 |
-| **能力：可以先取真实结果再加工** | `binder_hook.c` 有重入守卫：同一描述符已在本线程处理中时，嵌套 `transact` 直通系统服务。hook 因此在 `beforeHook` 里就能拿到真实结果并合并，不需要 afterHook（`proxies/pm/PackageManagerStub` 的列表类 hook 就是这么做的） |
+| **能力：可以先取真实结果再加工** | `binder_hook.c` 有重入守卫：同一描述符已在本线程处理中时，嵌套 `transact` 直通系统服务。hook 因此在 `beforeHook` 里经 `NativeCalls` 就能拿到真实结果并合并，不需要 afterHook（`proxies/pm/PackageManagerStub` 的列表类 hook 就是这么做的） |
 
 装的是 **inline hook**（`force_inline = true`）：`transact` 的调用点遍布 libbinder 自己以及每个直接持有 `IPCThreadState` 的库，PLT/GOT 腿只改「调用者自己的」GOT 槽，覆盖不到。
+
+> 历史：旧的 `BinderInvocationStub` 链路是把 `java.lang.reflect.Proxy` 造出来的「假 `IInterface`」
+> 塞回 `ServiceManager.sCache`，靠 `queryLocalInterface()` 让 `IInterface.Stub.asInterface()`
+> 返回它。这条链路已整体删除。
 
 ## 目录与产物边界
 
@@ -170,28 +182,112 @@ Java 侧的 hook 有可能为了拿「真实值」再通过 `ServiceManager` 取
 | 文件 | 职责 |
 |---|---|
 | `client/hook/NativeBinderInterceptor.java` | native 的**唯一回调入口** `onTransact(String, int, Parcel, Parcel, int)`，签名被 native 的 methodID 缓存固定 |
-| `client/hook/NativeBinderRegistry.java` | 描述符 → `Interface`（含 `code → 方法名` 与 `方法名 → Method` 两张冻结表），定长数组无锁读 |
-| `client/hook/binder/NativeBinderInterceptors.java` | 走 native 拦截的接口登记处（目前 `IDeviceIdentifiersPolicyService`） |
+| `client/hook/NativeBinderRegistry.java` | 描述符 → `Interface`（含 `code → 方法名`、`方法名 → Method`、`方法名 → hook`、`方法名 → 方向表`四张冻结表），定长 `Interface[128]` 无锁读；`Interface.dispatch()` 完成「事务号 → 方法名 → 解码 → 跑 hook → 写 reply」 |
+| `client/hook/BinderMethodHook.java` | **唯一的 hook 基类**：`beforeHook(Object[] args)` / `returnsNullResult()` / `isEnable()` |
+| `client/hook/binder/NativeBinderInterceptors.java` | 走 native 拦截的**全部 62 个**服务登记处；先 `NativeBinderRegistry.install()`，再逐个 `XxxStub.register()` |
+| `client/hook/binder/NativeCalls.java` | **ask-real 唯一入口**：`call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf` |
+| `client/hook/AidlParcelCodec.java` | 编解码；支持 `AttributionSource` 与 `out`/`inout` 方向表 |
 
 `AidlParcelCodec.decodeArgs` / `writeResult` **原样复用**：native 侧已经把 `data` 的读写位置推进到 `argsOffset`，Java 侧直接 `decodeArgs`，不需要任何 `enforceInterface` 或跳过信封的逻辑。
 
 `code → 方法名` 靠反射 `$Stub` 与接口上的 `TRANSACTION_*` 常量建立（两个类都扫，同名冲突以接口那份为准），构造时冻结，binder 线程上不再碰反射查找。
 
-### 一条 hook 的完整例子
+### `NativeCalls`：ask-real 的唯一入口
+
+native 拦截**拿不到目标 binder**，所以「改参数再问真实服务」只能自己再发一次事务。这件事之所以
+不会递归，靠的就是上面那条同接口重入闸门 —— `NativeCalls` 的每次调用都落在闸门里。
+
+| 方法 | 用途 |
+|---|---|
+| `call(service, method, args...)` | 按服务名代问真实服务；异常直接抛（已解包 `InvocationTargetException`） |
+| `callQuietly(service, method, args...)` | 同上，任何失败吞掉返回 null（「宁可回默认值也不要让访客崩」的路径用它） |
+| `callOn(binder, method, args...)` | 已拿到 binder 时直接代问（`IWindowSession` 这类没有命名服务的接口） |
+| `interfaceOf(descriptor)` | 描述符 → 接口 `Class`（`@hide` 接口同样可用，框架在 boot classpath 上）；拿不到返回 null，调用方据此跳过登记 |
+| `binderOf(service)` | 取真实 binder（`ServiceManager` 未命中返回 null） |
+
+### 一条服务登记的完整例子（`proxies/pm/PackageManagerStub` 的形状）
 
 ```java
-Map<String, BinderMethodHook> hooks = new HashMap<>();
-hooks.put("getSerialForPackage", new BinderMethodHook() {
-    @Override
-    protected Object beforeHook(Object[] args) {
-        return Md5Utils.md5(ProcessCore.getInstance().getHostPackageName());
+public final class XxxStub {
+    private static final String DESCRIPTOR = "android.xxx.IXxx";
+    private static final String SERVICE = "xxx";
+    private XxxStub() {}
+
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; hooks stay un-installed");
+            return;
+        }
+        try {
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, buildHooks()));
+        } catch (Throwable t) {          // 注册期异常不能打断后面几十个服务
+            Log.e(TAG, "unable to register xxx hooks", t);
+        }
     }
-});
-NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
-        "android.os.IDeviceIdentifiersPolicyService", interfaceClass, hooks));
+
+    /** 截断型：直接给值。 */
+    static final class ConstantHook extends BinderMethodHook {
+        private final Object value;
+        ConstantHook(Object value) { this.value = value; }
+        @Override protected Object beforeHook(Object[] args) { return value; }
+        @Override protected boolean returnsNullResult() { return value == null; }  // void/null 必看
+    }
+
+    /** 改写型：改参数后问真实服务。 */
+    static final class ReplaceFirstPkgHook extends BinderMethodHook {
+        private final String method;
+        ReplaceFirstPkgHook(String method) { this.method = method; }
+        @Override protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            return NativeCalls.callQuietly(SERVICE, method, args);
+        }
+    }
+}
 ```
 
-对应的旧实现 `DeviceIdentifiersPolicyStub`（继承 `BinderInvocationStub`、把 proxy 塞进 `sCache`）已删除。
+`IPackageManager` 之外的 61 个服务 stub 形状完全一致，只在「描述符、服务名、hooks map、
+是否需要方向表」上不同。最简的那一条是 `NativeBinderInterceptors.registerDeviceIdentifiers()`
+（`IDeviceIdentifiersPolicyService.getSerialForPackage` 直接返回宿主包名的 md5）；它的旧实现
+`DeviceIdentifiersPolicyStub`（继承 `BinderInvocationStub`、把 proxy 塞进 `sCache`）已删除。
+
+### `out` / `inout` 方向表
+
+AIDL 的 `out` 参数**不在 data 里**（Stub 侧造空对象）。按「全部 in」解码会从错位处继续往下、
+末尾校验失败，整条 hook **静默退化**。处理方式：`Interface` 的第 4 个参数
+`Map<String, int[]>`，方向用 `AidlParcelCodec.DIR_IN` / `DIR_OUT` / `DIR_INOUT`，按 `.aidl`
+声明逐位写全。**只有带 out 参数的方法才需要登记**，其余传 `null`（全部 in）。
+
+两条硬规则（Android 16 QPR2 真实踩过，见 `AGENTS_MEMORY` §5.1A）：
+
+1. **方向表长度必须等于方法实际参数个数**。对不上时 `decodeArgs` 直接返回 null（整条转发），
+   **绝不退化成「全部 IN」**：OUT 参数被当 IN 读时，`Parcel` 越界读返回 0 且**不推进指针**，
+   「读完到 dataSize」的校验会被误判成功，hook 拿到一组 null out 对象；ask-real 型 hook 带着它
+   代问真实服务会先真的执行一次，失败后再退回转发 → 重复执行（`addToDisplayAsUser` 就是
+   `ADD_DUPLICATE_ADD` / `window ... has already been added`）。
+2. **每个参数解码后必须检查指针推进量**：非数组 OUT 不推进，其余（IN / INOUT / out 数组的
+   长度 int）必须至少推进 4 字节。不检查就会被越界读骗过 EOF 校验。
+
+**AIDL 签名随 Android 版本会变**：`IWindowSession` 的 addToDisplay* / relayout /
+grantInputChannel 在 12→17 之间反复改过（11 参→8 参、out 参数合并成 `WindowRelayoutResult`、
+`grantInputChannel` 在 16 QPR2 变成返回值等）。带 out 参数的服务不能按某一版本写死方向表：
+`vm/WindowSessionStub` 的做法是 `addHook()` 反射 `interfaceClass.getMethod(name)` 取
+`getParameterTypes()`，按参数个数（`relayout` 10 参时再按 `WindowRelayoutResult` 的位置区分）
+选表，**认不出的签名不登记该方法的 hook**（少一个 hook 可以接受，把参数读错绝不可以）。
+
+已确认带 out/inout 的接口（逐条对照过 `IXxx.aidl`）：
+
+| 接口 | 方法 | out 参数 |
+|---|---|---|
+| `android.app.IActivityManager` | `getMemoryInfo` / `getMyMemoryState` | `out ActivityManager.MemoryInfo` / `out RunningAppProcessInfo` |
+| `android.app.IWallpaperManager` | `getWallpaper` / `getWallpaperWithFeature` / `setWallpaper` | `out Bundle` |
+| `android.location.ILocationManager` | `sendExtraCommand` | `inout Bundle` |
+| `android.view.IWindowSession` | `addToDisplay` / `addToDisplayAsUser` / `addToDisplayWithoutInputChannel` / `relayout` / `grantInputChannel` | 随版本变化，见 `vm/WindowSessionStub.directionsOf()`（12→17 QPR2 逐版本列出） |
+| `android.view.IWindowManager` | `getInitialDisplaySize` / `getBaseDisplaySize` / `getStableInsets` / `createInputConsumer` / `mirrorDisplay` / `getWindowInsets`（**当前未登记**，列出以便将来 hook 时不踩坑） | `out Point` / `out Rect` / `out InputChannel` / `out SurfaceControl` / `out InsetsState` |
+
+对应实现：`am/ActivityManagerStub.buildOutParams()`、`wallpaper/WallpaperManagerStub`、
+`location/LocationManagerStub`、`vm/WindowSessionStub`。
 
 ## JNI 入口
 
@@ -203,7 +299,21 @@ NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
 | `native_registerBinderInterface(String)` | 登记描述符 |
 | `native_binderStats()` | `long[4]`：`{transacts, parsed, matched, intercepted}`，未安装返回 null |
 
-`HookManager.init()` 的第一行就是 `NativeBinderInterceptors.install()`，早于任何 `BinderInvocationStub`。
+`HookManager.init()` 里的第一件事就是 `NativeBinderInterceptors.install()` —— 早于
+`HCallbackStub` / `AppInstrumentation` / `PermissionCacheCompat` / 三个服务缺失兜底 stub 的注入。
+
+## 容量：128
+
+两边是**两张同构的定长表**，数字必须同时改：
+
+| 侧 | 常量 | 值 |
+|---|---|---|
+| native | `BOX_BINDER_MAX_INTERFACES`（`binder/binder_registry.h`） | `128` |
+| Java | `NativeBinderRegistry.INTERFACES` = `new Interface[128]` | `128` |
+
+全量迁移后的实际登记数约 70 条，128 留了一倍余量。native 表先满会拒绝登记（日志
+`native refused to register ...`），Java 表先满会打 `interface table is full`，两种都表现为
+「某几个服务静默没有 hook」。
 
 ## 排查表
 
@@ -213,22 +323,31 @@ NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
 | `parsed` 远小于 `transacts` | 大部分事务不是 AIDL 信封（RPC / 手写 Parcel），正常 |
 | `matched < parsed` | 描述符字符串与 AIDL 的 `DESCRIPTOR` 不一致，或 `register` 失败（看 `NativeBinderRegistry` 日志） |
 | `intercepted < matched` | Java 侧没认领：`code` 不认识、`decodeArgs` 失败（编码变体对不上）、或 `hook.isEnable()` 为 false |
-| hook 生效但值不对 | `beforeHook` 返回 null 且未覆写 `returnsNullResult()` 时本层无能为力（没有目标 binder 可转发），会退回直通 |
-| 需要合并真实结果 | hook 自己调真实服务：`ServiceManager.getService("...")` → `$Stub.asInterface` → 直接 invoke。重入守卫保证这次嵌套调用直通系统服务，不会回到 hook 表 |
+| hook 生效但值不对（`void` 方法尤其） | `beforeHook` 返回 null 且未覆写 `returnsNullResult()` 时本层无能为力（没有目标 binder 可转发），会退回直通。**`void` 返回的截断型 hook 必须覆写 `returnsNullResult()` 返回 true** |
+| 带去 out 参数的方法 hook 不生效 | 忘了给 `Interface` 传第 4 个方向表 → `decodeArgs` 末尾校验失败 → 整条静默退化 |
+| 服务返回值都是默认值 / 抛 `SecurityException` | 检查 `ServiceManager.checkService(name)` 是否本来就为 null。这种服务不能靠描述符拦截兜底（调用方在 `transact` 之前就 NPE），要用 `LockSettingsStub` / `SystemUpdateStub` / `WifiScannerStub` 那种「往 `sCache` 塞真实 Binder 子类」的办法 |
+| 需要合并真实结果 | hook 里用 `NativeCalls.call(...)` / `callQuietly(...)`。重入守卫保证这次嵌套调用直通系统服务，不会回到 hook 表 |
 | 启动日志 `Parcel.obtain(long) is not accessible` | 非 SDK 接口限制没解除。`BlackBoxCore.doAttachBaseContext()` 里的 `HiddenApiBypass.addHiddenApiExemptions("")` 必须早于本模块 |
+| 日志 `interface table is full (128)` / `native refused to register` | 登记数超过 128，改 `BOX_BINDER_MAX_INTERFACES` 与 `NativeBinderRegistry.INTERFACES` **两个都要改** |
 
 ## 硬规则
 
 1. **`binder/` 不得加进 `VM_C_SOURCE_DIRS`** —— 会污染 `libvmpreload.so`，让无 ART 的 fork 子进程加载失败。
 2. **不得在热路径推进 `data` 的读写位置后不还原** —— 转发出去的事务会带错长度或错内容。`binder_java.c` 是所有位置改动的唯一责任方。
 3. **`NativeBinderInterceptor.onTransact` 的名字、参数顺序、签名不得改** —— native 按三者硬编码缓存 methodID；`gradle/consumer-rules.pro` 已有 keep 规则。
-4. **新增拦截接口不需要改 native** —— 只在 `NativeBinderInterceptors` 里登记。native 不认识任何具体接口。
-5. **需要「先调真实服务再改写结果」的接口照样能迁，但写法必须是 ask-real 而不是 afterHook** —— 在 `beforeHook` 里经 `ServiceManager` 取真实 binder 再调一次并把结果作为返回值；不要指望改 `args` 后由 native 转发（转发送的是调用方的原始 Parcel）。
-6. **一个 hook 实例只挂一个方法名** —— `BinderMethodHook` 只给 `Object[]`，不给 `Method`。需要方法名（例如 ask-real）的 hook 由注册处传入，不能复用一个实例挂多个不同方法。
+4. **新增拦截接口不需要改 native** —— 只在 `NativeBinderInterceptors.registerAll()` 里加一行 `XxxStub.register()`。native 不认识任何具体接口。
+5. **需要「先调真实服务再改写结果」的接口，写法必须是 ask-real 而不是 afterHook** —— 在 `beforeHook` 里用 `NativeCalls` 调一次并把结果作为返回值；不要指望改 `args` 后由 native 转发（转发送的是调用方的原始 Parcel）。`BinderMethodHook` 的 `afterHook()` **已删除**（从无调用点）。
+6. **一个 hook 实例只挂一个方法名** —— `BinderMethodHook` 只给 `Object[]`，不给 `Method`。需要方法名（例如 ask-real）的 hook 由注册处的构造参数传入，不能复用一个实例挂多个不同方法。
+7. **每个 `register()` 必须自己 `try/catch(Throwable)`** —— 注册期失败面很宽（`Class.forName` 拿不到 @hide 接口、某个 `Parcelable` 的 `CREATOR` 解析不到、厂商 ROM 常量对不上），而代价不对等：一个服务失败只该让它自己没有 hook。
+8. **`void` 返回的截断型 hook 必须覆写 `returnsNullResult()` 返回 `true`** —— 否则 `dispatch` 会判成「不拦截」并原样转发。
+9. **`BinderMethodHook` 子类必须被 `consumer-rules.pro` 保留** —— 已有
+   `-keep class * extends xin.micro.blackbox.client.hook.BinderMethodHook { *; }`（旧的
+   `BinderProxy` keep 规则已随该类删除）。
 
 ## 延伸阅读
 
 - [02-hook-backend.md](./02-hook-backend.md) — `box_hook_install_request` / inline 后端 / `Slot` 发布语义
 - [08-vmcore-and-lsplant.md](./08-vmcore-and-lsplant.md) — `vmcore.c` 的 JNI 入口全集与两个 so 的分工
 - [09-xdl.md](./09-xdl.md) — `box_xdl_open` / `box_xdl_sym_export` 为什么不能直接用 `dlsym`
-- [../20-java/04-hook-proxies.md](../20-java/04-hook-proxies.md) — `BinderInvocationStub` / `BinderInvocationStubX` / CheckJNI 硬规则
+- [../20-java/04-hook-proxies.md](../20-java/04-hook-proxies.md) — 各服务怎么接进来（`register()` 范式、`proxies/` 目录、服务 hook 现状）
+- [../20-java/03-hook-framework.md](../20-java/03-hook-framework.md) — `HookManager` 的 6 个注入器 / CheckJNI 硬规则 / 编解码约定

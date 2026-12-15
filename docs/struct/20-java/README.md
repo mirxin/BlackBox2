@@ -13,8 +13,8 @@
 |---|---|---|
 | [01-core-entry.md](./01-core-entry.md) | 框架入口与初始化：`BlackBoxCore` 的两段初始化、`ClientMain`、`ProcessCore`/`ProcessType`、公开 API | 第一次读 Java 层的人、要接入框架的开发者 |
 | [02-server.md](./02-server.md) | `:black` 服务端：全部 `BxxxManagerService`、`Services` 注册、AIDL、`_VM_|_init_process_` 拉起链路、link 服务 | 改虚拟 AMS/PMS/服务注册的人 |
-| [03-hook-framework.md](./03-hook-framework.md) | **Hook 框架核心（最重要）**：`HookManager`/`ClassInvocationStub`/`MethodHook`、Binder 代理两代、Proxy+CheckJNI 硬规则、Binder 编解码约定 | 所有会碰 hook 的人，动手前必读 |
-| [04-hook-proxies.md](./04-hook-proxies.md) | 系统服务代理层：`proxies/` 50 个目录、AM/ATMS 两种入口、base/delegate/fixer/env/provider、服务 hook 现状与死代码 | 新增或排查某个系统服务 hook 的人 |
+| [03-hook-framework.md](./03-hook-framework.md) | **Hook 框架核心（最重要）**：`HookManager` 的 6 个注入器、`NativeBinderRegistry`/`BinderMethodHook`/`NativeCalls`、Proxy+CheckJNI 硬规则、Binder 编解码约定 | 所有会碰 hook 的人，动手前必读 |
+| [04-hook-proxies.md](./04-hook-proxies.md) | 系统服务代理层：`proxies/` 49 个目录 / 62 个 `register()`、统一范式、delegate/fixer/env/provider、服务 hook 现状与死代码 | 新增或排查某个系统服务 hook 的人 |
 | [05-stub-components.md](./05-stub-components.md) | Stub 占位组件：四族 + Receiver、Manifest 中的 100 个 `:pN`、为什么需要占位组件 | 排查「访客组件起不来」的人 |
 | [06-plugin-system.md](./06-plugin-system.md) | 插件系统 Java ABI 与加载：七个 ABI 类、`API_VERSION=2` 硬校验、六必填 + 三进程入口、目录与启用/禁用、事件表 | 插件作者、改插件加载器的人 |
 | [07-share-layer.md](./07-share-layer.md) | 共享层实体与工具：`BEnvironmentX`/`PathRedirect`/`entity`/`server`/`share`/`utils`，三个跨层关键点 | 需要跨进程传数据、改路径映射的人 |
@@ -63,12 +63,15 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 │    ├─ ClientMain.init(): VMCore.load() → VMCore.native_fakeBuild()          │
 │    │      （插件由 ProcessCore.init 触发，延迟到首次 dispatchEvent）          │
 │    └─ HookManager.get().init() → injectAll()                                 │
-│         ├─ HookManager / ClassInvocationStub / MethodHook / IInjectHook      │
-│         ├─ proxies/*  (50 个系统服务 Stub: AM / ATMS / PM / notification …)  │
+│         ├─ NativeBinderInterceptors.install()   ← 第一步，登记全部 binder 服务 │
+│         │     └─ NativeBinderRegistry / BinderMethodHook / NativeCalls       │
+│         ├─ proxies/*  (62 个 register(): AM / ATMS / PM / notification …)    │
+│         ├─ 6 个 IInjectHook: HCallbackStub / AppInstrumentation /            │
+│         │     PermissionCacheCompat + 三个服务缺失兜底 (Lock/SystemUpdate/   │
+│         │     WifiScanner)                                                   │
 │         ├─ delegate / fixer / env / provider                                 │
-│         ├─ InvocationBridgeBinder / BinderInvocationStubX (binder 级代理)     │
 │         └─ 插件事件派发：PluginEvent / PluginManager（ABI 在 box-share，      │
-│                          ON_PREPARE_PROXY / ON_CLIENT_* 等在此派发）          │
+│                          ON_CLIENT_* / AFTER_APPLICATION_CREATE 等在此派发） │
 │  Stub 组件家族 (box-client 源码, 声明在 Bcore 的 AndroidManifest)            │
 │    StubActivity$P0..P99 / StubService$P0..P99 /                              │
 │    StubContentProvider$StubContentProviderP0..P99 / StubJobService$P0..P99   │
@@ -95,7 +98,10 @@ Java 代码按运行环境分三处。注意「同一个类在不同进程扮演
 |---|---|---|
 | `BlackBoxCore` | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` (`class:60`) | 框架门面；`doAttachBaseContext(Context):146`、`doCreate():200` 两段初始化；全部公开 API 的汇聚点 |
 | `BClient` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/BClient.java` (`extends IBClient.Stub:102`) | 访客进程内被 `:black` 持有的 binder；`initProcess(ClientConfig):145`、插件事件派发点 |
-| `HookManager` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/HookManager.java` (`class:88`) | 收集 `IInjectHook`、`init():99` 只在虚拟进程注册、`injectAll():287` 逐条注入 |
+| `HookManager` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/HookManager.java` | 收集 `IInjectHook`；`init()` 只在虚拟进程做事：先 `NativeBinderInterceptors.install()`，再 `addInjector` 六个非 binder 注入器，最后 `injectAll()` 逐条注入 |
+| `NativeBinderInterceptors` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/binder/NativeBinderInterceptors.java` | `install()` —— 62 个服务 stub 的统一登记处；按 `BuildCompat` / `mirror.*.TYPE` 条件挑服务 |
+| `NativeBinderRegistry` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/NativeBinderRegistry.java` | 描述符 → `Interface` 登记表；`dispatch()` 完成「事务号 → 解码 → 跑 hook → 写 reply」 |
+| `NativeCalls` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/binder/NativeCalls.java` | ask-real 唯一入口（`call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf`） |
 | `ClientMain` | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/ClientMain.java` (`class:9`) | `init():20` —— `VMCore.load()` → `VMCore.native_fakeBuild()`（插件加载已移到 `ProcessCore.init()`） |
 
 四个入口的调用顺序（`:pN`）：`BlackBoxCore.doAttachBaseContext()` → `ClientMain.init()` →

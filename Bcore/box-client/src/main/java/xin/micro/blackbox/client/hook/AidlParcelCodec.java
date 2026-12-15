@@ -20,12 +20,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
- * AIDL {@link Parcel} 编解码器（供 {@link InvocationBridgeBinder} / {@link NativeBinderRegistry}
- * 共用）。
+ * AIDL {@link Parcel} 编解码器（供 {@link NativeBinderRegistry} 使用）。
  *
- * <p>两套 binder 级 hook 之前各写了一份「按参数类型读 Parcel / 按运行时类型写结果」的代码，
- * 其中 {@code BinderInvocationStubX} 那份（已删除，PackageManager 那套迁到 native 拦截后
- * 无人使用）有明显缺陷：</p>
+ * <p>历史上几套 binder 级 hook 各写了一份「按参数类型读 Parcel / 按运行时类型写结果」的代码，
+ * 两套都已经随动态代理体系删除（现在只剩 native binder 拦截这一条路）。它们暴露出的缺陷是
+ * 本类要解决的：</p>
  *
  * <ul>
  *   <li>Parcelable 参数（{@code ComponentName} / {@code Intent} / {@code VersionedPackage}）
@@ -67,6 +66,25 @@ public final class AidlParcelCodec {
     private static final int VARIANT_BUNDLE_TYPED = 1 << 1;
 
     /**
+     * {@code AttributionSource} 的类名。
+     *
+     * <p>Android 12+ 把它用作「调用者身份」参数（取代裸包名 + uid），在 {@code IContentProvider}、
+     * {@code IPackageManager}、{@code INotificationManager} 等一大批接口上都有。它是 @hide
+     * （{@code android.jar} 里看不到），所以只能按名字判断、按反射读。</p>
+     */
+    private static final String ATTRIBUTION_SOURCE = "android.content.AttributionSource";
+
+    /**
+     * AIDL 生成代码在回复事务里写任何 {@code Parcelable}（返回值 / {@code out} 参数 /
+     * {@code Parcelable[]} / {@code List<Parcelable>}）时一律带的 contextual flag。
+     *
+     * <p>它不只影响编码（线上格式完全相同），部分类型的 {@code writeToParcel} 会看它做
+     * 收尾动作：{@code InputChannel} / {@code SurfaceControl} 在带 flag 时调用
+     * {@code dispose()} 释放 native 资源。传 0 会留下 native 泄漏，必须照抄。</p>
+     */
+    private static final int RETURN_VALUE = Parcelable.PARCELABLE_WRITE_RETURN_VALUE;
+
+    /**
      * 变体尝试顺序：先试「最标准」的 modern AIDL 编码（Parcelable 带 presence、Bundle 按
      * writeTypedObject 编码）。
      * 命中后会写回 {@link MethodInfo#variant}，后续调用直接命中。
@@ -86,23 +104,56 @@ public final class AidlParcelCodec {
     // ---------------------------------------------------------------- 解码
 
     /**
-     * 从 {@code data} 当前指针位置读出 {@code method} 的全部参数。
+     * 从 {@code data} 当前指针位置读出 {@code method} 的全部参数（带<b>参数方向</b>）。
      *
-     * <p>调用方必须已经把指针移到「接口描述符之后、第一个参数之前」（即
-     * {@code enforceInterface()} 之后）。成功时指针停在 {@code dataSize()}。
-     * 失败（任何变体都对不上）时指针被还原到进入时的位置并返回 {@code null}。</p>
+     * <p>调用方必须已经把指针移到「接口描述符之后、第一个参数之前」（注：native 侧已经算好
+     * {@code argsOffset} 并通过 {@code NativeBinderRegistry.Interface.dispatch} 的
+     * {@code data.setDataPosition(argsOffset)} 定位；本类不再自己跳信封）。成功时指针停在
+     * {@code dataSize()}；失败（任何变体都对不上）时指针还原到进入时的位置并返回
+     * {@code null}。</p>
+     *
+     * <p>AIDL 里 {@code out} 参数<b>不在 data 里</b> —— 生成代码在 Stub 侧直接
+     * {@code new Xxx()} 造一个空对象再交给实现填充。按「全部是 in」去读，指针会从错位处
+     * 继续往下，末尾校验必然失败，整条 hook 静默退化成转发。少数带 {@code out} 的接口
+     * （{@code IWallpaperManager.getWallpaper} 的 {@code out Bundle}、
+     * {@code ILocationManager.sendExtraCommand} 的 {@code inout Bundle}、
+     * {@code IWindowSession.relayout} 的 {@code out Rect} …）必须把方向告诉本类。</p>
+     *
+     * <p>{@code inout} 与 {@code in} 在线格式上<b>没有区别</b>，都是正常编码；区别只体现在
+     * reply 里（{@code inout} 要写回去）。{@code out} 数组例外：客户端必须先在 data 里写一个
+     * 长度，服务端据此分配缓冲区，所以这里要读掉那个 int。</p>
+     *
+     * <p>方向表长度必须与方法实际参数个数一致；不一致说明平台改了 AIDL 签名而登记处没跟上，
+     * 这里直接返回 {@code null} 放弃解码（交给 native 原样转发），不会退化成「全部 in」。</p>
+     *
+     * @param directions 每个参数的方向，下标与方法参数一一对应；{@code null} 表示全部是 in
      */
-    public static Object[] decodeArgs(Parcel data, Method method) {
+    public static Object[] decodeArgs(Parcel data, Method method, int[] directions) {
         if (data == null || method == null) {
             return null;
         }
         MethodInfo info = infoOf(method);
+        final int[] dirs;
+        if (directions == null) {
+            dirs = null;
+        } else if (directions.length != info.rawTypes.length) {
+            // 登记的方向表和当前平台实际的 AIDL 方法签名对不上（系统升级改过签名、或登记处写错）。
+            // 绝不能退化成「全部 IN」：OUT 参数会被当成 IN 去读，Parcel 越界读返回 0 且不推进
+            // 指针，末尾校验会被误判成功，hook 拿着一组 null 的 out 参数去代问真实服务，
+            // 真实事务已经开始执行（有副作用）之后才失败 —— 再退回转发就是重复执行一次。
+            Log.w(TAG, "direction table length " + directions.length + " != "
+                    + info.rawTypes.length + " for " + method.getName()
+                    + ", fallback to forward");
+            return null;
+        } else {
+            dirs = directions;
+        }
         final int end = data.dataSize();
         final int start = data.dataPosition();
 
         int preferred = info.variant;
         if (preferred >= 0) {
-            Object[] args = tryDecode(data, info, preferred, end);
+            Object[] args = tryDecode(data, info, preferred, end, dirs);
             if (args != null) {
                 return args;
             }
@@ -114,7 +165,7 @@ public final class AidlParcelCodec {
                 continue;
             }
             data.setDataPosition(start);
-            Object[] args = tryDecode(data, info, variant, end);
+            Object[] args = tryDecode(data, info, variant, end, dirs);
             if (args != null) {
                 info.variant = variant;
                 return args;
@@ -125,46 +176,36 @@ public final class AidlParcelCodec {
         return null;
     }
 
-    /**
-     * 调用方（{@code transact()}）侧的入口：先把 Parcel 指针跳过<b>接口令牌</b>，再解码参数。
-     *
-     * <p>{@code Parcel::writeInterfaceToken()} 在非 RPC 事务里先写三个 int32
-     * （strictModePolicy、callingWorkSourceUid、{@code kHeader = B_PACK_CHARS('S','Y','S','T')}），
-     * 然后才是 {@code writeString16(描述符)}；而 RPC / 手写 Parcel 场景只有纯 String16。
-     * 两种都试，且用「解码完正好读到 dataSize」做校验。</p>
-     */
-    public static Object[] decodeArgsAfterInterfaceToken(Parcel data, Method method) {
-        if (data == null || method == null) {
-            return null;
-        }
-        final int start = data.dataPosition();
-        int[] headerInts = {3, 0};
-        for (int headerCount : headerInts) {
-            data.setDataPosition(start);
-            try {
-                for (int i = 0; i < headerCount; i++) {
-                    data.readInt();
-                }
-                // 描述符（读出来即跳过）：长度 int32 + UTF-16 字符 + 补齐。
-                data.readString();
-            } catch (Throwable ignored) {
-                continue;
-            }
-            Object[] args = decodeArgs(data, method);
-            if (args != null) {
-                return args;
-            }
-        }
-        data.setDataPosition(start);
-        return null;
-    }
+    /** 参数方向：正常参与编解码，且在 reply 里写回。 */
+    public static final int DIR_IN = 0;
+    /** 参数方向：不在 data 里，Stub 侧自己造空对象；在 reply 里写回。 */
+    public static final int DIR_OUT = 1;
+    /** 参数方向：在 data 里，且要在 reply 里写回。 */
+    public static final int DIR_INOUT = 2;
 
-    private static Object[] tryDecode(Parcel data, MethodInfo info, int variant, int end) {
+    private static Object[] tryDecode(Parcel data, MethodInfo info, int variant, int end,
+                                      int[] directions) {
         final int start = data.dataPosition();
         try {
             Object[] args = new Object[info.rawTypes.length];
             for (int i = 0; i < args.length; i++) {
-                args[i] = readValue(data, info.genericTypes[i], info.rawTypes[i], variant, info);
+                final int direction = directions == null ? DIR_IN : directions[i];
+                final int before = data.dataPosition();
+                final Object value = readValue(data, info.genericTypes[i], info.rawTypes[i],
+                        variant, info, direction);
+                final int after = data.dataPosition();
+                if (direction == DIR_OUT && !info.rawTypes[i].isArray()) {
+                    // 非数组 out 参数不占用 data（Stub 侧自己 new 空对象）。
+                    if (after != before) {
+                        throw new IllegalArgumentException("out param consumed data");
+                    }
+                } else if (after <= before) {
+                    // IN / INOUT / out 数组（要读长度 int）都必然至少消耗 4 字节。
+                    // 没有消耗 = Parcel 已经越界读了，readInt 在越界时返回 0 且不推进指针，
+                    // 不在这里拦下来就会被后面的「读到末尾」校验误判成功。
+                    throw new IllegalArgumentException("param consumed no data");
+                }
+                args[i] = value;
             }
             if (data.dataPosition() == end) {
                 return args;
@@ -179,7 +220,16 @@ public final class AidlParcelCodec {
     }
 
     private static Object readValue(Parcel data, Type genericType, Class<?> rawType,
-                                    int variant, MethodInfo info) throws Exception {
+                                    int variant, MethodInfo info, int direction)
+            throws Exception {
+        if (direction == DIR_OUT) {
+            // out 参数不在 data 里：给 hook 一个可写的空对象即可。数组例外 —— 客户端在
+            // data 里写了自己的长度，服务端据此分配（见 AIDL 生成代码的 _argN_length）。
+            if (rawType.isArray()) {
+                return readOutArray(data, rawType.getComponentType());
+            }
+            return emptyOutValue(rawType);
+        }
         if (rawType == int.class || rawType == Integer.class) {
             return data.readInt();
         }
@@ -236,6 +286,10 @@ public final class AidlParcelCodec {
         if (rawType.isArray()) {
             return readArray(data, rawType.getComponentType());
         }
+        if (ATTRIBUTION_SOURCE.equals(rawType.getName())) {
+            // 只有 Android 12+ 有；不能编译期引用（@hide），走反射。
+            return readAttributionSource(data, variant, info);
+        }
         if (Parcelable.class.isAssignableFrom(rawType)) {
             Parcelable.Creator<?> creator = info.creatorOf(rawType);
             if ((variant & VARIANT_PARCELABLE_PRESENCE) != 0) {
@@ -249,6 +303,84 @@ public final class AidlParcelCodec {
             return binder == null ? null : info.asInterfaceOf(rawType, binder);
         }
         throw new IllegalArgumentException("unsupported parameter type: " + rawType.getName());
+    }
+
+    /**
+     * {@code out} 数组：客户端写了一个长度 int，服务端据此分配缓冲区。
+     *
+     * <p>长度校验照抄 AIDL 生成代码（上限 1M，负数表示 null），不做「更宽松」的解读 ——
+     * 这条路径上少读一个 int 就会让后面所有参数错位。</p>
+     */
+    private static Object readOutArray(Parcel data, Class<?> component) {
+        final int length = data.readInt();
+        if (length > 1000000) {
+            throw new IllegalArgumentException("out array too large: " + length);
+        }
+        if (length < 0) {
+            return null;
+        }
+        if (component == int.class || component == Integer.class) {
+            return new int[length];
+        }
+        if (component == long.class || component == Long.class) {
+            return new long[length];
+        }
+        if (component == byte.class || component == Byte.class) {
+            return new byte[length];
+        }
+        if (component == boolean.class || component == Boolean.class) {
+            return new boolean[length];
+        }
+        if (component == char.class || component == Character.class) {
+            return new char[length];
+        }
+        if (component == float.class || component == Float.class) {
+            return new float[length];
+        }
+        if (component == double.class || component == Double.class) {
+            return new double[length];
+        }
+        if (component == String.class || component == CharSequence.class) {
+            return new String[length];
+        }
+        if (!component.isPrimitive()) {
+            return java.lang.reflect.Array.newInstance(component, length);
+        }
+        throw new IllegalArgumentException("unsupported out array: " + component.getName());
+    }
+
+    /**
+     * {@code out} 非数组参数：Stub 侧造空对象交给实现填充。
+     *
+     * <p>只覆盖 AIDL 允许作 out 的类型（引用类型：Parcelable / Bundle / 接口 / List / Map）。
+     * 原始类型和 String 在 AIDL 里不能声明 out，真遇到说明方向表写错了 —— 抛出去让
+     * {@code tryDecode} 换变体，最终退化成纯转发。</p>
+     */
+    private static Object emptyOutValue(Class<?> rawType) {
+        if (rawType == Bundle.class) {
+            return new Bundle();
+        }
+        if (rawType == IBinder.class || rawType.isInterface()) {
+            // out 的 binder / 接口参数按 null 传：AIDL 里这类 out 的语义就是「服务端回填」。
+            return null;
+        }
+        if (List.class.isAssignableFrom(rawType)) {
+            return new ArrayList<>();
+        }
+        if (Map.class.isAssignableFrom(rawType)) {
+            return new HashMap<>();
+        }
+        if (Parcelable.class.isAssignableFrom(rawType)) {
+            try {
+                // Parcelable 的公开约定：有一个无参构造器就能 new。AIDL 的 out Parcelable
+                // （Point / Rect / InsetsState …）都满足。
+                return rawType.getDeclaredConstructor().newInstance();
+            } catch (Throwable t) {
+                throw new IllegalArgumentException(
+                        "cannot instantiate out parameter " + rawType.getName(), t);
+            }
+        }
+        throw new IllegalArgumentException("unsupported out parameter: " + rawType.getName());
     }
 
     private static Object readList(Parcel data, Type genericType, MethodInfo info) throws Exception {
@@ -300,18 +432,52 @@ public final class AidlParcelCodec {
     // ---------------------------------------------------------------- 编码结果
 
     /**
-     * 按 {@code method} 的<b>声明返回类型</b>把 {@code result} 写进 {@code reply}。
+     * 写返回值 + {@code out}/{@code inout} 参数。
      *
-     * <p>调用方负责先写 {@code writeNoException()}；{@code void} 方法这里不写任何东西。</p>
+     * <p>AIDL 生成代码的顺序是<b>先写返回值，再依次写 out/inout 参数</b>（见任意
+     * {@code $Stub} 的 {@code case TRANSACTION_*} 分支）。写错顺序、或漏写一个 out 参数，
+     * 客户端从 reply 里读到的就是垃圾 —— 比不拦这条事务还糟。</p>
+     *
+     * <p>写 out 参数的编码与「写返回值」不同：Parcelable 一律按
+     * {@code _Parcel.writeTypedObject(reply, arg, PARCELABLE_WRITE_RETURN_VALUE)}（带 presence
+     * int），数组按 {@code writeXxxArray}（自带长度）。{@code Bundle} 也走 presence 形式。</p>
+     *
+     * <p>{@code reply} 必须先由调用方 {@code writeNoException()}；{@code void} 方法这里不写
+     * 返回值。</p>
+     *
+     * @param directions 每个参数的方向（{@code null} 表示全部 in，即没有 out 参数）
+     * @param args       解码出来（并被 hook 就地改过）的实参
      */
-    public static void writeResult(Parcel reply, Method method, Object result) throws Exception {
+    public static void writeResult(Parcel reply, Method method, Object result,
+                                   int[] directions, Object[] args) throws Exception {
         if (reply == null || method == null) {
             return;
         }
         Class<?> type = method.getReturnType();
-        if (type == void.class) {
+        if (type != void.class) {
+            writeReturnValue(reply, method, type, result);
+        }
+        if (directions == null || args == null) {
             return;
         }
+        final int count = Math.min(directions.length, args.length);
+        for (int i = 0; i < count; i++) {
+            if (directions[i] == DIR_IN) {
+                continue;
+            }
+            writeOutArg(reply, method.getParameterTypes()[i], args[i]);
+        }
+    }
+
+    /**
+     * 写返回值本身。
+     *
+     * <p>要带着 {@code method} 进来（而不只是 {@code type}）：声明为 {@code List<T>} 的返回值
+     * 必须按<b>泛型</b>返回类型选编码（{@code writeStringList} / {@code writeTypedList} /
+     * {@code writeList}），只看擦除后的 {@code List} 是选不出来的。</p>
+     */
+    private static void writeReturnValue(Parcel reply, Method method, Class<?> type, Object result)
+            throws Exception {
         if (type == boolean.class || type == Boolean.class) {
             reply.writeInt(asBoolean(result) ? 1 : 0);
             return;
@@ -374,6 +540,58 @@ public final class AidlParcelCodec {
         reply.writeValue(result);
     }
 
+    /**
+     * 写一个 {@code out} / {@code inout} 参数。
+     *
+     * <p>与 {@link #writeReturnValue} 的区别只在 Parcelable：AIDL 对 out 参数用
+     * {@code writeTypedObject}（带 presence）而不是裸 {@code writeToParcel}。Bundle 也是
+     * 带 presence 的形式（因为 {@code Bundle} 自己就是 Parcelable）。</p>
+     */
+    private static void writeOutArg(Parcel reply, Class<?> type, Object value) {
+        if (type.isArray()) {
+            // 数组自带长度，与「写返回值」的编码一致。
+            writeArray(reply, type.getComponentType(), value);
+            return;
+        }
+        // out/inout 参数的 AIDL 生成代码一律传 PARCELABLE_WRITE_RETURN_VALUE，这里必须照抄：
+        // 某些 Parcelable（InputChannel / SurfaceControl / ParcelFileDescriptor）的
+        // writeToParcel 会看这个 flag 做 dispose()/releaseResources()，传 0 会留下 native 泄漏。
+        final int flags = RETURN_VALUE;
+        if (type == Bundle.class) {
+            if (value instanceof Bundle) {
+                reply.writeInt(1);
+                ((Bundle) value).writeToParcel(reply, flags);
+            } else {
+                reply.writeInt(0);
+            }
+            return;
+        }
+        if (Parcelable.class.isAssignableFrom(type)) {
+            if (value instanceof Parcelable) {
+                reply.writeInt(1);
+                ((Parcelable) value).writeToParcel(reply, flags);
+            } else {
+                reply.writeInt(0);
+            }
+            return;
+        }
+        if (type == IBinder.class) {
+            reply.writeStrongBinder(value instanceof IBinder ? (IBinder) value : null);
+            return;
+        }
+        if (List.class.isAssignableFrom(type)) {
+            reply.writeList((List<?>) value);
+            return;
+        }
+        if (Map.class.isAssignableFrom(type)) {
+            reply.writeMap((Map) value);
+            return;
+        }
+        // AIDL 只允许引用类型作 out；走到这里说明方向表写错了，写个 null 保平。
+        Log.w(TAG, "cannot write out arg of type " + type.getName());
+        reply.writeValue(null);
+    }
+
     @SuppressWarnings("unchecked")
     private static void writeList(Parcel reply, Method method, Object result) {
         List<?> list = toList(result);
@@ -383,7 +601,10 @@ public final class AidlParcelCodec {
             return;
         }
         if (element instanceof Class && Parcelable.class.isAssignableFrom((Class<?>) element)) {
-            reply.writeTypedList((List<? extends Parcelable>) list);
+            // 与 AIDL 生成代码一致：writeTypedList 带 PARCELABLE_WRITE_RETURN_VALUE。
+            // 公开的 Parcel#writeTypedList(List) 只传 0，所以这里自己按线上格式写
+            // （长度 int + 逐项 writeTypedObject），才能把 flag 带到 writeToParcel。
+            writeTypedList(reply, (List<? extends Parcelable>) list, RETURN_VALUE);
             return;
         }
         // 声明是裸 List（或解析不出元素类型）：AIDL 用 writeList，逐项 writeValue。
@@ -421,9 +642,32 @@ public final class AidlParcelCodec {
         } else if (component == double.class || component == Double.class) {
             reply.writeDoubleArray((double[]) result);
         } else if (Parcelable.class.isAssignableFrom(component)) {
-            reply.writeTypedArray((Parcelable[]) result, 0);
+            // AIDL 对 Parcelable 数组（含 out 参数）同样传 PARCELABLE_WRITE_RETURN_VALUE。
+            reply.writeTypedArray((Parcelable[]) result, RETURN_VALUE);
         } else {
             reply.writeArray((Object[]) result);
+        }
+    }
+
+    /**
+     * {@code Parcel#writeTypedList} 的带 flag 版本（公开重载只有 flags=0 那个）。
+     * 线上格式：长度 int（null 为 -1）+ 逐项 {@code writeTypedObject}（presence + 本体）。
+     */
+    private static void writeTypedList(Parcel reply, List<? extends Parcelable> list, int flags) {
+        if (list == null) {
+            reply.writeInt(-1);
+            return;
+        }
+        final int size = list.size();
+        reply.writeInt(size);
+        for (int i = 0; i < size; i++) {
+            final Parcelable item = list.get(i);
+            if (item == null) {
+                reply.writeInt(0);
+            } else {
+                reply.writeInt(1);
+                item.writeToParcel(reply, flags);
+            }
         }
     }
 
@@ -439,7 +683,7 @@ public final class AidlParcelCodec {
                 Object slice = ParceledListSliceCompat.create((List<?>) result);
                 if (slice instanceof Parcelable) {
                     reply.writeInt(1);
-                    ((Parcelable) slice).writeToParcel(reply, 0);
+                    ((Parcelable) slice).writeToParcel(reply, RETURN_VALUE);
                     return;
                 }
             }
@@ -447,7 +691,7 @@ public final class AidlParcelCodec {
             return;
         }
         reply.writeInt(1);
-        ((Parcelable) result).writeToParcel(reply, 0);
+        ((Parcelable) result).writeToParcel(reply, RETURN_VALUE);
     }
 
     // ---------------------------------------------------------------- 小工具
@@ -502,6 +746,27 @@ public final class AidlParcelCodec {
         return null;
     }
 
+    /**
+     * 读 {@code AttributionSource}。
+     *
+     * <p><b>不能</b>直接 {@code AttributionSource.CREATOR.createFromParcel(data)}：那条路径在
+     * 构造器末尾会调 {@code enforceCallingUidAndPid()}，要求
+     * {@code Binder.isDirectlyHandlingTransaction()} 为 true（只在真正跑过 native binder 事务的
+     * 线程上才成立），且 source 里的 uid/pid 必须等于当前调用的调用方。我们在本地解码，
+     * 两个条件都不满足 → {@code SecurityException}，整条 hook 报废。</p>
+     *
+     * <p>所以先读它真正承载数据的 {@code AttributionSourceState}（AIDL 生成的 Parcelable，
+     * 没有那层校验），再用 public 的 {@code AttributionSource(AttributionSourceState)} 包回去。
+     * 与 {@code ProviderCallBridge} 里那套做法一致 —— 那里已经在生产上验证过这条路可行。</p>
+     */
+    private static Object readAttributionSource(Parcel data, int variant, MethodInfo info)
+            throws Exception {
+        if ((variant & VARIANT_PARCELABLE_PRESENCE) != 0 && data.readInt() == 0) {
+            return null;
+        }
+        return info.attributionSourceOf().createFromParcel(data);
+    }
+
     private static MethodInfo infoOf(Method method) {
         MethodInfo info = methods.get(method);
         if (info == null) {
@@ -524,6 +789,8 @@ public final class AidlParcelCodec {
 
         private final Map<Class<?>, Parcelable.Creator<?>> creators = new HashMap<>();
         private final Map<Class<?>, Method> asInterfaces = new HashMap<>();
+        /** {@code AttributionSource} 的「跳过 enforceCallingUidAndPid」读取器，见 {@link #attributionSourceOf()}。 */
+        private volatile Parcelable.Creator<?> attributionSource;
 
         MethodInfo(Method method) {
             this.method = method;
@@ -561,6 +828,49 @@ public final class AidlParcelCodec {
                 }
             }
             return asInterface.invoke(null, binder);
+        }
+
+        /**
+         * 构造 {@code AttributionSource} 的「跳过校验」通道。
+         *
+         * <p>反射拿到 {@code AttributionSourceState.CREATOR} 与
+         * {@code AttributionSource(AttributionSourceState)} 构造器，把两者包成一个
+         * {@link Parcelable.Creator}：调用方看到的仍然是「从 Parcel 造一个 AttributionSource」，
+         * 但绕过了 {@code enforceCallingUidAndPid()}。构造一次就缓存。</p>
+         */
+        Parcelable.Creator<?> attributionSourceOf() throws Exception {
+            synchronized (creators) {
+                Parcelable.Creator<?> cached = attributionSource;
+                if (cached != null) {
+                    return cached;
+                }
+                final Class<?> sourceClass = Class.forName(ATTRIBUTION_SOURCE);
+                final Class<?> stateClass = Class.forName(ATTRIBUTION_SOURCE + "State");
+                final java.lang.reflect.Constructor<?> ctor =
+                        sourceClass.getConstructor(stateClass);
+                final Object stateCreator = stateClass.getField("CREATOR").get(null);
+                final Method createFromParcel = Parcelable.Creator.class
+                        .getMethod("createFromParcel", Parcel.class);
+                ctor.setAccessible(true);
+                cached = new Parcelable.Creator<Object>() {
+                    @Override
+                    public Object createFromParcel(Parcel source) {
+                        try {
+                            Object state = createFromParcel.invoke(stateCreator, source);
+                            return ctor.newInstance(state);
+                        } catch (Throwable t) {
+                            throw new IllegalStateException("cannot read " + ATTRIBUTION_SOURCE, t);
+                        }
+                    }
+
+                    @Override
+                    public Object[] newArray(int size) {
+                        return new Object[size];
+                    }
+                };
+                attributionSource = cached;
+                return cached;
+            }
         }
     }
 }

@@ -1,107 +1,122 @@
 package xin.micro.blackbox.client.hook.proxies.pm;
 
-import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.content.pm.IShortcutService;
-import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
-import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
- * {@code IShortcutService} 代理（快捷方式 / 固定到桌面）。
+ * {@code IShortcutService}（快捷方式 / 固定到桌面），走 native binder 拦截。
  *
- * <p>原来的实现「全部拦截」——{@code requestPinShortcut}/{@code setDynamicShortcuts}/
- * {@code addDynamicShortcuts} 恒返回 true，{@code createShortcutResultIntent} 恒返回空
- * {@link Intent}；同时 {@code invoke()} 里 {@code replaceAllAppPkg(args)} 会把这个包名改成
- * 宿主包名。两者叠加的后果：</p>
+ * <p>旧实现的策略保留：虚拟包 → 读接口回答「空 / 合理的数值」，写接口回答 true 但<b>不</b>改
+ * 包名；宿主/系统包 → 完全交给真实服务，不拦截。</p>
  *
+ * <p><b>AOSP 16 / rec 的 {@code IShortcutService.aidl} 核对</b>：</p>
  * <ul>
- *   <li>访客调「固定到桌面」看起来成功了（返回 true），实际系统里什么都没建；</li>
- *   <li>{@code createShortcutResultIntent} 返回的 Intent 里没有任何
- *       {@code EXTRA_SHORTCUT_INTENT} / {@code EXTRA_SHORTCUT_ID}，调用方
- *       {@code getParcelableExtra(...)} 拿到 null，常见写法直接 NPE；</li>
- *   <li>读接口（{@code getShortcuts} / {@code getMaxShortcutCountPerActivity} /
- *       {@code isRequestPinItemSupported}）被改写成宿主包名，于是访客拿到的是<b>宿主</b>的
- *       快捷方式数量与配额，长按菜单里显示别的应用的快捷方式。</li>
- * </ul>
- *
- * <p>现在的策略：</p>
- * <ul>
- *   <li>虚拟包 → 读接口回答「空 / 合理的数值」，写接口回答 true 但<b>不</b>改包名（改了也没用，
- *       虚拟包在真实服务里不存在，反而会污染宿主自己的动态快捷方式）；</li>
- *   <li>宿主/系统包 → 完全交给真实服务，不拦截。</li>
+ *   <li>旧代码的 {@code getShortcutConfigActivities}、{@code hasShortcutHostPermission}、
+ *       {@code pinShortcuts} 在该 AIDL 里不存在，不能登记，已丢弃；</li>
+ *   <li>大部分写接口（{@code setDynamicShortcuts}/{@code addDynamicShortcuts}/
+ *       {@code updateShortcuts}/{@code requestPinShortcut}/{@code createShortcutResultIntent}/
+ *       {@code reportShortcutUsed}/{@code remove*}/{@code disableShortcuts}/{@code enableShortcuts}/
+ *       {@code pushDynamicShortcut}/{@code getShortcuts}/{@code getShareTargets}）的声明返回类型
+ *       是 {@code com.android.internal.infra.AndroidFuture}（实现 {@code Parcelable}），所以截断
+ *       值必须包进一个已完成的 future，否则客户端 {@code future.get()} 拿到 null；这里用反射
+ *       调 {@code AndroidFuture.completedFuture(value)}（该 @hide 类不在 android.jar 里）。</li>
  * </ul>
  */
-public class ShortcutManagerStub extends BinderInvocationStub {
+public final class ShortcutManagerStub {
+    private static final String TAG = "ShortcutManagerStub";
+    /** AIDL 的 {@code DESCRIPTOR}。 */
+    private static final String DESCRIPTOR = "android.content.pm.IShortcutService";
+    /** ServiceManager 里的名字（{@code Context.SHORTCUT_SERVICE}）。 */
+    private static final String SERVICE = "shortcut";
 
-    public ShortcutManagerStub() {
-        super(ServiceManager.getService.call(Context.SHORTCUT_SERVICE));
+    private ShortcutManagerStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return IShortcutService.Stub.asInterface.call(
-                ServiceManager.getService.call(Context.SHORTCUT_SERVICE));
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; shortcut hooks stay un-installed");
+            return;
+        }
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            // 读接口：虚拟包没有任何持久化快捷方式，给「空」而不是让真实服务抛
+            // NameNotFoundException / SecurityException。
+            hooks.put("getShortcuts", new EmptySliceIfVirtualHook("getShortcuts"));
+            hooks.put("getShareTargets", new EmptySliceIfVirtualHook("getShareTargets"));
+            hooks.put("hasShareTargets", new ValueIfVirtualHook("hasShareTargets", Boolean.FALSE));
+            // 配额类：给一个不会触发客户端「超出配额」分支的数值。
+            hooks.put("getMaxShortcutCountPerActivity",
+                    new ValueIfVirtualHook("getMaxShortcutCountPerActivity", 15));
+            hooks.put("getRemainingCallCount",
+                    new ValueIfVirtualHook("getRemainingCallCount", Integer.MAX_VALUE));
+            hooks.put("getRateLimitResetTime",
+                    new ValueIfVirtualHook("getRateLimitResetTime", 0L));
+            hooks.put("getIconMaxDimensions",
+                    new ValueIfVirtualHook("getIconMaxDimensions", 96));
+            hooks.put("isRequestPinItemSupported",
+                    new ValueIfVirtualHook("isRequestPinItemSupported", Boolean.TRUE));
+            // 写接口：假装成功（系统里本来就没有虚拟包的快捷方式可写），并且不改包名。
+            hooks.put("requestPinShortcut", new ValueIfVirtualHook(
+                    "requestPinShortcut", futureOf(Boolean.TRUE)));
+            hooks.put("setDynamicShortcuts", new ValueIfVirtualHook(
+                    "setDynamicShortcuts", futureOf(Boolean.TRUE)));
+            hooks.put("addDynamicShortcuts", new ValueIfVirtualHook(
+                    "addDynamicShortcuts", futureOf(Boolean.TRUE)));
+            hooks.put("updateShortcuts", new ValueIfVirtualHook(
+                    "updateShortcuts", futureOf(Boolean.TRUE)));
+            hooks.put("pushDynamicShortcut", new ValueIfVirtualHook(
+                    "pushDynamicShortcut", futureOf(null)));
+            hooks.put("reportShortcutUsed", new ValueIfVirtualHook(
+                    "reportShortcutUsed", futureOf(null)));
+            hooks.put("removeDynamicShortcuts", new ValueIfVirtualHook(
+                    "removeDynamicShortcuts", futureOf(null)));
+            hooks.put("removeAllDynamicShortcuts", new ValueIfVirtualHook(
+                    "removeAllDynamicShortcuts", futureOf(null)));
+            hooks.put("disableShortcuts", new ValueIfVirtualHook(
+                    "disableShortcuts", futureOf(null)));
+            hooks.put("enableShortcuts", new ValueIfVirtualHook(
+                    "enableShortcuts", futureOf(null)));
+            // createShortcutResultIntent：虚拟包返回带最小 extra 的空 Intent（形状正确、内容为空）。
+            hooks.put("createShortcutResultIntent", new CreateShortcutResultIntentHook());
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register shortcut hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.SHORTCUT_SERVICE);
-    }
-
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        // 读接口：虚拟包没有任何持久化快捷方式，给「空」而不是让真实服务抛
-        // NameNotFoundException / SecurityException。
-        addMethodHook(new EmptySliceIfVirtualHook("getShortcuts"));
-        addMethodHook(new EmptySliceIfVirtualHook("getShortcutConfigActivities"));
-        addMethodHook(new EmptySliceIfVirtualHook("getShareTargets"));
-        addMethodHook(new EmptyIfVirtualHook("hasShareTargets", Boolean.FALSE));
-        addMethodHook(new EmptyIfVirtualHook("hasShortcutHostPermission", Boolean.FALSE));
-
-        // 配额类：给一个不会触发客户端「超出配额」分支的数值。
-        addMethodHook(new EmptyIfVirtualHook("getMaxShortcutCountPerActivity", 15));
-        addMethodHook(new EmptyIfVirtualHook("getRemainingCallCount", Integer.MAX_VALUE));
-        addMethodHook(new EmptyIfVirtualHook("getRateLimitResetTime", 0L));
-        addMethodHook(new EmptyIfVirtualHook("getIconMaxDimensions", 96));
-        addMethodHook(new EmptyIfVirtualHook("isRequestPinItemSupported", Boolean.TRUE));
-
-        // 写接口：假装成功（系统里本来就没有虚拟包的快捷方式可写），
-        // 并且不改包名 —— 改了会污染宿主自己的快捷方式。
-        addMethodHook(new ResultStaticMethodHook("requestPinShortcut", Boolean.TRUE));
-        addMethodHook(new ResultStaticMethodHook("setDynamicShortcuts", Boolean.TRUE));
-        addMethodHook(new ResultStaticMethodHook("addDynamicShortcuts", Boolean.TRUE));
-        addMethodHook(new ResultStaticMethodHook("updateShortcuts", Boolean.TRUE));
-        addMethodHook(new ResultStaticMethodHook("pushDynamicShortcut", null));
-        addMethodHook(new ResultStaticMethodHook("reportShortcutUsed", null));
-        addMethodHook(new ResultStaticMethodHook("pinShortcuts", null));
-        addMethodHook(new ResultStaticMethodHook("removeDynamicShortcuts", null));
-        addMethodHook(new ResultStaticMethodHook("removeAllDynamicShortcuts", null));
-        addMethodHook(new ResultStaticMethodHook("disableShortcuts", null));
-        addMethodHook(new ResultStaticMethodHook("enableShortcuts", null));
-        // createShortcutResultIntent 会给调用方写回 EXTRA_SHORTCUT_INTENT / EXTRA_SHORTCUT_ID；
-        // 返回空 Intent 会让调用方拿到 null extra。这里让真实服务去构建（它会按包名找
-        // 快捷方式，虚拟包找不到就返回 null，调用方的既判空分支才是正常路径）。
-        addMethodHook(new CreateShortcutResultIntentHook());
+    /**
+     * 把值包进 {@code AndroidFuture.completedFuture(value)}；老 ROM 上没有 AndroidFuture（这些
+     * 方法的声明返回类型也不是 future）时原样返回。
+     */
+    private static Object futureOf(Object value) {
+        try {
+            final Class<?> futureClass = Class.forName("com.android.internal.infra.AndroidFuture");
+            final Method completedFuture = futureClass.getMethod("completedFuture", Object.class);
+            return completedFuture.invoke(null, value);
+        } catch (Throwable t) {
+            return value;
+        }
     }
 
     /**
      * 该方法的参数字符串里是否有「装着」的虚拟包。
      *
-     * <p>这个服务几乎所有接口的第一个参数都是 {@code callingPackage}（被
-     * {@code ContextFixer} 改成了宿主包名），真正的目标包名在第二个参数。
-     * 所以判断要扫全部 String，而不是只看第一个。</p>
+     * <p>这个服务几乎所有接口的第一个参数都是 {@code callingPackage}（被 {@code ContextFixer}
+     * 改成了宿主包名），真正的目标包名在第二个参数。所以判断要扫全部 String，而不是只看第一个。</p>
      */
     private static boolean targetsVirtualPackage(Object[] args) {
         if (args == null) {
@@ -123,86 +138,90 @@ public class ShortcutManagerStub extends BinderInvocationStub {
         return false;
     }
 
-    /** 虚拟包 → 返回空 {@code ParceledListSlice}；否则交给真实服务。 */
-    static class EmptySliceIfVirtualHook extends MethodHook {
-        private final String name;
-
-        EmptySliceIfVirtualHook(String name) {
-            this.name = name;
-        }
-
-        @Override
-        protected String getMethodName() {
-            return name;
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (targetsVirtualPackage(args)) {
-                return ParceledListSliceCompat.create(Collections.emptyList());
-            }
-            return method.invoke(who, args);
+    private static Object callReal(String method, Object[] args) {
+        try {
+            return NativeCalls.call(SERVICE, method, args);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Error e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
         }
     }
 
-    /** 虚拟包 → 返回给定值；否则交给真实服务。 */
-    static class EmptyIfVirtualHook extends MethodHook {
-        private final String name;
-        private final Object result;
+    /** 虚拟包 → 返回空 {@code ParceledListSlice}（包成 future）；否则问真实服务。 */
+    static final class EmptySliceIfVirtualHook extends BinderMethodHook {
+        private final String method;
 
-        EmptyIfVirtualHook(String name, Object result) {
-            this.name = name;
-            this.result = result;
+        EmptySliceIfVirtualHook(String method) {
+            this.method = method;
         }
 
         @Override
-        protected String getMethodName() {
-            return name;
-        }
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+        protected Object beforeHook(Object[] args) {
             if (targetsVirtualPackage(args)) {
-                return result;
+                return futureOf(ParceledListSliceCompat.create(Collections.emptyList()));
             }
-            return method.invoke(who, args);
+            return callReal(method, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /** 虚拟包 → 返回给定值；否则问真实服务。 */
+    static final class ValueIfVirtualHook extends BinderMethodHook {
+        private final String method;
+        private final Object value;
+
+        ValueIfVirtualHook(String method, Object value) {
+            this.method = method;
+            this.value = value;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (targetsVirtualPackage(args)) {
+                return value;
+            }
+            return callReal(method, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 
     /**
-     * {@code createShortcutResultIntent}：虚拟包没有真实快捷方式，返回带最小 extra 的空 Intent。
-     *
-     * <p>直接把真实服务的结果透传会让虚拟包拿不到任何东西（服务端按包名找不到快捷方式，
-     * 返回 null），而客户端普遍不判空。这里构造一个「形状正确、内容为空」的 Intent。</p>
+     * {@code createShortcutResultIntent}：虚拟包没有真实快捷方式，返回带最小 extra 的空
+     * {@link Intent}（包成 future）；宿主/系统包问真实服务。
      */
-    static class CreateShortcutResultIntentHook extends MethodHook {
+    static final class CreateShortcutResultIntentHook extends BinderMethodHook {
         @Override
-        protected String getMethodName() {
-            return "createShortcutResultIntent";
+        protected Object beforeHook(Object[] args) {
+            if (!targetsVirtualPackage(args)) {
+                return callReal("createShortcutResultIntent", args);
+            }
+            final Intent intent = new Intent();
+            // EXTRA_SHORTCUT_ID 是 createShortcutResultIntent 的唯一约定字段；名字用字面量，
+            // 避免碰到已废弃的 Intent.EXTRA_SHORTCUT_NAME。
+            intent.putExtra(Intent.EXTRA_SHORTCUT_ID, "blackbox-virtual");
+            intent.putExtra("android.intent.extra.shortcut.NAME", guestLabel());
+            return futureOf(intent);
         }
 
         @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!targetsVirtualPackage(args)) {
-                return method.invoke(who, args);
-            }
-            Intent intent = new Intent();
-            // EXTRA_SHORTCUT_ID 是 createShortcutResultIntent 的唯一约定字段（调用方靠它
-            // 把结果和自己的请求对上）；名字用字面量，避免碰到已废弃的
-            // Intent.EXTRA_SHORTCUT_NAME（部分 ROM 的 lint 会把它当错误）。
-            intent.putExtra(Intent.EXTRA_SHORTCUT_ID, "blackbox-virtual");
-            intent.putExtra("android.intent.extra.shortcut.NAME", guestLabel());
-            return intent;
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 
     private static String guestLabel() {
         String pkg = BClient.getVPackageName();
         return pkg != null ? pkg : "virtual";
-    }
-
-    /** 供诊断：当前服务端里的虚拟快捷方式（永远为空，仅保持接口对称）。 */
-    static List<String> virtualShortcutIds() {
-        return new ArrayList<>();
     }
 }

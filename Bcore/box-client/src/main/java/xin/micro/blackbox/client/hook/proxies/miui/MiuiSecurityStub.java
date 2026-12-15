@@ -1,84 +1,119 @@
 package xin.micro.blackbox.client.hook.proxies.miui;
 
 import android.os.IBinder;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ResultStaticMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
 /**
- * Ported from the upstream snapshot's {@code service/IMiuiSecurityManagerProxy}.
+ * MIUI/HyperOS vendor security service ({@code miui.security.SecurityManager})，走 native binder
+ * 拦截。
  *
- * <p>{@code miui.security.SecurityManager} is MIUI/HyperOS's vendor security service. It carries
- * app-privacy status, "running control"/access-control decisions, game mode, wake-up tracking and
- * SMS-blocking checks. BlackBox had no vendor hook for it, so a virtual app on a Xiaomi ROM could be
- * blocked or mis-reported by the host's MIUI state. The interfaces are resolved reflectively, so the
- * stub is a silent no-op on non-MIUI devices (where {@code getWho()} returns {@code null} and
- * {@code ClassInvocationStub} skips injection).</p>
+ * <p>Ported from the upstream snapshot's {@code service/IMiuiSecurityManagerProxy}. The interface
+ * class is resolved at runtime from the binder's descriptor; on non-MIUI ROMs the service is absent
+ * and registration is skipped silently.</p>
+ *
+ * <p><b>描述符来源</b>：vendor 接口，不在 AOSP 源码树里。旧代码用
+ * {@code miui.security.ISecurityManager$Stub}，所以接口名即 {@code miui.security.ISecurityManager}；
+ * 优先用真实 binder 的 {@code getInterfaceDescriptor()} 兜底。</p>
  */
-public class MiuiSecurityStub extends BinderInvocationStub {
+public final class MiuiSecurityStub {
+    private static final String TAG = "MiuiSecurityStub";
+    /** 兜底描述符。 */
+    private static final String FALLBACK_DESCRIPTOR = "miui.security.ISecurityManager";
+    /** ServiceManager 里的名字。 */
+    private static final String SERVICE = "miui.security.SecurityManager";
 
-    public static final String TAG = "MiuiSecurityStub";
-
-    private static final String SERVICE_NAME = "miui.security.SecurityManager";
-
-    public MiuiSecurityStub() {
-        super(ServiceManager.getService.call(SERVICE_NAME));
+    private MiuiSecurityStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(SERVICE_NAME);
-        if (binder == null) {
-            return null;
+    public static void register() {
+        final String descriptor = resolveDescriptor();
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(descriptor);
+        if (interfaceClass == null) {
+            Log.i(TAG, descriptor + " unavailable; MIUI security hooks stay un-installed");
+            return;
         }
         try {
-            Class<?> stubClass = Class.forName("miui.security.ISecurityManager$Stub");
-            Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
-            return asInterface.invoke(null, binder);
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            // Privacy status
+            hooks.put("setAppPrivacyStatus", new ConstantHook(Boolean.TRUE));
+            hooks.put("getAppPrivacyStatus", new ConstantHook(0));
+            // Permission control
+            hooks.put("setAppPermissionControlOpen", new ConstantHook(Boolean.TRUE));
+            hooks.put("isAppPermissionControlOpen", new ConstantHook(Boolean.FALSE));
+            hooks.put("actuallyCheckPermission", new ConstantHook(0));
+            // Wake-up tracking
+            hooks.put("setWakeUpTime", new ConstantHook(Boolean.TRUE));
+            hooks.put("getWakeUpTime", new ConstantHook(0L));
+            hooks.put("setTrackWakeUp", new ConstantHook(Boolean.TRUE));
+            hooks.put("isTrackWakeUp", new ConstantHook(Boolean.FALSE));
+            // Game mode
+            hooks.put("setGameMode", new ConstantHook(Boolean.TRUE));
+            hooks.put("isGameMode", new ConstantHook(Boolean.FALSE));
+            // Notifications / running control / access control
+            hooks.put("pushNewNotification", new ConstantHook(Boolean.TRUE));
+            hooks.put("isAllowStartActivity", new ConstantHook(Boolean.TRUE));
+            hooks.put("setAppRunningControlEnabled", new ConstantHook(Boolean.TRUE));
+            hooks.put("getAppRunningControlEnabled", new ConstantHook(Boolean.FALSE));
+            hooks.put("checkAccessControl", new ConstantHook(Boolean.TRUE));
+            // Icon cache
+            hooks.put("saveIcon", new ConstantHook(Boolean.TRUE));
+            hooks.put("getIcon", new ConstantHook(null, true));
+            // Device / SMS / user id
+            hooks.put("isValidDevice", new ConstantHook(Boolean.TRUE));
+            hooks.put("checkSmsBlocked", new ConstantHook(Boolean.FALSE));
+            hooks.put("setCurrentUserId", new ConstantHook(Boolean.TRUE));
+            hooks.put("getCurrentUserId", new ConstantHook(0));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(descriptor, interfaceClass, hooks));
         } catch (Throwable t) {
-            return null;
+            Log.e(TAG, "unable to register MIUI security hooks", t);
         }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE_NAME);
+    private static String resolveDescriptor() {
+        try {
+            final IBinder binder = NativeCalls.binderOf(SERVICE);
+            if (binder != null) {
+                final String descriptor = binder.getInterfaceDescriptor();
+                if (descriptor != null && !descriptor.isEmpty()) {
+                    return descriptor;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot resolve " + SERVICE + " descriptor", t);
+        }
+        return FALLBACK_DESCRIPTOR;
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        // Privacy status
-        addMethodHook(new ResultStaticMethodHook("setAppPrivacyStatus", true));
-        addMethodHook(new ResultStaticMethodHook("getAppPrivacyStatus", 0));
-        // Permission control
-        addMethodHook(new ResultStaticMethodHook("setAppPermissionControlOpen", true));
-        addMethodHook(new ResultStaticMethodHook("isAppPermissionControlOpen", false));
-        addMethodHook(new ResultStaticMethodHook("actuallyCheckPermission", 0));
-        // Wake-up tracking
-        addMethodHook(new ResultStaticMethodHook("setWakeUpTime", true));
-        addMethodHook(new ResultStaticMethodHook("getWakeUpTime", 0L));
-        addMethodHook(new ResultStaticMethodHook("setTrackWakeUp", true));
-        addMethodHook(new ResultStaticMethodHook("isTrackWakeUp", false));
-        // Game mode
-        addMethodHook(new ResultStaticMethodHook("setGameMode", true));
-        addMethodHook(new ResultStaticMethodHook("isGameMode", false));
-        // Notifications / running control / access control
-        addMethodHook(new ResultStaticMethodHook("pushNewNotification", true));
-        addMethodHook(new ResultStaticMethodHook("isAllowStartActivity", true));
-        addMethodHook(new ResultStaticMethodHook("setAppRunningControlEnabled", true));
-        addMethodHook(new ResultStaticMethodHook("getAppRunningControlEnabled", false));
-        addMethodHook(new ResultStaticMethodHook("checkAccessControl", true));
-        // Icon cache
-        addMethodHook(new ResultStaticMethodHook("saveIcon", true));
-        addMethodHook(new ResultStaticMethodHook("getIcon", null));
-        // Device / SMS / user id
-        addMethodHook(new ResultStaticMethodHook("isValidDevice", true));
-        addMethodHook(new ResultStaticMethodHook("checkSmsBlocked", false));
-        addMethodHook(new ResultStaticMethodHook("setCurrentUserId", true));
-        addMethodHook(new ResultStaticMethodHook("getCurrentUserId", 0));
+    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
+    static final class ConstantHook extends BinderMethodHook {
+        private final Object result;
+        private final boolean interceptNull;
+
+        ConstantHook(Object result) {
+            this(result, false);
+        }
+
+        ConstantHook(Object result, boolean interceptNull) {
+            this.result = result;
+            this.interceptNull = interceptNull;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return result;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return interceptNull;
+        }
     }
 }

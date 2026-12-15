@@ -37,9 +37,9 @@
 
 | 文件 | 职责 |
 |---|---|
-| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(PluginApi)` 里 `System.load(new File(api.getPluginDir(), "lib/arm64-v8a/libkirito.so"))`、调 `native_hello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释；整个 `onLoad` 包 try/catch(Throwable) → 失败 `return false`；`onEvent` 在 `ON_PREPARE_PROXY` 时 `ClassNameCompat.register((Class<?>) args[0], (Class<?>) args[1])`（`Entry.java:30-34`） |
-| `java/com/kirito/plugin/ClassNameCompat.java` | **核心**。用 `LSPlantHook.hookMethod` hook `Class.getName` / `getTypeName` / `getCanonicalName` / `getSimpleName` / `toString`（`ClassNameCompat.java:81-85`），把登记过的动态代理类的名字伪装成被替换的真实类名（`PROXY_NAMES` Map + `spoof`，`ClassNameCompat.java:22-23, 112-138`） |
-| `java/com/kirito/plugin/ObjectCompat.java` | 备用（当前未启用）：hook `Object.getClass` / `Object.toString`，遇 `BinderProxy` 返回其 `getBase()` 的真实 Class / toString，用 `ThreadLocal` 防递归（`ObjectCompat.java:32-94`） |
+| `java/com/kirito/plugin/Entry.java` | 入口 `implements BlackBoxPlugin`。`onLoad(PluginApi)` 里 `System.load(new File(api.getPluginDir(), "lib/arm64-v8a/libkirito.so"))`、调 `native_hello()` 打日志、`ClassNameCompat.install()`，`ObjectCompat.install()` 被注释；整个 `onLoad` 包 try/catch(Throwable) → 失败 `return false`。**`onEvent` 只处理 `AFTER_APPLICATION_CREATE`**（拿 `args[2]` 的访客 `Application` 打日志），不再有 `ON_PREPARE_PROXY` 分支 |
+| `java/com/kirito/plugin/ClassNameCompat.java` | **核心**。用 `LSPlantHook.hookMethod` hook `Class.getName` / `getTypeName` / `getCanonicalName` / `getSimpleName` / `toString`，把登记过的动态代理类的名字伪装成被替换的真实类名（`PROXY_NAMES` Map + `spoof`）。⚠️ `register(Class, Class)` / `register(Class, String)` 现在**没有任何调用方**（原唯一调用点 `ON_PREPARE_PROXY` 事件已删除），`PROXY_NAMES` 运行时为空，伪装逻辑实际是空转 |
+| `java/com/kirito/plugin/ObjectCompat.java` | 备用（当前未启用）：hook `Object.getClass` / `Object.toString`，用 `ThreadLocal` 防递归。原先「遇 `BinderProxy` 返回其 `getBase()` 的真实 Class / toString」的分支已删除（`BinderProxy` 类不存在了），源码里留了说明注释 |
 | `java/com/kirito/plugin/DexKitScanner.java` | DexKit bridge 与查询解析通用工具：`findMethods(Application, FindMethod)` 用访客 `ClassLoader` 把 `MethodData` 解析成反射 `Method`（`DexKitScanner.java:38-68`）；`bridge(...)` 按 APK 路径缓存 `DexKitBridge`（`DexKitScanner.java:79-93`），`release()` 关 bridge（`DexKitScanner.java:71-77`） |
 | `cpp/CMakeLists.txt` | `project(kirito_plugin)`；`get_filename_component(DOBBY_SOURCE_DIR ".../Bcore/box-native/Dobby-latest" ABSOLUTE)` + `add_subdirectory`（`CMakeLists.txt:9-12`）；`add_library(kirito SHARED native-lib.cpp)`、链 `dobby` 与 `log`（`CMakeLists.txt:14-17`） |
 | `cpp/native-lib.cpp` | JNI 入口 `Java_com_kirito_plugin_Entry_native_1hello`（`native-lib.cpp:49-60`）：`install_greeting_hook()` 用 `DobbyHook` 把自身 `plugin_greeting()` 替换为 `hooked_greeting()`，再用 `volatile` 函数指针调用验证 hook 生效；这是**自包含演示**，不是 hook QQ 的函数 |
@@ -64,14 +64,20 @@
 ### 1. 类名伪装（Java / LSPlant）
 
 ```
-ON_PREPARE_PROXY 事件（args[0]=代理 Class, args[1]=真实 Class）
-   └─ Entry.onEvent → ClassNameCompat.register(proxyClass, originalClass)   Entry.java:32-33
+（历史）ON_PREPARE_PROXY 事件（args[0]=代理 Class, args[1]=真实 Class）
+   └─ Entry.onEvent → ClassNameCompat.register(proxyClass, originalClass)
+        ↑ 事件枚举已随 ClassInvocationStub / BinderInvocationStubX 删除，这条链现在是断的
         └─ PROXY_NAMES.put(proxyClass, originalClass.getName())            ClassNameCompat.java:36-67
 Class.getName / getTypeName / getCanonicalName / getSimpleName / toString 被 ClassNameCompat.install()
   hook（LSPlantHook.hookMethod + HookCallback.onHooked）                     ClassNameCompat.java:69-110
    └─ spoof(receiver, kind) 查 PROXY_NAMES，命中则返回伪装字符串，
       否则 handle.invokeOriginal(receiver, args)                            ClassNameCompat.java:97-103, 112-138
 ```
+
+> **现状**：`ClassNameCompat.install()` 仍然会 hook 那五个 `Class` 方法（本身无害），但
+> `PROXY_NAMES` 永远为空 —— 全量 native binder 迁移后项目里不再有 `java.lang.reflect.Proxy`
+> 生成的 `$ProxyN` 类，也就没有「需要伪装成真实类名」的对象。`register()` 保留是因为
+> 未来若有别的插件场景要用，可以自己调；框架不会替它登记。
 
 目的：让 BlackBox 生成的动态代理类「看起来」仍属于系统原本的类，避免访客通过 `getClass().getName()`
 发现 `xin.micro.blackbox...$ProxyN` 而判定被注入。
@@ -169,7 +175,7 @@ gradle/plugin-common.gradle:26
 | 链接 | 内容 |
 |---|---|
 | [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) | Native hook 后端（Dobby / ShadowHook / ByteHook）与页权限处理 |
-| [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) | Java 侧插件 ABI、`ON_PREPARE_PROXY` 派发点、事件 args 约定 |
+| [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) | Java 侧插件 ABI、六个事件与 args 约定 |
 | [plugins/plugin-kirito/src/main/plugin/boxplugin.json](../../../plugins/plugin-kirito/src/main/plugin/boxplugin.json) | 本插件七字段元数据（真实路径带 `src/main/`） |
 | [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | `hasNative` 自动判定、Dobby CMake 参数、compileOnly、不混淆 |
 | [gradle/package-plugin.gradle](../../../gradle/package-plugin.gradle) | `includeNativeLibraries` 时把 `lib/arm64-v8a/` 搬进 zip |

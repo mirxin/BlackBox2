@@ -1,54 +1,65 @@
 package xin.micro.blackbox.client.hook.proxies.view;
 
-import java.lang.reflect.Method;
+import android.util.Log;
 
-import mirror.android.os.ServiceManager;
-import mirror.android.view.IGraphicsStats;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.MethodHook;
+import java.util.HashMap;
+import java.util.Map;
+
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
- * Created by Milk on 4/13/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
+ * Graphics-stats service ({@code graphicsstats})，走 native binder 拦截。
+ *
+ * <p>{@code requestBufferForProcess(String packageName, IGraphicsStatsCallback)}：把第一个包名参数
+ * 换成宿主包名后问真实服务。</p>
  */
-public class GraphicsStatsStub extends BinderInvocationStub {
+public final class GraphicsStatsStub {
+    private static final String TAG = "GraphicsStatsStub";
+    /** AIDL 的 {@code DESCRIPTOR}。 */
+    private static final String DESCRIPTOR = "android.view.IGraphicsStats";
+    /** ServiceManager 里的名字。 */
+    private static final String SERVICE = "graphicsstats";
 
-    public GraphicsStatsStub() {
-        super(ServiceManager.getService.call("graphicsstats"));
+    private GraphicsStatsStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return IGraphicsStats.Stub.asInterface.call(ServiceManager.getService.call("graphicsstats"));
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; graphicsstats hooks stay un-installed");
+            return;
+        }
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("requestBufferForProcess", new RequestBufferForProcessHook());
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register graphicsstats hooks", t);
+        }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService("graphicsstats");
-    }
-
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new RequestBufferForProcess());
-    }
-
-    static class RequestBufferForProcess extends MethodHook {
-
+    static final class RequestBufferForProcessHook extends BinderMethodHook {
         @Override
-        protected String getMethodName() {
-            return "requestBufferForProcess";
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            try {
+                return NativeCalls.call(SERVICE, "requestBufferForProcess", args);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
         }
 
         @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 }

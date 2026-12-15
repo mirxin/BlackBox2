@@ -7,7 +7,6 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import xin.micro.blackbox.client.hook.BinderProxy;
 import xin.micro.blackbox.lsplant.HookCallback;
 import xin.micro.blackbox.lsplant.HookHandle;
 import xin.micro.blackbox.lsplant.LSPlantHook;
@@ -74,9 +73,9 @@ public final class ClassNameCompat {
 
         Log.i(TAG, "install ClassNameCompat, hooking Class name methods");
 
-        // 塞进 ServiceManager.cache / 直接暴露出去的 android.os.Binder 外壳，
-        // 其运行时类名是 xin.micro.blackbox...BinderProxy，同样会露馅。
-        // register(BinderProxy.class, "android.os.BinderProxy");
+        // 说明：旧体系里「塞进 ServiceManager.sCache / 直接暴露出去的 android.os.Binder 外壳」
+        // 是 xin.micro.blackbox.client.hook.BinderProxy，曾打算把它也伪装成 android.os.BinderProxy。
+        // 那套动态代理路线已经整体删除（所有服务改走 native binder 拦截），这个类不存在了。
 
         hookClassNameMethod("getName", Kind.NAME);
         hookClassNameMethod("getTypeName", Kind.TYPE_NAME);

@@ -33,7 +33,7 @@ BlackBox（黑盒）是一款 **Android 应用虚拟化 / 多开引擎**，Virtu
 
 | 平面 | 组件 | 作用 | 事实锚点 |
 |---|---|---|---|
-| Java 层 Hook | `ClassInvocationStub` / `BinderInvocationStub` / `BinderInvocationStubX` + `MethodHook` + `android-mirror` 反射镜像 | 在访客进程里替换 `Instrumentation` / `ClassLoader` / `IBinder`，代理 AMS/PMS 等系统服务 | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/` 下的 `HookManager` / `proxies/` / `delegate/`；`Bcore/android-mirror/` |
+| Java 层 Hook | `NativeBinderRegistry` + `BinderMethodHook` + `hook/binder/NativeBinderInterceptors` + `hook/binder/NativeCalls` + `android-mirror` 反射镜像 | 在访客进程里替换 `Instrumentation` / `ClassLoader`，并按接口描述符在 native 的 `IPCThreadState::transact` 上拦截 AMS/PMS 等全部 62 个系统服务（**无 `java.lang.reflect.Proxy`**） | `Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/` 下的 `HookManager` / `NativeBinderRegistry` / `binder/` / `proxies/` / `delegate/`；`Bcore/box-native/src/main/jni/binder/`；`Bcore/android-mirror/` |
 | Java 隐藏 API | HiddenApiBypass（LSPosed） | `HiddenApiBypass.addHiddenApiExemptions("")` 放开 Android 9+ 隐藏 API 限制 | `Bcore/src/main/java/xin/micro/blackbox/BlackBoxCore.java` 的 `doAttachBaseContext()`；`Bcore/build.gradle` 的 `hiddenApiBypassVersion = '6.2'` |
 | Native inline hook | Dobby（vendored `Dobby-latest`） | inline 补丁 / `DobbyInstrument`（`svc #0` 插桩）；`force_inline` 点的兜底后端 | `Bcore/box-native/src/main/jni/hook/dobby_backend.cpp`；`hook/hook.h` 的 `Hook::kInlineFramework` |
 | Native PLT/GOT hook | ByteHook 1.1.2 | 默认 PLT 后端，改访客 so 的 GOT 槽拦截 libc 调用 | `Bcore/box-native/build.gradle` 的 `com.bytedance:bytehook:1.1.2`；`hook/hook.h` 的 `Hook::kPltFramework = PltFramework::kBytehook` |
@@ -78,4 +78,4 @@ BlackBox（黑盒）是一款 **Android 应用虚拟化 / 多开引擎**，Virtu
 | [../../../Bcore/module.md](../../../Bcore/module.md) | 模块依赖分层（含「以 build.gradle 为准」说明） |
 | [../../../AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) | 系统级知识库（§1 项目是什么 / §4 native / §8 变更） |
 | [../../../DEVELOPER.md](../../../DEVELOPER.md) | 必须遵守的两条（io 同步、lsplant 限制、无 java space 事实） |
-| [../../../doc/plugin_ai.md](../../../doc/plugin_ai.md) | 插件系统需求与 `boxplugin.json` 示例 |
+| [../../doc/plugin_ai.md](../../doc/plugin_ai.md) | 插件系统需求与 `boxplugin.json` 示例 |

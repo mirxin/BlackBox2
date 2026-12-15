@@ -63,7 +63,7 @@
 `ProcessType`（`Bcore/box-share/src/main/java/xin/micro/blackbox/share/model/ProcessType.java:6`，
 `enum`）三值 `Server` / `BAppClient` / `Main`。**整个框架的分流都靠它**：
 `BlackBoxCore.doAttachBaseContext()`（[01-core-entry.md](./01-core-entry.md)）、
-`HookManager.init()`、`MethodHook.isEnable()`、`BinderMethodHook.isEnable()` 都读同一个
+`HookManager.init()`、`BinderMethodHook.isEnable()` 都读同一个
 `isVirtualProcess()`，保证「宿主 / 服务端不装、不启用访客 Hook」。
 
 #### ③ `ProviderCall` —— 跨进程 ContentProvider 调用的唯一通道
@@ -173,7 +173,7 @@ Cached Apps Freezer（见 [02-server.md](./02-server.md) 的守护说明）。
   `BUserHandle.getUserId(Process.myUid())`（`BUserHandle.java:208`），编译坑见
   [04-hook-proxies.md](./04-hook-proxies.md) §3.5。
 - **进程判定只有一个真源**：不要自己比对进程名字符串，统一 `ProcessCore.isVirtualProcess()` /
-  `isMainProcess()` / `isServerProcess()`；Hook 的 `MethodHook.isEnable()` 也依赖它。
+  `isMainProcess()` / `isServerProcess()`；Hook 的 `BinderMethodHook.isEnable()` 也依赖它。
 - **`ProviderCall.callSafely` 默认 5 次重试**：不要把它当「一次同步调用」用，失败返回 null 要判空；
   `ServicesMain` 收到 `DeadObjectException` 才 `invalidate()` 重取。
 - **`ServicesNames` 10 个常量 ≠ 全部可用**：`ACCOUNT_MANAGER` / `V_SERVICE` 未注册进

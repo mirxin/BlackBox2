@@ -18,7 +18,8 @@
 - **Stub 组件**：`stub/` 下的 Activity/Service/ContentProvider/JobService/BroadcastReceiver
   是宿主 manifest 里声明的占位组件的**类定义**（声明在 `:Bcore`，见 [Bcore.md](./Bcore.md)）。
 - **插件事件派发**：插件 ABI 已搬到 `Bcore/box-share/.../share/plugins/`（加载点是 `ProcessCore.init()`），
-  本模块只 import 并在 `BClient` / `ClassInvocationStub` / `BinderInvocationStubX` 里派发事件。
+  本模块只 import 并在 `BClient` / `delegate/AppInstrumentation` 里派发事件
+  （原先 `ClassInvocationStub` / `BinderInvocationStubX` 里的 `ON_PREPARE_PROXY` 派发点已删除）。
 - **管理器门面**：`managers/` 下的 `BxxxManager` 是访客侧调用服务端 Binder 的门面。
 
 ### build.gradle 关键开关
@@ -42,23 +43,32 @@
 | `config/DeviceConfig.java` | 设备伪装配置（型号、指纹等） |
 | `BClient.java` | 访客客户端 Binder（`IBClient` 实现） |
 | `ClientMain.java` | **访客进程入口**（见下「初始化顺序」） |
-| `hook/HookManager.java`、`IInjectHook.java`、`MethodHook.java`、`ClassInvocationStub.java`、`BinderInvocationStub.java`、`BinderInvocationStubX.java`、`BinderMethodHook.java`、`BinderProxy.java`、`InvocationBridgeBinder.java` | Hook 框架核心：注入接口、方法 Hook、类/Binder 调用桩、动态代理 |
-| `hook/base/`（`*MethodHook.java`、`README.md`，约 14 个） | 可复用的方法 Hook 基类：`ReplaceCallingPkgMethodHook`、`ReplaceLastUidMethodHook`、`StaticMethodHook`、`AllFilesAccess*Hook` 等 |
-| `hook/delegate/`（`AppInstrumentation`、`InstrumentationDelegate`、`ActivityLifecycleDelegate`、`ContentProviderDelegate`、`ServiceConnectionDelegate`、`ServiceConnectionStubX`） | 替换 `Instrumentation` / `Activity` 生命周期 / ContentProvider / ServiceConnection |
+| `hook/HookManager.java`、`IInjectHook.java`、`NativeBinderInterceptor.java`、`NativeBinderRegistry.java`、`BinderMethodHook.java`、`AidlParcelCodec.java` | Hook 框架核心：注入器收集（只剩 6 个非 binder 注入器）、native 拦截的 Java 半边、唯一的 hook 基类、AIDL 编解码 |
+| `hook/binder/NativeBinderInterceptors.java`、`hook/binder/NativeCalls.java` | 62 个服务 stub 的统一登记处（`install()`）+ ask-real 唯一入口（`call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf`） |
+| `hook/delegate/`（`AppInstrumentation`、`InstrumentationDelegate`、`ActivityLifecycleDelegate`、`ContentProviderDelegate`、`ServiceConnectionStubX`） | 替换 `Instrumentation` / `Activity` 生命周期 / ContentProvider / ServiceConnection（`ServiceConnectionStubX` 是 `IServiceConnection.Stub` 真实子类） |
 | `hook/env/`（`VirtualRuntime`、`ClientSystemEnv`） | 访客运行期环境（Runtime、系统环境） |
 | `hook/fixer/`（`ActivityFixer`、`ContextFixer`） | Activity / Context 修正（包名、资源等） |
 | `hook/provider/`（`FileProvider`、`FileProviderHandler`） | 文件 Provider 的 Hook |
-| `hook/proxies/`（**约 50 个系统服务子目录**，一个服务一个 Stub） | `am/ActivityManagerStub`、`pm/PackageManagerStub`（走 native binder 拦截，非 `BinderInvocationStub` 继承者）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明 |
+| `hook/proxies/`（**49 个系统服务子目录**，一个服务一个 Stub，共 62 个 `register()`） | 全部是 `public final class XxxStub { public static void register() }` + `NativeBinderRegistry.register(...)`：`am/ActivityManagerStub`、`pm/PackageManagerStub`（**范本**）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明。`system/`（`LockSettingsStub` / `SystemUpdateStub` / `WifiScannerStub`）、`global/PermissionCacheCompat`、`app/HCallbackStub` 是仅剩的 `IInjectHook` |
 | `managers/`（`BAccountManager`、`BActivityManager`、`BJobManager`、`BLinkManager`、`BlackManager`、`BLocationManager`、`BNotificationManager`、`BPackageManager`、`BStorageManager`、`BUserManager`、`ServicesMain`） | 访客侧各系统服务门面，`BlackManager` 基类，`ServicesMain` 汇聚 |
 | `record/service/ServiceRecord.java` | 服务记录 |
 | `stub/`（`StubActivity`、`StubService`、`StubContentProvider`、`StubJobService`、`StubBroadcastReceiver`、`StubManifest`、`ClientServiceManager`、`ClientJobServiceManager`、`record/*`、`stub-readme.md`） | 占位组件类 + 名字格式化（`StubManifest.FREE_COUNT=100`）+ 客户端 Service/Job 管理 + 记录类 |
 | `utils/`（`AllFilesAccess`、`AppCompatCompat`、`MethodParameterUtils`） | 访客侧工具 |
 
+> **已删除**（全量 native binder 迁移）：`hook/MethodHook.java`、`hook/ClassInvocationStub.java`、
+> `hook/BinderInvocationStub.java`、`hook/BinderInvocationStubX.java`、`hook/BinderProxy.java`、
+> `hook/InvocationBridgeBinder.java`、`hook/base/`（整目录，约 14 个 `*MethodHook`）、
+> `hook/delegate/ServiceConnectionDelegate.java`、`proxies/libcore/OsStub.java`、
+> `proxies/vm/WindowManagerStub.java`、`proxies/context/providers/VContentProvider.java`。
+> 替代关系：`BinderMethodHook` + `NativeBinderRegistry`（拦截）、`NativeCalls`（ask-real）、
+> `MethodParameterUtils`（参数改写）、`ProviderCallBridge`（provider 真实 Binder 外壳）。
+
 > 插件 ABI（`BlackBoxPlugin` / `PluginApi` / `PluginDescriptor` / `PluginEvent` / `PluginManager` /
 > `PluginUiPage` / `PluginHost`）**已不在本模块**，搬到了 `Bcore/box-share/src/main/java/xin/micro/blackbox/share/plugins/`：
 > 加载点从 `ClientMain` 移到了 `ProcessCore.init()`，而 `ProcessCore` 在 `box-share` 里。本模块只保留
-> 事件**派发**（`BClient` / `ClassInvocationStub` / `BinderInvocationStubX` 里 import
-> `xin.micro.blackbox.share.plugins.*`）。Xposed 也不再是 `box-client` 的依赖 ——
+> 事件**派发**（`BClient` 与 `delegate/AppInstrumentation` 里 import
+> `xin.micro.blackbox.share.plugins.*`；`ClassInvocationStub` / `BinderInvocationStubX` 的派发点已删除）。
+> Xposed 也不再是 `box-client` 的依赖 ——
 > 它是 `plugins/plugin-xposed` 插件。
 
 > 注意 `StubManifest.java` 实际在 `client/` 根下（`xin/micro/blackbox/client/StubManifest.java`），

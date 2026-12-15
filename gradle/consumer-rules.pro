@@ -5,7 +5,6 @@
 # 插件侧又按这些类型做 instanceof 判定，名字一改就全部失效。
 -keep class xin.micro.blackbox.share.plugins.** { *; }
 -keep class xin.micro.blackbox.lsplant.** { *; }
--keep class xin.micro.blackbox.client.hook.BinderProxy { *; }
 
 # native binder 拦截：native 侧（box-native/src/main/jni/binder/binder_java.c）按
 # 类名 + 方法名 + 方法签名三者硬编码调用 NativeBinderInterceptor.onTransact，
@@ -16,7 +15,14 @@
 -keep class xin.micro.blackbox.client.hook.NativeBinderInterceptor { *; }
 -keep class xin.micro.blackbox.client.hook.NativeBinderRegistry { *; }
 -keep class xin.micro.blackbox.client.hook.NativeBinderRegistry$Interface { *; }
+# NativeBinderInterceptors 按类名/方法名逐个调 `XxxStub.register()`，并且它本身由
+# NativeBinderInterceptor.onTransact → NativeBinderRegistry 路径引用；整个 binder 子包保留。
+# 另外：全部服务 stub 的 hook 类（在 proxies.* 下的 `BinderMethodHook` 子类）带 ThreadLocal
+# 状态、按 `returnsNullResult()` 覆写判定，R8 合并/改名字会破坏 `beforeHook` 的覆写关系 ——
+# 因此保留所有 `BinderMethodHook` 子类的实现。`-keep members` 会连带影响不到 hook 实例的
+# 布局，所以直接按「保留 hook 子类」的粒度来做。
 -keep class xin.micro.blackbox.client.hook.binder.** { *; }
+-keep class * extends xin.micro.blackbox.client.hook.BinderMethodHook { *; }
 # IPackageManager 的 native 拦截登记：`PackageManagerStub.register()` 里构造了约 64 个
 # hook 实例并交给 NativeBinderRegistry；R8 把带 state 的 hook 类（VirtualOnlyHook /
 # ReplaceFirstPkgHook 等）合并或改名会破坏 `ThreadLocal` 判定与 `beforeHook` 的覆写关系。

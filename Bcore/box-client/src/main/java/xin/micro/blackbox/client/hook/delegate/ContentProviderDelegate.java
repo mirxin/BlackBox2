@@ -5,7 +5,6 @@ import android.os.Build;
 import android.os.IInterface;
 import android.util.ArrayMap;
 
-import java.lang.reflect.Proxy;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -57,20 +56,24 @@ public class ContentProviderDelegate {
             iInterface = IActivityManager.ContentProviderHolder.provider.get(holder);
         }
 
-        if (iInterface instanceof Proxy)
+        if (ContentProviderStub.isWrapped(iInterface))
             return;
         // 说明：这里曾经有一个 ContentProviderDelegate 自己的 hook 化实现（构造器 +
         // getWho/inject/invoke/isBadEnv，整段继承 BinderInvocationStub），后来被下面这
         // 套 wrapper 取代了——真正的包名/AttributionSource 替换逻辑已经全部搬进
         // ContentProviderStub 和 SettingsProviderStub。那段代码一直是注释状态，
         // 现在确认不再恢复，已直接删除，避免误导后来人以为有第二套实现。
+        //
+        // 迁移后 wrapper 不再是 reflect.Proxy，而是真实 Binder 外壳（ProviderCallBridge），
+        // 所以去重判定从 `instanceof Proxy` 改成 ContentProviderStub.isWrapped(...) ——
+        // 它看 asBinder() 是不是 ProviderCallBridge，两种 provider 包装都算。
         IInterface vContentProvider;
         switch (auth) {
             case "settings":
-                vContentProvider = new SettingsProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
+                vContentProvider = SettingsProviderStub.wrap(iInterface, ProcessCore.getInstance().getHostPackageName());
                 break;
             default:
-                vContentProvider = new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName());
+                vContentProvider = ContentProviderStub.wrap(iInterface, ProcessCore.getInstance().getHostPackageName());
                 break;
         }
         if (BuildCompat.isOreo()) {
@@ -98,9 +101,9 @@ public class ContentProviderDelegate {
                 final IInterface iInterface = ActivityThread.ProviderClientRecordP.mProvider.get(value);
                 // 与 update() 保持一致：已经是我们自己的代理就不要再包一层，否则每次
                 // init 都会在 Proxy 外面再套一个 Proxy，调用链越走越长。
-                if (iInterface instanceof Proxy)
+                if (ContentProviderStub.isWrapped(iInterface))
                     continue;
-                ActivityThread.ProviderClientRecordP.mProvider.set(value, new ContentProviderStub().wrapper(iInterface, ProcessCore.getInstance().getHostPackageName()));
+                ActivityThread.ProviderClientRecordP.mProvider.set(value, ContentProviderStub.wrap(iInterface, ProcessCore.getInstance().getHostPackageName()));
                 ActivityThread.ProviderClientRecordP.mNames.set(value, new String[]{providerName});
             }
         }

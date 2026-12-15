@@ -1,15 +1,6 @@
 package xin.micro.blackbox.client.hook.proxies.context.providers;
 
-import android.os.Build;
 import android.os.IInterface;
-import android.os.Process;
-
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-
-import xin.micro.blackbox.client.hook.ClassInvocationStub;
-import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/8/21.
@@ -18,151 +9,49 @@ import xin.micro.blackbox.utils.Slog;
  * 丶　つ０
  * しーＪ
  * 此处无Bug
+ *
+ * <p>内容提供者身份改写的静态入口。</p>
+ *
+ * <p>旧实现是 {@code ClassInvocationStub}：用 {@code java.lang.reflect.Proxy} 包一层真实
+ * provider，在 {@code invoke} 里改 {@code AttributionSource}/{@code callingPkg} 再转发。
+ * 迁移后（契约 §7.2）改成<b>纯工具类 + 真实 Binder 外壳</b>：
+ * {@link #wrap(IInterface, String)} 把真实 provider 交给 {@link ProviderCallBridge}，由它在
+ * {@code onTransact} 里改写身份首参并转发。整条链路没有动态代理对象。</p>
+ *
+ * <p>签名 {@code wrap(IInterface, String): IInterface} 是批次 E
+ * （{@code ActivityManagerStub.getContentProvider} 的 {@code ContentProviderWrapper}）
+ * 按此<b>逐字反射</b>调用的，不能改。</p>
  */
-public class ContentProviderStub extends ClassInvocationStub implements VContentProvider {
+public final class ContentProviderStub {
+
     public static final String TAG = "ContentProviderStub";
-    private IInterface base;
 
-    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
-        base = contentProviderProxy;
-        injectHook();
-        return (IInterface) getProxyInvocation();
+    private ContentProviderStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return base;
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-
-    }
-
-    @Override
-    protected void onBindMethod() {
-
-    }
-
-    @Override
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        if ("asBinder".equals(method.getName())) {
-            return method.invoke(base, args);
-        }
-        
-        if (args != null && args.length > 0) {
-            // Android 12+ (API 31+) 使用 AttributionSource 代替简单的包名字符串
-            if (Build.VERSION.SDK_INT >= 31) {
-                replaceAttributionSource(args);
-            } else {
-                // 低版本 Android 直接替换包名字符串
-                if (args[0] instanceof String) {
-                    args[0] = ProcessCore.getInstance().getHostPackageName();
-                }
-            }
-        }
-        
-        try {
-            return method.invoke(base, args);
-        } catch (Throwable e) {
-            Throwable cause = e.getCause();
-            if (cause != null) {
-                throw cause;
-            }
-            throw e;
-        }
-    }
-
-    
     /**
-     * 替换 AttributionSource 中的包名和 UID 为宿主应用的值
-     * Android 12+ 引入了 AttributionSource 来验证调用者身份
+     * 把真实 provider 包成「调用身份换成宿主」的代理。
+     *
+     * @param provider        真实 provider（{@code ContentProviderHolder.provider} /
+     *                        {@code ProviderClientRecord.mProvider} /
+     *                        {@code ContentProviderClient.mContentProvider}）
+     * @param hostPackageName 宿主包名；null 时只改 uid 不改包名
+     * @return 可直接赋给 {@code IContentProvider} 字段的对象；provider 为 null 时返回 null；
+     *         包装失败时返回原 provider（保证功能不退化）
      */
-    private void replaceAttributionSource(Object[] args) {
-        if (args == null || args.length == 0) return;
-        
-        for (int i = 0; i < args.length; i++) {
-            Object arg = args[i];
-            if (arg == null) continue;
-            
-            String className = arg.getClass().getName();
-            if ("android.content.AttributionSource".equals(className)) {
-                try {
-                    // 获取 AttributionSourceState 字段
-                    Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
-                    stateField.setAccessible(true);
-                    Object state = stateField.get(arg);
-                    
-                    if (state != null) {
-                        // 修改 uid 为宿主应用的 uid
-                        Field uidField = state.getClass().getDeclaredField("uid");
-                        uidField.setAccessible(true);
-                        uidField.setInt(state, Process.myUid());
-                        
-                        // 修改 packageName 为宿主应用的包名
-                        Field pkgField = state.getClass().getDeclaredField("packageName");
-                        pkgField.setAccessible(true);
-                        pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
-                        
-                        // 递归处理 next AttributionSource（如果存在链式调用）
-                        try {
-                            Field nextField = state.getClass().getDeclaredField("next");
-                            nextField.setAccessible(true);
-                            Object nextState = nextField.get(state);
-                            if (nextState != null) {
-                                replaceAttributionSourceState(nextState);
-                            }
-                        } catch (NoSuchFieldException ignored) {
-                        }
-                    }
-                } catch (Exception e) {
-                    Slog.e(TAG, "Failed to replace AttributionSource: " + e.getMessage());
-                }
-                break;
-            }
-        }
+    public static IInterface wrap(IInterface provider, String hostPackageName) {
+        return ProviderCallBridge.wrap(provider, hostPackageName, false);
     }
-    
+
     /**
-     * 递归替换 AttributionSourceState 中的身份信息
+     * 该 provider 是否已被本工具类包装过。
+     *
+     * <p>{@code ContentProviderDelegate} 原先用 {@code iInterface instanceof Proxy} 去重；
+     * 现在是真实 Binder 外壳，判定改成看 {@code asBinder()} 是不是
+     * {@link ProviderCallBridge}。重复包装虽已被 {@link ProviderCallBridge#wrap} 自身挡住，
+     * 但调用方显式判断可以避免无意义调用。</p>
      */
-    private void replaceAttributionSourceState(Object state) {
-    if (state == null) return;
-
-    // 处理数组情况：AttributionSourceState.next 是数组类型
-    if (state.getClass().isArray()) {
-        Object[] array = (Object[]) state;
-        for (Object item : array) {
-            if (item != null) {
-                replaceAttributionSourceState(item);
-            }
-        }
-        return;
+    public static boolean isWrapped(IInterface provider) {
+        return ProviderCallBridge.isWrapped(provider);
     }
-
-    try {
-        // 修改 uid
-        Field uidField = state.getClass().getDeclaredField("uid");
-        uidField.setAccessible(true);
-        uidField.setInt(state, Process.myUid());
-
-        // 修改 packageName
-        Field pkgField = state.getClass().getDeclaredField("packageName");
-        pkgField.setAccessible(true);
-        pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
-
-        // 递归处理 next
-        try {
-            Field nextField = state.getClass().getDeclaredField("next");
-            nextField.setAccessible(true);
-            Object nextState = nextField.get(state);
-            if (nextState != null) {
-                replaceAttributionSourceState(nextState);
-            }
-        } catch (NoSuchFieldException ignored) {
-        }
-    } catch (Exception e) {
-        Slog.e(TAG, "Failed to replace AttributionSourceState: " + e.getMessage());
-    }
-}
 }

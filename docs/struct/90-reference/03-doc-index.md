@@ -47,8 +47,8 @@
 | [README.md](../20-java/README.md) | Java 层导航：入口→服务端→Hook→Stub→插件→共享 |
 | [01-core-entry.md](../20-java/01-core-entry.md) | `BlackBoxCore` / `BClient` 等框架入口与启动分支 |
 | [02-server.md](../20-java/02-server.md) | `:black` 里各 `BxxxManagerService` 服务端 |
-| [03-hook-framework.md](../20-java/03-hook-framework.md) | `IInjectHook` / `HookManager` / `ClassInvocationStub` / `MethodHook` |
-| [04-hook-proxies.md](../20-java/04-hook-proxies.md) | `proxies/` 各系统服务代理、Binder 编解码、CheckJNI 硬规则 |
+| [03-hook-framework.md](../20-java/03-hook-framework.md) | `IInjectHook` / `HookManager`（6 个注入器）/ `NativeBinderRegistry` / `BinderMethodHook` / `NativeCalls` / CheckJNI 硬规则 |
+| [04-hook-proxies.md](../20-java/04-hook-proxies.md) | `proxies/` 各系统服务 `register()` 范式、Binder 编解码、服务 hook 现状 |
 | [05-stub-components.md](../20-java/05-stub-components.md) | StubActivity/Service/Provider/Job/Receiver 占位组件 |
 | [06-plugin-system.md](../20-java/06-plugin-system.md) | 插件 ABI、加载、启停、事件派发 |
 | [07-share-layer.md](../20-java/07-share-layer.md) | `box-share` 共享实体 / AIDL / 路径映射 |
@@ -105,14 +105,14 @@
 
 | 文档 | 一句话主题 |
 |---|---|
-| [`doc/AboutLaunchApk2.md`](../../../doc/AboutLaunchApk2.md) | 启动访客 App 的完整调用栈 |
-| [`doc/AboutLaunchApk.md`](../../../doc/AboutLaunchApk.md) | App 启动流程（ActivityStack 视角） |
-| [`doc/Hooks_AboutBinder.md`](../../../doc/Hooks_AboutBinder.md) | Binder 代理与 PackageManager native 签名问题排查 |
-| [`doc/Hooks_About.md`](../../../doc/Hooks_About.md) | Hook 框架早期笔记 |
-| [`doc/plugin_ai.md`](../../../doc/plugin_ai.md) | 插件系统需求与 `boxplugin.json` 示例 |
-| [`doc/proxyX-readme.md`](../../../doc/proxyX-readme.md) | `proxyX`（`BinderInvocationStubX`）说明 |
-| [`doc/README_UESLESS.md`](../../../doc/README_UESLESS.md) | 自述「没用的 readme」，历史占位 |
-| [`doc/Server_manager-readme.md`](../../../doc/Server_manager-readme.md) | 服务端 manager 设计（含 mermaid 图） |
+| [`doc/AboutLaunchApk2.md`](../../doc/AboutLaunchApk2.md) | 启动访客 App 的完整调用栈 |
+| [`doc/AboutLaunchApk.md`](../../doc/AboutLaunchApk.md) | App 启动流程（ActivityStack 视角） |
+| [`doc/Hooks_AboutBinder.md`](../../doc/Hooks_AboutBinder.md) | Binder 代理与 PackageManager native 签名问题排查 |
+| [`doc/Hooks_About.md`](../../doc/Hooks_About.md) | Hook 框架早期笔记 |
+| [`doc/plugin_ai.md`](../../doc/plugin_ai.md) | 插件系统需求与 `boxplugin.json` 示例 |
+| [`doc/proxyX-readme.md`](../../doc/proxyX-readme.md) | `proxyX`（`BinderInvocationStubX`）说明 —— **已删除的类，本文仅存档** |
+| [`doc/README_UESLESS.md`](../../doc/README_UESLESS.md) | 自述「没用的 readme」，历史占位 |
+| [`doc/Server_manager-readme.md`](../../doc/Server_manager-readme.md) | 服务端 manager 设计（含 mermaid 图） |
 | [`docs/link.md`](../../link.md) | Native link service 完整设计：架构/协议/身份解析/共享内存/生命周期/排查/限制 |
 | [`Bcore/module.md`](../../../Bcore/module.md) | 模块依赖分层（已标注「以 build.gradle 为准」、`:main` 待实现层不存在） |
 | [`Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md`](../../../Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md) | box-native Java 侧（`VMCore`）与 native 库入口说明 |
@@ -149,7 +149,7 @@
 | **新人** | [00-overview/README.md](../00-overview/README.md) → [00-overview/02-architecture.md](../00-overview/02-architecture.md) → [00-overview/03-process-model.md](../00-overview/03-process-model.md) → [10-modules/README.md](../10-modules/README.md) → [50-guides/01-launch-flow.md](../50-guides/01-launch-flow.md) |
 | **Java 框架开发** | [20-java/README.md](../20-java/README.md) → [20-java/03-hook-framework.md](../20-java/03-hook-framework.md) → [20-java/04-hook-proxies.md](../20-java/04-hook-proxies.md) → [50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) → [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) §3 |
 | **Native 开发** | [30-native/README.md](../30-native/README.md) → [30-native/01-overview.md](../30-native/01-overview.md) → [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) → [30-native/03-io-redirect.md](../30-native/03-io-redirect.md) → [`docs/link.md`](../../link.md) |
-| **插件作者** | [40-plugins/README.md](../40-plugins/README.md) → [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) → [40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md) → [`doc/plugin_ai.md`](../../../doc/plugin_ai.md) → [`plugins/plugin-example/README.md`](../../../plugins/plugin-example/README.md) |
+| **插件作者** | [40-plugins/README.md](../40-plugins/README.md) → [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) → [40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md) → [`doc/plugin_ai.md`](../../doc/plugin_ai.md) → [`plugins/plugin-example/README.md`](../../../plugins/plugin-example/README.md) |
 | **排障**（崩溃 / 检测 / 路径问题） | [50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) → [30-native/04-hide.md](../30-native/04-hide.md)（检测）→ [30-native/06-crc.md](../30-native/06-crc.md)（完整性检测）→ [30-native/03-io-redirect.md](../30-native/03-io-redirect.md)（路径）→ [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) §5 / §8 |
 
 > 崩溃先区分 Java 还是 native：Java 侧典型是 `java.lang.reflect.Proxy` 的 CheckJNI abort

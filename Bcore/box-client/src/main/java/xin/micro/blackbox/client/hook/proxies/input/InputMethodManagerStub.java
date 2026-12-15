@@ -1,82 +1,130 @@
 package xin.micro.blackbox.client.hook.proxies.input;
 
-import android.content.Context;
-import android.os.IInterface;
+import android.util.Log;
 import android.view.inputmethod.EditorInfo;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.view.inputmethod.InputMethodManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceLastUserIdMethodHook;
-import xin.micro.blackbox.client.hook.base.StaticMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.input.InputMethodManagerStub} and
- * {@code MethodProxies}.
+ * 输入法服务（{@code IInputMethodManager}），走 native binder 拦截。
  *
- * <p>Fixes the user id for input-method enumeration and forces the package name in
- * {@link EditorInfo} to the host package.</p>
+ * <p>Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.input.InputMethodManagerStub}
+ * 与其 {@code MethodProxies}。除了把 user id 改成宿主用户，还要把 {@link EditorInfo} 里的
+ * {@code packageName} 换成宿主包名 —— 否则系统按访客包名去查输入法的候选/学习数据时对不上，
+ * 部分 ROM 上输入法会直接不响应。</p>
+ *
+ * <h3>迁移时删掉的东西</h3>
+ * <ul>
+ *   <li>{@code InputMethodManager.mService.set(imm, proxy)}：不再往系统单例里写反射代理。
+ *       那个字段现在装的是<b>真实</b> {@code IInputMethodManager}，拦截发生在更下面的
+ *       {@code IPCThreadState::transact}（见 {@code AGENTS_MEMORY} §3.3 的 CheckJNI 分析）。</li>
+ *   <li>{@code replaceSystemService(Context.INPUT_METHOD_SERVICE)}：同理不再需要换
+ *       {@code ServiceManager.sCache} 里的条目。</li>
+ *   <li>{@code getWho()} 里那两条「从 {@code InputMethodManager.mService} 抠真实服务」的兜底：
+ *       新模型根本不需要预先拿到服务对象。</li>
+ * </ul>
  */
-public class InputMethodManagerStub extends BinderInvocationStub {
+public final class InputMethodManagerStub {
+    private static final String TAG = "InputMethodManagerStub";
+    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 {@code IInputMethodManager.aidl}。 */
+    private static final String DESCRIPTOR = "com.android.internal.view.IInputMethodManager";
+    /** {@code ServiceManager} 里的名字（{@code Context.INPUT_METHOD_SERVICE}）。 */
+    private static final String SERVICE = "input_method";
 
-    public InputMethodManagerStub() {
-        super(ServiceManager.getService.call(Context.INPUT_METHOD_SERVICE));
+    private InputMethodManagerStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IInterface service = null;
-        Object imm = ProcessCore.getInstance().getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null && InputMethodManager.mService != null) {
-            service = InputMethodManager.mService.get(imm);
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; input-method hooks stay un-installed");
+            return;
         }
-        if (service == null && IInputMethodManagerStubAvailable()) {
-            service = mirror.com.android.internal.view.IInputMethodManager.Stub.asInterface
-                    .call(ServiceManager.getService.call(Context.INPUT_METHOD_SERVICE));
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("getInputMethodList", new ReplaceLastUserIdHook("getInputMethodList"));
+            hooks.put("getEnabledInputMethodList",
+                    new ReplaceLastUserIdHook("getEnabledInputMethodList"));
+            hooks.put("startInputOrWindowGainedFocus",
+                    new EditorInfoPkgHook("startInputOrWindowGainedFocus"));
+            hooks.put("startInput", new EditorInfoPkgHook("startInput"));
+            hooks.put("windowGainedFocus", new EditorInfoPkgHook("windowGainedFocus"));
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register input-method hooks", t);
         }
-        return service;
     }
 
-    private static boolean IInputMethodManagerStubAvailable() {
-        return mirror.com.android.internal.view.IInputMethodManager.Stub.asInterface != null;
-    }
+    /** 把最后一个 Integer 参数（userId）从访客 uid 改成宿主的。 */
+    static final class ReplaceLastUserIdHook extends BinderMethodHook {
+        private final String method;
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        Object imm = ProcessCore.getInstance().getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null && InputMethodManager.mService != null) {
-            InputMethodManager.mService.set(imm, (IInterface) proxyInvocation);
-        }
-        replaceSystemService(Context.INPUT_METHOD_SERVICE);
-    }
-
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new ReplaceLastUserIdMethodHook("getInputMethodList"));
-        addMethodHook(new ReplaceLastUserIdMethodHook("getEnabledInputMethodList"));
-        addMethodHook(new StartInputOrWindowGainedFocus("startInputOrWindowGainedFocus"));
-        addMethodHook(new StartInputOrWindowGainedFocus("startInput"));
-        addMethodHook(new StartInputOrWindowGainedFocus("windowGainedFocus"));
-    }
-
-    private static final class StartInputOrWindowGainedFocus extends StaticMethodHook {
-        private StartInputOrWindowGainedFocus(String name) {
-            super(name);
+        ReplaceLastUserIdHook(String method) {
+            this.method = method;
         }
 
         @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int editorInfoIndex = MethodParameterUtils.getIndex(args, EditorInfo.class);
-            if (editorInfoIndex != -1 && args[editorInfoIndex] instanceof EditorInfo) {
-                ((EditorInfo) args[editorInfoIndex]).packageName =
-                        ProcessCore.getInstance().getHostPackageName();
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceLastUserId(args);
+            final Object result = NativeCalls.callQuietly(SERVICE, method, args);
+            // 改写之后必须认领：否则 native 会把<b>未改写</b>的原始参数再转发一遍，改写白做。
+            // 这两个方法都返回 List，null 也是合法答案，所以用 ThreadLocal 区分「代问过了」
+            // 与「不拦截」（契约 §6.1）。
+            if (result == null) {
+                claimed.set(Boolean.TRUE);
             }
-            return super.hook(who, method, args);
+            return result;
+        }
+
+        private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();
+
+        @Override
+        protected boolean returnsNullResult() {
+            final Boolean hit = claimed.get();
+            claimed.remove();
+            return Boolean.TRUE.equals(hit);
+        }
+    }
+
+    /** 把参数里 {@link EditorInfo} 的 {@code packageName} 换成宿主包名，再问真实服务。 */
+    static final class EditorInfoPkgHook extends BinderMethodHook {
+        private final String method;
+        private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();
+
+        EditorInfoPkgHook(String method) {
+            this.method = method;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            claimed.remove();
+            final int index = MethodParameterUtils.getIndex(args, EditorInfo.class);
+            if (index == -1 || !(args[index] instanceof EditorInfo)) {
+                // 没有 EditorInfo 参数：没什么可改的，不认领，原样转发。
+                return null;
+            }
+            ((EditorInfo) args[index]).packageName =
+                    ProcessCore.getInstance().getHostPackageName();
+            final Object result = NativeCalls.callQuietly(SERVICE, method, args);
+            if (result == null) {
+                claimed.set(Boolean.TRUE);
+            }
+            return result;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            final Boolean hit = claimed.get();
+            claimed.remove();
+            return Boolean.TRUE.equals(hit);
         }
     }
 }

@@ -1,64 +1,83 @@
 package xin.micro.blackbox.client.hook.proxies.battery_stats;
 
-import android.content.Context;
-import android.os.IInterface;
-import android.os.health.SystemHealthManager;
+import android.os.Process;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import mirror.com.android.internal.app.IBatteryStats;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.ReplaceLastUidMethodHook;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.server.user.BUserHandle;
 
 /**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.battery_stats.BatteryStatsHub}.
+ * Battery-stats service ({@code batterystats})，走 native binder 拦截。
  *
- * <p>Battery-stats service. {@code takeUidSnapshot} needs the BATTERY_STATS permission, so a vapp
- * would get a {@link SecurityException}; the hook rewrites the uid and returns {@code null}
- * instead of crashing.</p>
+ * <p>Ported from VirtualBox {@code
+ * com.fun.vbox.client.hook.proxies.battery_stats.BatteryStatsHub}. {@code takeUidSnapshot} needs
+ * the BATTERY_STATS permission, so a vapp would get a {@code SecurityException}; the hook rewrites
+ * the uid and returns {@code null} instead of crashing.</p>
+ *
+ * <p>迁移后不再写 {@code ServiceManager.sCache}，也不再反射写
+ * {@code SystemHealthManager.mBatteryStats}。</p>
  */
-public class BatteryStatsHub extends BinderInvocationStub {
+public final class BatteryStatsHub {
+    private static final String TAG = "BatteryStatsHub";
+    /** AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.app} 包下）。 */
+    private static final String DESCRIPTOR = "com.android.internal.app.IBatteryStats";
+    /** ServiceManager 里的名字。 */
+    private static final String SERVICE = "batterystats";
 
-    private static final String SERVICE_NAME = "batterystats";
-
-    public BatteryStatsHub() {
-        super(ServiceManager.getService.call(SERVICE_NAME));
+    private BatteryStatsHub() {
     }
 
-    @Override
-    protected Object getWho() {
-        return IBatteryStats.Stub.asInterface.call(ServiceManager.getService.call(SERVICE_NAME));
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE_NAME);
-        if (mirror.android.os.health.SystemHealthManager.mBatteryStats != null) {
-            SystemHealthManager manager = (SystemHealthManager)
-                    ProcessCore.getInstance().getContext().getSystemService(Context.SYSTEM_HEALTH_SERVICE);
-            try {
-                mirror.android.os.health.SystemHealthManager.mBatteryStats.set(manager, (IInterface) proxyInvocation);
-            } catch (Throwable e) {
-                // ignore
-            }
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; battery stats hooks stay un-installed");
+            return;
+        }
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("takeUidSnapshot", new TakeUidSnapshotHook());
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register battery stats hooks", t);
         }
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        // android.permission.BATTERY_STATS needs a system app
-        addMethodHook(new ReplaceLastUidMethodHook("takeUidSnapshot") {
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                try {
-                    return super.hook(who, method, args);
-                } catch (Throwable e) {
-                    return null;
+    /**
+     * {@code takeUidSnapshot(int uid)}：把虚拟 uid 改写成宿主 uid 后问真实服务；真实服务抛异常
+     * （典型是 {@code SecurityException}）时返回 {@code null}，不让异常冒到访客进程。
+     *
+     * <p>旧实现靠 {@code ReplaceLastUidMethodHook} 只改最后一个 Integer；这里保留同样的判据，
+     * 并始终认领（{@code returnsNullResult} 为 true，避免降级返回 null 时 native 又转发原始
+     * 参数再抛一次）。</p>
+     */
+    static final class TakeUidSnapshotHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (args != null) {
+                for (int i = args.length - 1; i >= 0; i--) {
+                    if (args[i] instanceof Integer) {
+                        int uid = (int) args[i];
+                        if (uid == BClient.getVuid()
+                                || uid == BUserHandle.getAppId(Process.myUid())) {
+                            args[i] = Process.myUid();
+                        }
+                        break;
+                    }
                 }
             }
-        });
+            return NativeCalls.callQuietly(SERVICE, "takeUidSnapshot", args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
     }
 }

@@ -51,15 +51,32 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 | 规则 | 原因 | 违反后果 |
 |---|---|---|
 | **禁止**把 `java.lang.reflect.Proxy` 形式的接口对象交给 native/JNI 调用方：包括写进 `IActivityManagerSingleton`、`ServiceManager.sCache`、`queryLocalInterface()` 的返回值，或当作 AIDL 接口参数/字段跨进程/跨 JNI 传递 | `asBinder()` 是真 binder，但对象本身是 Proxy 壳；native 侧 `CallXxxMethodV` 会走上述 `GetShorty()` 错配 | `JNI DETECTED ERROR IN APPLICATION: the return type of CallIntMethodV does not match ...` → `Runtime aborting...` → SIGABRT/SIGSEGV，进程直接死 |
-| **必须**用「dex 定义的真实类」做系统 AIDL 代理：`Xxx$Stub.asInterface(new Binder(...))`（或 `new Xxx$Stub.Proxy(binder)`），hook 放在自建 Binder 的 `onTransact` 里 | 真实类的方法索引与其 dex cache 一致，`GetShorty()` 不会错配 | 用 Proxy 壳替代即触发上一条的 abort |
+| **必须**用「dex 定义的真实类」做系统 AIDL 代理：`Xxx$Stub.asInterface(new Binder(...))`（或 `new Xxx$Stub.Proxy(binder)`）。**现行架构下这条由 `IPCThreadState::transact` 拦截自动满足** —— 调用方拿到的永远是系统原本那个 `Stub$Proxy`；只有 `ServiceConnectionStubX` / `ProviderCallBridge` 这类必须被序列化跨进程的对象才需要自己写真实 `Binder` 子类 | 真实类的方法索引与其 dex cache 一致，`GetShorty()` 不会错配 | 用 Proxy 壳替代即触发上一条的 abort |
 | **只有**「纯 Java 调用方、且不会被 native 反射调用」的路径才可用 Java Proxy | native 反射是唯一触发条件；纯 Java 调用不经过 `CheckMethodAndSig` 这条路径 | 把「纯 Java 可用」误推广到「写进单例/sCache/queryLocalInterface」，等于埋一颗只在 native 调到时才炸的雷 |
 
-**修复模板（已落地，0.7.84）**：
+**现行做法（全量 native binder 迁移完成后）**：
 
-- `InvocationBridgeBinder extends Binder`（`Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/InvocationBridgeBinder.java:44`，`public final class InvocationBridgeBinder extends Binder`）：构造 `(IBinder target, ClassInvocationStub stub, Object base)`（`:55`）；反射扫 `TRANSACTION_*` 常量建 code→方法名表；`onTransact`（`:114`）命中已注册且 `isEnable()` 的 Hook 时本地 `enforceInterface` + decode 参数 + `stub.invoke(null, method, args)` + `reply.writeNoException()` + 按声明返回类型回写；否则 `data.setDataPosition(0)` 走 `forward(...)`（`:148`）原样 `target.transact`。解码长度不符/异常一律退化为转发（只丢 hook 不崩）。
-- `ActivityManagerStub.createProxyInvocation`（`Bcore/box-client/src/main/java/xin/micro/blackbox/client/hook/proxies/am/ActivityManagerStub.java:95`，知识库记 `:94`）→ `Class.forName("android.app.IActivityManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, bridge)`（`:106-114`），失败回退 `super.createProxyInvocation(base)`（`:122`）。
-- `ClassInvocationStub` 为此新增 `createProxyInvocation(Object)`（`:51`）工厂与 `getMethodHookFor(String)`（`:58`）；`injectHook`（`:67`）→ `getWho` → `createProxyInvocation`（`:82`）→ `ON_PREPARE_PROXY` → `inject` → `onBindMethod`。
-- 已迁移样板：`ActivityTaskManagerStub` 已从 `BinderInvocationStub` 改为 `ClassInvocationStub` + `InvocationBridgeBinder`。
+- **规则 C 已结构性满足**：拦截发生在 native 的 `IPCThreadState::transact` 上，调用方拿到的始终是
+  系统原本那个真实 `Xxx$Stub$Proxy`，框架在 native 侧就地写好 reply 并返回 `NO_ERROR`。
+  整条链路上**没有** `java.lang.reflect.Proxy` 对象需要规避 —— 不是靠编码纪律，是靠架构。
+  见 [30-native/10-binder-interception.md](../30-native/10-binder-interception.md)。
+- **写新服务 hook 的方式**：`public final class XxxStub { public static void register() }` +
+  `NativeBinderRegistry.register(new Interface(DESCRIPTOR, interfaceClass, hooks[, outParams]))`，
+  由 `hook/binder/NativeBinderInterceptors.install()` 统一调起。**不要**再造代理对象、
+  不要 `addInjector`、不要写 `ServiceManager.sCache`。
+- **仍然是「真实 Binder 子类」的两处**（因为对象必须被序列化跨进程，不能是 Proxy）：
+  `delegate/ServiceConnectionStubX`（`IServiceConnection.Stub` 真实子类）与
+  `proxies/context/providers/ProviderCallBridge`（`extends Binder`，由
+  `ContentProviderNative.asInterface` 包出真实 `ContentProviderProxy`）。它们符合规则 2。
+- **已删除**（相关的旧「修复模板」全部作废）：`InvocationBridgeBinder`、`ClassInvocationStub`、
+  `BinderInvocationStub`、`BinderInvocationStubX`、`BinderProxy`、`MethodHook`、`hook/base/**`、
+  `proxies/libcore/OsStub`、`proxies/vm/WindowManagerStub`、
+  `proxies/context/providers/VContentProvider`、`hook/delegate/ServiceConnectionDelegate`、
+  mirror 的 `IServiceConnectionBaklava` / `IServiceConnectionO`、`PluginEvent.ON_PREPARE_PROXY`。
+  旧做法（`InvocationBridgeBinder` 在 `onTransact` 里 `enforceInterface` + `decodeArgs` +
+  `ClassInvocationStub.invoke` + 回写 / 未命中 `forward()`，`ActivityManagerStub` 与
+  `ActivityTaskManagerStub` 覆写 `createProxyInvocation()` 暴露 `Xxx$Stub$Proxy`）
+  只作历史记录，**不能照着写新代码**。
 
 ### D. 插件三铁律（§3.6）
 
@@ -118,7 +135,7 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 
 | 风险 / 规则 | 原因（机制） | 现状 / 违反后果 |
 |---|---|---|
-| `BinderInvocationStub`（legacy，`queryLocalInterface()` 返回 reflect.Proxy）仍被**约 60 个次要服务**继承 | 这些服务不会被 native 直接调用，暂不迁移；`ActivityTaskManagerStub` 已改 `ClassInvocationStub`+`InvocationBridgeBinder`；`BinderInvocationStubX`（PM 那套）**已随 `IPackageManager` 迁到 native 拦截而删除** | 别以为「全项目已无 Proxy」；一旦某个次要服务被 native 调到，仍会触发 §C 的 abort。迁法见 `30-native/10-binder-interception.md` 与 `proxies/pm/PackageManagerStub` |
+| ~~`BinderInvocationStub` 仍被约 60 个次要服务继承~~ **已消除** | 全量 native binder 迁移完成：62 个服务 stub 全部改成 `register()` + `NativeBinderRegistry`，`BinderInvocationStub` / `ClassInvocationStub` / `BinderInvocationStubX` / `InvocationBridgeBinder` / `BinderProxy` / `MethodHook` 与 `hook/base/**` 全部删除 | 项目里已不存在 `java.lang.reflect.Proxy` 形式的接口对象，§C 的 abort 链路不再成立。**新增服务时**仍必须走 `register()` 范式（见 `30-native/10-binder-interception.md` 与 `proxies/pm/PackageManagerStub`），别把 Proxy 写法带回来 |
 | 重复安装同一 `(symbol, callee)` **不去重** | `box::Hook::install()` 直接返回 `bool`，没有安装记录表（曾声称的 `g_install_records` 从未存在，`InstallResult` 的 `duplicate`/`conflict` 已删除） | 会静默再登记一条 ByteHook 任务（不改 GOT，只在回调报 `GOT_VERIFY` 失败）；当前 io 表无重复项，**别以为去重已生效** |
 | release 首次真正走 R8（0.8.00）**需回归** | 首次启用混淆，多处字符串反射/JNI 查找 | 必测：宿主启动、插件加载（`boxplugin.json *EntryClass`）、`StubActivity`/`Service`/`ContentProvider` 跳转、mirror 层取隐藏 API、app 自定义 View inflate |
 | io hook 表 79 → 100 条**未经真机回归** | 扩张后未验证 | 重点看 `mount`/`chroot`/`quota`、`mktemp` 家族、`scandir` 自实现、`statvfs` 字段转换 |

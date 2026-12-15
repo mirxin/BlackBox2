@@ -4,7 +4,6 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.client.hook.BinderProxy;
 import xin.micro.blackbox.lsplant.HookCallback;
 import xin.micro.blackbox.lsplant.HookHandle;
 import xin.micro.blackbox.lsplant.LSPlantHook;
@@ -45,9 +44,9 @@ public final class ObjectCompat {
                     inHook.set(Boolean.TRUE);
                     try {
                         Object thisObj = receiver;
-                        if (thisObj.getClass() == BinderProxy.class) {
-                            return ((BinderProxy) thisObj).getBase().getClass();
-                        }
+                        // 说明：旧实现此处判 `thisObj.getClass() == BinderProxy.class` 后返回
+                        // BinderProxy.getBase() 的真实 Class。BinderProxy 已随动态代理体系整体
+                        // 删除（所有服务改走 native binder 拦截，不再生成该类），故只剩原始逻辑。
                         return handle.invokeOriginal(thisObj, args);
                     } finally {
                         inHook.remove();
@@ -76,11 +75,7 @@ public final class ObjectCompat {
                     inHook.set(Boolean.TRUE);
                     try {
                         Object thisObj = receiver;
-                        if (thisObj.getClass() == BinderProxy.class) {
-                            Object base = ((BinderProxy) thisObj).getBase();
-                            // 直接调用真实对象的 toString()，得到与系统原版一致的字符串
-                            return base.toString();
-                        }
+                        // 同上：BinderProxy 已删除，不再有需要剥离外壳的对象。
                         return handle.invokeOriginal(thisObj, args);
                     } finally {
                         inHook.remove();

@@ -1,60 +1,91 @@
 package xin.micro.blackbox.client.hook.proxies.view;
 
 import android.os.IBinder;
+import android.util.Log;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
-import mirror.android.os.ServiceManager;
-import xin.micro.blackbox.client.hook.BinderInvocationStub;
-import xin.micro.blackbox.client.hook.base.StaticMethodHook;
+import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
 /**
- * Ported from the upstream snapshot's {@code service/ISensitiveContentProtectionManagerProxy}.
+ * Android 14+ sensitive-content protection service（{@code
+ * sensitive_content_protection_service}），走 native binder 拦截。
  *
- * <p>Android 14+ added {@code sensitive_content_protection_service}. The only entry point,
- * {@code setSensitiveContentProtection}, carries the requesting package; a virtual app would send
- * its own package name and be rejected. The hook rewrites any installed virtual package argument to
- * the host package.</p>
+ * <p>Ported from the upstream snapshot's {@code
+ * service/ISensitiveContentProtectionManagerProxy}. The only entry point,
+ * {@code setSensitiveContentProtection}, carries the requesting package; rewrite any installed
+ * virtual package argument to the host package.</p>
+ *
+ * <p><b>描述符来源</b>：AOSP 16 里这个接口不在 {@code frameworks/base} 的 .aidl 树里（vendor 分区
+ * 实现），所以运行期用 {@link NativeCalls#binderOf(String)} 取真实 binder 的
+ * {@code getInterfaceDescriptor()}；拿不到时退回旧代码里 {@code $Stub} 类名对应的接口名
+ * {@code android.view.ISensitiveContentProtectionManager}。</p>
  */
-public class SensitiveContentProtectionStub extends BinderInvocationStub {
+public final class SensitiveContentProtectionStub {
+    private static final String TAG = "SensitiveContentProtectionStub";
+    /** 兜底描述符（旧代码用 {@code android.view.ISensitiveContentProtectionManager$Stub}）。 */
+    private static final String FALLBACK_DESCRIPTOR =
+            "android.view.ISensitiveContentProtectionManager";
+    /** ServiceManager 里的名字。 */
+    private static final String SERVICE = "sensitive_content_protection_service";
 
-    private static final String SERVICE_NAME = "sensitive_content_protection_service";
-    private static final String STUB_CLASS = "android.view.ISensitiveContentProtectionManager$Stub";
-
-    public SensitiveContentProtectionStub() {
-        super(ServiceManager.getService.call(SERVICE_NAME));
+    private SensitiveContentProtectionStub() {
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder binder = ServiceManager.getService.call(SERVICE_NAME);
-        if (binder == null) {
-            return null;
+    public static void register() {
+        final String descriptor = resolveDescriptor();
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(descriptor);
+        if (interfaceClass == null) {
+            Log.w(TAG, descriptor + " unavailable; sensitive content hooks stay un-installed");
+            return;
         }
         try {
-            Class<?> stubClass = Class.forName(STUB_CLASS);
-            Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
-            return asInterface.invoke(null, binder);
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            hooks.put("setSensitiveContentProtection", new SetHook());
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(descriptor, interfaceClass, hooks));
         } catch (Throwable t) {
-            return null;
+            Log.e(TAG, "unable to register sensitive content hooks", t);
         }
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(SERVICE_NAME);
+    private static String resolveDescriptor() {
+        try {
+            final IBinder binder = NativeCalls.binderOf(SERVICE);
+            if (binder != null) {
+                final String descriptor = binder.getInterfaceDescriptor();
+                if (descriptor != null && !descriptor.isEmpty()) {
+                    return descriptor;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot resolve " + SERVICE + " descriptor", t);
+        }
+        return FALLBACK_DESCRIPTOR;
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
-        addMethodHook(new StaticMethodHook("setSensitiveContentProtection") {
-            @Override
-            protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-                MethodParameterUtils.replaceAllAppPkg(args);
-                return super.hook(who, method, args);
+    static final class SetHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceAllAppPkg(args);
+            try {
+                return NativeCalls.call(SERVICE, "setSensitiveContentProtection", args);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
             }
-        });
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
     }
 }

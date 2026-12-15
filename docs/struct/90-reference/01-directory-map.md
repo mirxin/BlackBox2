@@ -66,7 +66,7 @@ BlackBox-Main/                         # 仓库根
 │   ├── AboutLaunchApk.md              # App 启动流程（ActivityStack 视角）
 │   ├── Hooks_About.md                 # Hook 框架笔记
 │   ├── Hooks_AboutBinder.md           # Binder 代理 / PackageManager native 签名问题
-│   ├── proxyX-readme.md               # proxyX（BinderInvocationStubX）说明
+│   ├── proxyX-readme.md               # proxyX（BinderInvocationStubX）说明（已删类，仅存档）
 │   ├── plugin_ai.md                   # 插件系统需求与 boxplugin.json 示例
 │   ├── Server_manager-readme.md       # 服务端 manager 设计（mermaid 图）
 │   └── README_UESLESS.md              # 自述「没用的 readme」
