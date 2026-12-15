@@ -48,7 +48,7 @@ ActivityTaskManager）、`context/providers/`（ContentProvider 桥接）、`not
 |---|---|---|
 | `pm/PackageManagerStub` | `public final class` + `static register()` | `IPackageManager` 的全部 hook（约 64 个方法）。类名沿用旧 `PackageManagerStub`，实现由原 `LitePackageManagerStub` 迁来，是全部 stub 的**范本**，见 [../30-native/10-binder-interception.md](../30-native/10-binder-interception.md) |
 | `pm/LauncherAppsStub` | `static register()` | `ILauncherApps`：桌面看到的「已安装应用」列表、图标是否可用 |
-| `pm/ShortcutManagerStub` | `static register()` | `IShortcutService`：快捷方式读写与配额（N_MR1+ 才登记） |
+| `pm/ShortcutManagerStub` | `static register()` | `IShortcutService`：快捷方式读写与配额。返回值的交付形态（直接返回 / 返回 `AndroidFuture` / 回填末参 `AndroidFuture`）按接口实际签名反射判定，见 [../30-native/10-binder-interception.md](../30-native/10-binder-interception.md) |
 
 > 已删除：`LitePackageManagerStub`（旧 `BinderInvocationStubX` 实现）、旧的 `@Deprecated`
 > `PackageManagerStub` 空壳、`ReplaceBinderHooks` / `ResultBinderHook`。

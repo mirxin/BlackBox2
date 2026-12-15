@@ -16,6 +16,11 @@ public class ParceledListSliceCompat {
 		return method != null && method.getReturnType() == ParceledListSlice.TYPE;
 	}
 
+	/** {@code type} 是否就是 {@code ParceledListSlice}（返回值编码时用来补切片）。 */
+	public static boolean isParceledListSliceType(Class<?> type) {
+		return type != null && type == ParceledListSlice.TYPE;
+	}
+
 	public static boolean isParceledListSlice(Object obj) {
 		return obj != null && obj.getClass() == ParceledListSlice.TYPE;
 	}

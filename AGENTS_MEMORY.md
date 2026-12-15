@@ -2082,6 +2082,25 @@ proxy、不需要改 `sCache`。一次拦截同时覆盖同步与 oneway（onewa
     `new ComponentName(null, "")` 曾在这里直接 NPE，整个 device_policy 的 hook 一个都没登记上）。
     固定返回值要用「每次 `beforeHook` 现取」的 Hook 子类（`VirtualPackageComponentHook` /
     `VirtualPackageNameHook`），不能把值在注册期算好塞进 `ConstantHook`。
+22. **返回值的「交付形态」要按接口实际签名判定，不能按版本写死**（`ShortcutManagerStub`）：
+    AIDL 返回值在版本间来回改。`IShortcutService` 的 `getShortcuts`/`getShareTargets`：8~11 与
+    13~17 返回 `ParceledListSlice`，**只有 12** 返回 `AndroidFuture`；`requestPinShortcut`/
+    `createShortcutResultIntent`：8~11 与 16+ 直接返回 boolean/Intent，12 返回 `AndroidFuture`，
+    **13~15 是 void + 末参 `in AndroidFuture<T> ret`**。`ShortcutManagerStub.ShortcutHook` 用
+    `modeOf(Method)` 反射签名分三种交付：DIRECT / FUTURE_RETURN（`completedFuture`）/ FUTURE_PARAM
+    （调末参 future 的 `complete(value)`，返回 void；泛型实参是 String 时先把值转 String，否则
+    13~15 的 `Boolean.parseBoolean(getFutureOrThrow(ret))` 会 checkcast 崩）。**一律 `futureOf()`
+    在 16 上会把 `AndroidFuture` 按 `ParceledListSlice` 写进 reply**：客户端把 future 的 done/failed
+    标志当成列表长度与类名读，`readParcelableCreator` 返回 null，崩在
+    `BaseParceledListSlice.readCreator`（见 §5.1B）。
+23. **codec 写 reply 前必须校验运行时类型与声明类型兼容**（`AidlParcelCodec.writeParcelable` /
+    `writeOutArg`）：客户端是按方法声明的 CREATOR 去解 Parcelable 的，类型不符就是读坏数据
+    （轻则 null、重则 NPE）。不符时抛 `IllegalArgumentException`，由 dispatch 把异常写回；
+    **绝不能静默写一个「差不多」的对象**。
+24. **hook 已经执行过之后，写 reply 失败不能退回转发**（`NativeBinderRegistry.Interface.dispatch`）：
+    转发原始事务 = 重复执行一次（ask-real 的副作用已发生）。写 reply / 写异常失败一律
+    `return HANDLED`（先 `reply.setDataSize(0); setDataPosition(0)` 清掉半截内容再写异常），
+    这条事务就此结束。
 
 **排查**：`NativeBinderInterceptor.dumpStats()` 打 `{transacts, parsed, matched, intercepted}`。
 `transacts` 不涨 = hook 没装上；`parsed < transacts` = 多数事务不是 AIDL 信封（正常）；
@@ -2135,6 +2154,17 @@ window -- window ... has already been added`，说明 `addToDisplayAsUser` 被**
    `mWindowMap.containsKey(client)` → `ADD_DUPLICATE_ADD`。
 修复：见 §4.10 第 18、19、20 条（decodeArgs 严格拒绝长度不符 + 指针推进校验；
 WindowSessionStub 按平台反射签名选方向表；ask-real 失败改为抛异常而不是返回 null）。
+
+### 5.1B `BaseParceledListSlice.readCreator` NPE（Android 16 QPR2，访客初始化快捷方式时崩）
+现象：访客进程（`initialize-shortcuts` 线程，GMS games 调 `ShortcutManager.getDynamicShortcuts()`）
+崩在 `BaseParceledListSlice.readCreator:138` 的 `creator.createFromParcel` —— `creator` 是 null；
+上游是 `IShortcutService$Stub$Proxy.getShortcuts` → `readTypedObject` → `ParceledListSlice$1`。
+根因：`ShortcutManagerStub` 不管方法签名，虚拟包一律返回 `futureOf(...)`（`AndroidFuture`）。
+16 上 `getShortcuts` 声明返回 `ParceledListSlice`，codec 按声明类型把 `AndroidFuture` 写进 reply
+（`writeToParcel` 写 done/failed 两个 boolean），客户端按 `ParceledListSlice` 解：done=1 被当成
+列表长度 1，failed=0 被当成元素类名（`readString16` 读到 null）→ `readParcelableCreator` 返回
+null → NPE。修复：见 §4.10 第 22~24 条（按签名分 DIRECT/FUTURE_RETURN/FUTURE_PARAM；
+codec 校验运行时类型与声明类型兼容；hook 执行后写 reply 失败不退回转发）。
 
 ### 5.2 独立原生崩溃（与框架 hook 无直接关系，需符号）
 - `cn.kuwo.player:service` 的 `libp2p.so` SIGABRT（TP2P native），无 Java 帧。

@@ -276,6 +276,33 @@ grantInputChannel 在 12→17 之间反复改过（11 参→8 参、out 参数�
 `getParameterTypes()`，按参数个数（`relayout` 10 参时再按 `WindowRelayoutResult` 的位置区分）
 选表，**认不出的签名不登记该方法的 hook**（少一个 hook 可以接受，把参数读错绝不可以）。
 
+### 返回值的交付形态
+
+同样随版本变，且**不止「返回什么类型」还有「怎么交付」**。`IShortcutService` 是典型：
+`getShortcuts` 在 8~11 / 13~17 返回 `ParceledListSlice`，只有 12 返回 `AndroidFuture`；
+`requestPinShortcut` / `createShortcutResultIntent` 在 13~15 是 `void` + 末参
+`in AndroidFuture<T> ret`。`ShortcutManagerStub` 用 `modeOf(Method)` 反射签名分三种：
+
+| 模式 | 判定 | 交付方式 |
+|---|---|---|
+| `DIRECT` | 声明返回就是值本身（含 `void`） | 直接返回 |
+| `FUTURE_RETURN` | 声明返回 `AndroidFuture`（12） | `AndroidFuture.completedFuture(value)` |
+| `FUTURE_PARAM` | `void` + 末参是 `AndroidFuture`（13~15） | 调末参 future 的 `complete(value)`，方法返回 void |
+
+末参 future 的泛型实参是 `String` 时要先把值转 String（13~15 的
+`Boolean.parseBoolean(getFutureOrThrow(ret))` 会 checkcast）。
+
+**两条硬规则**（Android 16 QPR2 踩过，见 `AGENTS_MEMORY` §5.1B）：
+
+1. **codec 写 reply 前校验运行时类型与声明类型兼容**（`writeParcelable` / `writeOutArg`）。
+   客户端按声明的 CREATOR 解析 Parcelable，类型不符就是读坏数据：把 `AndroidFuture` 按
+   `ParceledListSlice` 写进 reply 时，客户端把 future 的 done/failed 标志当成列表长度与元素
+   类名读，`readParcelableCreator` 返回 null，崩在 `BaseParceledListSlice.readCreator`。
+   不符就抛 `IllegalArgumentException`，由 dispatch 写回异常。
+2. **hook 执行过之后写 reply 失败不能退回转发**（`Interface.dispatch`）。转发原始事务等于重复
+   执行一次（ask-real 的副作用已经发生）。写 reply / 写异常失败一律 `HANDLED`，先清掉半截
+   reply（`setDataSize(0)` + `setDataPosition(0)`）再写异常。
+
 已确认带 out/inout 的接口（逐条对照过 `IXxx.aidl`）：
 
 | 接口 | 方法 | out 参数 |

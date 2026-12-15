@@ -533,7 +533,7 @@ public final class AidlParcelCodec {
             return;
         }
         if (Parcelable.class.isAssignableFrom(type)) {
-            writeParcelable(reply, result);
+            writeParcelable(reply, type, result);
             return;
         }
         // 未知类型：保持旧行为，写 readValue 的对称编码。
@@ -567,12 +567,20 @@ public final class AidlParcelCodec {
             return;
         }
         if (Parcelable.class.isAssignableFrom(type)) {
-            if (value instanceof Parcelable) {
-                reply.writeInt(1);
-                ((Parcelable) value).writeToParcel(reply, flags);
-            } else {
+            if (value == null) {
                 reply.writeInt(0);
+                return;
             }
+            final Parcelable parcelable = coerceParcelable(type, value);
+            if (parcelable == null) {
+                // 运行时类型与声明类型不符时不能硬写：客户端会按声明的 CREATOR 去读
+                // writeToParcel 的内容，读到的是另一套字段布局 —— 轻则 null，重则
+                // 在 readParcelableCreator / readFromParcel 里 NPE。
+                throw new IllegalArgumentException("out arg type mismatch: declared "
+                        + type.getName() + ", actual " + value.getClass().getName());
+            }
+            reply.writeInt(1);
+            parcelable.writeToParcel(reply, flags);
             return;
         }
         if (type == IBinder.class) {
@@ -643,6 +651,21 @@ public final class AidlParcelCodec {
             reply.writeDoubleArray((double[]) result);
         } else if (Parcelable.class.isAssignableFrom(component)) {
             // AIDL 对 Parcelable 数组（含 out 参数）同样传 PARCELABLE_WRITE_RETURN_VALUE。
+            if (result != null) {
+                if (!(result instanceof Parcelable[])) {
+                    throw new IllegalArgumentException("array type mismatch: declared "
+                            + component.getName() + "[], actual " + result.getClass().getName());
+                }
+                for (Object item : (Parcelable[]) result) {
+                    if (item != null && !component.isInstance(item)) {
+                        // 数组元素与声明组件类型不符：客户端按组件类型的 CREATOR 逐项解析，
+                        // 类型不符会读坏（与 writeParcelable 同一个理由）。
+                        throw new IllegalArgumentException("array element type mismatch: "
+                                + "declared " + component.getName() + ", actual "
+                                + item.getClass().getName());
+                    }
+                }
+            }
             reply.writeTypedArray((Parcelable[]) result, RETURN_VALUE);
         } else {
             reply.writeArray((Object[]) result);
@@ -671,27 +694,46 @@ public final class AidlParcelCodec {
         }
     }
 
-    private static void writeParcelable(Parcel reply, Object result) throws Exception {
+    private static void writeParcelable(Parcel reply, Class<?> declaredType, Object result)
+            throws Exception {
         if (result == null) {
             reply.writeInt(0);
             return;
         }
-        if (!(result instanceof Parcelable)) {
-            // 声明 Parcelable 但 hook 给了 List（例如 ParceledListSlice）：补一层切片，
-            // 比写个类型不符的对象安全得多。
-            if (result instanceof List) {
-                Object slice = ParceledListSliceCompat.create((List<?>) result);
-                if (slice instanceof Parcelable) {
-                    reply.writeInt(1);
-                    ((Parcelable) slice).writeToParcel(reply, RETURN_VALUE);
-                    return;
-                }
-            }
-            reply.writeInt(0);
-            return;
+        final Parcelable parcelable = coerceParcelable(declaredType, result);
+        if (parcelable == null) {
+            // 与 writeOutArg 同理：客户端按声明的 CREATOR 解析，类型不符必然读坏。
+            // 典型事故：Android 16 上 IShortcutService.getShortcuts 声明返回
+            // ParceledListSlice，hook 却返回了 AndroidFuture —— 客户端把 future 的
+            // done/failed 标志当成列表长度与类名读，readParcelableCreator 返回 null，
+            // 崩在 BaseParceledListSlice.readCreator。
+            throw new IllegalArgumentException("return value type mismatch: declared "
+                    + declaredType.getName() + ", actual " + result.getClass().getName());
         }
         reply.writeInt(1);
-        ((Parcelable) result).writeToParcel(reply, RETURN_VALUE);
+        parcelable.writeToParcel(reply, RETURN_VALUE);
+    }
+
+    /**
+     * 把 hook 给的值对齐到方法声明的 Parcelable 类型。
+     *
+     * <p>只做两种安全转换：值本身就是声明类型的实例（含子类）；声明类型是
+     * {@code ParceledListSlice} 而值是 {@code List}（hook 常直接返回列表，由这里补一层切片）。
+     * 其余类型不符返回 {@code null}，由调用方抛异常 —— 绝不能把类型不符的对象硬写进 reply，
+     * 客户端按声明的 CREATOR 解析会读坏（见 {@link #writeParcelable} 的注释）。</p>
+     */
+    private static Parcelable coerceParcelable(Class<?> declaredType, Object value) {
+        if (value instanceof Parcelable && declaredType.isInstance(value)) {
+            return (Parcelable) value;
+        }
+        if (value instanceof List && ParceledListSliceCompat.isParceledListSliceType(
+                declaredType)) {
+            final Object slice = ParceledListSliceCompat.create((List<?>) value);
+            if (slice instanceof Parcelable && declaredType.isInstance(slice)) {
+                return (Parcelable) slice;
+            }
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- 小工具

@@ -248,8 +248,21 @@ public final class NativeBinderRegistry {
                 reply.writeNoException();
                 AidlParcelCodec.writeResult(reply, method, result, directions, args);
             } catch (Throwable t) {
+                // 不能退回转发：hook 可能已经执行过有副作用的真实调用（ask-real），再转发
+                // 原始事务就是重复执行一次（addToDisplay 重复加窗、写接口重复生效）。这里把
+                // 已写的半截 reply 清掉，按 AIDL 约定写异常结束这条事务 —— 客户端拿到的是
+                // 明确的异常而不是「参数读坏后的 null / 崩溃」。
                 Log.w(TAG, "unable to write the reply of " + name, t);
-                return NativeBinderInterceptor.NOT_HANDLED;
+                if (reply == null) {
+                    return NativeBinderInterceptor.HANDLED;
+                }
+                try {
+                    reply.setDataSize(0);
+                    reply.setDataPosition(0);
+                } catch (Throwable ignored) {
+                    // 清不掉就按已写内容返回：至少不要再重复执行。
+                }
+                return writeException(reply, t);
             }
             return NativeBinderInterceptor.HANDLED;
         }
@@ -264,7 +277,10 @@ public final class NativeBinderRegistry {
                         : new RuntimeException(t));
                 return NativeBinderInterceptor.HANDLED;
             } catch (Throwable ignored) {
-                return NativeBinderInterceptor.NOT_HANDLED;
+                // 走到这里说明 beforeHook 已经跑过了（可能已代问真实服务、有副作用）。
+                // 退回 NOT_HANDLED 会让 native 把原始事务再转发一次 —— 那就是重复执行，
+                // 比 reply 里少一个异常严重得多。这里就地结束这条事务。
+                return NativeBinderInterceptor.HANDLED;
             }
         }
 
