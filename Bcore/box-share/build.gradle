@@ -15,7 +15,6 @@ android {
 
     buildTypes {
         release {
-            // 库模块不单独跑 R8（见根目录 gradle/consumer-rules.pro 的说明）。
             minifyEnabled = false
         }
     }
@@ -35,4 +34,6 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation project(':Bcore:android-mirror')
+    implementation 'androidx.core:core:1.7.0'
+    implementation "org.lsposed.hiddenapibypass:hiddenapibypass:$rootProject.ext.hiddenApiBypassVersion"
 }

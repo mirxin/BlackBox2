@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.BlackBoxCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.am.BActivityManagerService;
@@ -80,7 +79,7 @@ public final class BlackBoxSystem {
     private void installPreInstalledPackages() {
         for (String preInstallPackage : ClientSystemEnv.getPreInstallPackages()) {
             try {
-                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(preInstallPackage, 0);
+                PackageInfo packageInfo = ServiceCore.getPackageManager().getPackageInfo(preInstallPackage, 0);
                 if (packageInfo == null || packageInfo.applicationInfo == null) {
                     continue;
                 }

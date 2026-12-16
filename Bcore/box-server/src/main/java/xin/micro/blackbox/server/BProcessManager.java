@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ConditionVariable;
 import android.os.IBinder;
@@ -568,6 +569,11 @@ public class BProcessManager {
         synchronized (processLock) {
             removeIndexesLocked(record);
         }
+        // binder 死亡本身不带死因；异步向 AMS 要 ApplicationExitInfo，打清楚是 native crash、
+        // 自杀、lmkd 还是外部 SIGKILL。旧版日志里的 "reason=SIGNALED status=11(SIGSEGV)" 就是
+        // 这类信息；缺了它，日志只剩 "Client Died" 和本类自己补发的 SIGKILL，容易被误读成
+        // "被框架杀掉"。
+        logGuestExitReasonAsync(record);
         // kill 走 link socket / signal，放锁外（本方法就在 binder 死亡回调的线程上，
         // 持锁做 IO 会把整张进程表一起拖住）。
         record.kill();
@@ -580,6 +586,165 @@ public class BProcessManager {
             BActivityManagerService.get().onProcessDied(record);
         } catch (Throwable e) {
             Log.w(TAG, "onProcessDie: failed to clean activity stack of " + record.processName, e);
+        }
+    }
+
+    /**
+     * 进程已经死了之后，异步查询它的 {@code ApplicationExitInfo}（API 30+），只打日志、不参与
+     * 生命周期处理。查不到 / 无权限 / 低版本都只降级为一条 debug/warn。
+     */
+    private static void logGuestExitReasonAsync(ProcessRecord record) {
+        if (record == null || record.pid <= 0) {
+            return;
+        }
+        final int pid = record.pid;
+        final String processName = record.processName;
+        final Thread worker = new Thread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    return;
+                }
+                Context context = ProcessCore.getInstance().getContext();
+                if (context == null) {
+                    return;
+                }
+                ActivityManager am = (ActivityManager) context.getSystemService(
+                        Context.ACTIVITY_SERVICE);
+                if (am == null) {
+                    return;
+                }
+                // AMS 的退出记录分两步完成：进程死时 KillHandler 先落一条 reason=UNKNOWN(0) 的记录，
+                // 随后 zygote 的 SIGCHLD 才把 reason/status 补成 SIGNALED+SIGBUS/SEGV 等（旧版
+                // guest died 行比 Client Died 晚约 200ms 就是这个原因）。按 pid 过滤在个别 ROM 上
+                // 还会拿不到记录，所以用「包 + pid=0」取回再按 pid 匹配，并一直重试到 reason 不再是
+                // UNKNOWN（或超时），不要抓到中间态的 UNKNOWN 就下结论。
+                android.app.ApplicationExitInfo match = null;
+                for (int attempt = 1; attempt <= 6; ++attempt) {
+                    if (attempt > 1) {
+                        Thread.sleep(attempt == 2 ? 150L
+                                : attempt == 3 ? 250L
+                                : attempt == 4 ? 400L
+                                : attempt == 5 ? 700L : 1000L);
+                    }
+                    List<android.app.ApplicationExitInfo> history =
+                            am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 32);
+                    if (history == null || history.isEmpty()) {
+                        // 包名过滤查不到时按调用方 uid 再查一遍（null = 当前调用方）。
+                        history = am.getHistoricalProcessExitReasons(null, 0, 32);
+                    }
+                    if (history == null) {
+                        continue;
+                    }
+                    for (android.app.ApplicationExitInfo info : history) {
+                        if (info.getPid() == pid) {
+                            match = info;
+                            break;
+                        }
+                    }
+                    if (match == null && processName != null) {
+                        for (android.app.ApplicationExitInfo info : history) {
+                            if (processName.equals(info.getProcessName())) {
+                                match = info;
+                                break;
+                            }
+                        }
+                    }
+                    if (match != null && match.getReason() != 0) {
+                        break;
+                    }
+                }
+                if (match == null) {
+                    Log.d(TAG, "exit-info: no record for pid " + pid + " (" + processName + ")");
+                    return;
+                }
+                Log.i(TAG, "guest exit: process=" + processName + " pid=" + pid
+                        + " osProcess=" + match.getProcessName()
+                        + " reason=" + exitReasonName(match.getReason())
+                        + "(" + match.getReason() + ")"
+                        + " status=" + match.getStatus()
+                        + (match.getReason() == android.app.ApplicationExitInfo.REASON_SIGNALED
+                                ? "(" + signalName(match.getStatus()) + ")" : "")
+                        + " desc=" + match.getDescription()
+                        + " timestamp=" + match.getTimestamp());
+                // 进程自己通过 ActivityManager.setProcessStateSummary() 留下的 128 字节以内的
+                // 面包屑（dumpsys 只显示长度）。游戏/ACE 有时会写死因或阶段标记，原样打出来。
+                final byte[] summary = match.getProcessStateSummary();
+                if (summary != null && summary.length > 0) {
+                    final StringBuilder hex = new StringBuilder(summary.length * 2);
+                    final StringBuilder text = new StringBuilder(summary.length);
+                    for (byte b : summary) {
+                        hex.append(String.format("%02x", b & 0xff));
+                        text.append(b >= 0x20 && b < 0x7f ? (char) b : '.');
+                    }
+                    Log.i(TAG, "guest exit state[" + summary.length + "]: hex=" + hex
+                            + " ascii=" + text);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "exit-info query failed for pid " + pid + " (" + processName + ")", t);
+            }
+        }, "BProcessManager-exit-info");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static String exitReasonName(int reason) {
+        switch (reason) {
+            case android.app.ApplicationExitInfo.REASON_EXIT_SELF:
+                return "EXIT_SELF";
+            case android.app.ApplicationExitInfo.REASON_SIGNALED:
+                return "SIGNALED";
+            case android.app.ApplicationExitInfo.REASON_LOW_MEMORY:
+                return "LOW_MEMORY";
+            case android.app.ApplicationExitInfo.REASON_CRASH:
+                return "CRASH";
+            case android.app.ApplicationExitInfo.REASON_CRASH_NATIVE:
+                return "CRASH_NATIVE";
+            case android.app.ApplicationExitInfo.REASON_ANR:
+                return "ANR";
+            case android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE:
+                return "INIT_FAILURE";
+            case android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE:
+                return "PERMISSION_CHANGE";
+            case android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
+                return "EXCESSIVE_RESOURCE";
+            case android.app.ApplicationExitInfo.REASON_USER_REQUESTED:
+                return "USER_REQUESTED";
+            case android.app.ApplicationExitInfo.REASON_USER_STOPPED:
+                return "USER_STOPPED";
+            case android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED:
+                return "DEPENDENCY_DIED";
+            case android.app.ApplicationExitInfo.REASON_OTHER:
+                return "OTHER";
+            case android.app.ApplicationExitInfo.REASON_FREEZER:
+                return "FREEZER";
+            case android.app.ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE:
+                return "PACKAGE_STATE_CHANGE";
+            case android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED:
+                return "PACKAGE_UPDATED";
+            default:
+                return "UNKNOWN";
+        }
+    }
+
+    /** Linux signal 号 → 名字（只覆盖 ApplicationExitInfo.status 常见的 1..15）。 */
+    private static String signalName(int signal) {
+        switch (signal) {
+            case 1: return "SIGHUP";
+            case 2: return "SIGINT";
+            case 3: return "SIGQUIT";
+            case 4: return "SIGILL";
+            case 5: return "SIGTRAP";
+            case 6: return "SIGABRT";
+            case 7: return "SIGBUS";
+            case 8: return "SIGFPE";
+            case 9: return "SIGKILL";
+            case 10: return "SIGUSR1";
+            case 11: return "SIGSEGV";
+            case 12: return "SIGUSR2";
+            case 13: return "SIGPIPE";
+            case 14: return "SIGALRM";
+            case 15: return "SIGTERM";
+            default: return "SIG" + signal;
         }
     }
 

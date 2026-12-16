@@ -48,7 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.pm.BPackageManagerService;

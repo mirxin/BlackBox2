@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.utils.Slog;
 
 import xin.micro.blackbox.entity.pm.BPackageSettings;
@@ -103,7 +103,7 @@ public final class SplitApkCompat {
         ApplicationInfo deviceApplication = null;
         try {
             // 服务端进程里的 PackageManager 是真实系统的，能查到这个应用实际安装的 split。
-            deviceApplication = BlackBoxCore.getPackageManager()
+            deviceApplication = ServiceCore.getPackageManager()
                     .getApplicationInfo(pkg.packageName, 0);
         } catch (Throwable e) {
             // 设备上没装这个包（比如从外部 APK 文件安装）。
@@ -209,7 +209,7 @@ public final class SplitApkCompat {
         // 需要向 PackageManager 再查一次。
         long deviceVersionCode;
         try {
-            PackageManager pm = BlackBoxCore.getPackageManager();
+            PackageManager pm = ServiceCore.getPackageManager();
             PackageInfo devicePackageInfo = pm.getPackageInfo(
                     deviceApplication.packageName, 0);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

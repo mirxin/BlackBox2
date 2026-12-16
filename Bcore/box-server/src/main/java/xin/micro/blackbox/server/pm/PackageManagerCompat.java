@@ -24,8 +24,9 @@ import java.util.WeakHashMap;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -73,7 +74,7 @@ public class PackageManagerCompat {
 
         PackageInfo pi = null;
         try {
-            pi = BlackBoxCore.getPackageManager().getPackageInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.PackageInfoFlags.of(flags));
+            pi = ServiceCore.getPackageManager().getPackageInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.PackageInfoFlags.of(flags));
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
         }
@@ -352,7 +353,7 @@ public class PackageManagerCompat {
             if (BuildCompat.isPie()) {
                 flags |= PackageManager.GET_SIGNING_CERTIFICATES;
             }
-            return BlackBoxCore.getPackageManager().getPackageArchiveInfo(p.baseCodePath, flags);
+            return ServiceCore.getPackageManager().getPackageArchiveInfo(p.baseCodePath, flags);
         } catch (Throwable e) {
             Slog.w(TAG, "failed to read signatures from " + p.baseCodePath, e);
             return null;
@@ -542,7 +543,7 @@ public class PackageManagerCompat {
         // instead of a null that later NPEs inside ComponentInfo#writeToParcel.
         ApplicationInfo baseApplication = null;
         try {
-            baseApplication = BlackBoxCore.getPackageManager().getApplicationInfo(
+            baseApplication = ServiceCore.getPackageManager().getApplicationInfo(
                     ProcessCore.getInstance().getHostPackageName(),
                     PackageManager.ApplicationInfoFlags.of(flags));
         } catch (Throwable e) {
@@ -553,7 +554,7 @@ public class PackageManagerCompat {
             // Only reachable for packages whose cached record was lost; getPackageArchiveInfo
             // returns null for a deleted or unreadable apk, so the field it hands out may be
             // null too.
-            PackageInfo archive = BlackBoxCore.getPackageManager().getPackageArchiveInfo(sourceDir, 0);
+            PackageInfo archive = ServiceCore.getPackageManager().getPackageArchiveInfo(sourceDir, 0);
             p.applicationInfo = archive != null ? archive.applicationInfo : null;
         }
         if (p.applicationInfo == null) {

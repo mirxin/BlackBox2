@@ -2,6 +2,7 @@ package xin.micro.blackbox.server.pm;
 
 import static android.content.pm.PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
 
+import xin.micro.blackbox.server.ServiceCore;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -31,7 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
@@ -105,7 +106,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             return null;
         if (ObjectsCompat.equals(packageName, ProcessCore.getInstance().getHostPackageName())) {
             try {
-                return BlackBoxCore.getPackageManager().getApplicationInfo(packageName,
+                return ServiceCore.getPackageManager().getApplicationInfo(packageName,
                         PackageManager.ApplicationInfoFlags.of(flags));
             } catch (PackageManager.NameNotFoundException e) {
                 e.printStackTrace();
@@ -289,7 +290,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             return null;
         if (ObjectsCompat.equals(packageName, ProcessCore.getInstance().getHostPackageName())) {
             try {
-                return BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+                return ServiceCore.getPackageManager().getPackageInfo(packageName,
                         PackageManager.PackageInfoFlags.of(flags));
             } catch (PackageManager.NameNotFoundException e) {
                 e.printStackTrace();

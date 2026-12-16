@@ -11,7 +11,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.BProcessManager;
@@ -178,7 +178,7 @@ import xin.micro.blackbox.entity.pm.BPackage;
         }
         PackageInfo packageInfo = null;
         try {
-            packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName,
+            packageInfo = ServiceCore.getPackageManager().getPackageInfo(packageName,
                     PackageManager.GET_META_DATA);
         } catch (Exception e) {
             // 宿主 PackageManager 查不到这个包：可能已被卸载，或者被 ROM 从包列表里藏掉。

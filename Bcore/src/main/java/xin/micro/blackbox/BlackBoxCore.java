@@ -42,6 +42,7 @@ import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
+import xin.micro.blackbox.server.ServiceCore;
 
 /**
  * Created by Milk on 3/30/21.
@@ -155,6 +156,7 @@ public class BlackBoxCore {
         }
 
         if (this.processType == ProcessType.Server) {
+            ServiceCore.init(this.context);
             LinkEncapsulation.init();
         }
 

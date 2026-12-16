@@ -66,6 +66,7 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-client')
+    implementation project(':Bcore:box-server')
     // server 侧的 native link（src/main/jni，产物 libbmlink.so）只依赖 box-native 的
     // link/ 源码，Java 层不需要它的任何类；但 box-client 对 box-native 是
     // implementation 依赖、不会传递，CMake 里引用的源码路径也要求本模块能看到它，
