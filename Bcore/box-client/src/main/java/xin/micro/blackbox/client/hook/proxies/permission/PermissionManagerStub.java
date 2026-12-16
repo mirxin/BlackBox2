@@ -10,7 +10,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
 
 /**
  * 权限服务 hooks，走 native binder 拦截。
@@ -108,33 +108,5 @@ public final class PermissionManagerStub {
         }
     }
 
-    /** 换第一个装着的包名后问真实服务；方法返回 int，始终认领以避免 null 被当成「不拦截」。 */
-    static final class ReplaceCallingPkgHook extends BinderMethodHook {
-        private final String service;
-        private final String method;
 
-        ReplaceCallingPkgHook(String service, String method) {
-            this.service = service;
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            try {
-                return NativeCalls.call(service, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

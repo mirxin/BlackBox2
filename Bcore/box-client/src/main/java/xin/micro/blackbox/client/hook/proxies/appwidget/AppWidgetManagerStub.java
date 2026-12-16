@@ -13,6 +13,7 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code com.android.internal.appwidget.IAppWidgetService}（{@code ServiceManager} 名
@@ -113,7 +114,7 @@ public final class AppWidgetManagerStub {
     private static void bindTruncatedHooks(Map<String, BinderMethodHook> hooks,
                                           Class<?> interfaceClass) {
         for (String name : TRUNCATED) {
-            final Method method = find(interfaceClass, name);
+            final Method method = HookUtils.findMethod(interfaceClass, name);
             if (method == null) {
                 Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
                 continue;
@@ -139,7 +140,7 @@ public final class AppWidgetManagerStub {
 
     private static void addRewriteHook(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                                        String name) {
-        final Method method = find(interfaceClass, name);
+        final Method method = HookUtils.findMethod(interfaceClass, name);
         if (method == null) {
             Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
             return;
@@ -147,14 +148,6 @@ public final class AppWidgetManagerStub {
         hooks.put(name, new ReplaceAllPkgHook(name, method.getReturnType()));
     }
 
-    private static Method find(Class<?> interfaceClass, String name) {
-        for (Method method : interfaceClass.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
-    }
 
     // ---------------------------------------------------------------- hook 实现
 

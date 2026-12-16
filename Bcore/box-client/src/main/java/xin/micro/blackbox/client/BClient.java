@@ -56,7 +56,6 @@ import mirror.com.android.internal.content.ReferrerIntent;
 import mirror.dalvik.system.VMRuntime;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.PathRedirect;
-import xin.micro.blackbox.client.arthook.QQHacker;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ActivityLifecycleDelegate;
 import xin.micro.blackbox.client.hook.delegate.AppInstrumentation;
@@ -449,7 +448,7 @@ public class BClient extends IBClient.Stub {
         // new CountDownLatch(已解密 dex 数 - 1) 拿到 -1 抛 IllegalArgumentException: count <
         // 0。
         try {
-            VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
+            VirtualRuntime.setupRuntime(bindData.processName);
         } catch (Throwable e) {
             Log.e(TAG, "setupRuntime before makeApplication failed: " + e);
         }
@@ -535,18 +534,6 @@ public class BClient extends IBClient.Stub {
             }
             AppInstrumentation.get().callApplicationOnCreate(application);
 
-            // 让虚拟 app 自己的日志进入 logcat。
-            //
-            // QQ 的网络/连接诊断全部走 QLog，而 QLog 在 UIN_REPORTLOG_LEVEL 达到阈值前
-            // 不会调用 android.util.Log，所以只看 logcat 是看不到“无网络”的真实原因的。
-            // 放在 onCreate 之后调用：此时 QQ 自己已经初始化过 QLog 的 <clinit>，
-            // 我们只是改一个静态标志位，不会抢在 QQ 之前强制初始化它的类。
-            try {
-                QQHacker.enableQqLogOutput(bindData.appInfo.packageName, application.getClassLoader());
-            } catch (Throwable e) {
-                Log.e(TAG, "enable guest log output failed: " + e);
-            }
-
             // 加固壳（如网易易盾 StubApp）往往在 Application.onCreate 里才解密并挂载真实的
             // classes*.dex。bind 阶段解析不到的 provider 这时再装一次，避免
             // NoClassDefFoundError: androidx.core.content.FileProvider 之类的崩溃。
@@ -566,7 +553,7 @@ public class BClient extends IBClient.Stub {
             e.printStackTrace();
             throw new RuntimeException("Unable to makeApplication", e);
         }
-        VirtualRuntime.setupRuntime(bindData.processName, applicationInfo);
+        VirtualRuntime.setupRuntime(bindData.processName);
     }
 
     // 把 split APK（App Bundle）路径同步给 framework 的 LoadedApk。

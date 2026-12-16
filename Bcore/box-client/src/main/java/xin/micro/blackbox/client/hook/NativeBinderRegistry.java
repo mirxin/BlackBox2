@@ -361,8 +361,5 @@ public final class NativeBinderRegistry {
             return descriptor;
         }
 
-        public Class<?> getInterfaceClass() {
-            return interfaceClass;
-        }
     }
 }

@@ -8,6 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * DropBox service ({@code dropbox})，走 native binder 拦截。
@@ -44,28 +45,4 @@ public final class DropBoxManagerStub {
         }
     }
 
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 }

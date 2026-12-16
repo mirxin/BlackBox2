@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
 
 /**
  * 魅族 Flyme 权限服务（{@code flyme_permission}）的 hook。
@@ -41,7 +41,7 @@ public final class FlymePermissionServiceStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("noteIntentOperation", new ReplaceFirstPkgHook("noteIntentOperation"));
+            hooks.put("noteIntentOperation", new ReplaceFirstPkgHook(SERVICE, "noteIntentOperation"));
 
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
@@ -50,26 +50,4 @@ public final class FlymePermissionServiceStub {
         }
     }
 
-    /** 把第一个装着的包名换成宿主包名，再问真实服务。 */
-    static final class ReplaceFirstPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceFirstPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, method, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // noteIntentOperation 在 Flyme 的不同版本上返回 void 或 int。真实调用被
-            // callQuietly 吞成 null 时不能退化成「转发访客身份参数」（那会直接抛
-            // SecurityException 把访客进程打死），所以一律截断。
-            return true;
-        }
-    }
 }

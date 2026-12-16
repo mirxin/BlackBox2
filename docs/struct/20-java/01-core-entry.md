@@ -122,9 +122,6 @@ ClientMain.getInstance().init()
   `ProcessType.BAppClient` 下只记下 `pendingClientLoadContext`，真正的
   `loadPluginsFor(context, BAppClient)` 推迟到第一次
   `PluginManager.dispatchEvent(...)` —— 那时 `VMCore.load()` 已跑完，插件用 LSPlant 才安全。
-- 知识库提到的 `Loader.hookLog()`（日志 hook 示例，
-  `Bcore/box-client/src/main/java/xin/micro/blackbox/client/arthook/Loader.java:24`）未在
-  `ClientMain` 被调用（见文末「疑点」）。
 - `VMCore.load()` 在 `BClient.initProcess()` 里还会被重复调一次（有 `loaded` 标志保护，幂等）。
 
 ---

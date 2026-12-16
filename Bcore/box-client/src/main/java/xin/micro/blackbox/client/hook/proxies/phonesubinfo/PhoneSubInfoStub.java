@@ -10,7 +10,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.hook.proxies.global.VirtualIdentity;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.phonesubinfo.PhoneSubInfoStub}.
@@ -50,11 +50,11 @@ public final class PhoneSubInfoStub {
             hooks.put("getIccSerialNumber", new EmptyIdentifierHook(true));
             hooks.put("getIccSerialNumberForSubscriber", new EmptyIdentifierHook(true));
 
-            hooks.put("getNaiForSubscriber", new ReplacePkgHook("getNaiForSubscriber",
+            hooks.put("getNaiForSubscriber", new ReplacePkgHook(SERVICE, "getNaiForSubscriber",
                     ReplacePkgHook.LAST));
-            hooks.put("getDeviceSvn", new ReplacePkgHook("getDeviceSvn", ReplacePkgHook.FIRST));
+            hooks.put("getDeviceSvn", new ReplacePkgHook(SERVICE, "getDeviceSvn", ReplacePkgHook.FIRST));
             hooks.put("getDeviceSvnUsingSubId",
-                    new ReplacePkgHook("getDeviceSvnUsingSubId", ReplacePkgHook.LAST));
+                    new ReplacePkgHook(SERVICE, "getDeviceSvnUsingSubId", ReplacePkgHook.LAST));
 
             // IMSI is a hardware identifier: forwarding it (even with a rewritten calling package)
             // exposes the host device's subscriber. Blank it, or use the configured fake.
@@ -62,25 +62,25 @@ public final class PhoneSubInfoStub {
             hooks.put("getSubscriberIdForSubscriber", new SubscriberIdHook());
 
             hooks.put("getGroupIdLevel1ForSubscriber",
-                    new ReplacePkgHook("getGroupIdLevel1ForSubscriber", ReplacePkgHook.LAST));
-            hooks.put("getLine1AlphaTag", new ReplacePkgHook("getLine1AlphaTag",
+                    new ReplacePkgHook(SERVICE, "getGroupIdLevel1ForSubscriber", ReplacePkgHook.LAST));
+            hooks.put("getLine1AlphaTag", new ReplacePkgHook(SERVICE, "getLine1AlphaTag",
                     ReplacePkgHook.FIRST));
             hooks.put("getLine1AlphaTagForSubscriber",
-                    new ReplacePkgHook("getLine1AlphaTagForSubscriber", ReplacePkgHook.LAST));
-            hooks.put("getMsisdn", new ReplacePkgHook("getMsisdn", ReplacePkgHook.FIRST));
+                    new ReplacePkgHook(SERVICE, "getLine1AlphaTagForSubscriber", ReplacePkgHook.LAST));
+            hooks.put("getMsisdn", new ReplacePkgHook(SERVICE, "getMsisdn", ReplacePkgHook.FIRST));
             hooks.put("getMsisdnForSubscriber",
-                    new ReplacePkgHook("getMsisdnForSubscriber", ReplacePkgHook.LAST));
-            hooks.put("getVoiceMailNumber", new ReplacePkgHook("getVoiceMailNumber",
+                    new ReplacePkgHook(SERVICE, "getMsisdnForSubscriber", ReplacePkgHook.LAST));
+            hooks.put("getVoiceMailNumber", new ReplacePkgHook(SERVICE, "getVoiceMailNumber",
                     ReplacePkgHook.FIRST));
             hooks.put("getVoiceMailNumberForSubscriber",
-                    new ReplacePkgHook("getVoiceMailNumberForSubscriber", ReplacePkgHook.LAST));
-            hooks.put("getVoiceMailAlphaTag", new ReplacePkgHook("getVoiceMailAlphaTag",
+                    new ReplacePkgHook(SERVICE, "getVoiceMailNumberForSubscriber", ReplacePkgHook.LAST));
+            hooks.put("getVoiceMailAlphaTag", new ReplacePkgHook(SERVICE, "getVoiceMailAlphaTag",
                     ReplacePkgHook.FIRST));
             hooks.put("getVoiceMailAlphaTagForSubscriber",
-                    new ReplacePkgHook("getVoiceMailAlphaTagForSubscriber", ReplacePkgHook.LAST));
-            hooks.put("getLine1Number", new ReplacePkgHook("getLine1Number", ReplacePkgHook.FIRST));
+                    new ReplacePkgHook(SERVICE, "getVoiceMailAlphaTagForSubscriber", ReplacePkgHook.LAST));
+            hooks.put("getLine1Number", new ReplacePkgHook(SERVICE, "getLine1Number", ReplacePkgHook.FIRST));
             hooks.put("getLine1NumberForSubscriber",
-                    new ReplacePkgHook("getLine1NumberForSubscriber", ReplacePkgHook.LAST));
+                    new ReplacePkgHook(SERVICE, "getLine1NumberForSubscriber", ReplacePkgHook.LAST));
 
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
@@ -122,47 +122,4 @@ public final class PhoneSubInfoStub {
         }
     }
 
-    /**
-     * 改包名后问真实服务。{@code FIRST} 对应旧 ReplaceCallingPkgMethodHook，{@code LAST} 对应
-     * 旧 ReplaceLastPkgMethodHook。
-     *
-     * <p>这些方法返回 String，没有 void；但若真实服务返回 null 也必须认领（否则 native 会把
-     * 原始参数再转发一遍，改写白做），thread-local 标记保证这一点。</p>
-     */
-    static final class ReplacePkgHook extends BinderMethodHook {
-        static final int FIRST = 1;
-        static final int LAST = 2;
-
-        private final String methodName;
-        private final int mode;
-        private final ThreadLocal<Boolean> intercepted = new ThreadLocal<>();
-
-        ReplacePkgHook(String methodName, int mode) {
-            this.methodName = methodName;
-            this.mode = mode;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            intercepted.remove();
-            final boolean rewritten = mode == FIRST
-                    ? MethodParameterUtils.replaceFirstAppPkg(args) != null
-                    : MethodParameterUtils.replaceLastAppPkg(args) != null;
-            if (!rewritten) {
-                return null;
-            }
-            final Object result = NativeCalls.callQuietly(SERVICE, methodName, args);
-            if (result == null) {
-                intercepted.set(Boolean.TRUE);
-            }
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            final Boolean hit = intercepted.get();
-            intercepted.remove();
-            return Boolean.TRUE.equals(hit);
-        }
-    }
 }

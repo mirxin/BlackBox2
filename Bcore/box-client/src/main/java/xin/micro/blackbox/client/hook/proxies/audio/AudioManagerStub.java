@@ -9,6 +9,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.audio.AudioManagerStub}.
@@ -73,19 +74,6 @@ public final class AudioManagerStub {
         }
     }
 
-    /** 截断型固定返回值。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-
-        ConstantHook(Object result) {
-            this.result = result;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-    }
 
     /**
      * 旧 ReplaceLastPkgMethodHook：换最后一个 String 参数（callingPackage）后问真实服务。

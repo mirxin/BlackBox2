@@ -8,7 +8,8 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
+import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
 
 /**
  * URI-grants service ({@code uri_grants})，走 native binder 拦截。
@@ -39,7 +40,7 @@ public final class UriGrantsManagerStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("getUriPermissions", new ReplaceCallingPkgHook("getUriPermissions"));
+            hooks.put("getUriPermissions", new ReplaceCallingPkgHook(SERVICE, "getUriPermissions"));
             // void：旧实现直接吞掉（ResultStaticMethodHook(name, null)）。
             hooks.put("takePersistableUriPermission", new ConstantHook(null, true));
             NativeBinderRegistry.register(
@@ -49,56 +50,4 @@ public final class UriGrantsManagerStub {
         }
     }
 
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
-
-    /** 换第一个装着的包名后问真实服务（旧实现为 ReplaceCallingPkgMethodHook）。 */
-    static final class ReplaceCallingPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceCallingPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

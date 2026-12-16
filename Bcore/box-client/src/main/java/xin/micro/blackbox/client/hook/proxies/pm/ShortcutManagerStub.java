@@ -12,6 +12,7 @@ import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
@@ -272,18 +273,6 @@ public final class ShortcutManagerStub {
         return false;
     }
 
-    private static Object callReal(String method, Object[] args) {
-        try {
-            return NativeCalls.call(SERVICE, method, args);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
     // ---------------------------------------------------------------- hook
 
     /**
@@ -308,10 +297,8 @@ public final class ShortcutManagerStub {
 
         ShortcutHook(Class<?> interfaceClass, String name) {
             this.name = name;
-            Method method = null;
-            try {
-                method = interfaceClass.getMethod(name);
-            } catch (NoSuchMethodException e) {
+            final Method method = HookUtils.findMethod(interfaceClass, name);
+            if (method == null) {
                 Log.w(TAG, "no " + name + " on IShortcutService; hook will never match");
             }
             this.mode = method == null ? Mode.DIRECT : modeOf(method);
@@ -339,7 +326,7 @@ public final class ShortcutManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (!targetsVirtualPackage(args)) {
-                return callReal(name, args);
+                return NativeCalls.callUnchecked(SERVICE, name, args);
             }
             final Object value = virtualValue(args);
             switch (mode) {

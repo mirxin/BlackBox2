@@ -30,6 +30,8 @@ import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code android.content.pm.IPackageManager} 的全部 hook，走 native binder 拦截。
@@ -238,30 +240,6 @@ public final class PackageManagerStub {
 
     // ---------------------------------------------------------------- 通用 hook 基类
 
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」的接口。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 
     /**
      * 「只对虚拟包生效」的固定返回值 hook。
@@ -397,7 +375,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String pkg = firstString(args);
-            if (pkg != null && isVirtualPackage(pkg)) {
+            if (pkg != null && HookUtils.isVirtualPackage(pkg)) {
                 return Boolean.TRUE;
             }
             return null;
@@ -422,7 +400,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             long flags = flagsOf(argAt(args, 1));
@@ -444,7 +422,7 @@ public final class PackageManagerStub {
                 return null;
             }
             String packageName = versionedPackageName(args[0]);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             long flags = flagsOf(argAt(args, 1));
@@ -467,7 +445,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             long flags = flagsOf(argAt(args, 1));
@@ -486,8 +464,8 @@ public final class PackageManagerStub {
 
         @Override
         protected Object beforeHook(Object[] args) {
-            ComponentName component = firstComponent(args);
-            if (component == null || !isVirtualPackage(component.getPackageName())) {
+            ComponentName component = HookUtils.firstComponent(args);
+            if (component == null || !HookUtils.isVirtualPackage(component.getPackageName())) {
                 // 宿主 / 系统组件交给真实 PMS。
                 return null;
             }
@@ -583,7 +561,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             ApplicationInfo info = BPackageManager.get().getApplicationInfo(packageName, 0,
@@ -684,8 +662,8 @@ public final class PackageManagerStub {
     static final class ComponentEnabledHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            ComponentName component = firstComponent(args);
-            if (component == null || !isVirtualPackage(component.getPackageName())) {
+            ComponentName component = HookUtils.firstComponent(args);
+            if (component == null || !HookUtils.isVirtualPackage(component.getPackageName())) {
                 return null;
             }
             return PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
@@ -697,7 +675,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             return PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
@@ -714,7 +692,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             return "com.android.vending";
@@ -726,7 +704,7 @@ public final class PackageManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             String packageName = firstString(args);
-            if (packageName == null || !isVirtualPackage(packageName)) {
+            if (packageName == null || !HookUtils.isVirtualPackage(packageName)) {
                 return null;
             }
             return null;
@@ -909,7 +887,7 @@ public final class PackageManagerStub {
             if (pkg1 == null || pkg2 == null) {
                 return null;
             }
-            if (pkg1.equals(pkg2) && isVirtualPackage(pkg1)) {
+            if (pkg1.equals(pkg2) && HookUtils.isVirtualPackage(pkg1)) {
                 return PackageManager.SIGNATURE_MATCH;
             }
             return null;
@@ -1018,11 +996,6 @@ public final class PackageManagerStub {
 
     // ---------------------------------------------------------------- 静态辅助
 
-    private static boolean isVirtualPackage(String packageName) {
-        return packageName != null
-                && BPackageManager.get().isInstalled(packageName, BClient.getUserId());
-    }
-
     private static boolean isOwnUid(Object[] args) {
         if (args == null || args.length == 0 || !(args[0] instanceof Integer)) {
             return false;
@@ -1038,11 +1011,11 @@ public final class PackageManagerStub {
         }
         for (Object arg : args) {
             if (arg instanceof String) {
-                if (isVirtualPackage((String) arg)) {
+                if (HookUtils.isVirtualPackage((String) arg)) {
                     return true;
                 }
             } else if (arg instanceof ComponentName) {
-                if (isVirtualPackage(((ComponentName) arg).getPackageName())) {
+                if (HookUtils.isVirtualPackage(((ComponentName) arg).getPackageName())) {
                     return true;
                 }
             }
@@ -1075,18 +1048,6 @@ public final class PackageManagerStub {
         for (Object arg : args) {
             if (arg instanceof String && !((String) arg).isEmpty()) {
                 return (String) arg;
-            }
-        }
-        return null;
-    }
-
-    private static ComponentName firstComponent(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (Object arg : args) {
-            if (arg instanceof ComponentName) {
-                return (ComponentName) arg;
             }
         }
         return null;

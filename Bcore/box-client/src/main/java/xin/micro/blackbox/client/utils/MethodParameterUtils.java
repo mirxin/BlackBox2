@@ -3,9 +3,6 @@ package xin.micro.blackbox.client.utils;
 import android.os.Process;
 
 import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.HashSet;
-
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.server.user.BUserHandle;
@@ -116,16 +113,6 @@ public class MethodParameterUtils {
         return null;
     }
 
-    public static int getParamsIndex(Class[] args, Class<?> type) {
-        for (int i = 0; i < args.length; i++) {
-            Class obj = args[i];
-            if (obj.equals(type)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     public static int getIndex(Object[] args, Class<?> type) {
         return getIndex(args, type, 0);
     }
@@ -191,24 +178,6 @@ public class MethodParameterUtils {
             }
         }
         return replaced;
-    }
-
-    public static Class<?>[] getAllInterface(Class clazz) {
-        HashSet<Class<?>> classes = new HashSet<>();
-        getAllInterfaces(clazz, classes);
-        Class<?>[] result = new Class[classes.size()];
-        classes.toArray(result);
-        return result;
-    }
-
-    public static void getAllInterfaces(Class clazz, HashSet<Class<?>> interfaceCollection) {
-        Class<?>[] classes = clazz.getInterfaces();
-        if (classes.length != 0) {
-            interfaceCollection.addAll(Arrays.asList(classes));
-        }
-        if (clazz.getSuperclass() != Object.class) {
-            getAllInterfaces(clazz.getSuperclass(), interfaceCollection);
-        }
     }
 
 }

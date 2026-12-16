@@ -13,9 +13,10 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.client.hook.HookUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
 
 /**
  * {@code com.android.internal.app.IAppOpsService}（{@code ServiceManager} 名 {@code appops}）的
@@ -170,21 +171,13 @@ public final class AppOpsManagerStub {
     /** 只在接口确实声明了该方法时登记（不同 ROM / 版本上同名方法可能不存在）。 */
     static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                     String name, BinderMethodHook hook) {
-        if (find(interfaceClass, name) == null) {
+        if (HookUtils.findMethod(interfaceClass, name) == null) {
             Log.i(TAG, "interface has no " + name + " on this ROM, skip");
             return;
         }
         hooks.put(name, hook);
     }
 
-    static Method find(Class<?> interfaceClass, String name) {
-        for (Method method : interfaceClass.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
-    }
 
     // ---------------------------------------------------------------- 行为分类
 
@@ -409,30 +402,7 @@ public final class AppOpsManagerStub {
         }
     }
 
-    /** 「把第一个装着的包名换成宿主包名，再问真实服务」。 */
-    static final class ReplaceFirstPkgHook extends BinderMethodHook {
-        private final String service;
-        private final String method;
 
-        ReplaceFirstPkgHook(String service, String method) {
-            this.service = service;
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(service, method, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // reportRuntimeAppOpAccessMessageAndGetConfig 返回 MessageSamplingConfig、
-            // extractAsyncOps 返回 List、startWatchingAsyncNoted 返回 void：真实调用被
-            // callQuietly 吞成 null 时不能退化成「转发访客身份参数」。
-            return true;
-        }
-    }
 
     // ---------------------------------------------------------------- AttributionSource
 

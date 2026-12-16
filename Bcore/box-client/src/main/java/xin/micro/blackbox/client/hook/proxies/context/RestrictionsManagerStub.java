@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
 
 /**
  * Restrictions service ({@code restrictions})，走 native binder 拦截。
@@ -35,10 +35,10 @@ public final class RestrictionsManagerStub {
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
             hooks.put("getApplicationRestrictions",
-                    new ReplaceCallingPkgHook("getApplicationRestrictions"));
+                    new ReplaceCallingPkgHook(SERVICE, "getApplicationRestrictions"));
             hooks.put("notifyPermissionResponse",
-                    new ReplaceCallingPkgHook("notifyPermissionResponse"));
-            hooks.put("requestPermission", new ReplaceCallingPkgHook("requestPermission"));
+                    new ReplaceCallingPkgHook(SERVICE, "notifyPermissionResponse"));
+            hooks.put("requestPermission", new ReplaceCallingPkgHook(SERVICE, "requestPermission"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
@@ -46,41 +46,4 @@ public final class RestrictionsManagerStub {
         }
     }
 
-    private static Object callReal(String method, Object[] args) {
-        try {
-            return NativeCalls.call(SERVICE, method, args);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    /**
-     * 把第一个「装着的」包名参数换成宿主包名后问真实服务。
-     *
-     * <p>旧实现（{@code ReplaceCallingPkgMethodHook}）不论是否发生改写都会调真实服务；这里保持
-     * 一致并始终认领（{@code returnsNullResult} 为 true，避免返回 null 时被 native 判成
-     * 「不拦截」而转发原始参数）。</p>
-     */
-    static final class ReplaceCallingPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceCallingPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return callReal(method, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

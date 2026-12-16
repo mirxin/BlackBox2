@@ -21,8 +21,8 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BNotificationManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.share.process.ProcessCore;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code android.app.INotificationManager}（{@code ServiceManager} 名 {@code notification}）的
@@ -400,21 +400,13 @@ public final class NotificationManagerStub {
      */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> type, String name,
                             BinderMethodHook hook) {
-        if (find(type, name) == null) {
+        if (HookUtils.findMethod(type, name) == null) {
             Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
             return;
         }
         hooks.put(name, hook);
     }
 
-    private static Method find(Class<?> type, String name) {
-        for (Method method : type.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
-    }
 
     // ---------------------------------------------------------------- 静态辅助
 
@@ -435,26 +427,9 @@ public final class NotificationManagerStub {
         return i >= 0 ? (String) args[i] : null;
     }
 
-    private static String lastString(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (int i = args.length - 1; i >= 0; i--) {
-            if (args[i] instanceof String) {
-                return (String) args[i];
-            }
-        }
-        return null;
-    }
-
     private static boolean isHostPackage(String packageName) {
         return packageName == null
                 || packageName.equals(ProcessCore.getInstance().getHostPackageName());
-    }
-
-    private static boolean isGuestPackage(String packageName) {
-        return packageName != null
-                && BPackageManager.get().isInstalled(packageName, BClient.getUserId());
     }
 
     /**
@@ -614,7 +589,7 @@ public final class NotificationManagerStub {
             this.name = name;
             this.byPackage = byPackage;
             this.group = group;
-            final Method method = find(type, name);
+            final Method method = HookUtils.findMethod(type, name);
             this.needsSlice = method != null
                     && ParceledListSliceCompat.isReturnParceledListSlice(method);
         }
@@ -623,7 +598,7 @@ public final class NotificationManagerStub {
         protected Object beforeHook(Object[] args) {
             if (!byPackage) {
                 // getNotificationChannel(callingPkg, userId, pkg, channelId)：按 id 查单条。
-                return BNotificationManager.get().getNotificationChannel(lastString(args));
+                return BNotificationManager.get().getNotificationChannel(HookUtils.lastString(args));
             }
             final String pkg = resolveGuestPackage(args);
             final List<?> list;
@@ -685,7 +660,7 @@ public final class NotificationManagerStub {
     static final class GetChannelGroupHook extends StoreHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            final String groupId = lastString(args);
+            final String groupId = HookUtils.lastString(args);
             if (groupId == null) {
                 return null;
             }
@@ -762,7 +737,7 @@ public final class NotificationManagerStub {
 
         CountChannelsHook(String name, Class<?> type) {
             this.name = name;
-            final Method method = find(type, name);
+            final Method method = HookUtils.findMethod(type, name);
             this.booleanResult = method != null && method.getReturnType() == boolean.class;
         }
 
@@ -794,7 +769,7 @@ public final class NotificationManagerStub {
 
         @Override
         protected Object beforeHook(Object[] args) {
-            final String id = lastString(args);
+            final String id = HookUtils.lastString(args);
             if ("deleteNotificationChannelGroup".equals(name)) {
                 BNotificationManager.get().deleteNotificationChannelGroup(id);
             } else {
@@ -848,7 +823,7 @@ public final class NotificationManagerStub {
                     continue;
                 }
                 final String value = (String) args[i];
-                if (isGuestPackage(value)) {
+                if (HookUtils.isVirtualPackage(value)) {
                     args[i] = ProcessCore.getInstance().getHostPackageName();
                     return;
                 }
@@ -886,7 +861,7 @@ public final class NotificationManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             final String pkg = firstString(args);
-            if (isGuestPackage(pkg)) {
+            if (HookUtils.isVirtualPackage(pkg)) {
                 BNotificationManager.get().cancelAllNotification(pkg);
                 return null;
             }
@@ -1044,7 +1019,7 @@ public final class NotificationManagerStub {
          *              表示「按声明类型给空集合 / 空数组」
          */
         FixedHook(Class<?> type, String name, Object value) {
-            final Method method = find(type, name);
+            final Method method = HookUtils.findMethod(type, name);
             final Class<?> returnType = method == null ? void.class : method.getReturnType();
             this.slice = method != null
                     && ParceledListSliceCompat.isReturnParceledListSlice(method);

@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook.proxies.miui;
 
-import android.os.IBinder;
 import android.util.Log;
 
 import java.util.HashMap;
@@ -9,6 +8,8 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * MIUI/HyperOS vendor security service ({@code miui.security.SecurityManager})，走 native binder
@@ -33,7 +34,7 @@ public final class MiuiSecurityStub {
     }
 
     public static void register() {
-        final String descriptor = resolveDescriptor();
+        final String descriptor = HookUtils.resolveDescriptor(TAG, SERVICE, FALLBACK_DESCRIPTOR);
         final Class<?> interfaceClass = NativeCalls.interfaceOf(descriptor);
         if (interfaceClass == null) {
             Log.i(TAG, descriptor + " unavailable; MIUI security hooks stay un-installed");
@@ -77,43 +78,4 @@ public final class MiuiSecurityStub {
         }
     }
 
-    private static String resolveDescriptor() {
-        try {
-            final IBinder binder = NativeCalls.binderOf(SERVICE);
-            if (binder != null) {
-                final String descriptor = binder.getInterfaceDescriptor();
-                if (descriptor != null && !descriptor.isEmpty()) {
-                    return descriptor;
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "cannot resolve " + SERVICE + " descriptor", t);
-        }
-        return FALLBACK_DESCRIPTOR;
-    }
-
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 }

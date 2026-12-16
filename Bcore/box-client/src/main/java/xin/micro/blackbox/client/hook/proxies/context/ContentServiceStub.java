@@ -54,18 +54,6 @@ public final class ContentServiceStub {
         }
     }
 
-    private static Object callReal(String method, Object[] args) {
-        try {
-            return NativeCalls.call(SERVICE, method, args);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
     private static boolean isAppUri(Uri uri) {
         if (uri == null) {
             return false;
@@ -113,7 +101,7 @@ public final class ContentServiceStub {
                 args[4] = Build.VERSION_CODES.LOLLIPOP_MR1;
             }
             replaceFirstUserId(args);
-            return callReal("registerContentObserver", args);
+            return NativeCalls.callUnchecked(SERVICE, "registerContentObserver", args);
         }
 
         @Override
@@ -145,7 +133,7 @@ public final class ContentServiceStub {
             if (BuildCompat.isR()) {
                 MethodParameterUtils.replaceLastAppPkg(args);
             }
-            return callReal("notifyChange", args);
+            return NativeCalls.callUnchecked(SERVICE, "notifyChange", args);
         }
 
         @Override

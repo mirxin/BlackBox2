@@ -81,6 +81,24 @@ public final class NativeCalls {
     }
 
     /**
+     * 同 {@link #call}，但把受检的 {@link Throwable} 包成 {@link RuntimeException} 抛出。
+     *
+     * <p>给 {@code beforeHook} 这类不能声明 {@code throws} 的调用点用，省掉每个 hook 里
+     * 重复的 {@code catch (RuntimeException/Error/Throwable)} 包装。</p>
+     */
+    public static Object callUnchecked(String serviceName, String methodName, Object... args) {
+        try {
+            return call(serviceName, methodName, args);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Error e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    /**
      * 代问真实服务，任何失败都吞掉并返回 {@code null}。
      *
      * <p>给「真实服务抛异常时宁可回默认值」的 hook 用 —— 那些路径上把

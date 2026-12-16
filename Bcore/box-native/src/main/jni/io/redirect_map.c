@@ -85,24 +85,6 @@ static bool is_real_apk_name(const char *path) {
            strcmp(name + length - 4, ".apk") == 0;
 }
 
-// APK-oat 走真实路径：ART 由 dex_location 推导 <apk>/oat/<isa>/<base>.odex，映射进虚拟树会
-// ENOENT 并丢 vdex。
-static bool is_real_oat_path(const char *path) {
-    const size_t prefix_length = sizeof(g_data_app_tmp) - 1;
-    if (strncmp(path, g_data_app_tmp, prefix_length) != 0) {
-        return false;
-    }
-    const char *cursor = strchr(path + prefix_length, '/');
-    if (cursor == NULL) {
-        return false;
-    }
-    cursor = strchr(cursor + 1, '/');
-    if (cursor == NULL) {
-        return false;
-    }
-    return has_boundary(cursor, "/oat");
-}
-
 static const char *alias_suffix(const char *path, const char *alias) {
     const size_t length = strlen(alias);
     if (strncmp(path, alias, length) != 0) {
@@ -173,8 +155,13 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
     if (belongs_to_host(path, config->host_package)) {
         return false;
     }
+    // 只放行 base.apk / split_*.apk 本身。`<apk目录>/oat` 不进真实路径：
+    // 访客 ART 一旦从中加载到 vdex/odex，`DexFile.mInternalCookie[0]` 就是 `OatFile*`
+    // 而不是 0，按「cookie[0] 是 DexFile*」写的访客 native 校验（如 com.calvin.sigcheck
+    // 的 checkMemDex）会去解引用 `OatFile+8` 的 std::string 容量字段并 SIGSEGV。
+    // 详见 AGENTS_MEMORY.md §4.3.1 的回退说明。
     if (strncmp(path, g_data_app_tmp, sizeof(g_data_app_tmp) - 1) == 0 &&
-        (is_real_apk_name(path) || is_real_oat_path(path))) {
+        is_real_apk_name(path)) {
         return false;
     }
 

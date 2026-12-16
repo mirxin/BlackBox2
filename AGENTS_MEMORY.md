@@ -325,6 +325,8 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
   `ContentProviderHolder`/`ParceledListSlice`）→presence+`writeToParcel`；其余 `writeValue`。
 - 参数解码按**声明参数类型**；接口类型走 `$Stub.asInterface(readStrongBinder())`。
 - Parcelable 反射解码一律走公开的 `Parcelable.Creator` 接口（匿名 Creator 实现类不可访问）。
+- **AIDL 泛型 `Map<K,V>` 不是 `Parcel.writeMap/readHashMap`**（`.tmp/ap/aidl_to_java_qpr2.cpp` 的 Map 分支）：生成代码写的是 `writeInt(size)`（null → `-1`） + 逐项 `writeString(key)` + **value 按它自己的声明类型**编码（String → `writeString`、Parcelable → `writeTypedObject` …），没有任何 `writeValue` 的类型 tag；读侧对称 `readInt + readString + 按 V 类型 read`。只有**裸 `Map`**（解析不出泛型实参）才走 `writeMap/readHashMap`。`notifyDexLoad` 的 `Map<String,String> classLoaderContextMap` 之前一直 `AidlParcelCodec: cannot decode args of notifyDexLoad, fallback to forward`，就是 codec 按 `readHashMap` 解导致的。现在 `AidlParcelCodec.readMap/writeMap` 按泛型分支处理。
+- **AIDL `CharSequence` 不是 `writeString/readString`**：生成代码写 `writeInt(1) + TextUtils.writeToParcel(cs, parcel, flag)`（null 写 `writeInt(0)`），读侧是 `readTypedObject(TextUtils.CHAR_SEQUENCE_CREATOR)`；`TextUtils` 格式内部还有 kind int / span 列表，按 String 读必然错位。`enqueueTextToast`、`showBootMessage`、`setHarmfulAppWarning`/`getHarmfulAppWarning` 都带 CharSequence，之前解码/回写全错。**注意 `writeResult` 的 CharSequence 返回值 / `writeOutArg` 的 CharSequence out 参数也要用这个格式**，且非 null 时 flag 传 `PARCELABLE_WRITE_RETURN_VALUE`。
 
 ### 3.5 服务 hook 现状 / 死代码
 
@@ -1269,6 +1271,16 @@ hook」的宿主进程里太容易 `MODE_CONFLICT`。
 
 ### 4.3.1 访客的 AOT / vdex 复用（`/data/app/~~*/oat`）
 
+> ⚠️ **2026-12-16 已回退：`PathRedirect.isRealOatPath` / `redirect_map.c::is_real_oat_path` 已删除，
+> `/data/app/~~*/oat` 重新按虚拟路径映射（ENOENT），ART 退回读 APK 内 dex。** 原因：
+> 放行后 ART 会加载 `base.vdex`（`OatFileBackedByVdex`），`DexFile.mInternalCookie[0]` 变成
+> 非 0 的 `OatFile*`；访客若按「cookie[0] 是 DexFile*」遍历（`com.calvin.sigcheck` 的
+> `checkMemDex` 就是这样，Android 11+ 的 cookie[0] 其实是 `OatFile*`、DexFile 从下标 1 开始），
+> 会去读 `OatFile+8`（`OatFile::location_` 是 `std::string`，其首 8 字节是 libc++ 长串的
+> `cap/is_long` 位域；101 字节的 `base.vdex` 路径对应 0x69）再按 `DexHeader*` 读
+> `checksum`（偏移 8）→ SIGSEGV fault addr 0x71。`is_real_apk_name`（base.apk）的放行保留。
+> 下面是当时启用该特性时的分析，仅作历史记录/如果要重新启用时的背景。
+
 **背景**：BlackBox 让访客直接用真实 APK 当 dex location，ART 会沿
 `OatFileAssistant::DexLocationToOdexFilename` 推产物位置 = `<apk目录>/oat/<isa>/<base>.odex`
 （vdex 同目录同名）。以前这些路径被重定向映射进虚拟树 → ENOENT → ART 退化读 APK 内 dex，
@@ -2102,6 +2114,24 @@ proxy、不需要改 `sCache`。一次拦截同时覆盖同步与 oneway（onewa
     `return HANDLED`（先 `reply.setDataSize(0); setDataPosition(0)` 清掉半截内容再写异常），
     这条事务就此结束。
 
+25. **按名字反射找接口方法不能用 `interfaceClass.getMethod(name)`**：它其实是
+    `getMethod(String, Class<?>...)`，省略变参等于「**零参数**方法」。AIDL 方法几乎都带参数 →
+    必然 `NoSuchMethodException`，于是 hook 静默不登记（`ShortcutManagerStub` / `WindowSessionStub`
+    都踩过：`ShortcutHook` 的 `modeOf` 全落到 DIRECT、`WindowSessionStub.addHook` 全部 return）。
+    正确写法是遍历 `interfaceClass.getMethods()` 按名字匹配（`findMethod(Class, String)`），
+    或者把参数类型写全。只在确实要零参方法时才可以用单参 `getMethod`。
+
+26. **公共 hook 实现与 ask-real 包装**：服务 stub 不要各写一份 —— 固定返回值用
+    `hook/proxies/ConstantHook`；改包名后 ask-real 用 `ReplaceLastPkgHook` / `ReplaceCallingPkgHook` /
+    `ReplaceFirstPkgHook` / `ReplacePkgHook`（`FIRST`/`LAST` + ThreadLocal 截断语义）；按名找接口方法
+    一律 `HookUtils.findMethod(type, name)`；`HookUtils` 还提供 `isVirtualPackage` /
+    `firstComponent` / `lastString` / `resolveDescriptor`。`NativeCalls.callUnchecked(...)` 是
+    `beforeHook` 里直接 ask-real 的写法（等价于旧 `try/catch(RuntimeException/Error/Throwable)` 模板）。
+    注意：`ActivityManagerStub` / `AutofillManagerStub` / `UsageStatsManagerStub` /
+    `WifiManagerStub` / `TelephonyRegistryStub` 里的同名内部类语义不同（`ActivityHook`/额外参数），不是重复。
+    清理后 `client` 包 133 个 `.java`（新增 6 个共享文件、删 `arthook/Loader.java`），无未用 import、无同体重复类。
+
+
 **排查**：`NativeBinderInterceptor.dumpStats()` 打 `{transacts, parsed, matched, intercepted}`。
 `transacts` 不涨 = hook 没装上；`parsed < transacts` = 多数事务不是 AIDL 信封（正常）；
 `matched < parsed` = 描述符没登记上；`intercepted < matched` = Java 侧没认领（code 不认识 /
@@ -2172,6 +2202,23 @@ codec 校验运行时类型与声明类型兼容；hook 执行后写 reply 失�
   base+0x9e870），栈顶是它自己的 TEE 完整性校验路径。最可能是 syscall 模块改写它的 svc 指令被完整性哈希
   发现。⚠️ **二分前先注意 crc 模块早就是关的**（`preload.c:91` 注释），只剩一个嫌疑：
   `register_module("syscall", ...)` 那一行。手法：注掉它，再注掉 `hide`。
+
+- `com.calvin.sigcheck`（Android 12 LineageOS GSI）SIGSEGV `SEGV_MAPERR fault addr 0x71 (read)`，
+  落在 `libsigcheck.so+0x267cc`，由 `MainActivity.onCreate+870` 的 JNI 调用进入。
+  **已定位：访客自己的 `checkMemDex` 把 `mInternalCookie[0]` 当 `DexFile*` 解引用。**
+  该应用从 `DexFile.mInternalCookie` 取 `long[]` 后从下标 0 拉链；Android 11+ 的 cookie 布局是
+  `[OatFile*, DexFile*, ...]`（`kOatFileIndex=0` / `kDexFileIndexStart=1`）。本次日志里
+  `/data/app/~~.../oat/arm64/base.odex`（r--p）与 `base.vdex`（rw-p）被 ART 映射，说明实际用的是
+  `OatFileBackedByVdex`（`location_` = 101 字符的 `base.vdex` 路径）。`OatFile` 布局：vptr@0、
+  `location_`（std::string）@8；libc++ 非 alternate 布局下它的首 8 字节是 `cap/is_long` 位域：
+  路径长 101 → capacity 104 → `(104/2)<<1|1` = **0x69**。应用把 0x69 当 `DexHeader*`，读
+  `checksum`（+8）→ **fault addr 0x71**（对应寄存器 `x8=0x69`）。
+  先前把它归为「独立原生崩溃」是错的；根因是 0.9.7 加的
+  `/data/app/~~*/oat` 放行（见 §4.3.1）让该应用在虚拟环境里也拿到了 `OatFile*` 下标（放行前
+  cookie[0] = 0，循环从 0 开始也不会崩）。修复：`is_real_oat_path` 已回退（见 §4.3.1 回退说明）。
+  该 demo 在真机上若也有 base.vdex/base.odex 同样会触发这个自身 bug；`is_real_oat_path` 的回退保证虚拟环境不再额外制造这个触发条件（与旧版虚拟环境行为一致）。
+  同日志里的 `AidlParcelCodec: cannot decode args of notifyDexLoad / enqueueTextToast` 是另一个
+  与本崩溃无关的真 bug，已按 §3.4 修复。
 
 ### 5.3 `InstallResult` 的 `duplicate` / `conflict` 已删除（曾是从未实现的字段）
 0.8.11(`cad1ab5`) 给 `InstallResult` 加了 `duplicate`/`conflict`/`published`，注释声称 `g_install_records`
@@ -2849,7 +2896,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 | `hook/proxies/` 一级目录 48 个 | **50** 个（另有 1 个 `proxy-readme.md` 文件） |
 | `box-share/.../aidl/` 26 个 `.aidl` | 26 个 `.aidl`（+`readme.md` 共 27 个文件） |
 | `ServiceManager` put 全部服务 | 只有 **8** 条（ACTIVITY/JOB/PACKAGE/STORAGE/USER/LOCATION/NOTIFICATION/LINK） |
-| `ClientMain.init()` 调 `Loader.hookLog()` | **没有**该调用（全仓只有定义、无调用点），`init()` 只有 4 行有效调用 |
+| `ClientMain.init()` 调 `Loader.hookLog()` | 无此调用；`arthook/Loader.java`（lsplant 示例）已在 task-2 清理中删除，`init()` 只有 4 行有效调用 |
 | `BlackBoxCore` 的 `DaemonService.start` 在 Main 分支内 | `:175` 对**所有进程**调，`:209` 再调一次 |
 | `NotificationManagerStub` 的 `FixedResultHook` 在 `base/` 独立文件 | 内嵌于 `NotificationManagerStub.java:894` |
 | `docs/` 下有 `doc/` 目录 | 根目录无 `doc/`，有 `docs/doc/` |
@@ -2865,9 +2912,10 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 0.10.0-pre5（待发） | — | **修 `AidlParcelCodec` 的 `Map<K,V>` 与 `CharSequence` 线上格式**：`notifyDexLoad` 的 `Map<String,String>` 以前按 `Parcel#readHashMap` 解（AIDL 泛型 Map 实为「长度 + `writeString(key)` + 按 V 声明类型编码 value」），`enqueueTextToast` 等 CharSequence 参数/返回值以前按 `writeString/readString` 处理（实为 presence + `TextUtils.writeToParcel` / `CHAR_SEQUENCE_CREATOR`）→ 日志里反复 `AidlParcelCodec: cannot decode args of ... fallback to forward`。新增 `readMap/writeMap/writeValue/writeListUntyped` 与 CharSequence 编解码分支（§3.4、§4.10 第 25 条）。同时修 `ShortcutManagerStub` / `WindowSessionStub` 用 `interfaceClass.getMethod(name)`（零参变参）找带参 AIDL 方法必然失败、hook 静默不登记的回归，改 `findMethod(Class, String)` 遍历匹配；**回退了 0.9.7 的 `/data/app/~~*/oat` 真实路径放行**（`PathRedirect.isRealOatPath` / `redirect_map.c::is_real_oat_path` 删除）：它会让客户应用的 Dex cookie[0] 从 0 变成 `OatFile*`，导致 `com.calvin.sigcheck` 这类按旧布局解析 cookie 的 native 校验空指针（0x71）；详见 §4.3.1 / §5.2 ；**整理 `box-client` 源码**（task-2）：① 新增 `NativeCalls.callUnchecked`，替换 17 处重复的 `try { call } catch(RuntimeException/Error/Throwable)` 包装（其中 4 处是 `callReal` 私有 helper 的 body，随后 helper 删除、调用点内联）；② 提取共享 hook 到 `hook/proxies/`：`ConstantHook`（13 个 stub 原样重复的内部类）、`ReplaceLastPkgHook`（3）、`ReplaceCallingPkgHook`（4，多收 `PermissionManagerStub`）、`ReplaceFirstPkgHook`（3，callQuietly+恒截断，多收 `AppOpsManagerStub`）、`ReplacePkgHook`（4：ISub/PhoneSubInfo 的 FIRST/LAST + Mms/Telecom 的 FIRST，ThreadLocal 截断语义不变）；③ 新增 `hook/HookUtils`：`findMethod` 收口 8 处 `find/findMethod`，另收 `isVirtualPackage` / `firstComponent` / `lastString` / `resolveDescriptor`（原在 6 个 Stub 各一份）；④ 删除 `arthook/Loader.java`（lsplant 示例、无调用方），`QQHacker` 注释同步去掉 `{@link Loader}`；⑤ 删死代码：`ActivityLifecycleDelegate.toToken`、`AppInstrumentation.isOrientationLandscape`、`FileProviderHandler.convertFileUri`、`MethodParameterUtils.getParamsIndex/getAllInterface(s)`、`VirtualIdentity.androidIdFloat`、`NativeBinderRegistry.Interface.getInterfaceClass`；`VirtualRuntime` 只留 `setupRuntime(String)`（去掉 `appInfo` 参数与未用的 getter/crash/exit/is64bit/isArt，`BClient` 两处调用同步）；⑥ 清 `HookManager` 62 个迁移后残留 import 与其余 10 余个未用 import |
 | 0.10.0-pre2+（待发） | — | **全量迁到 native binder 拦截（dynamic proxy 路线整体删除）**：62 个服务 stub 全部 `public static void register()` → `NativeBinderInterceptors.install()` 登记、`HookManager` 只留 6 个非 binder 注入器、`NativeCalls` ask-real、`AidlParcelCodec` 支持 `AttributionSource` 与 `out/inout` 方向表（并统一带 `PARCELABLE_WRITE_RETURN_VALUE`）、registry 容量 64→128；删除 `BinderInvocationStub`/`ClassInvocationStub`/`InvocationBridgeBinder`/`MethodHook`/`BinderProxy`/`hook/base/**`/`OsStub`/`WindowManagerStub`/`VContentProvider`/`ServiceConnectionDelegate`/`IServiceConnectionBaklava`+`O`/`ON_PREPARE_PROXY`；`ServiceConnectionStubX` 改真实 `IServiceConnection.Stub` 子类；`ContentProviderStub`/`SettingsProviderStub` 改静态 `wrap` + 真实 Binder 外壳；`consumer-rules.pro` 删 BinderProxy keep、加 `BinderMethodHook` 子类 keep。验证仅 javac/clang 静态语法检查。 |
 | 0.9.35-W（待发） | — | **新增 `jni/binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，取代 `java.lang.reflect.Proxy`**（稳定性驱动的重构）。`BinderInvocationStub` 把 reflect.Proxy 塞进 `ServiceManager.sCache`，只要有一段 native 代码通过 JNI 回调那个 proxy，CheckJNI 就因 proxy 的 `GetDexCache()` 与接口方法 `dex_method_index` 不同源而 abort，**Java 层无解**。新路线把拦截点挪到 `IPCThreadState::transact`（`_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j`，Android 8→16 修饰名未变）：它在 `BpBinder::transact` 之下、`writeTransactionData` 之上，请求还没进驱动，就地解参数 → 跑 Java hook → 写好 reply 并返回 `NO_ERROR`，与「真的往返了一趟内核」等价，因此不需要「谁是真正的 IBinder」，既不碰 proxy 也不改 `sCache`。文件：`binder_parcel.{h,c}`（**纯字节**解析 AIDL 信封 `strictModePolicy\|workSourceUid\|'SYST'/'VNDR'\|String16 描述符`，绝不用 `readInt32`/`readString16` —— 会推进 `mDataPos` 而 `writeTransactionData` 送的长度是 `max(mDataSize,mDataPos)`）、`binder_registry.c`（定长静态表，读无锁）、`binder_java.c`（`Parcel.obtain(long)` 复用真实 `Parcel*`，不能用 unmarshall：它不重建 object 表）、`binder_hook.c`（replacement + `_Thread_local` 同接口重入闸门 + 空 Parcel 直通）、`binder_api.c`。CMake 上**刻意不进 `VM_C_SOURCE_DIRS`**（`binder_java.c` include `<jni.h>`，不能进被 `LD_PRELOAD` 到无 ART 子进程的 `libvmpreload.so`），单独 GLOB 只挂 `vmcore`。Java 侧 `NativeBinderInterceptor` / `NativeBinderRegistry` / `hook/binder/NativeBinderInterceptors`，`AidlParcelCodec` 原样复用；`HookManager.init()` 第一行装它。已迁移 `IDeviceIdentifiersPolicyService`（`DeviceIdentifiersPolicyStub` 已删）。`vmcore.c` native 4→7。能力边界：只能截断型 hook、只对已 attach ART 的线程生效。详见 §4.10 / §5.1 / `docs/struct/30-native/10-binder-interception.md` |
-| 0.9.36（待发） | — | **`IPackageManager` 整套迁到 native binder 拦截**（承接 0.9.35-W）。新增 `client/hook/proxies/pm/PackageManagerStub`（类名沿用旧 `PackageManagerStub`，原 `LitePackageManagerStub` 迁来）：登记 `"android.content.pm.IPackageManager"`，把原 `LitePackageManagerStub` 的约 64 个 hook 全量搬过来（查询 / 拒绝默认值 / 包名-uid 改写 / 列表合并 / 签名五族）。**关键点**：native 未认领时转发送的是调用方原始 Parcel，Java 侧 `Object[]` 只是解码副本，改它不生效 —— 所以 `ReplaceBinderHooks.ReplaceFirstPkg` 那族改成 `ReplaceFirstPkgHook`（带改写后的参数自己调真实 PMS）；而「先取真实结果再合并」靠 `binder_hook.c` 的**重入闸门**（同描述符已在本线程处理中时嵌套 `transact` 直通系统服务）在 `beforeHook` 里实现，**不需要 afterHook**，列表合并 / `getAllPackages` / `queryIntent*` 全部据此改写。新增 `mirror.android.content.pm.IPackageManager`（`TYPE` + `Stub.asInterface`，后者就是 ask-real 入口）。**删除**：`LitePackageManagerStub`、`BinderInvocationStubX`（其唯一用户就是前者）、`base/ReplaceBinderHooks`、`base/ResultBinderHook`、空的 `PackageManagerStub` 壳；`HookManager` 去掉 PM 的 `addInjector`。注入链整段消失：不再改 `ActivityThread.sPackageManager` / `ContextImpl.mPackageManager` / `ApplicationPackageManager#mPM` / `ServiceManager.sCache`。`AidlParcelCodec` 补 `Map` 参数解码（`notifyDexLoad`，线上格式 `writeMap` 无 presence 位）。`SearchManagerStub` 改用 `ServiceManager` 现取真实 PM，并先用 `BPackageManager.isInstalled` 判虚拟包（否则嵌套 `getActivityInfo` 会被 `ComponentInfoHook` 接住、答案反转）。`NativeBinderInterceptors.install()` 与 `NativePackageManagerHooks.register()` 都加兜底 catch：它们在 `HookManager.init()` 最早处、`injectAll` 的 try 之外，抛出去会让整轮注入一个 stub 都不装。详见 §4.10 / `docs/struct/30-native/10-binder-interception.md` |
+| 0.9.36（待发） | — | **`IPackageManager` 整套迁到 native binder 拦截**（承接 0.9.35-W）。新增 `client/hook/proxies/pm/PackageManagerStub`（类名沿用旧 `PackageManagerStub`，原 `LitePackageManagerStub` 迁来）：登记 `"android.content.pm.IPackageManager"`，把原 `LitePackageManagerStub` 的约 64 个 hook 全量搬过来（查询 / 拒绝默认值 / 包名-uid 改写 / 列表合并 / 签名五族）。**关键点**：native 未认领时转发送的是调用方原始 Parcel，Java 侧 `Object[]` 只是解码副本，改它不生效 —— 所以 `ReplaceBinderHooks.ReplaceFirstPkg` 那族改成 `ReplaceFirstPkgHook`（带改写后的参数自己调真实 PMS）；而「先取真实结果再合并」靠 `binder_hook.c` 的**重入闸门**（同描述符已在本线程处理中时嵌套 `transact` 直通系统服务）在 `beforeHook` 里实现，**不需要 afterHook**，列表合并 / `getAllPackages` / `queryIntent*` 全部据此改写。新增 `mirror.android.content.pm.IPackageManager`（`TYPE` + `Stub.asInterface`，后者就是 ask-real 入口）。**删除**：`LitePackageManagerStub`、`BinderInvocationStubX`（其唯一用户就是前者）、`base/ReplaceBinderHooks`、`base/ResultBinderHook`、空的 `PackageManagerStub` 壳；`HookManager` 去掉 PM 的 `addInjector`。注入链整段消失：不再改 `ActivityThread.sPackageManager` / `ContextImpl.mPackageManager` / `ApplicationPackageManager#mPM` / `ServiceManager.sCache`。`AidlParcelCodec` 补 `Map` 参数解码（`notifyDexLoad`；当时按 `writeMap` 写的，后来发现泛型 Map 实为「长度 + writeString(key) + 按 V 声明类型编码 value」，已在 `0.10.0-pre5` 修正，见 §3.4）。`SearchManagerStub` 改用 `ServiceManager` 现取真实 PM，并先用 `BPackageManager.isInstalled` 判虚拟包（否则嵌套 `getActivityInfo` 会被 `ComponentInfoHook` 接住、答案反转）。`NativeBinderInterceptors.install()` 与 `NativePackageManagerHooks.register()` 都加兜底 catch：它们在 `HookManager.init()` 最早处、`injectAll` 的 try 之外，抛出去会让整轮注入一个 stub 都不装。详见 §4.10 / `docs/struct/30-native/10-binder-interception.md` |
 | 0.9.33-W（待发） | — | **修访客冷启动长空窗（`guest apk` → `MultiDex: Installing application` 从 18ms 退化到 8~20s，随后宿主 `launch timed out` + SIG 9）**：四处都是「新版把老版的默认值/时机改了」的行为回归，全部与 Java 侧互等无关。①`syscall/syscall.h` 的 `BOX_SYSCALL_ALL_EXECUTIVE_MEM_HOOK` **1 → 0**：老版 `0.7.86` 对应运行期 `all_executive_mem_syscall_hook{false}`，C 化时被改成编译期无条件打开；打开时每次 `mprotect(+X)` 都跑 `scan_before_exec_grant()`（两遍全量 `/proc/self/maps` + 64KB 分块 `process_vm_readv` + 逐 4 字节扫 svc），而观察回调 `observe_syscall_site()` 是空壳、扫出来的站点全部丢弃；它还会让 `load_tracking_needed()` 恒真 → 每次 dlopen 都改写调用方（应用 SO）的返回点字节。②`box_syscall_preload_init()` 里「补扫已加载的访客 SO」**移出 preload 构造线程**（新增 `late_scan_thread` + `pthread_create`/`detach`）：那是宿主 `ProviderCall.callSafely(..., "_VM_|_init_process_", ...)` 正在同步等待的线程，而新版真的逐库扫 + 每站点 `DobbyInstrument`（老版同名函数只打一行 `scanning them at preload is not implemented` 就 return）。③`on_load_return()` 不再同步 `scan_after_load()`，改为 `enqueue_scan()` 交给后台 worker —— 这一步的调用者是访客启动主线程（`System.loadLibrary` / `android_dlopen_ext` 的返回点），同步扫描等于把「逐库 maps 解析 + 分块读内存 + 每站点 DobbyInstrument」全叠在启动路径上；`0.7.86` 真机日志就是后台形态（每条 `is mapped, scanning it now` / `-> N svc site(s)` 都在后台 TID 上，加载线程只打一条 `deferring the scan to the background worker`）。`dispatch_library_load_observers()` 仍保持同步（crc 插桩 / LSPlt 重提交靠那个时间窗）。④`io/redirect.c` 的三处入口（`apply_redirect_into` / `apply_redirect_buf` / `redirect_at_path_buf`）都加「已在虚拟根里就直接返回」短路，且**放在占路径槽之前**：`BOX_HOOK_PLT_SCOPE_ALL` 下 bytehook 连 libc 自己 GOT 都改，`stat → libc stat → hooked_stat → libc stat → …` 多层串联，每层都重复映射并吃槽位；短路后重入帧一槽都不占（所以槽数仍是 8，不加大 —— bionic 静态 TLS 从线程栈切，加槽是在烧 §5.5 的栈预算）。⑤`hooked_realpath` 去掉 `box_buf_t`（堆分配）改 `_Thread_local` 定长缓冲：在 hook 里 malloc 会拖住 ART 的 GC/uffd 线程。另在 `BClient.handleBindApplication` 加**分步耗时日志**（`bind step <阶段>: <N>ms` + 末尾 `bind finished in <N>ms`）：下一次真机日志即可定位这 8~20s 落在哪一步。详见 §4.3 / §4.5 |
 | 0.9.34-W（待发） | — | **plugin-xposed 补齐 `android.content.res.*` 资源 API**：模块按 api82 引用 `XModuleResources`/`XResources`/`XResForwarder`/`AndroidAppHelper`，这些类不在 boot classpath，模块父加载器不放行就 `NoClassDefFoundError` 导致整个 handleLoadPackage 失败（真机 VHax：hook 数为 0）。新增这 4 个类（`XResources` 为部分实现：替换表 + 12 个取资源方法 + `getFakeResId`/`addResource`/`DrawableLoader`/`DimensionReplacement`；`setSystemWideReplacement` 空实现、`hookLayout` 未实现），`XposedFrameworkParentLoader` 白名单改为支持**精确类名**（`isFrameworkClass` 区分 `.` 结尾的包前缀与精确类名），`handleInitPackageResources` 改为真正调用（`resparam.res` 恒 null），`currentApplication` 由 `ClientEntry` 在 `AFTER_APPLICATION_CREATE` 注入。详见 §3.7 |
 | 0.9.33-W（待发） | — | **把 xDL 真正铺到 JNI native 全链路**（0.9.31 只是引入了 vendored 库 + 桥接层，业务模块仍全是 `dlopen`/`dlsym`/`dladdr`/`dl_iterate_phdr`）：①桥接层新增按意图分层的入口 —— `box_xdl_system_handle` / `box_xdl_is_system_library` / `box_xdl_system_sym`（**libc → libdl**，因为 API 24 之前 `dlopen`/`dl_iterate_phdr`/`android_dlopen_ext` 全部由 `libdl.so` 导出，已验证 NDK stub）/ `box_xdl_linker_sym`（`__loader_dl_iterate_phdr` 等，先 `.dynsym` 后 `.symtab`）/ `box_xdl_probe_loadable`（`XDL_TRY_FORCE_LOAD` 诊断）/ `box_xdl_library_info` / `box_xdl_main_executable`；②**9 个模块换掉直接调用**：`hook/libc_hook.c`（安装器的 `dlopen`+`dlsym` → 缓存句柄 + `box_xdl_sym_export`，外加系统集合回退；`hook.h` 的 `box_hook_installer_t` 加 `system_library` 字段）、`hook/backend-dobby.c`（符号边界判据 `dladdr` → `box_xdl_address_info`，能看见 hidden 符号）、`hook/backend-shadowhook.c`（探测库 `dlopen` → `box_xdl_probe_loadable`）、`hide/phdr_hider.c`（`dlsym`/`dlopen` 保底链 → `box_xdl_linker_sym`/`box_xdl_system_sym`；「回调是否属于框架」从 `dladdr`+目录前缀改成**安装时算好的地址区间**，顺带消灭 `xdl_addr` 内部枚举回到本 hook 的重入）、`hide/hide_init.c` + `exec/hooks_exec.c`（`dladdr` → `box_xdl_address_info`，LD_PRELOAD 注入库的符号不在 `.dynsym` 时 `dladdr` 会返回 0）、`syscall/mprotect.c` + `syscall/syscall_hook.c`（`dlsym(RTLD_DEFAULT)` → `box_xdl_system_sym`）、`syscall/syscall_scan.c`（`dl_iterate_phdr` → `box_xdl_iterate` + `XDL_FULL_PATHNAME`；主可执行映像改走 `box_xdl_main_executable`，删掉 `main_phdr_callback`）、`crc/crc_image.c`（两处 `dl_iterate_phdr` → `box_xdl_iterate`，**必须带 `XDL_FULL_PATHNAME`** 否则 `collect_module` 的 `dlpi_name[0]=='/'` 判据让索引为空）、`lsplant/lsplant-helper.cpp`（`FindInLinker` 的 `dl_iterate_phdr`+`LinkerCallback` → `box_xdl_open` + `box_xdl_library_info`，删掉 `FindSlice`）。③`box_xdl_address_info` 加**静态互斥锁**（不用 `pthread_once`，fork 安全）：xDL 的 `xdl_addr` 缓存链表是无锁的，并发写会坏。④文档 `docs/struct/30-native/09-xdl.md` 补「三类查找入口怎么选」「`dl_iterate_phdr` 两个坑」「`dli_fbase` 是 load bias 不是 ELF 头」与排查表。详见 §4.0a |

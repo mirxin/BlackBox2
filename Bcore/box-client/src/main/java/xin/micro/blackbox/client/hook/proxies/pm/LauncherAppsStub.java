@@ -19,6 +19,7 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code ILauncherApps} 代理 —— 桌面（Launcher）看到的「已安装应用」入口，走 native binder 拦截。
@@ -150,8 +151,8 @@ public final class LauncherAppsStub {
 
         @Override
         protected Object beforeHook(Object[] args) {
-            final ComponentName component = firstComponent(args);
-            if (component == null || !isVirtualPackage(component.getPackageName())) {
+            final ComponentName component = HookUtils.firstComponent(args);
+            if (component == null || !HookUtils.isVirtualPackage(component.getPackageName())) {
                 return forward(METHOD, args);
             }
             final ActivityInfo info = BPackageManager.get().getActivityInfo(component, 0,
@@ -200,8 +201,8 @@ public final class LauncherAppsStub {
 
         @Override
         protected Object beforeHook(Object[] args) {
-            final ComponentName component = firstComponent(args);
-            if (component != null && isVirtualPackage(component.getPackageName())) {
+            final ComponentName component = HookUtils.firstComponent(args);
+            if (component != null && HookUtils.isVirtualPackage(component.getPackageName())) {
                 // 服务端包表里能查到具体 Activity 才算启用。
                 return BPackageManager.get().getActivityInfo(component, 0,
                         BClient.getUserId()) != null;
@@ -251,11 +252,6 @@ public final class LauncherAppsStub {
     }
 
     // ---------------------------------------------------------------- 辅助
-
-    private static boolean isVirtualPackage(String packageName) {
-        return packageName != null
-                && BPackageManager.get().isInstalled(packageName, BClient.getUserId());
-    }
 
     /** 服务端查询「这个包所有带 LAUNCHER 类别的 Activity」。 */
     private static List<ResolveInfo> queryLauncherActivities(String packageName) {
@@ -350,7 +346,7 @@ public final class LauncherAppsStub {
                 continue;
             }
             final String value = (String) args[i];
-            if (isVirtualPackage(value)) {
+            if (HookUtils.isVirtualPackage(value)) {
                 return value;
             }
         }
@@ -379,21 +375,9 @@ public final class LauncherAppsStub {
         }
         final String host = ProcessCore.getInstance().getHostPackageName();
         final String calling = (String) args[0];
-        if (!host.equals(calling) && isVirtualPackage(calling)) {
+        if (!host.equals(calling) && HookUtils.isVirtualPackage(calling)) {
             args[0] = host;
         }
-    }
-
-    private static ComponentName firstComponent(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (Object arg : args) {
-            if (arg instanceof ComponentName) {
-                return (ComponentName) arg;
-            }
-        }
-        return null;
     }
 
     /** 参数里的 flags（int）——{@code getApplicationInfo} 的签名里它在包名之后。 */

@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
 
 /**
  * Media router service ({@code media_router})，走 native binder 拦截。
@@ -35,9 +35,9 @@ public final class MediaRouterServiceStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("registerClientAsUser", new ReplaceCallingPkgHook("registerClientAsUser"));
+            hooks.put("registerClientAsUser", new ReplaceCallingPkgHook(SERVICE, "registerClientAsUser"));
             // Ported from the upstream snapshot's IMediaRouterServiceProxy.
-            hooks.put("registerRouter2", new ReplaceCallingPkgHook("registerRouter2"));
+            hooks.put("registerRouter2", new ReplaceCallingPkgHook(SERVICE, "registerRouter2"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
@@ -45,31 +45,4 @@ public final class MediaRouterServiceStub {
         }
     }
 
-    /** 换第一个装着的包名后问真实服务；方法均为 void，因此恒认领。 */
-    static final class ReplaceCallingPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceCallingPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

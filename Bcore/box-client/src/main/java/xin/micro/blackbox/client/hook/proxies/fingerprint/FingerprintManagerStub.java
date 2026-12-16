@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
 
 /**
  * Fingerprint service ({@code fingerprint})，走 native binder 拦截。
@@ -35,13 +35,13 @@ public final class FingerprintManagerStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("isHardwareDetected", new ReplaceLastPkgHook("isHardwareDetected"));
+            hooks.put("isHardwareDetected", new ReplaceLastPkgHook(SERVICE, "isHardwareDetected"));
             hooks.put("hasEnrolledFingerprints",
-                    new ReplaceLastPkgHook("hasEnrolledFingerprints"));
-            hooks.put("authenticate", new ReplaceLastPkgHook("authenticate"));
-            hooks.put("cancelAuthentication", new ReplaceLastPkgHook("cancelAuthentication"));
-            hooks.put("getEnrolledFingerprints", new ReplaceLastPkgHook("getEnrolledFingerprints"));
-            hooks.put("getAuthenticatorId", new ReplaceLastPkgHook("getAuthenticatorId"));
+                    new ReplaceLastPkgHook(SERVICE, "hasEnrolledFingerprints"));
+            hooks.put("authenticate", new ReplaceLastPkgHook(SERVICE, "authenticate"));
+            hooks.put("cancelAuthentication", new ReplaceLastPkgHook(SERVICE, "cancelAuthentication"));
+            hooks.put("getEnrolledFingerprints", new ReplaceLastPkgHook(SERVICE, "getEnrolledFingerprints"));
+            hooks.put("getAuthenticatorId", new ReplaceLastPkgHook(SERVICE, "getAuthenticatorId"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
@@ -49,36 +49,4 @@ public final class FingerprintManagerStub {
         }
     }
 
-    /**
-     * 把最后一个 String 参数（callingPackage / opPackageName）换成宿主包名后问真实服务。
-     *
-     * <p>始终认领：旧实现无论是否发生改写都会调真实服务，返回 null（例如 cancel* 这类 void
-     * 方法）时必须靠 {@code returnsNullResult} 让 native 不重复转发原始参数。</p>
-     */
-    static final class ReplaceLastPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceLastPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceLastAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

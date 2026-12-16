@@ -5,6 +5,7 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.text.TextUtils;
 import android.util.Log;
 
 import java.lang.reflect.Field;
@@ -258,7 +259,15 @@ public final class AidlParcelCodec {
             return data.readString();
         }
         if (rawType == CharSequence.class) {
-            return data.readString();
+            // AIDL 生成代码：write 为先写 presence int（null 写 0），非 null 写 1 再
+            // TextUtils.writeToParcel；read 是 readTypedObject(CHAR_SEQUENCE_CREATOR)。
+            // **不是** writeString —— TextUtils 的格式里还有 kind int / span 列表，
+            // 按 String 读会让指针错位（enqueueTextToast / showBootMessage /
+            // setHarmfulAppWarning 都带 CharSequence 参数）。
+            if (data.readInt() == 0) {
+                return null;
+            }
+            return TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(data);
         }
         if (rawType == IBinder.class) {
             return data.readStrongBinder();
@@ -277,11 +286,7 @@ public final class AidlParcelCodec {
             return readList(data, genericType, info);
         }
         if (Map.class.isAssignableFrom(rawType)) {
-            // AIDL 的 Map 是 Java-only 类型（例如 notifyDexLoad 的
-            // classLoaderContextMap），线上格式是 Parcel#writeMap：先写元素个数，再逐项
-            // writeValue，**没有** Parcelable 那种 presence 位。这里不能套用
-            // VARIANT_PARCELABLE_PRESENCE，否则会把元素个数当成 presence 读掉。
-            return data.readHashMap(AidlParcelCodec.class.getClassLoader());
+            return readMap(data, genericType, variant, info);
         }
         if (rawType.isArray()) {
             return readArray(data, rawType.getComponentType());
@@ -385,13 +390,54 @@ public final class AidlParcelCodec {
 
     private static Object readList(Parcel data, Type genericType, MethodInfo info) throws Exception {
         Type element = elementTypeOf(genericType);
-        if (element == String.class || element == CharSequence.class) {
+        if (element == String.class) {
             return data.createStringArrayList();
         }
         if (element instanceof Class && Parcelable.class.isAssignableFrom((Class<?>) element)) {
             return data.createTypedArrayList(info.creatorOf((Class<?>) element));
         }
         return data.readArrayList(AidlParcelCodec.class.getClassLoader());
+    }
+
+    /**
+     * 读 AIDL 的 {@code Map<K,V>} 参数。
+     *
+     * <p>线上格式与 {@code Parcel#readHashMap} <b>不同</b>：AIDL 生成代码对泛型 Map 写的是
+     * 「长度 int（null 为 -1）+ 逐项 {@code writeString(key)} + {@code WriteToParcelFor(value)}」，
+     * 即 value 按<b>它自己的声明类型</b>编码（String 就是 writeString，Parcelable 是
+     * writeTypedObject …），没有 {@code writeValue} 的类型 tag。{@code notifyDexLoad} 的
+     * {@code Map<String,String> classLoaderContextMap} 就因此一直解不出来
+     * （codec 按 readHashMap 解，类型 tag 不匹配 → 每次 fallback to forward）。</p>
+     *
+     * <p>只有裸 {@code Map}（解析不出泛型实参）才走 {@code readHashMap}，与生成代码的
+     * {@code else} 分支一致。</p>
+     */
+    private static Object readMap(Parcel data, Type genericType, int variant, MethodInfo info)
+            throws Exception {
+        final Type valueType = mapValueTypeOf(genericType);
+        if (valueType == null) {
+            return data.readHashMap(AidlParcelCodec.class.getClassLoader());
+        }
+        final int size = data.readInt();
+        if (size < 0) {
+            // AIDL 生成代码：N < 0 → null（-1 表示 null map）。
+            return null;
+        }
+        if (size > 1000000) {
+            throw new IllegalArgumentException("map too large: " + size);
+        }
+        final Class<?> valueRaw = rawOf(valueType);
+        if (valueRaw == null) {
+            // 泛型实参是通配符 / 类型变量（AIDL 不会生成）：读法不确定，宁可退化成转发。
+            throw new IllegalArgumentException("unsupported map value type " + valueType);
+        }
+        final Map<Object, Object> map = new HashMap<>();
+        for (int i = 0; i < size; i++) {
+            final String key = data.readString();
+            final Object value = readValue(data, valueType, valueRaw, variant, info, DIR_IN);
+            map.put(key, value);
+        }
+        return map;
     }
 
     private static Object readArray(Parcel data, Class<?> component) {
@@ -465,7 +511,8 @@ public final class AidlParcelCodec {
             if (directions[i] == DIR_IN) {
                 continue;
             }
-            writeOutArg(reply, method.getParameterTypes()[i], args[i]);
+            writeOutArg(reply, method.getParameterTypes()[i],
+                    method.getGenericParameterTypes()[i], args[i]);
         }
     }
 
@@ -511,8 +558,18 @@ public final class AidlParcelCodec {
                     : (result instanceof Number ? ((Number) result).intValue() : 0));
             return;
         }
-        if (type == String.class || type == CharSequence.class) {
+        if (type == String.class) {
             reply.writeString(result == null ? null : String.valueOf(result));
+            return;
+        }
+        if (type == CharSequence.class) {
+            // 与 readValue 的 CharSequence 分支对称：presence int + TextUtils.writeToParcel。
+            if (result == null) {
+                reply.writeInt(0);
+            } else {
+                reply.writeInt(1);
+                TextUtils.writeToParcel((CharSequence) result, reply, RETURN_VALUE);
+            }
             return;
         }
         if (type == IBinder.class) {
@@ -526,6 +583,10 @@ public final class AidlParcelCodec {
         }
         if (List.class.isAssignableFrom(type)) {
             writeList(reply, method, result);
+            return;
+        }
+        if (Map.class.isAssignableFrom(type)) {
+            writeMap(reply, method.getGenericReturnType(), result, RETURN_VALUE);
             return;
         }
         if (type.isArray()) {
@@ -547,7 +608,7 @@ public final class AidlParcelCodec {
      * {@code writeTypedObject}（带 presence）而不是裸 {@code writeToParcel}。Bundle 也是
      * 带 presence 的形式（因为 {@code Bundle} 自己就是 Parcelable）。</p>
      */
-    private static void writeOutArg(Parcel reply, Class<?> type, Object value) {
+    private static void writeOutArg(Parcel reply, Class<?> type, Type genericType, Object value) {
         if (type.isArray()) {
             // 数组自带长度，与「写返回值」的编码一致。
             writeArray(reply, type.getComponentType(), value);
@@ -563,6 +624,15 @@ public final class AidlParcelCodec {
                 ((Bundle) value).writeToParcel(reply, flags);
             } else {
                 reply.writeInt(0);
+            }
+            return;
+        }
+        if (type == CharSequence.class) {
+            if (value == null) {
+                reply.writeInt(0);
+            } else {
+                reply.writeInt(1);
+                TextUtils.writeToParcel((CharSequence) value, reply, flags);
             }
             return;
         }
@@ -588,11 +658,11 @@ public final class AidlParcelCodec {
             return;
         }
         if (List.class.isAssignableFrom(type)) {
-            reply.writeList((List<?>) value);
+            writeListUntyped(reply, genericType, value, flags);
             return;
         }
         if (Map.class.isAssignableFrom(type)) {
-            reply.writeMap((Map) value);
+            writeMap(reply, genericType, value, flags);
             return;
         }
         // AIDL 只允许引用类型作 out；走到这里说明方向表写错了，写个 null 保平。
@@ -604,7 +674,7 @@ public final class AidlParcelCodec {
     private static void writeList(Parcel reply, Method method, Object result) {
         List<?> list = toList(result);
         Type element = elementTypeOf(method.getGenericReturnType());
-        if (element == String.class || element == CharSequence.class) {
+        if (element == String.class) {
             reply.writeStringList((List<String>) list);
             return;
         }
@@ -630,6 +700,167 @@ public final class AidlParcelCodec {
             }
         }
         return new ArrayList<>();
+    }
+
+    /**
+     * 写 AIDL 的 {@code Map<K,V>} 返回值 / {@code out} 参数（与 {@link #readMap} 对称）。
+     *
+     * <p>泛型 Map：{@code writeInt(size)}（null 写 -1）+ 逐项 {@code writeString(key)} +
+     * value 按声明类型编码（{@link #writeValue}），<b>不能</b>用 {@code Parcel#writeMap} ——
+     * 后者会插类型 tag，客户端按 AIDL 的 {@code readInt + readString + 按类型读} 解必然错位。
+     * 裸 Map 才退回 {@code writeMap}（与生成代码的 {@code else} 分支一致）。</p>
+     *
+     * <p>value 的运行时类型必须与声明的泛型实参兼容：客户端按声明类型去读，类型不符会读坏
+     * （与 {@link #writeParcelable} 同一个理由）。</p>
+     */
+    private static void writeMap(Parcel reply, Type genericType, Object value, int flags) {
+        final Type valueType = mapValueTypeOf(genericType);
+        if (valueType == null) {
+            reply.writeMap((Map) value);
+            return;
+        }
+        if (value == null) {
+            reply.writeInt(-1);
+            return;
+        }
+        if (!(value instanceof Map)) {
+            throw new IllegalArgumentException("map type mismatch: actual "
+                    + value.getClass().getName());
+        }
+        final Class<?> valueRaw = rawOf(valueType);
+        if (valueRaw == null) {
+            throw new IllegalArgumentException("unsupported map value type " + valueType);
+        }
+        final Map<?, ?> map = (Map<?, ?>) value;
+        reply.writeInt(map.size());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            final Object key = entry.getKey();
+            if (key != null && !(key instanceof String)) {
+                throw new IllegalArgumentException("map key must be String: actual "
+                        + key.getClass().getName());
+            }
+            reply.writeString((String) key);
+            final Object item = entry.getValue();
+            if (item != null && !valueRaw.isInstance(item)) {
+                throw new IllegalArgumentException("map value type mismatch: declared "
+                        + valueRaw.getName() + ", actual " + item.getClass().getName());
+            }
+            writeValue(reply, valueType, valueRaw, item, flags);
+        }
+    }
+
+    /** 按声明的泛型写一个 {@code List<T>}（Map value / out 参数用）：String 走
+     * {@code writeStringList}、Parcelable 走 {@code writeTypedList(flags)}、其余 {@code writeList}。 */
+    private static void writeListUntyped(Parcel reply, Type genericType, Object value, int flags) {
+        final Type element = elementTypeOf(genericType);
+        if (element == String.class) {
+            @SuppressWarnings("unchecked")
+            List<String> strings = (List<String>) value;
+            reply.writeStringList(strings);
+            return;
+        }
+        if (element instanceof Class && Parcelable.class.isAssignableFrom((Class<?>) element)) {
+            @SuppressWarnings("unchecked")
+            List<? extends Parcelable> items = (List<? extends Parcelable>) value;
+            writeTypedList(reply, items, flags);
+            return;
+        }
+        reply.writeList((List<?>) value);
+    }
+
+    /**
+     * 按声明的泛型类型写一个 Map value / 任意值（供 {@link #writeMap} 与 Map 嵌套使用）。
+     * 只覆盖 AIDL Map value 可能出现的类型（String / 原始类型 / Parcelable / IBinder / 接口 /
+     * List / Map）；其它类型直接抛，避免写坏 reply。
+     */
+    private static void writeValue(Parcel reply, Type genericType, Class<?> type, Object value,
+                                   int flags) {
+        if (type == null) {
+            reply.writeValue(value);
+            return;
+        }
+        if (type == String.class) {
+            if (value != null && !(value instanceof String)) {
+                throw new IllegalArgumentException("map value type mismatch: declared "
+                        + String.class.getName() + ", actual " + value.getClass().getName());
+            }
+            reply.writeString((String) value);
+            return;
+        }
+        if (type == CharSequence.class) {
+            if (value == null) {
+                reply.writeInt(0);
+            } else {
+                reply.writeInt(1);
+                TextUtils.writeToParcel((CharSequence) value, reply, flags);
+            }
+            return;
+        }
+        if (type == boolean.class || type == Boolean.class) {
+            reply.writeInt(asBoolean(value) ? 1 : 0);
+            return;
+        }
+        if (type == int.class || type == Integer.class) {
+            reply.writeInt(asInt(value));
+            return;
+        }
+        if (type == long.class || type == Long.class) {
+            reply.writeLong(asLong(value));
+            return;
+        }
+        if (type == float.class || type == Float.class) {
+            reply.writeFloat(value instanceof Number ? ((Number) value).floatValue() : 0f);
+            return;
+        }
+        if (type == double.class || type == Double.class) {
+            reply.writeDouble(value instanceof Number ? ((Number) value).doubleValue() : 0d);
+            return;
+        }
+        if (type == byte.class || type == Byte.class) {
+            reply.writeInt(value instanceof Number ? ((Number) value).byteValue() : 0);
+            return;
+        }
+        if (type == short.class || type == Short.class) {
+            reply.writeInt(value instanceof Number ? ((Number) value).shortValue() : 0);
+            return;
+        }
+        if (type == char.class || type == Character.class) {
+            reply.writeInt(value instanceof Character ? (Character) value
+                    : (value instanceof Number ? ((Number) value).intValue() : 0));
+            return;
+        }
+        if (type == IBinder.class) {
+            reply.writeStrongBinder(value instanceof IBinder ? (IBinder) value : null);
+            return;
+        }
+        if (IInterface.class.isAssignableFrom(type)) {
+            reply.writeStrongBinder(value instanceof IInterface
+                    ? ((IInterface) value).asBinder() : null);
+            return;
+        }
+        if (List.class.isAssignableFrom(type)) {
+            writeListUntyped(reply, genericType, value, flags);
+            return;
+        }
+        if (Map.class.isAssignableFrom(type)) {
+            writeMap(reply, genericType, value, flags);
+            return;
+        }
+        if (Parcelable.class.isAssignableFrom(type)) {
+            if (value == null) {
+                reply.writeInt(0);
+                return;
+            }
+            final Parcelable parcelable = coerceParcelable(type, value);
+            if (parcelable == null) {
+                throw new IllegalArgumentException("map value type mismatch: declared "
+                        + type.getName() + ", actual " + value.getClass().getName());
+            }
+            reply.writeInt(1);
+            parcelable.writeToParcel(reply, flags);
+            return;
+        }
+        throw new IllegalArgumentException("unsupported map value type: " + type.getName());
     }
 
     private static void writeArray(Parcel reply, Class<?> component, Object result) {
@@ -771,6 +1002,37 @@ public final class AidlParcelCodec {
             if (arguments.length == 1) {
                 return arguments[0];
             }
+        }
+        return null;
+    }
+
+    /** 取 {@code Map<K,V>} 的 value 类型 {@code V}；非泛型 Map 返回 null。 */
+    private static Type mapValueTypeOf(Type genericType) {
+        if (genericType instanceof ParameterizedType) {
+            Type[] arguments = ((ParameterizedType) genericType).getActualTypeArguments();
+            if (arguments.length == 2) {
+                return arguments[1];
+            }
+        }
+        return null;
+    }
+
+    /** {@link Type} 擦除后的 Class；通配符 / 类型变量解析不出时返回 null。 */
+    private static Class<?> rawOf(Type type) {
+        if (type instanceof Class) {
+            return (Class<?>) type;
+        }
+        if (type instanceof ParameterizedType) {
+            Type raw = ((ParameterizedType) type).getRawType();
+            return raw instanceof Class ? (Class<?>) raw : null;
+        }
+        if (type instanceof java.lang.reflect.WildcardType) {
+            Type[] upper = ((java.lang.reflect.WildcardType) type).getUpperBounds();
+            return upper.length > 0 ? rawOf(upper[0]) : null;
+        }
+        if (type instanceof java.lang.reflect.TypeVariable) {
+            Type[] bounds = ((java.lang.reflect.TypeVariable<?>) type).getBounds();
+            return bounds.length > 0 ? rawOf(bounds[0]) : null;
         }
         return null;
     }

@@ -186,9 +186,16 @@ Java 侧的 hook 有可能为了拿「真实值」再通过 `ServiceManager` 取
 | `client/hook/BinderMethodHook.java` | **唯一的 hook 基类**：`beforeHook(Object[] args)` / `returnsNullResult()` / `isEnable()` |
 | `client/hook/binder/NativeBinderInterceptors.java` | 走 native 拦截的**全部 62 个**服务登记处；先 `NativeBinderRegistry.install()`，再逐个 `XxxStub.register()` |
 | `client/hook/binder/NativeCalls.java` | **ask-real 唯一入口**：`call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf` |
-| `client/hook/AidlParcelCodec.java` | 编解码；支持 `AttributionSource` 与 `out`/`inout` 方向表 |
+| `client/hook/AidlParcelCodec.java` | 编解码；支持 `AttributionSource`、`out`/`inout` 方向表、泛型 `Map<K,V>` 与 `CharSequence` 的 AIDL 线上格式 |
 
 `AidlParcelCodec.decodeArgs` / `writeResult` **原样复用**：native 侧已经把 `data` 的读写位置推进到 `argsOffset`，Java 侧直接 `decodeArgs`，不需要任何 `enforceInterface` 或跳过信封的逻辑。
+
+`Map<K,V>` 与 `CharSequence` **不能**按 `Parcel.writeMap` / `writeString` 处理（AIDL 生成代码的格式见
+`AGENTS_MEMORY.md` §3.4）：泛型 Map 是「长度 int（null 为 -1）+ `writeString(key)` + 按 V 的声明类型
+编码 value」，`CharSequence` 是「presence int + `TextUtils.writeToParcel`」。codec 的 `readMap/writeMap`
+与 `readValue/writeReturnValue/writeOutArg` 的 CharSequence 分支按这两套格式实现；
+`notifyDexLoad`、`enqueueTextToast` 之所以长期 `cannot decode args, fallback to forward`，根因就是旧实现
+把它们当成 `readHashMap` / `readString`。
 
 `code → 方法名` 靠反射 `$Stub` 与接口上的 `TRANSACTION_*` 常量建立（两个类都扫，同名冲突以接口那份为准），构造时冻结，binder 线程上不再碰反射查找。
 
@@ -200,6 +207,7 @@ native 拦截**拿不到目标 binder**，所以「改参数再问真实服务�
 | 方法 | 用途 |
 |---|---|
 | `call(service, method, args...)` | 按服务名代问真实服务；异常直接抛（已解包 `InvocationTargetException`） |
+| `callUnchecked(service, method, args...)` | 同上，把受检 `Throwable` 包成 `RuntimeException`；给不能声明 `throws` 的 `beforeHook` 用 |
 | `callQuietly(service, method, args...)` | 同上，任何失败吞掉返回 null（「宁可回默认值也不要让访客崩」的路径用它） |
 | `callOn(binder, method, args...)` | 已拿到 binder 时直接代问（`IWindowSession` 这类没有命名服务的接口） |
 | `interfaceOf(descriptor)` | 描述符 → 接口 `Class`（`@hide` 接口同样可用，框架在 boot classpath 上）；拿不到返回 null，调用方据此跳过登记 |
@@ -227,23 +235,13 @@ public final class XxxStub {
         }
     }
 
-    /** 截断型：直接给值。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object value;
-        ConstantHook(Object value) { this.value = value; }
-        @Override protected Object beforeHook(Object[] args) { return value; }
-        @Override protected boolean returnsNullResult() { return value == null; }  // void/null 必看
-    }
-
-    /** 改写型：改参数后问真实服务。 */
-    static final class ReplaceFirstPkgHook extends BinderMethodHook {
-        private final String method;
-        ReplaceFirstPkgHook(String method) { this.method = method; }
-        @Override protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, method, args);
-        }
-    }
+    // 通用 hook 直接用共享实现（hook/proxies/ 下），不要在 Stub 里重复写一份：
+    //   new ConstantHook(null, true)            —— 固定返回值；第二个参数 = 返回 null 也要认领
+    //   new ReplaceFirstPkgHook(SERVICE, "x")   —— 换第一个访客包名后 callQuietly
+    //   new ReplaceCallingPkgHook(SERVICE, "x") —— 换第一个访客包名后 callUnchecked
+    //   new ReplaceLastPkgHook(SERVICE, "x")    —— 换最后一个 String 后 callUnchecked
+    //   new ReplacePkgHook(SERVICE, "x", ReplacePkgHook.FIRST|LAST) —— 改写成功才认领（ThreadLocal）
+    // 需要按声明返回类型算默认值 / 无参空转时，再在 Stub 内写 FixedHook / NoOpHook / TruncatedHook。
 }
 ```
 

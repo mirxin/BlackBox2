@@ -3,9 +3,6 @@ package xin.micro.blackbox.client.hook.delegate;
 import android.app.Activity;
 import android.app.Application;
 import android.os.Bundle;
-import android.os.IBinder;
-
-
 
 /**
  * Created by Milk on 4/11/21.
@@ -43,9 +40,5 @@ public class ActivityLifecycleDelegate implements Application.ActivityLifecycleC
 
     @Override
     public void onActivityDestroyed(Activity activity) {
-    }
-
-    private IBinder toToken(Activity activity) {
-        return mirror.android.app.Activity.mToken.get(activity);
     }
 }

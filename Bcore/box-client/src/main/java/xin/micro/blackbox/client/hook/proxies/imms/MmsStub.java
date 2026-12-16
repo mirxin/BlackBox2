@@ -8,8 +8,8 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.imms.MmsStub}.
@@ -37,54 +37,24 @@ public final class MmsStub {
             // sendMessage / downloadMessage / sendStoredMessage：第二个参数（下标 1）是 callingPkg。
             hooks.put("sendMessage", new ReplaceIndexPkgHook("sendMessage", 1));
             hooks.put("downloadMessage", new ReplaceIndexPkgHook("downloadMessage", 1));
-            hooks.put("importTextMessage", new ReplaceFirstPkgHook("importTextMessage"));
-            hooks.put("importMultimediaMessage", new ReplaceFirstPkgHook("importMultimediaMessage"));
-            hooks.put("deleteStoredMessage", new ReplaceFirstPkgHook("deleteStoredMessage"));
-            hooks.put("deleteStoredConversation", new ReplaceFirstPkgHook("deleteStoredConversation"));
+            hooks.put("importTextMessage", new ReplacePkgHook(SERVICE, "importTextMessage", ReplacePkgHook.FIRST));
+            hooks.put("importMultimediaMessage", new ReplacePkgHook(SERVICE, "importMultimediaMessage", ReplacePkgHook.FIRST));
+            hooks.put("deleteStoredMessage", new ReplacePkgHook(SERVICE, "deleteStoredMessage", ReplacePkgHook.FIRST));
+            hooks.put("deleteStoredConversation", new ReplacePkgHook(SERVICE, "deleteStoredConversation", ReplacePkgHook.FIRST));
             hooks.put("updateStoredMessageStatus",
-                    new ReplaceFirstPkgHook("updateStoredMessageStatus"));
+                    new ReplacePkgHook(SERVICE, "updateStoredMessageStatus", ReplacePkgHook.FIRST));
             hooks.put("archiveStoredConversation",
-                    new ReplaceFirstPkgHook("archiveStoredConversation"));
-            hooks.put("addTextMessageDraft", new ReplaceFirstPkgHook("addTextMessageDraft"));
+                    new ReplacePkgHook(SERVICE, "archiveStoredConversation", ReplacePkgHook.FIRST));
+            hooks.put("addTextMessageDraft", new ReplacePkgHook(SERVICE, "addTextMessageDraft", ReplacePkgHook.FIRST));
             hooks.put("addMultimediaMessageDraft",
-                    new ReplaceFirstPkgHook("addMultimediaMessageDraft"));
+                    new ReplacePkgHook(SERVICE, "addMultimediaMessageDraft", ReplacePkgHook.FIRST));
             hooks.put("sendStoredMessage", new ReplaceIndexPkgHook("sendStoredMessage", 1));
-            hooks.put("setAutoPersisting", new ReplaceFirstPkgHook("setAutoPersisting"));
+            hooks.put("setAutoPersisting", new ReplacePkgHook(SERVICE, "setAutoPersisting", ReplacePkgHook.FIRST));
 
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
             Log.e(TAG, "unable to register mms hooks", t);
-        }
-    }
-
-    /** 旧 ReplaceCallingPkgMethodHook：换第一个「装着」的包名，代问真实服务。 */
-    static final class ReplaceFirstPkgHook extends BinderMethodHook {
-        private final String methodName;
-        private final ThreadLocal<Boolean> intercepted = new ThreadLocal<>();
-
-        ReplaceFirstPkgHook(String methodName) {
-            this.methodName = methodName;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            intercepted.remove();
-            if (MethodParameterUtils.replaceFirstAppPkg(args) == null) {
-                return null;
-            }
-            final Object result = NativeCalls.callQuietly(SERVICE, methodName, args);
-            if (result == null) {
-                intercepted.set(Boolean.TRUE);
-            }
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            final Boolean hit = intercepted.get();
-            intercepted.remove();
-            return Boolean.TRUE.equals(hit);
         }
     }
 

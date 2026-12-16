@@ -11,6 +11,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * Device policy service ({@code device_policy})，走 native binder 拦截。
@@ -73,30 +74,6 @@ public final class DevicePolicyManagerStub {
         }
     }
 
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 
     /**
      * {@code getStorageEncryptionStatus(String callerPackage, int userHandle)}：把第一个参数
@@ -108,15 +85,7 @@ public final class DevicePolicyManagerStub {
             if (args != null && args.length > 0) {
                 args[0] = ProcessCore.getInstance().getHostPackageName();
             }
-            try {
-                return NativeCalls.call(SERVICE, "getStorageEncryptionStatus", args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            return NativeCalls.callUnchecked(SERVICE, "getStorageEncryptionStatus", args);
         }
     }
 }

@@ -52,7 +52,7 @@ Hook 框架做一件事：把访客进程里对「系统服务 Java 接口」的
 | `BinderMethodHook` | `beforeHook(Object[])`；`returnsNullResult()`；`isEnable()` | **唯一的 hook 基类**，面向 Parcel 解码后的 `Object[] args`。`beforeHook` 返回非 null = 截断；返回 null 且 `returnsNullResult()` 为 true 也视为截断（`void` 方法必用，见 §3.4） |
 | `hook/binder/NativeBinderInterceptors` | `install()` | 全部 62 个服务 stub 的统一登记处：先 `NativeBinderRegistry.install()`，再逐个 `XxxStub.register()` |
 | `hook/binder/NativeCalls` | `call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf` | **ask-real 唯一入口**。「改参数后问真实服务」「先取真实值再加工」都走这里，靠 `IPCThreadState::transact` 的同接口重入闸门避免递归 |
-| `AidlParcelCodec` | `decodeArgs(Parcel, Method, int[])` / `writeResult(Parcel, Method, Object, int[], Object[])`；`DIR_IN` / `DIR_OUT` / `DIR_INOUT` | 按**方法声明类型**读写的 AIDL 编解码器；编码变体（Parcelable presence / Bundle typed）自协商并缓存在方法级 `MethodInfo`；`AttributionSource` 走 `AttributionSourceState.CREATOR` 绕过 `enforceCallingUidAndPid`；`out`/`inout` 方向由调用方传入的 `int[]` 决定 |
+| `AidlParcelCodec` | `decodeArgs(Parcel, Method, int[])` / `writeResult(Parcel, Method, Object, int[], Object[])`；`DIR_IN` / `DIR_OUT` / `DIR_INOUT` | 按**方法声明类型**读写的 AIDL 编解码器；编码变体（Parcelable presence / Bundle typed）自协商并缓存在方法级 `MethodInfo`；`AttributionSource` 走 `AttributionSourceState.CREATOR` 绕过 `enforceCallingUidAndPid`；`out`/`inout` 方向由调用方传入的 `int[]` 决定；泛型 `Map<K,V>` 按 AIDL 的「长度 + writeString(key) + 按 V 声明类型编码 value」格式，`CharSequence` 按 presence + `TextUtils.writeToParcel` 格式（都不是 `writeMap` / `writeString`） |
 
 > 行号说明：行号会漂移，按符号名（`register`、`dispatch`、`returnsNullResult`、`install`）grep 才是可靠锚点。
 
@@ -295,7 +295,9 @@ int android.app.IActivityManager.getLaunchedFromUid(android.os.IBinder)
 - **返回值回写按方法声明类型**，不是运行时类型（`AidlParcelCodec.writeResult`）：`void` 不写；
   boolean/int/long/float/double 直写；`String → writeString`；`IBinder → writeStrongBinder`；
   `IInterface → writeStrongBinder(asBinder())`；`List<String> → writeStringList`，其它 List →
-  `writeTypedList`；Parcelable → presence + `writeToParcel`；其余 `writeValue`。
+  `writeTypedList`；Parcelable → presence + `writeToParcel`；`CharSequence` → presence +
+  `TextUtils.writeToParcel`；泛型 `Map<K,V>` → `writeInt(size)` + 逐项 `writeString(key)` + 按 V 的
+  声明类型编码 value（**不是** `Parcel.writeMap`）；其余 `writeValue`。
 - **参数解码按声明参数类型**；接口类型走 `$Stub.asInterface(readStrongBinder())`；
   Parcelable 解码走公开的 `Parcelable.Creator`（匿名 Creator 实现类不可访问）。
 - **「hook 返回 null」要能区分两种含义**：默认 null = 不拦截；需要「正确答案就是 null」的接口

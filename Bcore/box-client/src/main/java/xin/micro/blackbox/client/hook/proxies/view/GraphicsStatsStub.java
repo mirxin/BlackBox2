@@ -46,15 +46,7 @@ public final class GraphicsStatsStub {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceFirstAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, "requestBufferForProcess", args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            return NativeCalls.callUnchecked(SERVICE, "requestBufferForProcess", args);
         }
 
         @Override

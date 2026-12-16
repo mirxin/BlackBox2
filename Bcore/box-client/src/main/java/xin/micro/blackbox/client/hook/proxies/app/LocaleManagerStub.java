@@ -10,6 +10,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * Android 13+ 的 per-app locale（{@link android.app.LocaleManager}）hook，走 native binder 拦截。
@@ -80,7 +81,7 @@ public final class LocaleManagerStub {
     /** 只在接口确实声明了该方法时登记，避免把别的版本 / ROM 的方法名硬塞进来。 */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name) {
-        final Method method = find(interfaceClass, name);
+        final Method method = HookUtils.findMethod(interfaceClass, name);
         if (method == null) {
             Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
             return;
@@ -88,14 +89,6 @@ public final class LocaleManagerStub {
         hooks.put(name, new RewritePackageNameHook(name));
     }
 
-    private static Method find(Class<?> interfaceClass, String name) {
-        for (Method method : interfaceClass.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
-    }
 
     /** 把 {@code args[0]}（包名）换成宿主包名，再问真实服务。 */
     static final class RewritePackageNameHook extends BinderMethodHook {

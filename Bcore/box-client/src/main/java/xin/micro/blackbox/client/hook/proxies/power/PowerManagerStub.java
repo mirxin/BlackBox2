@@ -100,16 +100,10 @@ public final class PowerManagerStub {
                 replaceWorkSource(args);
             }
             try {
-                return NativeCalls.call(SERVICE, method, args);
+                return NativeCalls.callUnchecked(SERVICE, method, args);
             } catch (SecurityException e) {
                 // 旧实现把 SecurityException 吞成 0（成功）。
                 return null;
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
             }
         }
 

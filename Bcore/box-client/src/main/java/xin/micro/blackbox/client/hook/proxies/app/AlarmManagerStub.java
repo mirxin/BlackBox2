@@ -11,6 +11,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * {@code android.app.IAlarmManager}（{@code ServiceManager} 名 {@code alarm}）的 hook。
@@ -70,30 +71,6 @@ public final class AlarmManagerStub {
         }
     }
 
-    /** 固定返回值；{@code interceptNull} 用于 {@code void} 方法 / 「正确答案就是 null」。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 
     /**
      * {@code set(callingPackage, type, triggerAtTime, windowLength, interval, flags,

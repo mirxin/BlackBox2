@@ -1,45 +1,27 @@
 package xin.micro.blackbox.client.hook.env;
 
-import android.content.pm.ApplicationInfo;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
 
 import mirror.android.ddm.DdmHandleAppName;
 import mirror.android.ddm.DdmHandleAppNameJBMR1;
-import mirror.dalvik.system.VMRuntime;
 
 /**
  * @author Lody
  * <p>
- * <p/>
- * Runtime Environment for App.
+ * 访客进程的 Runtime 环境设置：把进程名同步到 ART 的进程视图（{@code Process.setArgV0} 与
+ * DDMS 的 app name）。其余历史遗留 API 已无调用方，删除。
  */
 public class VirtualRuntime {
 
-    private static final Handler uiHandler = new Handler(Looper.getMainLooper());
-
-    private static String initialPackageName;
     private static String processName;
 
-    public static Handler getUiHandler() {
-        return uiHandler;
-    }
-
-    public static String getProcessName() {
-        return processName;
-    }
-
-    public static String getInitialPackageName() {
-        return initialPackageName;
-    }
-
-    public static void setupRuntime(String processName, ApplicationInfo appInfo) {
+    /**
+     * 设置当前进程名；重复调用只做第一次（与旧实现一致）。
+     */
+    public static void setupRuntime(String processName) {
         if (VirtualRuntime.processName != null) {
             return;
         }
-        initialPackageName = appInfo.packageName;
         VirtualRuntime.processName = processName;
         mirror.android.os.Process.setArgV0.call(processName);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
@@ -47,30 +29,5 @@ public class VirtualRuntime {
         } else {
             DdmHandleAppName.setAppName.call(processName);
         }
-    }
-
-    public static <T> T crash(Throwable e) throws RuntimeException {
-        e.printStackTrace();
-        throw new RuntimeException("transact remote server failed", e);
-    }
-
-    public static boolean is64bit() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return Process.is64Bit();
-        }
-        return VMRuntime.is64Bit.call(VMRuntime.getRuntime.call());
-
-    }
-
-    public static void exit() {
-        Process.killProcess(android.os.Process.myPid());
-    }
-
-
-    public static boolean isArt() {
-        return System.getProperty("java.vm.version").startsWith("2");
     }
 }

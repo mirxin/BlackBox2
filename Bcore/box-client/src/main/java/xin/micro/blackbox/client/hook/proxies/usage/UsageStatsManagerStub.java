@@ -70,15 +70,7 @@ public final class UsageStatsManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceLastAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            return NativeCalls.callUnchecked(SERVICE, method, args);
         }
 
         @Override

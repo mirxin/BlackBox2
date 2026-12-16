@@ -4,7 +4,6 @@ import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -14,6 +13,7 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BStorageManager;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code mount} 服务的 hook（{@code ServiceManager} 名 {@code mount}），走 native binder 拦截。
@@ -79,21 +79,13 @@ public final class StorageManagerStub {
     /** 只在接口确实声明了该方法时登记。 */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name, BinderMethodHook hook) {
-        if (find(interfaceClass, name) == null) {
+        if (HookUtils.findMethod(interfaceClass, name) == null) {
             Log.i(TAG, "interface has no " + name + " on this ROM, skip");
             return;
         }
         hooks.put(name, hook);
     }
 
-    private static Method find(Class<?> interfaceClass, String name) {
-        for (Method method : interfaceClass.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
-    }
 
     /**
      * {@code StorageVolume[] getVolumeList(int uid, String packageName, int flags)}。
@@ -127,7 +119,7 @@ public final class StorageManagerStub {
     static final class MkdirsHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
-            final String path = lastString(args);
+            final String path = HookUtils.lastString(args);
             if (path == null) {
                 // 参数形态对不上：不截断，让 native 原样转发（与旧实现的 method.invoke 等价）。
                 return null;
@@ -158,16 +150,5 @@ public final class StorageManagerStub {
 
         private final ThreadLocal<Boolean> handled = new ThreadLocal<>();
 
-        private static String lastString(Object[] args) {
-            if (args == null) {
-                return null;
-            }
-            for (int i = args.length - 1; i >= 0; i--) {
-                if (args[i] instanceof String) {
-                    return (String) args[i];
-                }
-            }
-            return null;
-        }
     }
 }

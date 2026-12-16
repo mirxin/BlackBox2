@@ -8,6 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.telephony.HwTelephonyStub}.
@@ -48,17 +49,4 @@ public final class HwTelephonyStub {
         }
     }
 
-    /** 截断型：恒返回空串（与旧实现一致）。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-
-        ConstantHook(Object result) {
-            this.result = result;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-    }
 }

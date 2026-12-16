@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook.proxies.view;
 
-import android.os.IBinder;
 import android.util.Log;
 
 import java.util.HashMap;
@@ -10,6 +9,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * Android 14+ sensitive-content protection service（{@code
@@ -37,7 +37,7 @@ public final class SensitiveContentProtectionStub {
     }
 
     public static void register() {
-        final String descriptor = resolveDescriptor();
+        final String descriptor = HookUtils.resolveDescriptor(TAG, SERVICE, FALLBACK_DESCRIPTOR);
         final Class<?> interfaceClass = NativeCalls.interfaceOf(descriptor);
         if (interfaceClass == null) {
             Log.w(TAG, descriptor + " unavailable; sensitive content hooks stay un-installed");
@@ -53,34 +53,11 @@ public final class SensitiveContentProtectionStub {
         }
     }
 
-    private static String resolveDescriptor() {
-        try {
-            final IBinder binder = NativeCalls.binderOf(SERVICE);
-            if (binder != null) {
-                final String descriptor = binder.getInterfaceDescriptor();
-                if (descriptor != null && !descriptor.isEmpty()) {
-                    return descriptor;
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "cannot resolve " + SERVICE + " descriptor", t);
-        }
-        return FALLBACK_DESCRIPTOR;
-    }
-
     static final class SetHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceAllAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, "setSensitiveContentProtection", args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            return NativeCalls.callUnchecked(SERVICE, "setSensitiveContentProtection", args);
         }
 
         @Override

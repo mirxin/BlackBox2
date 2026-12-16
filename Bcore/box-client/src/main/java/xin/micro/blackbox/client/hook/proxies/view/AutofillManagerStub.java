@@ -65,18 +65,6 @@ public final class AutofillManagerStub {
         }
     }
 
-    private static Object callReal(String method, Object[] args) {
-        try {
-            return NativeCalls.call(SERVICE, method, args);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
     /** 把最后一个 String（callingPackage）换成宿主包名后问真实服务。 */
     static class ReplaceLastPkgHook extends BinderMethodHook {
         final String method;
@@ -88,7 +76,7 @@ public final class AutofillManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceLastAppPkg(args);
-            return callReal(method, args);
+            return NativeCalls.callUnchecked(SERVICE, method, args);
         }
 
         @Override
@@ -106,7 +94,7 @@ public final class AutofillManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceLastUserId(args);
-            return callReal(method, args);
+            return NativeCalls.callUnchecked(SERVICE, method, args);
         }
     }
 

@@ -13,7 +13,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
 
 /**
  * Storage-stats service ({@code storagestats})，走 native binder 拦截。
@@ -41,48 +41,18 @@ public final class StorageStatsStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("getTotalBytes", new ReplaceLastPkgHook("getTotalBytes"));
-            hooks.put("getCacheBytes", new ReplaceLastPkgHook("getCacheBytes"));
-            hooks.put("getCacheQuotaBytes", new ReplaceLastPkgHook("getCacheQuotaBytes"));
-            hooks.put("queryStatsForUser", new ReplaceLastPkgHook("queryStatsForUser"));
+            hooks.put("getTotalBytes", new ReplaceLastPkgHook(SERVICE, "getTotalBytes"));
+            hooks.put("getCacheBytes", new ReplaceLastPkgHook(SERVICE, "getCacheBytes"));
+            hooks.put("getCacheQuotaBytes", new ReplaceLastPkgHook(SERVICE, "getCacheQuotaBytes"));
+            hooks.put("queryStatsForUser", new ReplaceLastPkgHook(SERVICE, "queryStatsForUser"));
             hooks.put("queryExternalStatsForUser",
-                    new ReplaceLastPkgHook("queryExternalStatsForUser"));
-            hooks.put("queryStatsForUid", new ReplaceLastPkgHook("queryStatsForUid"));
+                    new ReplaceLastPkgHook(SERVICE, "queryExternalStatsForUser"));
+            hooks.put("queryStatsForUid", new ReplaceLastPkgHook(SERVICE, "queryStatsForUid"));
             hooks.put("queryStatsForPackage", new QueryStatsForPackageHook());
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
             Log.e(TAG, "unable to register storage stats hooks", t);
-        }
-    }
-
-    /**
-     * 把最后一个 String 参数（真实 AIDL 的 callingPackage 在末位）换成宿主包名后问真实服务。
-     */
-    static final class ReplaceLastPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceLastPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceLastAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
         }
     }
 

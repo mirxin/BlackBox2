@@ -11,10 +11,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
+import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
 
 /**
  * {@code android.os.IUserManager}（{@code ServiceManager} 名 {@code user}）的 hook，
@@ -67,7 +67,7 @@ public final class UserManagerStub {
                     "setApplicationRestrictions",
                     "getApplicationRestrictions",
                     "getApplicationRestrictionsForUser"}) {
-                put(hooks, interfaceClass, name, new ReplaceFirstPkgHook(name));
+                put(hooks, interfaceClass, name, new ReplaceFirstPkgHook(SERVICE, name));
             }
 
             // --- 固定结果：单用户模型 / 没有额外档案与限制 ---
@@ -97,7 +97,7 @@ public final class UserManagerStub {
                     "removeRestrictions",
                     "setDefaultGuestRestrictions",
                     "markGuestForDeletion"}) {
-                final Method method = find(interfaceClass, name);
+                final Method method = HookUtils.findMethod(interfaceClass, name);
                 if (method == null) {
                     Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
                     continue;
@@ -115,20 +115,11 @@ public final class UserManagerStub {
     /** 只在接口确实声明了该方法时登记（版本间方法名有增删）。 */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name, BinderMethodHook hook) {
-        if (find(interfaceClass, name) == null) {
+        if (HookUtils.findMethod(interfaceClass, name) == null) {
             Log.i(TAG, DESCRIPTOR + " has no " + name + " on this ROM, skip");
             return;
         }
         hooks.put(name, hook);
-    }
-
-    private static Method find(Class<?> interfaceClass, String name) {
-        for (Method method : interfaceClass.getMethods()) {
-            if (method.getName().equals(name)) {
-                return method;
-            }
-        }
-        return null;
     }
 
     // ---------------------------------------------------------------- hook 实现
@@ -212,29 +203,6 @@ public final class UserManagerStub {
             }
             // void / UserInfo / Bundle / List / ParceledListSlice：null 就是「没有」。
             return null;
-        }
-    }
-
-    /** 把第一个装着的包名换成宿主包名，再问真实服务。 */
-    static final class ReplaceFirstPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceFirstPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, method, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // setApplicationRestrictions 返回 void；两个 get* 返回 Bundle，而「没有限制」的
-            // 正确答案就是 null。真实调用被 callQuietly 吞成 null 时也不能退化成
-            // 「转发访客包名」—— 那会抛 SecurityException 把访客打死。
-            return true;
         }
     }
 

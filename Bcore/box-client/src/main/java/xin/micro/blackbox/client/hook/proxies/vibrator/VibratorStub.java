@@ -67,15 +67,7 @@ public final class VibratorStub {
                 args[0] = Process.myUid();
             }
             MethodParameterUtils.replaceFirstAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            return NativeCalls.callUnchecked(SERVICE, method, args);
         }
 
         @Override

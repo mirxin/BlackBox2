@@ -15,10 +15,14 @@ import java.util.List;
  * 诊断：访客 APK 的 oat/vdex 产物在不在、ART 到底有没有用上。
  *
  * <p>BlackBox 让访客直接用真实 APK（{@code /data/app/~~xxx/base.apk}）当 dex location，
- * ART 于是会去找同目录下的 {@code oat/<isa>/base.odex|.vdex}。这些文件以前被路径重定向
- * 映射进了虚拟树（打不开），访客只能解释执行；现在 {@code PathRedirect} 与
- * {@code redirect_map.cpp} 放行了 {@code /data/app/~~<hash>/<包名>-<后缀>/oat}，这里把
- * 实际命中情况打出来。
+ * ART 于是会去找同目录下的 {@code oat/<isa>/base.odex|.vdex}。这些文件会被路径重定向
+ * 映射进虚拟树（打不开），访客只能读 APK 内 dex。
+ *
+ * <p><b>注意</b>：{@code /data/app/~~<hash>/<包名>-<后缀>/oat} 曾被放行以复用系统产物，
+ * 但会让 ART 的 {@code DexFile.mInternalCookie[0]} 变成非 0 的 {@code OatFile*}；
+ * 按旧版布局（cookie[0] 是 DexFile*）写的访客 native 校验会解引用崩溃
+ * （{@code com.calvin.sigcheck} 的 checkMemDex 就是，见 AGENTS_MEMORY.md §4.3.1）。
+ * 该放行**已回退**，本探针保留用于确认 ART 确实退回了读 APK（{@code oat mappings=0}）。
  *
  * <p>三级收益从高到低：
  * <ol>

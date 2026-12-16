@@ -39,17 +39,17 @@
 
 | 子包 / 文件 | 职责 |
 |---|---|
-| `arthook/Loader.java`、`arthook/QQHacker.java` | ART 层 Hook 加载器 / 特定 App 兼容 hack |
+| `arthook/QQHacker.java` | 特定 App 兼容 hack（QQ 日志级别） |
 | `config/DeviceConfig.java` | 设备伪装配置（型号、指纹等） |
 | `BClient.java` | 访客客户端 Binder（`IBClient` 实现） |
 | `ClientMain.java` | **访客进程入口**（见下「初始化顺序」） |
-| `hook/HookManager.java`、`IInjectHook.java`、`NativeBinderInterceptor.java`、`NativeBinderRegistry.java`、`BinderMethodHook.java`、`AidlParcelCodec.java` | Hook 框架核心：注入器收集（只剩 6 个非 binder 注入器）、native 拦截的 Java 半边、唯一的 hook 基类、AIDL 编解码 |
-| `hook/binder/NativeBinderInterceptors.java`、`hook/binder/NativeCalls.java` | 62 个服务 stub 的统一登记处（`install()`）+ ask-real 唯一入口（`call` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf`） |
+| `hook/HookManager.java`、`IInjectHook.java`、`NativeBinderInterceptor.java`、`NativeBinderRegistry.java`、`BinderMethodHook.java`、`AidlParcelCodec.java`、`HookUtils.java` | Hook 框架核心：注入器收集（只剩 6 个非 binder 注入器）、native 拦截的 Java 半边、唯一的 hook 基类、AIDL 编解码、按名找接口方法（`HookUtils.findMethod`） |
+| `hook/binder/NativeBinderInterceptors.java`、`hook/binder/NativeCalls.java` | 62 个服务 stub 的统一登记处（`install()`）+ ask-real 唯一入口（`call` / `callUnchecked` / `callQuietly` / `callOn` / `interfaceOf` / `binderOf`） |
 | `hook/delegate/`（`AppInstrumentation`、`InstrumentationDelegate`、`ActivityLifecycleDelegate`、`ContentProviderDelegate`、`ServiceConnectionStubX`） | 替换 `Instrumentation` / `Activity` 生命周期 / ContentProvider / ServiceConnection（`ServiceConnectionStubX` 是 `IServiceConnection.Stub` 真实子类） |
 | `hook/env/`（`VirtualRuntime`、`ClientSystemEnv`） | 访客运行期环境（Runtime、系统环境） |
 | `hook/fixer/`（`ActivityFixer`、`ContextFixer`） | Activity / Context 修正（包名、资源等） |
 | `hook/provider/`（`FileProvider`、`FileProviderHandler`） | 文件 Provider 的 Hook |
-| `hook/proxies/`（**49 个系统服务子目录**，一个服务一个 Stub，共 62 个 `register()`） | 全部是 `public final class XxxStub { public static void register() }` + `NativeBinderRegistry.register(...)`：`am/ActivityManagerStub`、`pm/PackageManagerStub`（**范本**）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明。`system/`（`LockSettingsStub` / `SystemUpdateStub` / `WifiScannerStub`）、`global/PermissionCacheCompat`、`app/HCallbackStub` 是仅剩的 `IInjectHook` |
+| `hook/proxies/`（**49 个系统服务子目录**，一个服务一个 Stub，共 62 个 `register()`） | 全部是 `public final class XxxStub { public static void register() }` + `NativeBinderRegistry.register(...)`：`am/ActivityManagerStub`、`pm/PackageManagerStub`（**范本**）、`location/LocationManagerStub`、`notification/NotificationManagerStub`、`power/PowerManagerStub`、`wifi/WifiManagerStub`、`telephony/TelephonyManagerStub`、`appops/AppOpsManagerStub`、`global/VirtualIdentity`、`global/ClassLoaderStub`、`context/providers/*` 等；`proxy-readme.md` 为说明。目录根下的 `ConstantHook` / `ReplaceCallingPkgHook` / `ReplaceFirstPkgHook` / `ReplaceLastPkgHook` / `ReplacePkgHook` 是各 Stub 共用的 hook 实现。`system/`（`LockSettingsStub` / `SystemUpdateStub` / `WifiScannerStub`）、`global/PermissionCacheCompat`、`app/HCallbackStub` 是仅剩的 `IInjectHook` |
 | `managers/`（`BAccountManager`、`BActivityManager`、`BJobManager`、`BLinkManager`、`BlackManager`、`BLocationManager`、`BNotificationManager`、`BPackageManager`、`BStorageManager`、`BUserManager`、`ServicesMain`） | 访客侧各系统服务门面，`BlackManager` 基类，`ServicesMain` 汇聚 |
 | `record/service/ServiceRecord.java` | 服务记录 |
 | `stub/`（`StubActivity`、`StubService`、`StubContentProvider`、`StubJobService`、`StubBroadcastReceiver`、`StubManifest`、`ClientServiceManager`、`ClientJobServiceManager`、`record/*`、`stub-readme.md`） | 占位组件类 + 名字格式化（`StubManifest.FREE_COUNT=100`）+ 客户端 Service/Job 管理 + 记录类 |

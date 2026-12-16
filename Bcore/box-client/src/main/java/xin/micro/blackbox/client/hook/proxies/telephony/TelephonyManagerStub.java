@@ -10,6 +10,7 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * Telephony service ({@code ITelephony})，走 native binder 拦截。
@@ -153,30 +154,6 @@ public final class TelephonyManagerStub {
         }
     }
 
-    /** 固定返回值；{@code interceptNull} 用于「正确答案就是 null」或 void 方法。 */
-    static final class ConstantHook extends BinderMethodHook {
-        private final Object result;
-        private final boolean interceptNull;
-
-        ConstantHook(Object result) {
-            this(result, false);
-        }
-
-        ConstantHook(Object result, boolean interceptNull) {
-            this.result = result;
-            this.interceptNull = interceptNull;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return interceptNull;
-        }
-    }
 
     /**
      * 改写 callingPackage 后问真实服务。

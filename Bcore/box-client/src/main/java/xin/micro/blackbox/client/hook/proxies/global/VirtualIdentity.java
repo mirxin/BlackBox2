@@ -45,10 +45,6 @@ public final class VirtualIdentity {
         return (int) androidIdLong();
     }
 
-    public static float androidIdFloat() {
-        return androidIdInt();
-    }
-
     /**
      * Fake IMSI ({@code getSubscriberId}). Returns {@code null} when no override is configured, so
      * callers can decide the fallback (BlackBox blanks hardware identifiers by default).

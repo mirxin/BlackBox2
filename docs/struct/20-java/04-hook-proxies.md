@@ -116,25 +116,27 @@ public final class XxxStub {
 
 ### 可复用辅助层（表格：文件/类 → 职责）
 
-#### 通用 hook 现在放在各 Stub 内部
+#### 通用 hook 现在放在 `hook/proxies/` 共享实现或各 Stub 内部
 
 `hook/base/` **整个目录已删除**（14 个 `*MethodHook` 子类一并删除）。旧类的语义现在分别是
-`BinderMethodHook` 的**各 Stub 内部子类**，命名与语义一一对应：
+`BinderMethodHook` 的**共享实现**（`hook/proxies/` 根目录下，多个 Stub 复用）或**各 Stub 内部子类**
+（只有该 Stub 才需要的特殊语义），命名与语义一一对应：
 
 | 旧（已删除，`hook/base/` 下） | 现在 |
 |---|---|
-| `ResultStaticMethodHook(name, value)` | `ConstantHook(value)` / `FixedHook` / `NoOpHook`（各 Stub 内部的 `static final class`），注意 `void` 方法见 03-hook-framework §3.4 |
+| `ResultStaticMethodHook(name, value)` | 共享 `ConstantHook(value)` / `ConstantHook(value, true)`；需要按返回类型算默认值或空转时用各 Stub 内部的 `FixedHook` / `NoOpHook` / `TruncatedHook`，注意 `void` 方法见 03-hook-framework §3.4 |
 | `ResultStaticMethodHook(name, null)` | `ConstantHook(null, /*interceptNull*/ true)`，或自写 hook 覆写 `returnsNullResult()` |
 | `AutoResultStaticMethodHook(name)` | `TruncatedHook(Method)`：注册期按 `method.getReturnType()` 算好零值（`defaultValue(...)`），返回类型是 `ParceledListSlice` 时每次现造空切片 |
 | `StaticMethodHook(name)` / 任何「只转发」 | `ForwardHook(METHOD)`：`return NativeCalls.callQuietly(SERVICE, METHOD, args)` |
-| `ReplaceCallingPkgMethodHook(name)` | `ReplaceFirstPkgHook(METHOD)` / `ReplaceCallingPkgHook`：`replaceFirstAppPkg(args)` + `callQuietly` |
-| `ReplaceLastPkgMethodHook` / `ReplaceSpecPkgMethodHook` / `ReplaceSequencePkgMethodHook` | `ReplaceLastPkgHook` / `ReplaceIndexPkgHook` / `ReplaceSequencePkgHook` |
+| `ReplaceCallingPkgMethodHook(name)` | 共享 `ReplaceFirstPkgHook(SERVICE, METHOD)`（`replaceFirstAppPkg` + `callQuietly` + 恒截断）/ `ReplaceCallingPkgHook(SERVICE, METHOD)`（`replaceFirstAppPkg` + `callUnchecked`）/ `ReplacePkgHook(SERVICE, METHOD, FIRST)`（改写成功才认领） |
+| `ReplaceLastPkgMethodHook` / `ReplaceSpecPkgMethodHook` / `ReplaceSequencePkgMethodHook` | 共享 `ReplaceLastPkgHook(SERVICE, METHOD)` / `ReplacePkgHook(..., LAST)`；`ReplaceIndexPkgHook` / `ReplaceSequencePkgHook` 仍是各 Stub 内部类 |
 | `ReplaceLastUserIdMethodHook` / `ReplaceUidMethodHook` / `ReplaceLastUidMethodHook` | `ReplaceLastUserIdHook` / `ReplaceUidHook`（同样只在「值 == `BClient.getUid()`」时替换） |
 | `ReplaceUidAndPackageMethodHook(name, index)` | `UidAndPackageHook`（`NotificationManagerStub` 内成对改写「包名 + uid」） |
 
-> 固定值那一族现在叫 `ConstantHook` / `FixedHook` / `NoOpHook` / `TruncatedHook`，都是各 Stub 的
+> 固定值那一族现在叫 `ConstantHook` / `FixedHook` / `NoOpHook` / `TruncatedHook`：`ConstantHook`
+> 在 `hook/proxies/ConstantHook.java` 共享；`FixedHook` / `NoOpHook` / `TruncatedHook` 仍是各 Stub 的
 > **内部类**（`extends BinderMethodHook`），专用于 §3.5 的「system 守卫 → 类型正确默认值」场景。
-> 注意：每个 Stub 只定义自己用到的那几个 helper，**没有全局共享的 hook 基类**了；
+> 通用改写型 hook 在 `hook/proxies/Replace*PkgHook.java` 共享；在 Stub 内不要再复制同样的类。
 > `NotificationManagerStub` 还多一层 `StoreHook`（渠道/分组走 `:black` 存储那一族）。
 
 #### `hook/delegate/` —— 框架对象代理
@@ -194,7 +196,7 @@ public final class XxxStub {
 | `replaceLastUserId(Object[])` | 仅当 `值 == BClient.getUid()` 时替换末尾 userId |
 | `replaceBroadcastUserId(Object[])` | 取 `args.length - 1`（两种广播的 `int userId` 都在最后），是 `Integer` 就收敛到 `BUserHandle.getUserId(Process.myUid())` |
 | `replaceLastAppPkg(Object[])` / `replaceSequenceAppPkg(Object[], int)` | 换末尾/指定序号包名 |
-| `getParamsIndex(Class[], Class)` / `getIndex(Object[], Class)` / `getIndex(Object[], Class, int)` | 按类型定位参数下标 |
+| `getIndex(Object[], Class)` / `getIndex(Object[], Class, int)` | 按类型定位参数下标 |
 | `replaceGuestCallingPackage(Object[])` / `(Method, Object[])` | 换访客调用包名；后者只处理签名里声明为 `String` 的位置 |
 
 ---

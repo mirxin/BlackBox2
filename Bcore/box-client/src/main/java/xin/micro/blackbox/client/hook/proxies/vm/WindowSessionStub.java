@@ -13,6 +13,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.AidlParcelCodec;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -132,10 +133,8 @@ public final class WindowSessionStub {
      */
     private static void addHook(Class<?> interfaceClass, Map<String, BinderMethodHook> hooks,
                                 Map<String, int[]> outParams, String methodName) {
-        final Method method;
-        try {
-            method = interfaceClass.getMethod(methodName);
-        } catch (NoSuchMethodException e) {
+        final Method method = HookUtils.findMethod(interfaceClass, methodName);
+        if (method == null) {
             // 这个平台没有这个方法：不登记。
             Log.w(TAG, DESCRIPTOR + " has no " + methodName + "; hook stays un-installed");
             return;

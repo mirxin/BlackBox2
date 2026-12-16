@@ -63,17 +63,6 @@ public class FileProviderHandler {
             | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
 
     /**
-     * 兼容旧调用点：只换 data，换不了就原样返回。
-     *
-     * <p>新代码请用 {@link #sanitizeIntent(Intent)} —— 分享场景里 URI 主要藏在
-     * ClipData 和 EXTRA_STREAM 里，只换 data 一个都覆盖不到。</p>
-     */
-    public static Uri convertFileUri(Context context, Uri uri) {
-        Uri converted = convertGuestUri(context, uri);
-        return converted != null ? converted : uri;
-    }
-
-    /**
      * 把 intent 里所有属于访客的 content:// / file:// URI 换成宿主 FileProvider 的 URI。
      *
      * <p>覆盖位置：{@code Intent#getData()}、{@code ClipData}、{@code EXTRA_STREAM}

@@ -7,7 +7,6 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.UserHandle;
@@ -22,7 +21,6 @@ import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.client.hook.fixer.ActivityFixer;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
-// import xin.micro.blackbox.utils.HackAppUtils;
 
 /**
  * @author Lody
@@ -158,19 +156,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public void callActivityOnResume(Activity activity) {
         super.callActivityOnResume(activity);
-    }
-
-    private boolean isOrientationLandscape(int requestedOrientation) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-            return (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
-                    || (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-                    || (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE)
-                    || (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
-        } else {
-            return (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
-                    || (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-                    || (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE);
-        }
     }
 
     @Override

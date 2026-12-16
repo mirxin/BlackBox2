@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
+import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
 
 /**
  * Clipboard service ({@code clipboard})，走 native binder 拦截。
@@ -38,16 +38,16 @@ public final class ClipBoardStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("getPrimaryClip", new ReplaceLastPkgHook("getPrimaryClip"));
-            hooks.put("setPrimaryClip", new ReplaceLastPkgHook("setPrimaryClip"));
+            hooks.put("getPrimaryClip", new ReplaceLastPkgHook(SERVICE, "getPrimaryClip"));
+            hooks.put("setPrimaryClip", new ReplaceLastPkgHook(SERVICE, "setPrimaryClip"));
             hooks.put("getPrimaryClipDescription",
-                    new ReplaceLastPkgHook("getPrimaryClipDescription"));
-            hooks.put("hasPrimaryClip", new ReplaceLastPkgHook("hasPrimaryClip"));
+                    new ReplaceLastPkgHook(SERVICE, "getPrimaryClipDescription"));
+            hooks.put("hasPrimaryClip", new ReplaceLastPkgHook(SERVICE, "hasPrimaryClip"));
             hooks.put("addPrimaryClipChangedListener",
-                    new ReplaceLastPkgHook("addPrimaryClipChangedListener"));
+                    new ReplaceLastPkgHook(SERVICE, "addPrimaryClipChangedListener"));
             hooks.put("removePrimaryClipChangedListener",
-                    new ReplaceLastPkgHook("removePrimaryClipChangedListener"));
-            hooks.put("hasClipboardText", new ReplaceLastPkgHook("hasClipboardText"));
+                    new ReplaceLastPkgHook(SERVICE, "removePrimaryClipChangedListener"));
+            hooks.put("hasClipboardText", new ReplaceLastPkgHook(SERVICE, "hasClipboardText"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
@@ -55,36 +55,4 @@ public final class ClipBoardStub {
         }
     }
 
-    /**
-     * 把最后一个 String 参数（调用方包名）换成宿主包名后问真实服务。
-     *
-     * <p>始终认领：旧实现无论是否发生改写都会调真实服务；void 返回值靠
-     * {@code returnsNullResult} 让 native 不重复转发原始参数。</p>
-     */
-    static final class ReplaceLastPkgHook extends BinderMethodHook {
-        private final String method;
-
-        ReplaceLastPkgHook(String method) {
-            this.method = method;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceLastAppPkg(args);
-            try {
-                return NativeCalls.call(SERVICE, method, args);
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Error e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
 }

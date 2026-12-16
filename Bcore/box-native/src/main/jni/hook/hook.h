@@ -38,7 +38,7 @@ typedef enum box_hook_inline_outcome {
 } box_hook_inline_outcome_t;
 
 // kDobby 需 12/16 字节补丁空间；kShadowhook 只写 4 字节但对短函数更安全，island 池有限。
-#define BOX_HOOK_INLINE_FRAMEWORK BOX_HOOK_INLINE_SHADOWHOOK
+#define BOX_HOOK_INLINE_FRAMEWORK BOX_HOOK_INLINE_DOBBY
 #define BOX_HOOK_PLT_FRAMEWORK BOX_HOOK_PLT_LSPLT
 
 // true = 所有已加载 ELF 的 GOT 都改；false = 只改访客 so 的（按 caller 过滤）。

@@ -166,7 +166,7 @@ public final class PathRedirect {
             return inV + "/data/user/" + config.userId + pathSuffix(path, "/data/data");
         }
 
-        if (path.startsWith("/data/app/~~") && (isRealApkName(path) || isRealOatPath(path))) {
+        if (path.startsWith("/data/app/~~") && isRealApkName(path)) {
             return null;
         }
 
@@ -431,44 +431,6 @@ public final class PathRedirect {
         return name.length() > 10
                 && name.startsWith("split_")
                 && name.endsWith(".apk");
-    }
-
-    /**
-     * /data/app/~~** 下的 oat 产物目录，必须按真实路径打开。
-     *
-     * <p>ART 从 APK 的 dex_location 推 derived oat/vdex 位置（{@code OatFileAssistant::
-     * DexLocationToOdexFilename}）：{@code <apk目录>/oat/<isa>/<base>.odex}，vdex 同目录同名。
-     * 系统在安装时就已经为每个应用做过校验/编译，产物就在 {@code /data/app/~~xxx/oat/} 下。
-     * 这些路径一旦被映射进虚拟树，ART 只会拿到 ENOENT，于是退回直接读 APK 里的 dex：
-     * 丢掉「已验证 + quickened」的 vdex，也丢掉编译好的机器码，每次冷启动都要重新解释执行。
-     *
-     * <p>放行后 {@code OatFileManager::OpenDexFilesFromOat} 能正常打开它们：CLC 匹配时吃到
-     * 编译代码；不匹配时 {@code GetBestInfo} 自动回落到同目录的 vdex-only（无需编译代码，
-     * 但省掉 verify 和 APK 解压）。两边都不成立时 ART 仍按原路退化为读 APK，无副作用。
-     *
-     * <p>只放行 {@code <hash>/<包名>-<后缀>/oat} 这一层目录（及其下所有内容），
-     * 避免路径里别处碰巧出现 "/oat" 的无关文件也被放行。
-     */
-    private static boolean isRealOatPath(String path) {
-        // 结构：/data/app/~~<hash>/<包名>-<后缀>/oat/<isa>/<base>.odex|.vdex
-        // 只有「oat」这一层目录及其下内容需要放行；路径里别处出现的 "/oat" 不算。
-        final String prefix = "/data/app/~~";
-        if (!path.startsWith(prefix)) {
-            return false;
-        }
-        int cursor = prefix.length();
-        // 第 1 段：hash（~~ 后到下一个 '/'）
-        cursor = path.indexOf('/', cursor);
-        if (cursor < 0) {
-            return false;
-        }
-        // 第 2 段：<包名>-<后缀>
-        cursor = path.indexOf('/', cursor + 1);
-        if (cursor < 0) {
-            return false;
-        }
-        // 第 3 段必须正好是 "oat"
-        return hasPathPrefix(path.substring(cursor), "/oat");
     }
 
     /**
