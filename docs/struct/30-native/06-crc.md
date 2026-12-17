@@ -156,7 +156,7 @@ gate asm: 保持 bl + 显式恢复 sp
 
 ### 加载时同步插桩
 
-- `Syscall::register_library_load_observer`（声明 `syscall/syscall.h:195`，容量 `kMaxLibraryLoadObservers = 4` 在 `:59`）：在 `on_load_return` 里**于 `scan_after_load` 之前同步分发**。原因：Android linker 在 `dlopen` 内部跑 `DT_INIT`，所以挡的是「调用方拿到句柄之后的第一件事」（对 JNI 库即 JNI 注册 + Java→native 调用）。**别挪到后台线程**。
+- `Syscall::register_library_load_observer`（声明 `syscall/syscall.h:195`，容量 `kMaxLibraryLoadObservers = 4` 在 `:59`）：在 `__loader_dlopen` / `__loader_android_dlopen_ext` 的 replacement 里**于调用方拿到句柄之前同步分发**（再 `enqueue_scan` 交给后台 worker 做 svc 扫描）。原因：Android linker 在 `dlopen` 内部跑 `DT_INIT`，所以挡的是「调用方拿到句柄之后的第一件事」（对 JNI 库即 JNI 注册 + Java→native 调用）。**别挪到后台线程**。历史：旧实现在调用方 `bl dlopen` 的返回点下 `DobbyInstrument` 做同步分发，xDL 后调用方从 `<anonymous>` 变成命名库，这条路径暴露出栈写坏（22:59 `libc: stack corruption detected`），现改为替换 linker 的 `__loader_*`（显式透传 `caller_addr`，命名空间语义不变）。
 - crc 侧 `on_library_loaded(path)`（`crc_svcbridge.cpp:477`）：`is_app_so_path` → `instrument_library(path)`（先 `add_image_module` 再 `scan_exec_ranges` 装 `mprotect`/`openat`/`openat2`/`newfstatat`/`fstat`/`statx` 站点）→ 顺手 `sweep_anonymous_stubs()`（`:506`）；`Crc::install_svc_bridge()` 末尾先对已加载库同步跑一次 `instrument_probe_modules()`（`:973`）。
 - 并发 `g_scanned_libraries` / `g_sites_instrumented` / `g_patched_sites` 由 `std::recursive_mutex g_instrument_mutex`（`:346`）串起。
 

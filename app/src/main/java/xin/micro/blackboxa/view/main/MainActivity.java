@@ -170,7 +170,7 @@ public class MainActivity extends BaseActivity {
         int myUid = android.os.Process.myUid();
         int myPid = android.os.Process.myPid();
         String daemonProcessName = getPackageName()
-            + getString(xin.micro.blackbox.R.string.black_box_service_name);
+            + getString(xin.micro.blackbox.server.R.string.black_box_service_name);
         File procDir = new File("/proc");
         File[] files = procDir.listFiles();
         if (files == null)

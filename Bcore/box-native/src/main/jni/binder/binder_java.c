@@ -191,6 +191,7 @@ int box_binder_java_dispatch(const box_binder_interface_t *iface, uint32_t code,
         if (reply_object == NULL) {
             clear_pending_exception(env);
             unwrap_parcel(env, data_object);
+            (*env)->DeleteLocalRef(env, data_object);
             return BOX_BINDER_NOT_HANDLED;
         }
     }
@@ -209,6 +210,12 @@ int box_binder_java_dispatch(const box_binder_interface_t *iface, uint32_t code,
 
     unwrap_parcel(env, reply_object);
     unwrap_parcel(env, data_object);
+    // 这两个是本地引用：native 线程（AttachCurrentThread 后长期存活）没有 Java 方法栈帧，
+    // 不主动删会在该线程的 local ref 表里一直累积（也把已 recycle 的 Parcel 对象钉住）。
+    if (reply_object != NULL) {
+        (*env)->DeleteLocalRef(env, reply_object);
+    }
+    (*env)->DeleteLocalRef(env, data_object);
 
     if (!raised && handled == BOX_BINDER_HANDLED) {
         // 本地完成的事务绕过了 waitForResponse()，因此必须自己补上真实现会做的

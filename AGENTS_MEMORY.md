@@ -2241,6 +2241,155 @@ Runtime::AttachCurrentThread` ← `libanort.so` 自建线程 Attach JNI。调用
 `0x7623xxxxxx` 那段匿名 r-xp 是不是它的自解密区。**根治需要 stop-the-world 或 seccomp 级协调**，不在当前
 范围。
 
+### 5.4a com.ChillyRoom.DungeonShooter 的无声闪退（12-16 17:56，未闭环）
+
+- 现象：`Mod_Menu` / `MoodToolsRoot: Root Activity attach probe window ended` 之后进程直接消失；
+  main/system 日志里没有 Java 异常也没有 tombstone 行。
+- **`BProcessManager: Client Died` + `Process: Sending signal. PID ... SIG: 9` 是死亡之后的行为**：
+  `attachClientL()` 的 DeathRecipient 收到 binder 死亡回调 → `onProcessDie()` → `record.kill()`。
+  system_server 的 `am_proc_died`(17:56:33.774) 早于这条 SIG:9(33.776)。**不要把 SIG:9 当死因。**
+- 当前 `BProcessManager` 只有注释说要查 `ApplicationExitInfo`、实际没查；老版 `VProcessManager`
+  才打过 `guest died: ... reason=SIGNALED(2) status=11(SIGSEGV)`。已补 `logGuestExitReasonAsync()`：
+  API 30+ 异步打 `guest exit: process=... pid=... reason=... status=... desc=...`。
+  仍缺 `logcat -b crash` / `/data/tombstones` / `dumpsys activity exit-info`；`--uid=10205` 的默认
+  main/system 看不到 debuggerd 的 `DEBUG` 行。
+- 该应用带 **Tencent ACE**（`libanogs.so` + `libanort.so`，即 §5.4 那个包）。Release-6 → pre1 新增的
+  **NativeBinderHook** 有两个 ACE 可感知的变化：① inline patch `libbinder.so::IPCThreadState::transact`
+  （系统库代码被改）；② 拦截**native 线程发起**的 binder 调用（旧 reflect.Proxy 只覆盖 Java 调用），
+  用 Java 的 hook 结果回答 ACE 的 native binder 查询。ACE 静默退出很常见。
+- xDL 迁移的激活面在当时很小：hide（`preload.c` 注释掉）、crc、mprotect、syscall svc 扫描均未启用或
+  无消费者；`libc_hook`、loader 入口（libdl）、LSPlant 的 libart 基址按 xDL 解析结果应与 Release-6 的
+  `dlsym`/`dl_iterate_phdr` 一致。唯一真正的新组合：**pre5(`f65e0f7`) 把 inline 从 SHADOWHOOK 改回
+  DOBBY**（pre1~pre4 与 Release-6 都是 SHADOWHOOK），而 `box_hook_dobby_has_room` 已改用
+  `box_xdl_address_info`（ShadowHook 路径不走 has_room）。若 17:56 构建含 pre5 工作树，先试把
+  `BOX_HOOK_INLINE_FRAMEWORK` 改回 `BOX_HOOK_INLINE_SHADOWHOOK`。
+- 17:56 在 pre5 提交(18:28)之前；若当时构建的是工作树而非某一 clean commit，还混入了：WindowSessionStub
+  的 `findMethod` 修复（native 窗口 hook 首次真正登记，与 `Root Activity attach probe window ended`
+  时间吻合）、oat 放行回退、客户端清理。二分时先确认构建源。
+- 已修（本会话）：`binder_java.c` 的 `wrap_parcel` 两个 `jobject` 未 `DeleteLocalRef`（native-attached
+  线程没有 Java 栈帧，会持续累积并钉住已 recycle 的 Parcel；CheckJNI 已关所以不会 512 abort）。
+- **22:12 复现**（客户端模块已迁到 `Bcore/box-server/`）：inline 已按建议回退成 SHADOWHOOK、上面的
+  DeleteLocalRef 也已带上，**仍然无声死亡** → Dobby/ShadowHook 与那处本地引用泄漏都不是主因。
+  `VmCore: link: unable to ask pid=30163 to quit` 出现在 Client Died 后 2ms，是 `record.kill()` 的
+  `LinkNative.quit` 失败（link 客户端已随进程死亡断开）的清理告警，不是死因。
+  服务端 `xin.micro.blackboxa64:black` 的 `userfaultfd: MOVE ioctl ... Connection timed out` 出现在
+  死亡后 18ms，是服务端自己 ART/uffd + io hook 的已知老问题（§5.7C/§4.3.1），与本访客死亡无因果。
+- **exit-info 第一次为空的原因**：查询在 `Client Died` 后约 **10ms** 发起，而 AMS 的
+  `noteProcessDiedLocked → AppExitInfoTracker.scheduleNoteProcessDied` 走 `KillHandler` **异步落盘**
+  （10-24 旧日志里 guest died 行比 Client Died 晚 ~207ms），且传了 `pid` 过滤；已把
+  `logGuestExitReasonAsync()` 改为「按包名 + pid=0 取回 → 按 pid 匹配，重试 300/800ms，再退 null 包名」。
+  另可直接 `adb shell dumpsys activity exit-info xin.micro.blackboxa64`（AMS 进程退出记录会保留，
+  命令见 `ActivityManagerShellCommand`），以及 `logcat -b crash` / `/data/tombstones`。
+- **已拿到死因（dumpsys exit-info，22:12 那局 + 历史）**：`reason=2 (SIGNALED)`、**`status=7` = SIGBUS**。
+  - 22:12:02.222 pid=30163 `xin.micro.blackboxa64:p0`；17:56:33.780 pid=9260 `:p1`；
+    17:52:57.749 pid=8026 `:p1`（pss 1.3GB/rss 1.4GB）；17:34:46.414 pid=624 `:p0` —— **全是 SIGBUS**。
+    老 10-24 日志那次是 SIGSEGV(status=11)，与现在不是同一种。
+  - 因此 **不是被 SIGKILL**，也不是之前以为的普通指针 SIGSEGV。`userfaultfd: MOVE ioctl seems unsupported:
+    <strerror>` 是 ART 16 QPR **CMC GC** 在 kernel <6.1 上的**正常回退提示**（`MoveIoctlKernelCheck()` 因
+    无 `UFFD_FEATURE_MOVE` 直接返回 false，errno 是上一次 syscall 的残留；10-24 旧日志里同样出现过
+    `Try again`，当时也照样跑）。它**不代表**旧 `hide/map_hider` 的锁序反转——hide 在 preload 里是关的。
+  - 当前最可能：**ART 16 QPR 的 CMC GC userfaultfd（SIGBUS 模式，MOVE 不可用走 COPY 回退）在这台
+    5.10 vendor kernel 的 LineageOS 23.2 GSI 上偶发 SIGBUS**；触发点在 `LoadInitBundles` 完成附近
+    / 堆增长触发 compaction 时（22:12 与 17:56 都是启动约十几秒后）。SIGBUS 与 `NativeBinderHook` 的
+    关系更可能是**它增加了 Java 分配/GC 频率，让 compaction 提前**，而不是它写坏了内存。
+  - 决定性验证（不用改代码）：查 `getprop ro.dalvik.vm.enable_uffd_gc`、
+    `device_config get runtime_native_boot {enable_uffd_gc_2,force_disable_uffd_gc,use_uffd_move_ioctl}`；
+    设 `persist.device_config.runtime_native_boot.force_disable_uffd_gc true`（或
+    `device_config put runtime_native_boot force_disable_uffd_gc true`）后**重启**（`SysPropSaysUffdGc`
+    读开机缓存的 phenotype）再跑：若不再 SIGBUS → ROM/ART/kernel 的 uffd GC 问题，不是 BlackBox。
+    另取 `/data/tombstones` 最新一份：SIGBUS 栈若落在 `libart.so` `MarkCompact`/`SigbusHandler`
+    即坐实；若落在 Unity/`libanort`/file mmap 则另查文件截断。
+  - 进程自己留的 72 字节 `state`（`setProcessStateSummary`，dumpsys 只显示长度）已加到日志里
+    （hex+ascii）。**22:46 那局拿到了**：`148.0.7778.120 ff 0b23e255...7317 ff b20f63...768d`——
+    首段是 **Android System WebView 版本**（148.0.7778.120），40 位 hex 与 16 字节二进制像
+    WebView 包指纹/崩溃客户端 ID，由 Chromium 的 `ApiHelperForR.setProcessStateSummary` 或游戏 SDK
+    写入。只说明**游戏进程里加载了 WebView 148.0.7778.120**（ChillyRoom SDK 登录/公告常用），
+    不是死因本身。
+  - **22:46 的 `reason=UNKNOWN(0) status=0` 是抓早了**：`AppExitInfoTracker.scheduleNoteProcessDied`
+    先落 `REASON_UNKNOWN` 记录，随后 zygote 的 SIGCHLD (`handleZygoteSigChld` → `onProcDied` →
+    `updateExistingExitInfoRecordLocked`) 才把 reason/status 写成 SIGNALED + 信号号。已把
+    `logGuestExitReasonAsync()` 改成最多 6 次重试（150/250/400/700/1000ms），**直到 reason != UNKNOWN(0)**
+    才打印；22:12 的 record 后来在 dumpsys 里就是 reason=2/status=7(SIGBUS)，22:46 应同理。
+  - **22:59 新证据（重要）**：`logcat -b crash` 里同一 tid=13709 连续出现上百条
+  `F libc : stack corruption detected (-fstack-protector)`，约 150ms 后进程死亡；exit-info 变为
+  `reason=SIGNALED(2) status=11(SIGSEGV)`。**这是 native 栈 canary 被覆盖**，不是 ART uffd 的
+  SIGBUS，也不是 SIGKILL。`userfaultfd: MOVE ioctl seems unsupported` 仍是 ART 在 kernel 5.10
+  上的正常回退提示（同一时刻服务端 :black 也有），不能拿来解释 stack corruption。
+  - 22:46 的 `reason=UNKNOWN(0)` 是 `AppExitInfoTracker` 先落 UNKNOWN、随后 zygote SIGCHLD 才补
+    SIGNALED（见上条），22:59 已补成 status=11；`logGuestExitReasonAsync()` 现在会一直重试到
+    reason 不再为 0，不会再把中间态当结论。
+  - **12-17 06:53 再复现**：exit-info `SIGNALED(2) status=7(SIGBUS)`，state 仍是 WebView
+  148.0.7778.120；`/data/tombstones` **为空**。说明不能只靠 tombstone：进程里 ART CMC GC 的 SIGBUS
+  handler、ShadowHook 2.0.1 的 bytesig（hook 时注册 SIGSEGV/SIGBUS 并链 prev）、Chromium/Unity/ACE
+  等都可能把 debuggerd 的 handler 挤掉，或 ROM 的 tombstoned 没出文件；**先看 `logcat -b crash -d`
+  有没有 `F libc`/`F DEBUG`**。22:59 是 `stack corruption`+SIGSEGV(status=11)，06:53 是 SIGBUS(status=7)，
+  两种信号可能是同一个栈/内存破坏在不同位置的表现，也可能两个独立问题。
+- **12-17 12:17 又复现**：`SIGBUS(status=7)`，state 仍 WebView 148.0.7778.120；`/data/tombstones` 无内容。
+  12:17 死在 `LoadInitBundles`+`WeaponInfoLoad` 之后约 230ms，仍无 crash buffer/线程名。
+- **loader watch 已改成 linker 函数替换（代码改动）**：根因候选是「返回点 DobbyInstrument」——
+  `resolve_symbol` 从 `dlsym` 改成 xDL 后，加载入口的调用方从旧日志里的 `<anonymous>` 变成命名库，
+  于是 `record_pending_load` 第一次对调用方 `bl dlopen` 后面的任意指令下 DobbyInstrument；任意指令
+  重定位可能写坏调用方栈（对应 22:59 `stack corruption`）。
+  - 不能替换 libdl 的 `dlopen`/`android_dlopen_ext` 包装（会把 caller_addr 变成我们库的地址，破坏
+    bionic 命名空间/类加载器判定）；改为替换 **linker 的 `__loader_dlopen` /
+    `__loader_android_dlopen_ext`**（signature 里 `caller_addr` 是显式参数，原样透传）。
+  - `hooked_loader_dlopen(filename, flags, caller_addr)` /
+    `hooked_loader_android_dlopen_ext(filename, flags, extinfo, caller_addr)` 调原函数后，在**同一线程、
+    调用方拿到句柄之前**同步 `dispatch_library_load_observers(filename)`（保住 LSPlt 同步重提交），
+    再 `enqueue_scan(filename)` 交给后台 worker 做 svc 扫描；不再有 pending/return-site/deferred 队列。
+  - 安装仍用 `box_hook_install_request(force_inline)`；目标用 `box_xdl_linker_sym("__loader_*")`，
+    仍过 `target_in_system_mapping`。安装窗口若其它线程抢先进入 replacement，`wait_loader_original`
+    自旋等 original 发布（最多 100000 次 sched_yield），等不到才让这次 dlopen 失败。
+  - 若这次改动后 22:59 的 stack corruption 消失而 SIGBUS 仍在 → stack corruption 是 loader watch，
+    SIGBUS 是另一个问题（ART uffd/WebView）；若两者都消失 → 就是 loader watch。
+  - 文档同步：`docs/struct/30-native/05-syscall.md`、`06-crc.md` 的同步 observer 说明已改为指向
+    `__loader_*` replacement。
+- **12-17 12:28 又复现**：`SIGBUS(status=7)`，state 仍 WebView 148.0.7778.120，死前仍是
+  `WeaponInfoLoad`；仍无 crash buffer。
+- **12:39 设备属性**：`ro.dalvik.vm.enable_uffd_gc = true`（ROM 编译期强开），
+  `device_config runtime_native_boot force_disable_uffd_gc` / `enable_uffd_gc_2` 均 null；已
+  `device_config put runtime_native_boot force_disable_uffd_gc true` + `adb reboot`。
+  `SysPropSaysUffdGc = (phenotype_enable || build_enable || is_at_most_u) && !phenotype_force_disable`，
+  所以 build_enable=true 会被 force_disable 压掉（前提是 device_config 在开机缓存里生效，需重启）。
+  验证点：重启后 `device_config get runtime_native_boot force_disable_uffd_gc` 应为 true；跑一局看
+  **服务端 `:black` 是否还打印 `userfaultfd: MOVE ioctl...`**（还打印 = 没生效；可再试
+  `setprop persist.device_config.runtime_native_boot.force_disable_uffd_gc true` + 重启，或 Magisk
+  `resetprop ro.dalvik.vm.enable_uffd_gc false` 后重开 app）。若关掉后不再 SIGBUS，则是 ART 16
+  CMC GC userfaultfd 在这台 5.10 内核上的问题（BlackBox 不能替宿主 app 改 ART GC 模式，属 ROM/内核层）。
+- **12:32 又一局**：仍 `SIGBUS(status=7)`、state WebView，且这局在 mod 只有两次 `StartRoot` 后就死了
+  （比前几局更早），仍无 crash buffer。日志里没有 `hook backend: inline=dobby` / `hooked loader
+  __loader_dlopen`，判断是**旧包**（本轮 loader 改动 + DOBBY 回退是 12:30 前后才写到工作区的）。
+  重编后先 grep 这两行确认新代码真的在包里，再谈别的。
+- **hook.h 已从 SHADOWHOOK 改回 DOBBY（本轮）**：ShadowHook 2.0.1 的 bytesig 会在第一次真正装
+  inline hook（= 新的 NativeBinderHook）时注册 SIGSEGV/SIGBUS handler（并链 prev）；DOBBY 不注册。
+  这样既能测试「ShadowHook bytesig 是否破坏了 ART CMC GC 的 SIGBUS handler」，也和 pre5 提交
+  (`f65e0f7`) 的配置一致；若 DOBBY 下仍崩，再回 SHADOWHOOK。
+- **排查重点**：先问清 tid=13709 是谁（tombstone 的 `Thread` 名，或 `logcat -b all | grep 13692 13709`）。
+    若它是 `Binder:*` → NativeBinderHook（`hooked_transact`/ShadowHook 内联/JNI）优先；
+    若它是 Chromium/WebView 线程 → WebView 148 优先；若它在 dlopen 调用链上 → loader watch 的
+    返回点 DobbyInstrument 优先。loader watch 在 `record_pending_load` 现在会 LOGI 出
+    `caller=<addr> path=<lib路径> tid=<tid>; instrumenting return site`（以及匿名时的 deferring），
+    用它和崩溃 tid 对照：旧版 10-24 日志里调用方全是 `<anonymous>`，返回点从未插桩；若现在出现
+    命名调用方，就是「xDL `resolve_symbol` 改到真正 libdl 入口后，返回点插桩变成新路径」的实锤。
+  - stack corruption 的其它候选：ShadowHook 2.0.1 的 bytesig 会注册 SIGSEGV/SIGBUS handler（仅用于
+    hook 内部兜底，handler 会链到 prev；本项目 MULTI 模式不涉及 shared 的帧栈清理），新 binder hook
+    让它真正装上了 inline hook；需要 tombstone 栈确认是 `hooked_transact`/ShadowHook 还是别的库。
+- **WebView 排查线索**：WebView 148.0.7778.120 在 Chromium M148 有已知 WebView 高发崩溃
+    （`ForEachRenderFrameHostImpl` 的 CHECK 被回退成 DCHECK，见 chromium commit 4e67b5a；社区也报
+    148.0.7778.120 有 race/冻结/闪退）。若 `dumpsys package com.google.android.webview` 的
+    `lastUpdateTime` 与闪退开始时间吻合，大概率是 WebView 更新引入（或 WebView 启动的 Java/内存分配
+    触发了 ART uffd compaction）。验证：`dumpsys webviewupdate` 看 provider；
+    `adb shell pm uninstall-system-updates com.google.android.webview` 回退到出厂版本（或换 WebView
+    provider / 升级到 >148.0.7778.178）后重启再跑；同时 grep 全量日志里 `WebView|Chromium|
+    AwBrowserProcess|crashpad|sandboxed_process` 的时间点（若 WebView 初始化就死在旁边，是触发者）；
+    `dumpsys exit-info` 里 `com.android.webview:sandboxed_process0` 若先于宿主 SIGBUS 则是 renderer
+    问题，若仍然后于宿主且 reason=13 isolated not needed 则是后果。最终仍靠 tombstone 栈区分
+    （libart vs libmonochrome/libwebviewchromium vs Unity）。
+- 建议二分顺序：① 加 exit-info 日志后复现，先拿 reason/status；② 注掉
+  `NativeBinderInterceptors.install()`；③ inline 回 ShadowHook；④ 若构建含工作树，临时注掉
+  `WindowSessionStub.register()`；⑤ 回退 3d3d10c 的 xDL 迁移。若 reason 是 `EXIT_SELF`/`SIGNALED`
+  且无 tombstone，优先查 ACE 自退而不是框架内存错误。
+
 ### 5.5 栈预算：hook 里的栈按几百 KB 算，不按 8MB
 访客**任意线程**都可能进 hook：Kotlin 协程 worker（默认线程栈 1MB 级以下）、Binder 线程、`Runtime.exec` 的
 **vfork 子进程直接复用调用线程栈**。

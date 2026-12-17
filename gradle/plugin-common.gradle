@@ -109,6 +109,7 @@ dependencies {
     // xin.micro.blackbox.share.plugins），任何插件都必须能编译期看到它；
     // box-client / box-native 只在写虚拟进程逻辑或调 lsplant 时才需要。
     compileOnly project(':Bcore:box-share')
+    compileOnly project(':Bcore:box-server')
     compileOnly project(':Bcore:box-client')
     compileOnly project(':Bcore:box-native')
 }

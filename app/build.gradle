@@ -87,6 +87,7 @@ dependencies {
 
     implementation project(':Bcore')
     implementation project(':Bcore:box-share')
+    implementation project(':Bcore:box-server')
     implementation project(':Bcore:box-client')
     // 插件 ABI（BlackBoxPlugin / PluginApi / PluginUiPage）在 box-share 里。
     // Xposed 不再是核心模块，它是 plugins/plugin-xposed 这个普通插件，界面也由插件自己注册。

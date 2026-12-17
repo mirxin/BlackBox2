@@ -5,6 +5,7 @@
 #include "syscall.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include "../log.h"
 #include "BinarySyscallFinder.h"
 #include "common/xdl-bridge.h"
+#include "hook/hook.h"
 
 // C: 旧文件是 box 命名空间下的无名 namespace + Syscall 静态成员。C 里的对应关系：
 //    - std::atomic<T>            -> _Atomic T + atomic_*_explicit
@@ -31,9 +33,7 @@
 #define BOX_SYSCALL_MAX_PATCHED_PAGES 2
 #define BOX_SYSCALL_PATCH_PAGE_CACHE_SIZE 16
 #define BOX_SYSCALL_SKIP_LOG_BUDGET 8
-#define BOX_SYSCALL_MAX_PENDING_LOADS 4
 #define BOX_SYSCALL_PENDING_PATH_SIZE 512
-#define BOX_SYSCALL_MAX_DEFERRED_PATHS 4
 #define BOX_SYSCALL_SCAN_QUEUE_SIZE 8
 #define BOX_SYSCALL_SCAN_POLL_INTERVAL_US 2000
 #define BOX_SYSCALL_SCAN_POLL_ATTEMPTS 2500
@@ -194,10 +194,6 @@ static _Atomic(box_syscall_site_visitor_t) g_visitor = NULL;
 static bool g_dlopen_watched = false;
 static bool g_android_dlopen_ext_watched = false;
 
-// 扫描期间再触发 dlopen 只透传，避免递归。
-static _Thread_local bool g_in_scan = false;
-
-static void on_load_return(void *address, DobbyRegisterContext *context);
 static void on_syscall_instruction(void *address, DobbyRegisterContext *context);
 
 // 宿主正在 fork / 注入暂停窗口时，加载事件与后台扫描都不动作。
@@ -419,127 +415,25 @@ static void on_syscall_instruction(void *address, DobbyRegisterContext *context)
     box_syscall_dispatch_svc_observers(syscall_number, address, context);
 }
 
-// DobbyInstrument 的回调在「被 patch 的指令执行之前」触发，此时 x30 仍是
-// 调用者的返回地址，Dobby 的 closure bridge 把它存进 lr，所以优先用 lr。
+// 加载入口：**不再往调用方返回点下 DobbyInstrument**，改为替换 linker 的
+// `__loader_dlopen` / `__loader_android_dlopen_ext`，在它们返回后同步派发 observer。
 //
-// 兜底：closure trampoline 用 `sub sp, #16 ; str x30, [sp, #8]` 把返回地址
-// 存在原 SP 下方 8 字节，而 ctx->sp 记录的正是原 SP。
-static uintptr_t caller_address(const DobbyRegisterContext *context) {
-    if (context == NULL) {
-        return 0;
-    }
-    if (context->lr != 0) {
-        return (uintptr_t)context->lr;
-    }
-    if (context->sp < sizeof(uintptr_t) || (context->sp & (sizeof(uintptr_t) - 1)) != 0) {
-        return 0;
-    }
-    const uintptr_t slot = (uintptr_t)context->sp - sizeof(uintptr_t);
-    uintptr_t return_address = 0;
-    // 栈可能已经不可读（协程切栈 / 栈已被回收）：直接解引用会崩。
-    if (box_syscall_read_self_memory(slot, &return_address, sizeof(return_address)) !=
-        sizeof(return_address)) {
-        return 0;
-    }
-    return return_address;
-}
-
-// 一次「已进入 dlopen、还没返回」的加载记录。放在 thread_local 数组里：
-// dlopen 在哪个线程进入就在哪个线程返回。
-typedef struct box_syscall_pending_load {
-    void *return_site;
-    char path[BOX_SYSCALL_PENDING_PATH_SIZE];
-} box_syscall_pending_load_t;
-
-static _Thread_local box_syscall_pending_load_t g_pending_loads[BOX_SYSCALL_MAX_PENDING_LOADS];
-static _Thread_local int g_pending_load_count = 0;
-
-static void remove_pending_at(int index) {
-    if (index < 0 || index >= g_pending_load_count) {
-        return;
-    }
-    if (index + 1 < g_pending_load_count) {
-        memmove(&g_pending_loads[index], &g_pending_loads[index + 1],
-                sizeof(box_syscall_pending_load_t) * (g_pending_load_count - index - 1));
-    }
-    --g_pending_load_count;
-}
-
-// 在返回点装观察点。true 表示「现在可以观测这次加载的返回值」。
-static bool instrument_return_site(void *site) {
-    if (site == NULL) {
-        return false;
-    }
-    // 同一个 `bl dlopen` 只装一次由 instrument_with_checks 的登记表保证。
-    return instrument_with_checks(site, on_load_return, "loader return site",
-                                 /*entry_symbol=*/false);
-}
-
-static void scan_after_load(const char *filename) {
-    if (filename == NULL || filename[0] == '\0' || g_in_scan) {
-        return;
-    }
-    const box_syscall_site_visitor_t visitor =
-            atomic_load_explicit(&g_visitor, memory_order_acquire);
-    if (visitor == NULL) {
-        return;
-    }
-    // 没有任何消费者登记时，扫描只会消耗启动时间，装出来的站点也不会有
-    // 回调跑 —— 直接跳过。
-    if (!any_intercepted_syscall()) {
-        return;
-    }
-    g_in_scan = true;
-    reset_patch_page_cache();
-    box_syscall_scan_loaded_library(filename, visitor);
-    g_in_scan = false;
-}
-
-// 返回点装不上时的兜底队列：先记下路径，等下一次加载的入口回调再扫。
-static pthread_mutex_t g_deferred_mutex = PTHREAD_MUTEX_INITIALIZER;
-static char g_deferred_paths[BOX_SYSCALL_MAX_DEFERRED_PATHS][BOX_SYSCALL_PENDING_PATH_SIZE];
-static int g_deferred_count = 0;
-
-static void defer_scan(const char *filename) {
-    if (filename == NULL || filename[0] == '\0') {
-        return;
-    }
-    pthread_mutex_lock(&g_deferred_mutex);
-    if (g_deferred_count >= BOX_SYSCALL_MAX_DEFERRED_PATHS) {
-        memmove(&g_deferred_paths[0], &g_deferred_paths[1],
-                sizeof(g_deferred_paths[0]) * (BOX_SYSCALL_MAX_DEFERRED_PATHS - 1));
-        --g_deferred_count;
-    }
-    const int length = snprintf(g_deferred_paths[g_deferred_count],
-                                sizeof(g_deferred_paths[0]), "%s", filename);
-    if (length > 0 && length < (int)sizeof(g_deferred_paths[0])) {
-        ++g_deferred_count;
-    }
-    pthread_mutex_unlock(&g_deferred_mutex);
-}
-
-static void drain_deferred(void) {
-    char paths[BOX_SYSCALL_MAX_DEFERRED_PATHS][BOX_SYSCALL_PENDING_PATH_SIZE] = {{0}};
-    int count = 0;
-    pthread_mutex_lock(&g_deferred_mutex);
-    count = g_deferred_count;
-    g_deferred_count = 0;
-    if (count > 0) {
-        memcpy(paths, g_deferred_paths, sizeof(paths[0]) * (size_t)count);
-    }
-    pthread_mutex_unlock(&g_deferred_mutex);
-    for (int i = 0; i < count; ++i) {
-        scan_after_load(paths[i]);
-    }
-}
-
-// 匿名可执行调用点（ART JIT code cache、加载器跳板等）不能装返回点：
-// DobbyInstrument 会把 next-hop 算到页内别处，实测直接崩（pc == x17）。
-// 改为把加载路径交给后台线程，等库真正加载完成后再扫。
+// 历史教训：DobbyInstrument 在任意指令上做重定位，把 `bl dlopen` 后面
+// 那条指令（可能是条件分支、可能带 SP 写回、也可能是短跳板）改写得不对，
+// 就会把调用方函数的栈/返回地址写坏 —— 实测同一 tid 连续
+// `libc: stack corruption detected (-fstack-protector)`，随后 SIGSEGV。
+// 旧日志里调用方全是 `<anonymous>`，所以返回点插桩从未真正发生；xDL 改到
+// 真正的系统入口后，调用方变成有名字的库，这条路径才第一次生效（时间也与
+// xDL 迁移后开始闪退吻合）。
 //
-// 就绪判据是「能在 dl_iterate_phdr 里找到这个库」：该调用需要 linker 锁，
-// 加载线程还卡在 dlopen 里时它会阻塞，返回即说明加载已结束。绝不能在 maps
-// 里一出现可执行段就 patch：那是在跟加载器抢同一份代码页。
+// 现在：
+//   - 在 `__loader_*` replacement 返回后，于**当前线程、调用方拿到句柄之前**
+//     同步派发 library-load observer（LSPlt 重提交新 so 的 GOT 必须在这个时间窗
+//     完成，不能像以前那样挪到后台）；
+//   - svc 扫描仍交给后台 worker：
+//   - 就绪判据是「能在 dl_iterate_phdr 里找到这个库」：该调用需要 linker 锁，
+//     加载线程还卡在 dlopen 里时它会阻塞，返回即说明加载已结束；
+//   - 不再改任何调用方代码，也不依赖 caller 的返回地址。
 
 // 轮询参数：2ms × 2500 ≈ 5 秒。超时基本可判定 dlopen 失败或库名匹配不上。
 
@@ -557,16 +451,16 @@ static int scan_library_when_linked(const char *wanted_path) {
     if (wanted_path == NULL || wanted_path[0] == '\0') {
         return 0;
     }
-    const box_syscall_site_visitor_t visitor =
-            atomic_load_explicit(&g_visitor, memory_order_acquire);
-    if (visitor == NULL) {
-        // 安装顺序被打乱才会走到这里；返回 0 会被上层当成「已扫过」。
-        LOGW("syscall hook: %s: no scan visitor registered; scan skipped", wanted_path);
-        return 0;
-    }
-
     if (!box_syscall_is_library_linked(wanted_path)) {
         return -1;
+    }
+
+    const box_syscall_site_visitor_t visitor =
+            atomic_load_explicit(&g_visitor, memory_order_acquire);
+    if (visitor == NULL || !any_intercepted_syscall()) {
+        // 没有 svc 消费者：不用逐段扫代码（library-load observer 已经在 loader
+        // 函数 hook 里同步派发过了，不在这里重复）。
+        return 0;
     }
 
     // 就绪后复用 scan_loaded_library：它按 maps 找真实路径、做去重、逐段回调。
@@ -658,188 +552,102 @@ static void enqueue_scan(const char *filename) {
     pthread_detach(thread);
 }
 
-typedef struct box_syscall_caller_path_context {
-    uintptr_t caller;
-    char *path;
-    size_t size;
-    bool mapped;
-} box_syscall_caller_path_context_t;
-
-static bool visit_caller_entry(const box_syscall_maps_entry_t *entry, void *context) {
-    box_syscall_caller_path_context_t *ctx = (box_syscall_caller_path_context_t *)context;
-    if (ctx->caller < entry->start || ctx->caller >= entry->end) {
-        return true;
-    }
-    ctx->mapped = true;
-    snprintf(ctx->path, ctx->size, "%s", entry->path);
-    return false;
+static bool should_track_loader_load(const char *filename) {
+    // 只关心绝对路径的应用 so：系统库/注入库/裸名由 linker 内部加载，扫它们只会
+    // 白跑系统库；dlopen(NULL, ...) 没有新库，直接忽略。
+    return filename != NULL && filename[0] == '/' &&
+           box_syscall_is_worth_scanning(filename);
 }
 
-static void record_pending_load(const char *kind, const char *filename, uintptr_t caller) {
-    if (filename == NULL || filename[0] == '\0') {
-        return;  // dlopen(NULL, ...) 之类，没有新库
-    }
+// 加载入口：真正的函数替换，**不再给调用方返回点下 DobbyInstrument**。
+//
+// 旧实现用 DobbyInstrument 在 dlopen 入口「看一眼」，再对调用方 `bl dlopen` 后面的
+// 返回点下 DobbyInstrument（改调用方 16 字节）。返回点可以是任意指令（条件分支、
+// 短跳板、带 SP 写回的条指令），Dobby 在任意指令上重定位出一点偏差就会写坏调用方
+// 的栈 —— 22:59 实测同一 tid 连续 `libc: stack corruption detected
+// (-fstack-protector)` 后 SIGSEGV。旧日志里调用方全是 `<anonymous>`，返回点插桩
+// 从未真正发生；xDL 改到真正的系统加载入口后，调用方变成有名字的库，这条路径
+// 才第一次生效，时间也与 xDL 迁移后的闪退吻合。
+//
+// 现在由 replacement 调原函数，返回后在同一线程、调用方拿到句柄之前同步派发
+// library-load observer（LSPlt 重提交新 so 的 GOT 必须在这个时间窗内完成，不能挪
+// 到后台）；svc 扫描仍交给后台 worker。
+// 钩的是 **linker 的 `__loader_dlopen` / `__loader_android_dlopen_ext`**，而不是
+// libdl 的 `dlopen` / `android_dlopen_ext`。原因：bionic 的 `dlopen` 会用
+// `__builtin_return_address(0)` 算出 caller_addr 再传给 `__loader_*`；如果直接替换
+// libdl 的包装函数，caller_addr 就变成我们库里的地址，命名空间/类加载器判定会错。
+// 替换 `__loader_*` 时 caller_addr 是显式参数，原样透传即可，语义完全不变。
+typedef void *(*box_syscall_loader_dlopen_fn)(const char *, int, const void *);
+typedef void *(*box_syscall_loader_android_dlopen_ext_fn)(const char *, int, const void *,
+                                                          const void *);
 
-    // 只关心应用 so：系统库、注入库、明显不是 so 的加载直接忽略。
-    if (!box_syscall_is_worth_scanning(filename)) {
+static box_hook_slot_t g_dlopen_original = BOX_HOOK_SLOT_INIT;
+static box_hook_slot_t g_android_dlopen_ext_original = BOX_HOOK_SLOT_INIT;
+
+static void after_loader_load(const char *kind, const char *filename, void *handle) {
+    if (handle == NULL || suspended() || !load_tracking_needed() ||
+        !should_track_loader_load(filename)) {
         return;
     }
-
-    // 只看绝对路径：应用 so 由 android_dlopen_ext 用绝对路径加载；"libc.so"
-    // 这类裸名是 linker/框架内部加载，扫它们只会白跑系统库。
-    if (filename[0] != '/' || caller == 0) {
-        return;
-    }
-
-    // caller 必须真的是一条可执行指令，否则不往那里装补丁。
-    box_syscall_memory_range_state_t state;
-    memset(&state, 0, sizeof(state));
-    if (!box_syscall_query_memory_range(caller, sizeof(uint32_t), &state) ||
-        !state.fully_mapped || !state.all_executable) {
-        LOGW("syscall hook: %s(%s): caller %p is not executable; "
-             "the load result cannot be observed",
-             kind, filename, (void *)caller);
-        return;
-    }
-
-    // 线程局部而不是栈上：本函数跑在 dlopen 入口回调里，而 dlopen 可能由
-    // 栈很小的线程发起。
-    static _Thread_local char caller_path[PATH_MAX];
-    caller_path[0] = '\0';
-    box_syscall_caller_path_context_t ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.caller = caller;
-    ctx.path = caller_path;
-    ctx.size = sizeof(caller_path);
-    box_syscall_for_each_maps_entry(visit_caller_entry, &ctx);
-    if (!ctx.mapped) {
-        LOGW("syscall hook: %s(%s): caller %p is not inside any mapping; "
-             "the load result cannot be observed",
-             kind, filename, (void *)caller);
-        return;
-    }
-
-    // [stack] / [heap] 这类特殊映射即使可执行也不能打补丁，否则等于往栈/堆
-    // 数据上写分支指令。
-    if (caller_path[0] == '[') {
-        LOGW("syscall hook: %s(%s): caller %p is inside %s; refusing to patch it", kind,
-             filename, (void *)caller, caller_path);
-        return;
-    }
-    // 匿名可执行页（ART JIT cache 等）：不装返回点，交给后台线程。
-    if (caller_path[0] != '/') {
-        enqueue_scan(filename);
-        return;
-    }
-
-    box_syscall_pending_load_t pending;
-    memset(&pending, 0, sizeof(pending));
-    const int length = snprintf(pending.path, sizeof(pending.path), "%s", filename);
-    if (length < 0 || length >= (int)sizeof(pending.path)) {
-        return;  // 路径过长，肯定不是要处理的应用 so
-    }
-    pending.return_site = (void *)caller;
-
-    if (g_pending_load_count >= BOX_SYSCALL_MAX_PENDING_LOADS) {
-        // 记录满了：丢掉最旧的一条（通常是失败/异常返回留下的残留）。
-        remove_pending_at(0);
-    }
-
-    g_pending_loads[g_pending_load_count++] = pending;
-
-    if (!instrument_return_site(pending.return_site)) {
-        // 装不上返回点，这条记录永远不会被消费，立即回收避免槽位泄漏。
-        remove_pending_at(g_pending_load_count - 1);
-        LOGW("syscall hook: %s(%s): the load result will not be scanned this time", kind,
-             filename);
-        defer_scan(filename);
-    }
+    LOGI("syscall hook: %s(%s): tid=%d; dispatching library-load observers synchronously",
+         kind, filename, (int) syscall(__NR_gettid));
+    dispatch_library_load_observers(filename);
+    enqueue_scan(filename);
 }
 
-static void on_dlopen_enter(void *address, DobbyRegisterContext *context) {
-    (void)address;
-    if (context == NULL || suspended()) {
-        return;
-    }
-    // 没人等加载结果时不必记录：返回点插桩会改写调用方（应用 SO）的代码
-    // 字节，而扫描出来的站点也不会有回调跑。
-    if (!load_tracking_needed()) {
-        return;
-    }
-    drain_deferred();
-    record_pending_load("dlopen", (const char *)context->general.regs.x0,
-                        caller_address(context));
-}
-
-static void on_android_dlopen_ext_enter(void *address, DobbyRegisterContext *context) {
-    (void)address;
-    if (context == NULL || suspended()) {
-        return;
-    }
-    if (!load_tracking_needed()) {
-        return;
-    }
-    drain_deferred();
-    record_pending_load("android_dlopen_ext", (const char *)context->general.regs.x0,
-                        caller_address(context));
-}
-
-static void on_load_return(void *address, DobbyRegisterContext *context) {
-    if (context == NULL || suspended()) {
-        return;
-    }
-
-    // 取出这个返回点对应的记录（嵌套 dlopen 时取最新的一条）。
-    int index = -1;
-    for (int i = g_pending_load_count - 1; i >= 0; --i) {
-        if (g_pending_loads[i].return_site == address) {
-            index = i;
-            break;
+// 安装刚写完跳转、原始实现还没发布时，别的线程可能已经进入 replacement。
+// 等发布完成再调原函数；replacement 只有在 hook 安装成功时才会被调用，所以正常
+// 情况下这里很快就能拿到。若真等不到（例如安装线程在本次调用里又调了 dlopen），
+// 返回 NULL 让这次加载失败，绝不假装成功。
+static void *wait_loader_original(box_hook_slot_t *slot) {
+    for (int i = 0; i < 100000; ++i) {
+        void *original = box_hook_slot_get(slot);
+        if (original != NULL) {
+            return original;
         }
+        sched_yield();
     }
-    if (index < 0) {
-        return;  // 这条指令不是我们关心的 dlopen 返回
-    }
-
-    char path[BOX_SYSCALL_PENDING_PATH_SIZE] = {0};
-    memcpy(path, g_pending_loads[index].path, sizeof(path));
-    remove_pending_at(index);
-
-    // 返回点是调用方 `bl dlopen` 之后那条指令，此刻 x0 就是 dlopen 的返回值。
-    if ((void *)context->general.regs.x0 == NULL) {
-        return;
-    }
-
-    // 先让同步观察者动手：它们要在「so 已被调用方拿到手、但还没被用」这
-    // 一刻把自己那一侧的准备工作做完。这一步必须同步 —— crc 的 svc 站点插桩
-    // 与 LSPlt 的 GOT 重提交都是靠这个时间窗成立的。
-    dispatch_library_load_observers(path);
-
-    // 框架自己的 svc 扫描**不在加载线程上做**：扫描要逐库解析 maps、按 64KB
-    // 分块读内存、逐条 svc 命中走 DobbyInstrument，而这里的调用者是访客的
-    // 启动主线程（`System.loadLibrary` / `android_dlopen_ext` 的返回点）。
-    // 访客有十几个 so（libil2cpp 上百 MB）时，这些钱全部叠在启动的同步路径上。
-    //
-    // 交给后台 worker：它用 dl_iterate_phdr 轮询到库就绪再扫，而「就绪」在
-    // 语义上早于调用方真正开始使用该 so，时序仍然成立。`0.7.86` 的真机日志
-    // 就是这条形态（每条 `... is mapped, scanning it now` / `-> N svc site(s)
-    // instrumented` 全在后台线程 TID 上，加载线程只打一条 `deferring the scan
-    // to the background worker` 就返回）。
-    enqueue_scan(path);
+    return NULL;
 }
 
-static void *resolve_symbol(const char *symbol) {
+static void *hooked_loader_dlopen(const char *filename, int flags, const void *caller_addr) {
+    box_syscall_loader_dlopen_fn original =
+            (box_syscall_loader_dlopen_fn) wait_loader_original(&g_dlopen_original);
+    if (original == NULL) {
+        LOGW("syscall hook: __loader_dlopen hook entered before the original was published");
+        return NULL;
+    }
+    void *handle = original(filename, flags, caller_addr);
+    after_loader_load("__loader_dlopen", filename, handle);
+    return handle;
+}
+
+static void *hooked_loader_android_dlopen_ext(const char *filename, int flags,
+                                              const void *extinfo,
+                                              const void *caller_addr) {
+    box_syscall_loader_android_dlopen_ext_fn original =
+            (box_syscall_loader_android_dlopen_ext_fn) wait_loader_original(
+                    &g_android_dlopen_ext_original);
+    if (original == NULL) {
+        LOGW("syscall hook: __loader_android_dlopen_ext hook entered before the original "
+             "was published");
+        return NULL;
+    }
+    void *handle = original(filename, flags, extinfo, caller_addr);
+    after_loader_load("__loader_android_dlopen_ext", filename, handle);
+    return handle;
+}
+
+static void *resolve_linker_symbol(const char *symbol) {
     if (symbol == NULL) {
         return NULL;
     }
-    // 加载入口在导出表里：24 之前由 libdl.so 导出，之后并进 libc.so，两种都由
-    // box_xdl_system_sym 覆盖。不能用 dlsym(RTLD_DEFAULT, ...) —— 它按**调用者**
-    // 所属的命名空间查，而本库是 LD_PRELOAD 进来的，在 APEX / 独立命名空间的进程里
-    // 拿到的是别人放的桩函数（下面 target_in_system_mapping 那条检查就是为它写的）。
-    void *target = box_xdl_system_sym(symbol, NULL);
+    // libdl 的 dlopen/android_dlopen_ext 只是取 caller_addr 的包装，真正干活的是
+    // linker 导出的 __loader_dlopen / __loader_android_dlopen_ext。只查 linker 的
+    // 符号表（.dynsym 优先，必要时 .symtab），不经过调用者命名空间。
+    void *target = box_xdl_linker_sym(symbol, NULL);
     if (target == NULL) {
-        LOGW("syscall hook: unable to resolve %s (not exported by libc.so / libdl.so)",
-             symbol);
+        LOGW("syscall hook: unable to resolve %s from the linker", symbol);
     }
     return target;
 }
@@ -883,39 +691,66 @@ static bool target_in_system_mapping(uintptr_t address) {
     return ctx.found;
 }
 
-static bool instrument_entry(void *target, const char *symbol,
-                            dobby_instrument_callback_t handler) {
-    if (target == NULL || symbol == NULL || handler == NULL) {
+static bool install_loader_function_hook(const char *symbol, const char *kind,
+                                        dobby_dummy_func_t replacement, box_hook_slot_t *slot,
+                                        bool *watched) {
+    if (*watched) {
+        return true;
+    }
+    void *target = resolve_linker_symbol(symbol);
+    if (target == NULL) {
         return false;
     }
-
-    const uintptr_t address = (uintptr_t)target;
-    if (!target_in_system_mapping(address)) {
+    if (!target_in_system_mapping((uintptr_t) target)) {
         LOGW("syscall hook: %s resolved to %p which is not inside a system "
-             "library mapping; refusing to instrument (guest so hijack?)",
+             "library mapping; refusing to hook (guest so hijack?)",
              symbol, target);
         return false;
     }
 
-    return instrument_with_checks(target, handler, symbol, /*entry_symbol=*/true);
+    // force_inline：加载入口的调用点遍布 linker、ART、应用 so，PLT 腿覆盖不了。
+    // 这里用**函数替换**而不是 DobbyInstrument，返回值/replacement 能自己拿到
+    // dlopen 的结果，不需要再往调用方返回点打桩（见上方长注释）。
+    const box_hook_install_t request = {
+            .symbol = symbol,
+            .callee = NULL,
+            .target = target,
+            .replacement = replacement,
+            .publish = &box_hook_publish_to_slot,
+            .context = slot,
+            /*force_inline=*/ .force_inline = true,
+    };
+    if (!box_hook_install_request(&request)) {
+        LOGW("syscall hook: failed to hook %s (%s); observation disabled", symbol, kind);
+        return false;
+    }
+    if (!box_hook_slot_available(slot)) {
+        LOGW("syscall hook: %s hooked but the original was not published", symbol);
+        return false;
+    }
+    LOGI("syscall hook: hooked loader %s at %p (function replacement)", symbol, target);
+    *watched = true;
+    return true;
 }
 
 static int install_loader_watch(void) {
-    // 幂等：已经装上的入口不再重复 patch（Dobby 会拒绝，日志也容易误导）。
     if (!g_dlopen_watched) {
-        g_dlopen_watched =
-                instrument_entry(resolve_symbol("dlopen"), "dlopen", on_dlopen_enter);
+        install_loader_function_hook("__loader_dlopen", "dlopen",
+                                     (dobby_dummy_func_t) &hooked_loader_dlopen,
+                                     &g_dlopen_original, &g_dlopen_watched);
     }
     if (!g_android_dlopen_ext_watched) {
-        g_android_dlopen_ext_watched = instrument_entry(
-                resolve_symbol("android_dlopen_ext"), "android_dlopen_ext",
-                on_android_dlopen_ext_enter);
+        install_loader_function_hook("__loader_android_dlopen_ext",
+                                     "android_dlopen_ext",
+                                     (dobby_dummy_func_t) &hooked_loader_android_dlopen_ext,
+                                     &g_android_dlopen_ext_original,
+                                     &g_android_dlopen_ext_watched);
     }
 
     const int installed = (g_dlopen_watched ? 1 : 0) + (g_android_dlopen_ext_watched ? 1 : 0);
     if (installed == 0) {
-        LOGE("syscall hook: no loader entry was instrumented; "
-             "application so files loaded through dlopen will not be scanned");
+        LOGE("syscall hook: no loader entry was hooked; "
+             "application so files loaded through dlopen will not be discovered");
     }
     return installed;
 }
@@ -1021,8 +856,8 @@ int box_syscall_install_raw_syscall_hook(void) {
 
     pthread_mutex_lock(&g_install_mutex);
 
-    // 先登记扫描回调，再装加载入口观察点：dlopen 返回点随时可能触发
-    // scan_after_load() / 后台线程，它们只从 g_visitor 取回调。
+    // 先登记扫描回调，再装加载入口观察点：后台 worker 随时可能触发，
+    // 它只从 g_visitor 取回调。
     atomic_store_explicit(&g_visitor, hook_syscall_site, memory_order_release);
 
     // 具体语义都在 syscall/hooks 里，这里只调用装配点（幂等）。
@@ -1040,7 +875,8 @@ int box_syscall_install_raw_syscall_hook(void) {
     //    `g_hooks_installed = installed > 0;` 之后，所以这里也把这一句放进
     //    enter/leave 之间，保持挂起窗口与旧实现完全一致。
     suspend_guard_enter();
-    // 加载入口只装观察点，不改写 dlopen 本身：bionic 的 caller_addr 不受影响。
+    // 替换的是 linker 的 __loader_dlopen / __loader_android_dlopen_ext：它们把
+    // caller_addr 当显式参数接收，原样透传即可，bionic 的命名空间判定不受影响。
     installed = install_loader_watch();
     g_hooks_installed = installed > 0;
     suspend_guard_leave();
