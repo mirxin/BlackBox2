@@ -1,6 +1,6 @@
 package xin.micro.blackbox.client.hook;
 
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * native binder 拦截下的唯一 hook 基类。
@@ -40,6 +40,6 @@ public abstract class BinderMethodHook {
     }
 
     protected boolean isEnable() {
-        return ProcessCore.getInstance().isVirtualProcess();
+        return true;
     }
 }

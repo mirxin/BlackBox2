@@ -23,7 +23,7 @@ import java.util.Map;
 
 import mirror.android.content.ContentProviderNative;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.client.hook.AidlParcelCodec;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
@@ -39,7 +39,7 @@ import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.RunningAppProcessInfo;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.Reflector;
 import xin.micro.blackbox.utils.compat.BuildCompat;
@@ -569,7 +569,7 @@ public final class ActivityManagerStub {
             }
             if (BuildCompat.isQ()) {
                 // Q 起 getContentProvider 的第 2 个参数是 callingPackage。
-                args[1] = ProcessCore.getInstance().getHostPackageName();
+                args[1] = ClientCore.getInstance().getHostPackageName();
             }
             if (auth.equals("settings") || auth.equals("media") || auth.equals("telephony")) {
                 Object content = askReal(METHOD, args);
@@ -637,7 +637,7 @@ public final class ActivityManagerStub {
                     return;
                 }
                 IInterface wrapped = ContentProviderStub.wrap(
-                        (IInterface) provider, ProcessCore.getInstance().getHostPackageName());
+                        (IInterface) provider, ClientCore.getInstance().getHostPackageName());
                 if (wrapped != null) {
                     Reflector.with(holder).field("provider").set(wrapped);
                 }
@@ -778,7 +778,7 @@ public final class ActivityManagerStub {
             if ("bindService".equals(methodName)) {
                 // Q 起 bindService 才有 callingPackage 参数（index 6），更早的版本没有。
                 if (BuildCompat.isQ() && args.length > 6 && args[6] instanceof String) {
-                    args[6] = ProcessCore.getInstance().getHostPackageName();
+                    args[6] = ClientCore.getInstance().getHostPackageName();
                 }
                 return;
             }
@@ -786,7 +786,7 @@ public final class ActivityManagerStub {
             // 0 caller, 1 token, 2 service, 3 resolvedType, 4 connection, 5 flags,
             // 6 instanceName, 7 callingPackage, 8 userId
             if (args.length > 7 && args[7] instanceof String) {
-                args[7] = ProcessCore.getInstance().getHostPackageName();
+                args[7] = ClientCore.getInstance().getHostPackageName();
             }
         }
     }
@@ -878,7 +878,7 @@ public final class ActivityManagerStub {
                 // PendingIntent」这一步不崩，等到真正 send 时照样 SecurityException。
                 intents[i] = FileProviderHandler.sanitizeIntent(intent);
                 intents[i].setComponent(new ComponentName(
-                        ProcessCore.getInstance().getHostPackageName(),
+                        ClientCore.getInstance().getHostPackageName(),
                         StubActivity.P0.class.getName()));
             }
 

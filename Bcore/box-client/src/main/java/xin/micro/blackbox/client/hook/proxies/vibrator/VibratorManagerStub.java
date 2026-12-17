@@ -9,7 +9,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Android 12+ {@code VibratorManagerService}（{@code vibrator_manager}），走 native binder 拦截。
@@ -68,7 +68,7 @@ public final class VibratorManagerStub {
                 // opPkg 是第一个 / 唯一的 String 参数（deviceId 是 int，reason 在它之后）。
                 for (int i = 1; i < args.length; i++) {
                     if (args[i] instanceof String) {
-                        args[i] = ProcessCore.getInstance().getHostPackageName();
+                        args[i] = ClientCore.getInstance().getHostPackageName();
                         break;
                     }
                 }

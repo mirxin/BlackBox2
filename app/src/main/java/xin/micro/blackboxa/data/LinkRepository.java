@@ -8,7 +8,7 @@ import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.server.link.ILinkManager;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.utils.compat.BundleCompat;

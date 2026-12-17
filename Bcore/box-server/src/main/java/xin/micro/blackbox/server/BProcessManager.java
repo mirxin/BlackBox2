@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import xin.micro.blackbox.client.IBClient;
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;

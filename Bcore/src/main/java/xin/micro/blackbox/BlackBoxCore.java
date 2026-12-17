@@ -22,7 +22,7 @@ import java.io.InputStream;
 import java.util.List;
 
 import mirror.android.app.ActivityThread;
-import xin.micro.blackbox.client.ClientMain;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
 import xin.micro.blackbox.client.managers.BActivityManager;
@@ -161,7 +161,7 @@ public class BlackBoxCore {
         }
 
         if (this.processType == ProcessType.BAppClient) {
-            ClientMain.getInstance().init();
+            ClientCore.init(this.context);
             HookManager.get().init();
         }
     }

@@ -28,7 +28,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 import xin.micro.blackbox.client.hook.HookUtils;
@@ -348,7 +348,7 @@ public final class PackageManagerStub {
             if (index < 0) {
                 return null;
             }
-            final String host = ProcessCore.getInstance().getHostPackageName();
+            final String host = ClientCore.getInstance().getHostPackageName();
             if (host == null) {
                 return null;
             }
@@ -611,7 +611,7 @@ public final class PackageManagerStub {
             if (guest == null) {
                 return null;
             }
-            String host = ProcessCore.getInstance().getHostPackageName();
+            String host = ClientCore.getInstance().getHostPackageName();
             if (host == null || host.equals(guest)) {
                 return new String[]{guest};
             }

@@ -22,7 +22,7 @@ set(CMAKE_C_EXTENSIONS ON)
 #
 # link.h 是纯 header，两个 .so 各编译一次，不存在 ABI 共享问题。
 
-set(BOX_NATIVE_JNI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../box-native/src/main/jni)
+set(BOX_NATIVE_JNI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../box-native/src/main/jni)
 
 add_library(bmlink SHARED
         bmlink.c

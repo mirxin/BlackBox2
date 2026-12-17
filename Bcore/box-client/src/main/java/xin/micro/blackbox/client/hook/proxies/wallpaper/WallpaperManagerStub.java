@@ -12,7 +12,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 壁纸服务（{@code IWallpaperManager}），走 native binder 拦截。
@@ -141,7 +141,7 @@ public final class WallpaperManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null) {
-                final String host = ProcessCore.getInstance().getHostPackageName();
+                final String host = ClientCore.getInstance().getHostPackageName();
                 for (int i = 0; i < args.length; i++) {
                     if (!(args[i] instanceof String)) {
                         continue;

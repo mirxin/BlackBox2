@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.isms.ISmsStub}.
@@ -88,7 +88,7 @@ public final class ISmsStub {
                 // 签名对不上：不认领，原样转发。
                 return null;
             }
-            args[INDEX] = ProcessCore.getInstance().getHostPackageName();
+            args[INDEX] = ClientCore.getInstance().getHostPackageName();
             final Object result = NativeCalls.callQuietly(SERVICE, methodName, args);
             if (result == null) {
                 intercepted.set(Boolean.TRUE);

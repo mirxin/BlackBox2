@@ -72,7 +72,7 @@ import xin.micro.blackbox.client.hook.proxies.view.SensitiveContentProtectionStu
 import xin.micro.blackbox.client.hook.proxies.vm.WindowSessionStub;
 import xin.micro.blackbox.client.hook.proxies.wallpaper.WallpaperManagerStub;
 import xin.micro.blackbox.client.hook.proxies.wifi.WifiManagerStub;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.Md5Utils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
@@ -636,7 +636,7 @@ public final class NativeBinderInterceptors {
                 // 与旧实现逐字一致：不看参数，直接给宿主包名的 md5。
                 // 用 beforeHook（而不是预先算好、固定返回值的 hook）是为了保持「每次调用现算」的语义，
                 // 不引入「必须在某处初始化完成后才能登记」的隐藏时序依赖。
-                return Md5Utils.md5(ProcessCore.getInstance().getHostPackageName());
+                return Md5Utils.md5(ClientCore.getInstance().getHostPackageName());
             }
         });
 

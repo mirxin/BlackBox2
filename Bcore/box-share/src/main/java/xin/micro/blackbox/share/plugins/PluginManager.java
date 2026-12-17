@@ -90,7 +90,7 @@ public final class PluginManager {
      * <p>{@link ProcessCore#init(Context)} 在 {@code BAppClient} 里跑得比
      * {@code VMCore.load()} 早，而插件（kirito 用 LSPlant）在 {@code onLoad} 里就可能需要
      * native 已就绪。所以这里不立即加载，而是记下 Context，等<b>第一次事件派发</b>时再加载
-     * —— 那时 {@code ClientMain.init()} 早已把 libvmcore 加载完。</p>
+     * —— 那时 {@code ClientCore.init()} 早已把 libvmcore 加载完。</p>
      */
     private static volatile Context pendingClientLoadContext;
     /** 插件 id → 主进程里注册的界面；只在 ProcessType.Main 里会有内容。 */

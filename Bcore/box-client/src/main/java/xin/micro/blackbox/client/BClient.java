@@ -73,7 +73,7 @@ import xin.micro.blackbox.client.stub.ClientServiceManager;
 import xin.micro.blackbox.client.utils.AppCompatCompat;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.entity.am.ReceiverData;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.share.plugins.PluginEvent;
 import xin.micro.blackbox.share.plugins.PluginManager;
 import xin.micro.blackbox.utils.Slog;
@@ -166,13 +166,13 @@ public class BClient extends IBClient.Stub {
         PathRedirect.configure(clientConfig.userId,
                                  BEnvironmentX.getVirtualRoot().getAbsolutePath(),
                                  BEnvironmentX.getExternalVirtualRoot().getAbsolutePath(),
-                                 ProcessCore.getInstance().getHostPackageName());
+                                 ClientCore.getInstance().getHostPackageName());
 
         // 真机上 /data/misc/profiles/{cur,ref}/… 由 installd 在安装阶段建好；虚拟树里没有
         // installd，而 /data/misc 又被重定向了进来，于是 ART 的 ProfileSaver 每次保存 profile
         // 都因父目录缺失而 ENOENT（"Failed to create temp profile file …"）。宿主和当前访客
         // 的目录在这里一起补上，只建一次，后续 ProfileSaver 正常落盘。
-        BEnvironmentX.createSystemDirs(ProcessCore.getInstance().getHostPackageName(), clientConfig.userId);
+        BEnvironmentX.createSystemDirs(ClientCore.getInstance().getHostPackageName(), clientConfig.userId);
         BEnvironmentX.createSystemDirs(clientConfig.packageName, clientConfig.userId);
         PluginManager.dispatchEvent(PluginEvent.ON_CLIENT_INIT, clientConfig);
     }
@@ -197,7 +197,7 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = ProcessCore.getInstance().getContext().createPackageContext(
+            Context context = ClientCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
@@ -236,7 +236,7 @@ public class BClient extends IBClient.Stub {
         }
 
         try {
-            Context context = ProcessCore.getInstance().getContext().createPackageContext(
+            Context context = ClientCore.getInstance().getContext().createPackageContext(
                     serviceInfo.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ContextImpl.setOuterContext.call(context, service);
@@ -301,10 +301,6 @@ public class BClient extends IBClient.Stub {
 
         @Override
         public void uncaughtException(Thread t, Throwable e) {
-            Thread.UncaughtExceptionHandler handler = ProcessCore.getInstance().getExceptionHandler();
-            if (handler != null) {
-                handler.uncaughtException(t, e);
-            }
             defaultHandler.uncaughtException(t, e);
         }
     }
@@ -346,7 +342,7 @@ public class BClient extends IBClient.Stub {
         // （下面 LoadedApk.makeApplication）：
         // 插件常常直接 hook 访客的 Application / 首个 Activity，晚于 makeApplication
         // 就会错过 attachBaseContext，典型表现是「插件日志有、hook 不生效」。同时也必须
-        // 在 VMCore.load()（ClientMain.init 里已做）之后 —— 插件若用 LSPlant，它是在
+        // 在 VMCore.load()（ClientCore.init 里已做）之后 —— 插件若用 LSPlant，它是在
         // libvmcore.so 的 JNI_OnLoad 里初始化的。
         //
         // 只在这一处派发：老版本曾在 AppInstrumentation.newApplication 里做同样的事，
@@ -740,7 +736,7 @@ public class BClient extends IBClient.Stub {
     // util method
     private Context createPackageContext(ApplicationInfo info) {
         try {
-            return ProcessCore.getInstance().getContext().createPackageContext(info.packageName,
+            return ClientCore.getInstance().getContext().createPackageContext(info.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         } catch (Exception e) {
             e.printStackTrace();
@@ -934,7 +930,7 @@ public class BClient extends IBClient.Stub {
         if (!isInit()) {
             bindApplication(BClient.getClient().clientConfig.packageName, BClient.getClient().clientConfig.processName);
         }
-        ContentProviderClient contentProviderClient = ProcessCore.getInstance().getContext()
+        ContentProviderClient contentProviderClient = ClientCore.getInstance().getContext()
                 .getContentResolver().acquireContentProviderClient(providerInfo.authority);
 
         IInterface iInterface = mirror.android.content.ContentProviderClient.mContentProvider
@@ -942,7 +938,7 @@ public class BClient extends IBClient.Stub {
         if (iInterface == null)
             return null;
         IInterface proxyIInterface = ContentProviderStub.wrap(iInterface,
-                ProcessCore.getInstance().getHostPackageName());
+                ClientCore.getInstance().getHostPackageName());
         return proxyIInterface.asBinder();
     }
 
@@ -993,7 +989,7 @@ public class BClient extends IBClient.Stub {
             public void run() {
                 Intent newIntent;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    newIntent = ReferrerIntent.ctor.newInstance(intent, ProcessCore.getInstance().getHostPackageName());
+                    newIntent = ReferrerIntent.ctor.newInstance(intent, ClientCore.getInstance().getHostPackageName());
                 } else {
                     newIntent = intent;
                 }

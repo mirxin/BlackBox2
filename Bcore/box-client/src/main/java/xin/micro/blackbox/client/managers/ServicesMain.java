@@ -6,7 +6,7 @@ import android.os.IBinder;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.utils.compat.BundleCompat;
 import xin.micro.blackbox.utils.provider.ProviderCall;
 

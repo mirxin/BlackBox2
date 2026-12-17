@@ -17,9 +17,9 @@ import java.util.List;
 
 import xin.micro.blackbox.PathRedirect;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.client.managers.BStorageManager;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
@@ -449,7 +449,7 @@ public class FileProviderHandler {
     private static Context hostContext() {
         Context context = BClient.getApplication();
         if (context == null) {
-            context = ProcessCore.getInstance().getContext();
+            context = ClientCore.getInstance().getContext();
         }
         return context;
     }

@@ -9,7 +9,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Telephony registry ({@code ITelephonyRegistry})，走 native binder 拦截。
@@ -58,7 +58,7 @@ public final class TelephonyRegistryStub {
             if (args[i] instanceof String) {
                 String s = (String) args[i];
                 if (isVirtualPackage(s)) {
-                    args[i] = ProcessCore.getInstance().getHostPackageName();
+                    args[i] = ClientCore.getInstance().getHostPackageName();
                 }
             }
         }

@@ -13,7 +13,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
@@ -251,7 +251,7 @@ public final class AppOpsManagerStub {
                     args[0] = 0;
                 }
                 if (args.length > 1) {
-                    args[1] = ProcessCore.getInstance().getHostPackageName();
+                    args[1] = ClientCore.getInstance().getHostPackageName();
                 }
             }
             return NativeCalls.callQuietly(service, METHOD, args);
@@ -466,7 +466,7 @@ public final class AppOpsManagerStub {
 
             final Field pkgField = state.getClass().getDeclaredField("packageName");
             pkgField.setAccessible(true);
-            pkgField.set(state, ProcessCore.getInstance().getHostPackageName());
+            pkgField.set(state, ClientCore.getInstance().getHostPackageName());
 
             try {
                 final Field nextField = state.getClass().getDeclaredField("next");
@@ -487,7 +487,7 @@ public final class AppOpsManagerStub {
         if (args == null || pkgIndex < 0 || pkgIndex >= args.length) {
             return;
         }
-        args[pkgIndex] = ProcessCore.getInstance().getHostPackageName();
+        args[pkgIndex] = ClientCore.getInstance().getHostPackageName();
         int uidIndex = pkgIndex - 1;
         if (uidIndex >= 0 && args[uidIndex] instanceof Integer) {
             args[uidIndex] = Process.myUid();

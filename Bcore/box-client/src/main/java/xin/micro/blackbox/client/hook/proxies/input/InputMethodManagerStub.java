@@ -10,7 +10,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 输入法服务（{@code IInputMethodManager}），走 native binder 拦截。
@@ -112,7 +112,7 @@ public final class InputMethodManagerStub {
                 return null;
             }
             ((EditorInfo) args[index]).packageName =
-                    ProcessCore.getInstance().getHostPackageName();
+                    ClientCore.getInstance().getHostPackageName();
             final Object result = NativeCalls.callQuietly(SERVICE, method, args);
             if (result == null) {
                 claimed.set(Boolean.TRUE);

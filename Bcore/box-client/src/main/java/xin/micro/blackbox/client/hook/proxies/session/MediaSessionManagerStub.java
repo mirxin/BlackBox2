@@ -9,7 +9,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 媒体会话服务（{@code ISessionManager}），走 native binder 拦截。
@@ -96,7 +96,7 @@ public final class MediaSessionManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
-                args[0] = ProcessCore.getInstance().getHostPackageName();
+                args[0] = ClientCore.getInstance().getHostPackageName();
             }
             return NativeCalls.callQuietly(SERVICE, METHOD, args);
         }

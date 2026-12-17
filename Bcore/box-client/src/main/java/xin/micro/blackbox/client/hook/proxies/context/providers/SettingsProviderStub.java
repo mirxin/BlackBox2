@@ -11,7 +11,7 @@ import java.util.Map;
 
 import mirror.android.providers.Settings;
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Created by Milk on 4/8/21.
@@ -98,7 +98,7 @@ public final class SettingsProviderStub {
         } catch (Throwable ignored) {
         }
         try {
-            return ProcessCore.getInstance().getHostPackageName() + ":" + Process.myPid();
+            return ClientCore.getInstance().getHostPackageName() + ":" + Process.myPid();
         } catch (Throwable ignored) {
             return "unknown:" + Process.myPid();
         }

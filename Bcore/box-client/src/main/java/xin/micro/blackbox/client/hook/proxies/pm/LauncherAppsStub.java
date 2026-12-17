@@ -17,7 +17,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 import xin.micro.blackbox.client.hook.HookUtils;
 
@@ -373,7 +373,7 @@ public final class LauncherAppsStub {
         if (args == null || args.length == 0 || !(args[0] instanceof String)) {
             return;
         }
-        final String host = ProcessCore.getInstance().getHostPackageName();
+        final String host = ClientCore.getInstance().getHostPackageName();
         final String calling = (String) args[0];
         if (!host.equals(calling) && HookUtils.isVirtualPackage(calling)) {
             args[0] = host;

@@ -12,7 +12,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Google Play services 的 broker 服务（{@code "gms"}），走 native binder 拦截。
@@ -121,7 +121,7 @@ public final class GmsServiceStub {
         try {
             final Field field = request.getClass().getDeclaredField("packageName");
             field.setAccessible(true);
-            field.set(request, ProcessCore.getInstance().getHostPackageName());
+            field.set(request, ClientCore.getInstance().getHostPackageName());
         } catch (Throwable ignored) {
             // 字段名逐 GMS 版本不同 —— 上面的字符串改写仍然生效。
         }

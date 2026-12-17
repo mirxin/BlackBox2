@@ -16,7 +16,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 窗口会话（{@code IWindowSession}），走 native binder 拦截。
@@ -285,7 +285,7 @@ public final class WindowSessionStub {
     }
 
     private static void rewriteParams(WindowManager.LayoutParams attrs) {
-        attrs.packageName = ProcessCore.getInstance().getHostPackageName();
+        attrs.packageName = ClientCore.getInstance().getHostPackageName();
 
         boolean drawOverlays = false;
         switch (attrs.type) {

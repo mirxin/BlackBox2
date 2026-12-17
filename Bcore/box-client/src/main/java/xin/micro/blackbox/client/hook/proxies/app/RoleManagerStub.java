@@ -11,7 +11,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 角色管理服务（{@code IRoleManager}，Android 10+）的 hook，走 native binder 拦截。
@@ -147,7 +147,7 @@ public final class RoleManagerStub {
             if (args == null) {
                 return;
             }
-            final String host = ProcessCore.getInstance().getHostPackageName();
+            final String host = ClientCore.getInstance().getHostPackageName();
             if (host == null) {
                 return;
             }

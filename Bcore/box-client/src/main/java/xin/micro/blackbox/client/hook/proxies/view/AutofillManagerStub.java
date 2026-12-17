@@ -7,12 +7,12 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Autofill service ({@code autofill})，走 native binder 拦截。
@@ -113,7 +113,7 @@ public final class AutofillManagerStub {
                 for (int i = 0; i < args.length; i++) {
                     if (args[i] instanceof ComponentName) {
                         args[i] = new ComponentName(
-                                ProcessCore.getInstance().getHostPackageName(),
+                                ClientCore.getInstance().getHostPackageName(),
                                 StubManifest.getStubActivity(BClient.getVpid()));
                     }
                 }

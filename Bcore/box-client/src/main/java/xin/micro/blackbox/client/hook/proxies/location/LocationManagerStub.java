@@ -19,7 +19,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 位置服务（{@code ILocationManager}），走 native binder 拦截。
@@ -484,7 +484,7 @@ public final class LocationManagerStub {
         if (!(args[packageIndex] instanceof String)) {
             return;
         }
-        final String host = ProcessCore.getInstance().getHostPackageName();
+        final String host = ClientCore.getInstance().getHostPackageName();
         if (host == null || host.equals(args[packageIndex])) {
             return;
         }

@@ -12,7 +12,7 @@ import xin.micro.blackbox.client.hook.proxies.global.PermissionCacheCompat;
 import xin.micro.blackbox.client.hook.proxies.system.LockSettingsStub;
 import xin.micro.blackbox.client.hook.proxies.system.SystemUpdateStub;
 import xin.micro.blackbox.client.hook.proxies.system.WifiScannerStub;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
@@ -66,7 +66,6 @@ public class HookManager {
     }
 
     public void init() {
-        if (ProcessCore.getInstance().isVirtualProcess()) {
             // 第一步：装 native binder 拦截并按描述符登记全部服务的 hook。
             //
             // 顺序是语义性的：NativeBinderInterceptors.install() 内部会先 native attach + 装
@@ -97,7 +96,6 @@ public class HookManager {
                 addInjector(new SystemUpdateStub());
                 addInjector(new LockSettingsStub());
             }
-        }
         injectAll();
     }
 

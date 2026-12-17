@@ -252,7 +252,7 @@ public final class ShortcutManagerStub {
             return false;
         }
         try {
-            final String host = xin.micro.blackbox.share.process.ProcessCore.getInstance()
+            final String host = xin.micro.blackbox.client.ClientCore.getInstance()
                     .getHostPackageName();
             final int userId = BClient.getUserId();
             for (Object arg : args) {

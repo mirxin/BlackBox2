@@ -31,7 +31,7 @@ import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.IActivityManager;
-import xin.micro.blackbox.client.StubManifest;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ProcessRecord;

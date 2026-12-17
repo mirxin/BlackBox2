@@ -11,7 +11,7 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 无障碍服务（{@code IAccessibilityManager}）的 userId 归一，走 native binder 拦截。
@@ -123,7 +123,7 @@ public final class AccessibilityManagerStub {
     /** 访客应用所在的 Android 用户 id；取不到返回 -1（保持原参数）。 */
     private static int virtualUserId() {
         try {
-            final ApplicationInfo info = ProcessCore.getInstance().getContext()
+            final ApplicationInfo info = ClientCore.getInstance().getContext()
                     .getApplicationInfo();
             return info == null ? -1 : BUserHandle.getUserId(info.uid);
         } catch (Throwable t) {

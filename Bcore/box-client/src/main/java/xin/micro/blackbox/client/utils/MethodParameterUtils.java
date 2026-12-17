@@ -6,7 +6,7 @@ import java.lang.reflect.Method;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 
 /**
@@ -34,7 +34,7 @@ public class MethodParameterUtils {
             if (args[i] instanceof String) {
                 String value = (String) args[i];
                 if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
-                    args[i] = ProcessCore.getInstance().getHostPackageName();
+                    args[i] = ClientCore.getInstance().getHostPackageName();
                     return value;
                 }
             }
@@ -52,7 +52,7 @@ public class MethodParameterUtils {
             if (args[i] instanceof String) {
                 String value = (String) args[i];
                 if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
-                    args[i] = ProcessCore.getInstance().getHostPackageName();
+                    args[i] = ClientCore.getInstance().getHostPackageName();
                 }
             }
         }
@@ -97,7 +97,7 @@ public class MethodParameterUtils {
         int index = ArrayUtils.indexOfLast(args, String.class);
         if (index != -1) {
             String pkg = (String) args[index];
-            args[index] = ProcessCore.getInstance().getHostPackageName();
+            args[index] = ClientCore.getInstance().getHostPackageName();
             return pkg;
         }
         return null;
@@ -107,7 +107,7 @@ public class MethodParameterUtils {
         int index = ArrayUtils.indexOf(args, String.class, sequence);
         if (index != -1) {
             String pkg = (String) args[index];
-            args[index] = ProcessCore.getInstance().getHostPackageName();
+            args[index] = ClientCore.getInstance().getHostPackageName();
             return pkg;
         }
         return null;
@@ -161,7 +161,7 @@ public class MethodParameterUtils {
         if (guestPackageName == null) {
             return null;
         }
-        String hostPackageName = ProcessCore.getInstance().getHostPackageName();
+        String hostPackageName = ClientCore.getInstance().getHostPackageName();
         if (hostPackageName == null || guestPackageName.equals(hostPackageName)) {
             return null;
         }

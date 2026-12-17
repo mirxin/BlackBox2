@@ -10,7 +10,7 @@ import java.lang.reflect.Method;
 import mirror.android.app.ContextImpl;
 import mirror.android.app.ContextImplKitkat;
 import mirror.android.content.ContentResolverJBMR2;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 
 /**
@@ -34,7 +34,7 @@ public class ContextFixer {
                     return;
                 }
             }
-            String hostPackageName = ProcessCore.getInstance().getHostPackageName();
+            String hostPackageName = ClientCore.getInstance().getHostPackageName();
 
             ContextImpl.mPackageManager.set(context, null);
             try {

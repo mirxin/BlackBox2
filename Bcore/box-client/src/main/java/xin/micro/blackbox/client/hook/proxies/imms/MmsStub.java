@@ -8,7 +8,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
 
 /**
@@ -76,7 +76,7 @@ public final class MmsStub {
                     || !(args[index] instanceof String)) {
                 return null;
             }
-            args[index] = ProcessCore.getInstance().getHostPackageName();
+            args[index] = ClientCore.getInstance().getHostPackageName();
             final Object result = NativeCalls.callQuietly(SERVICE, methodName, args);
             if (result == null) {
                 intercepted.set(Boolean.TRUE);

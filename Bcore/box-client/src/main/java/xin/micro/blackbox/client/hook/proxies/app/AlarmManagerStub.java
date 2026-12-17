@@ -10,7 +10,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
@@ -92,7 +92,7 @@ public final class AlarmManagerStub {
         protected Object beforeHook(Object[] args) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
                     && args != null && args.length > 0 && args[0] instanceof String) {
-                args[0] = ProcessCore.getInstance().getHostPackageName();
+                args[0] = ClientCore.getInstance().getHostPackageName();
             }
             if (args != null) {
                 for (int i = 0; i < args.length; i++) {

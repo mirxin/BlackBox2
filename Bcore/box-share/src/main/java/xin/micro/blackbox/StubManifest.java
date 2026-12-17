@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client;
+package xin.micro.blackbox.share;
 
 import java.util.Locale;
 

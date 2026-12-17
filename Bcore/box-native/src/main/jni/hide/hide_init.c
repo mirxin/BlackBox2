@@ -37,7 +37,7 @@ static void own_library_dir(char *out, size_t capacity) {
     out[length] = '\0';
 }
 
-// 原 ClientMain.hideArtMappings / hideNativeLibraryMappings 的 native 实现：
+// 原 ClientCore.hideArtMappings / hideNativeLibraryMappings 的 native 实现：
 // 早期调用，安装 /proc/self/maps 的 read 过滤（隐藏 inline hook 痕迹）、
 // 属性伪造与 dl_iterate_phdr 过滤。幂等，宿主与访客进程都会调用。
 void box_hide_preload_init(void) {

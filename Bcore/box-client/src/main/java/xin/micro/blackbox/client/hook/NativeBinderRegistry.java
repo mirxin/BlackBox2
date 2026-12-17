@@ -119,7 +119,7 @@ public final class NativeBinderRegistry {
         INTERFACES[interfaceCount] = stub;
         // volatile 写放在最后：读侧看到 count 增大时，数组里那一条必然已完整写入。
         interfaceCount = interfaceCount + 1;
-        Log.i(TAG, "registered " + stub.descriptor + " (" + stub.codeToName.size() + " methods)");
+        // Log.i(TAG, "registered " + stub.descriptor + " (" + stub.codeToName.size() + " methods)");
         return true;
     }
 

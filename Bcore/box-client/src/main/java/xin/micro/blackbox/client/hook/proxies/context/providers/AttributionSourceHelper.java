@@ -8,7 +8,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.Slog;
 
 /**
@@ -44,7 +44,7 @@ final class AttributionSourceHelper {
     /** 宿主包名；拿不到时返回 null（调用方应保持原值）。 */
     static String hostPackageName() {
         try {
-            return ProcessCore.getInstance().getHostPackageName();
+            return ClientCore.getInstance().getHostPackageName();
         } catch (Throwable t) {
             Slog.w(TAG, "unable to resolve host package name", t);
             return null;

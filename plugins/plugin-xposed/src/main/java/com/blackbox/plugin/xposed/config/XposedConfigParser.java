@@ -124,14 +124,14 @@ public final class XposedConfigParser {
         }
 
         XposedConfig config = new XposedConfig(apiVersion, enabled, modules, source);
-        XposedLog.i(XposedLog.CONFIG + "已读取 " + source + "：启用=" + enabled
-                + "，有效模块 " + modules.size() + " 个");
-        for (XposedModuleConfig module : modules) {
-            XposedLog.i(XposedLog.CONFIG + "  - " + module.getId()
-                    + " apk=" + module.getApkName()
-                    + " enabled=" + module.isEnabled()
-                    + " scope=" + module.getScope());
-        }
+        // XposedLog.i(XposedLog.CONFIG + "已读取 " + source + "：启用=" + enabled
+        //         + "，有效模块 " + modules.size() + " 个");
+        // for (XposedModuleConfig module : modules) {
+        //     XposedLog.i(XposedLog.CONFIG + "  - " + module.getId()
+        //             + " apk=" + module.getApkName()
+        //             + " enabled=" + module.isEnabled()
+        //             + " scope=" + module.getScope());
+        // }
         return config;
     }
 

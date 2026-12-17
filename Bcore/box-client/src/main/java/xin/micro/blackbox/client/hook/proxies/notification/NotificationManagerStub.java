@@ -20,7 +20,7 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BNotificationManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 import xin.micro.blackbox.client.hook.HookUtils;
 
@@ -429,7 +429,7 @@ public final class NotificationManagerStub {
 
     private static boolean isHostPackage(String packageName) {
         return packageName == null
-                || packageName.equals(ProcessCore.getInstance().getHostPackageName());
+                || packageName.equals(ClientCore.getInstance().getHostPackageName());
     }
 
     /**
@@ -441,7 +441,7 @@ public final class NotificationManagerStub {
      * packageName）。所以优先选「已安装的访客包名」，一个都没有时退回当前访客包名。</p>
      */
     private static String resolveGuestPackage(Object[] args) {
-        final String host = ProcessCore.getInstance().getHostPackageName();
+        final String host = ClientCore.getInstance().getHostPackageName();
         if (args != null) {
             for (Object arg : args) {
                 if (!(arg instanceof String)) {
@@ -824,7 +824,7 @@ public final class NotificationManagerStub {
                 }
                 final String value = (String) args[i];
                 if (HookUtils.isVirtualPackage(value)) {
-                    args[i] = ProcessCore.getInstance().getHostPackageName();
+                    args[i] = ClientCore.getInstance().getHostPackageName();
                     return;
                 }
             }
@@ -839,7 +839,7 @@ public final class NotificationManagerStub {
         protected Object beforeHook(Object[] args) {
             final Object[] rewritten = args == null ? new Object[2] : args.clone();
             if (rewritten.length > 0) {
-                rewritten[0] = ProcessCore.getInstance().getHostPackageName();
+                rewritten[0] = ClientCore.getInstance().getHostPackageName();
             }
             if (rewritten.length > 1) {
                 rewritten[1] = 0;
@@ -936,7 +936,7 @@ public final class NotificationManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && pkgIndex >= 0 && pkgIndex < args.length) {
-                args[pkgIndex] = ProcessCore.getInstance().getHostPackageName();
+                args[pkgIndex] = ClientCore.getInstance().getHostPackageName();
                 final int uidIndex = pkgIndex - 1;
                 if (uidIndex >= 0 && args[uidIndex] instanceof Integer) {
                     args[uidIndex] = android.os.Process.myUid();
@@ -971,7 +971,7 @@ public final class NotificationManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null) {
-                final String hostPkg = ProcessCore.getInstance().getHostPackageName();
+                final String hostPkg = ClientCore.getInstance().getHostPackageName();
                 for (int i = 0; i < args.length; i++) {
                     if (args[i] instanceof ComponentName) {
                         final ComponentName component = (ComponentName) args[i];

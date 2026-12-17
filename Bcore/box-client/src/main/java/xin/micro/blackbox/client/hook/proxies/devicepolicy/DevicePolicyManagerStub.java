@@ -10,7 +10,7 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
@@ -83,7 +83,7 @@ public final class DevicePolicyManagerStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0) {
-                args[0] = ProcessCore.getInstance().getHostPackageName();
+                args[0] = ClientCore.getInstance().getHostPackageName();
             }
             return NativeCalls.callUnchecked(SERVICE, "getStorageEncryptionStatus", args);
         }

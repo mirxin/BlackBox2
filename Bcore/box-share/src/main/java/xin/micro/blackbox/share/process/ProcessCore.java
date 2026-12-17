@@ -108,11 +108,4 @@ public class ProcessCore {
         return type;
     }
 
-    public Thread.UncaughtExceptionHandler getExceptionHandler() {
-        return exceptionHandler;
-    }
-
-    public void setExceptionHandler(Thread.UncaughtExceptionHandler exceptionHandler) {
-        this.exceptionHandler = exceptionHandler;
-    }
 }

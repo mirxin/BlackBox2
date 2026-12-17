@@ -9,7 +9,7 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
@@ -103,7 +103,7 @@ public final class LocaleManagerStub {
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof String) {
                 // 把 vapp 包名换成宿主包名，否则系统会认为调用者在操作别的应用。
-                args[0] = ProcessCore.getInstance().getHostPackageName();
+                args[0] = ClientCore.getInstance().getHostPackageName();
             }
             return NativeCalls.callQuietly(SERVICE, method, args);
         }

@@ -28,7 +28,7 @@ import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.entity.am.RunningServiceInfo;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.compat.StartActivityCompat;
 
@@ -134,7 +134,7 @@ public final class CommonStub {
             }
             String dataString = intent.getDataString();
             if (dataString != null && dataString.equals("package:" + BClient.getVPackageName())) {
-                intent.setData(Uri.parse("package:" + ProcessCore.getInstance().getHostPackageName()));
+                intent.setData(Uri.parse("package:" + ClientCore.getInstance().getHostPackageName()));
             }
 
             ResolveInfo resolveInfo = BPackageManager.get().resolveActivity(

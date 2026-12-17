@@ -7,7 +7,7 @@ import java.security.MessageDigest;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.config.DeviceConfig;
-import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Derives stable, per-virtual-app identity values.
@@ -76,7 +76,7 @@ public final class VirtualIdentity {
         } catch (Throwable ignored) {
         }
         try {
-            return ProcessCore.getInstance().getHostPackageName() + ":" + Process.myPid();
+            return ClientCore.getInstance().getHostPackageName() + ":" + Process.myPid();
         } catch (Throwable ignored) {
             return "unknown:" + Process.myPid();
         }
