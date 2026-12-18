@@ -134,21 +134,6 @@ public final class ShortcutManagerStub {
 
     // ---------------------------------------------------------------- 返回值交付方式
 
-    private enum Mode {
-        /**
-         * 方法直接返回这个值（含 void 与 null）。
-         */
-        DIRECT,
-        /**
-         * 方法返回 AndroidFuture：值要包进已完成的 future。
-         */
-        FUTURE_RETURN,
-        /**
-         * 方法返回 void 且末参是 AndroidFuture：值要回填进那个 future 参数。
-         */
-        FUTURE_PARAM
-    }
-
     /**
      * 按方法<b>实际</b>的反射签名决定交付方式。
      */
@@ -167,37 +152,6 @@ public final class ShortcutManagerStub {
 
     private static boolean isFutureType(Class<?> type) {
         return type != null && FUTURE_CLASS.equals(type.getName());
-    }
-
-    /**
-     * {@code AndroidFuture} 反射入口（@hide，不在 android.jar 里），解析一次缓存。
-     */
-    private static final class FutureApi {
-        static final Class<?> TYPE;
-        static final Method COMPLETED_FUTURE;
-        static final Method COMPLETE;
-
-        static {
-            Class<?> type = null;
-            Method completedFuture = null;
-            Method complete = null;
-            try {
-                type = Class.forName(FUTURE_CLASS);
-                completedFuture = type.getMethod("completedFuture", Object.class);
-                complete = type.getMethod("complete", Object.class);
-            } catch (Throwable t) {
-                Log.w(TAG, "AndroidFuture unavailable on this platform", t);
-                type = null;
-                completedFuture = null;
-                complete = null;
-            }
-            TYPE = type;
-            COMPLETED_FUTURE = completedFuture;
-            COMPLETE = complete;
-        }
-
-        private FutureApi() {
-        }
     }
 
     /**
@@ -252,8 +206,6 @@ public final class ShortcutManagerStub {
         }
     }
 
-    // ---------------------------------------------------------------- 参数判断
-
     /**
      * 该方法的参数里是否有「装着」的虚拟包。
      *
@@ -289,7 +241,60 @@ public final class ShortcutManagerStub {
         return false;
     }
 
+    private static String guestLabel() {
+        final String pkg = BClient.getVPackageName();
+        return pkg != null ? pkg : "virtual";
+    }
+
+    // ---------------------------------------------------------------- 参数判断
+
+    private enum Mode {
+        /**
+         * 方法直接返回这个值（含 void 与 null）。
+         */
+        DIRECT,
+        /**
+         * 方法返回 AndroidFuture：值要包进已完成的 future。
+         */
+        FUTURE_RETURN,
+        /**
+         * 方法返回 void 且末参是 AndroidFuture：值要回填进那个 future 参数。
+         */
+        FUTURE_PARAM
+    }
+
     // ---------------------------------------------------------------- hook
+
+    /**
+     * {@code AndroidFuture} 反射入口（@hide，不在 android.jar 里），解析一次缓存。
+     */
+    private static final class FutureApi {
+        static final Class<?> TYPE;
+        static final Method COMPLETED_FUTURE;
+        static final Method COMPLETE;
+
+        static {
+            Class<?> type = null;
+            Method completedFuture = null;
+            Method complete = null;
+            try {
+                type = Class.forName(FUTURE_CLASS);
+                completedFuture = type.getMethod("completedFuture", Object.class);
+                complete = type.getMethod("complete", Object.class);
+            } catch (Throwable t) {
+                Log.w(TAG, "AndroidFuture unavailable on this platform", t);
+                type = null;
+                completedFuture = null;
+                complete = null;
+            }
+            TYPE = type;
+            COMPLETED_FUTURE = completedFuture;
+            COMPLETE = complete;
+        }
+
+        private FutureApi() {
+        }
+    }
 
     /**
      * 所有 shortcut hook 的公共骨架：虚拟包 → 用 {@link #virtualValue} 算出的值按
@@ -421,10 +426,5 @@ public final class ShortcutManagerStub {
             intent.putExtra("android.intent.extra.shortcut.NAME", guestLabel());
             return intent;
         }
-    }
-
-    private static String guestLabel() {
-        final String pkg = BClient.getVPackageName();
-        return pkg != null ? pkg : "virtual";
     }
 }

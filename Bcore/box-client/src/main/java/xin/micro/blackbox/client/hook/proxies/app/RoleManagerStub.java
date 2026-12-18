@@ -50,10 +50,6 @@ public final class RoleManagerStub {
      * {@code Context.ROLE_SERVICE}；低版本 android.jar 里没有这个常量，用字面量。
      */
     private static final String SERVICE = "role";
-
-    private RoleManagerStub() {
-    }
-
     /**
      * 所有带 {@code callingPackage} / 目标包名的角色接口。
      *
@@ -71,7 +67,6 @@ public final class RoleManagerStub {
             "removeRoleHolderAsUser",
             "clearRoleHoldersAsUser",
     };
-
     /**
      * 声明为 {@code void} 的接口：真实调用没有返回值。
      */
@@ -80,6 +75,9 @@ public final class RoleManagerStub {
             "removeRoleHolderAsUser",
             "clearRoleHoldersAsUser",
     };
+
+    private RoleManagerStub() {
+    }
 
     public static void register() {
         final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
@@ -126,6 +124,28 @@ public final class RoleManagerStub {
             this.voidMethod = voidMethod;
         }
 
+        private static void rewrite(Object[] args) {
+            if (args == null) {
+                return;
+            }
+            final String host = ClientCore.getInstance().getHostPackageName();
+            if (host == null) {
+                return;
+            }
+            for (int i = 0; i < args.length; i++) {
+                if (!(args[i] instanceof String)) {
+                    continue;
+                }
+                final String value = (String) args[i];
+                if (value.equals(host)) {
+                    continue;
+                }
+                if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
+                    args[i] = host;
+                }
+            }
+        }
+
         @Override
         protected Object beforeHook(Object[] args) {
             rewrite(args);
@@ -149,28 +169,6 @@ public final class RoleManagerStub {
         private Object defaultValue() {
             // {@code getRoleHoldersAsUser} 声明 List<String>：给空列表，调用方拿去遍历不会 NPE。
             return "getRoleHoldersAsUser".equals(method) ? Collections.emptyList() : Boolean.FALSE;
-        }
-
-        private static void rewrite(Object[] args) {
-            if (args == null) {
-                return;
-            }
-            final String host = ClientCore.getInstance().getHostPackageName();
-            if (host == null) {
-                return;
-            }
-            for (int i = 0; i < args.length; i++) {
-                if (!(args[i] instanceof String)) {
-                    continue;
-                }
-                final String value = (String) args[i];
-                if (value.equals(host)) {
-                    continue;
-                }
-                if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
-                    args[i] = host;
-                }
-            }
         }
     }
 }

@@ -59,8 +59,19 @@ import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 @SuppressWarnings("deprecation") // Parcel#readArrayList/readArray 是 AIDL 线上格式，无替代品
 public final class AidlParcelCodec {
 
+    /**
+     * 参数方向：正常参与编解码，且在 reply 里写回。
+     */
+    public static final int DIR_IN = 0;
+    /**
+     * 参数方向：不在 data 里，Stub 侧自己造空对象；在 reply 里写回。
+     */
+    public static final int DIR_OUT = 1;
+    /**
+     * 参数方向：在 data 里，且要在 reply 里写回。
+     */
+    public static final int DIR_INOUT = 2;
     private static final String TAG = "AidlParcelCodec";
-
     /**
      * Parcelable 是否带 presence int（AIDL {@code writeTypedObject} 语义）。
      */
@@ -69,7 +80,6 @@ public final class AidlParcelCodec {
      * {@code Bundle} 是否按 {@code writeTypedObject} 编码（带 presence），否则按 {@code writeBundle}。
      */
     private static final int VARIANT_BUNDLE_TYPED = 1 << 1;
-
     /**
      * {@code AttributionSource} 的类名。
      *
@@ -78,7 +88,6 @@ public final class AidlParcelCodec {
      * （{@code android.jar} 里看不到），所以只能按名字判断、按反射读。</p>
      */
     private static final String ATTRIBUTION_SOURCE = "android.content.AttributionSource";
-
     /**
      * AIDL 生成代码在回复事务里写任何 {@code Parcelable}（返回值 / {@code out} 参数 /
      * {@code Parcelable[]} / {@code List<Parcelable>}）时一律带的 contextual flag。
@@ -89,6 +98,7 @@ public final class AidlParcelCodec {
      */
     private static final int RETURN_VALUE = Parcelable.PARCELABLE_WRITE_RETURN_VALUE;
 
+    // ---------------------------------------------------------------- 解码
     /**
      * 变体尝试顺序：先试「最标准」的 modern AIDL 编码（Parcelable 带 presence、Bundle 按
      * writeTypedObject 编码）。
@@ -100,13 +110,9 @@ public final class AidlParcelCodec {
             VARIANT_BUNDLE_TYPED,
             0,
     };
-
     private static final Map<Method, MethodInfo> methods = new ConcurrentHashMap<>();
-
     private AidlParcelCodec() {
     }
-
-    // ---------------------------------------------------------------- 解码
 
     /**
      * 从 {@code data} 当前指针位置读出 {@code method} 的全部参数（带<b>参数方向</b>）。
@@ -180,19 +186,6 @@ public final class AidlParcelCodec {
         Log.w(TAG, "cannot decode args of " + method.getName() + ", fallback to forward");
         return null;
     }
-
-    /**
-     * 参数方向：正常参与编解码，且在 reply 里写回。
-     */
-    public static final int DIR_IN = 0;
-    /**
-     * 参数方向：不在 data 里，Stub 侧自己造空对象；在 reply 里写回。
-     */
-    public static final int DIR_OUT = 1;
-    /**
-     * 参数方向：在 data 里，且要在 reply 里写回。
-     */
-    public static final int DIR_INOUT = 2;
 
     private static Object[] tryDecode(Parcel data, MethodInfo info, int variant, int end,
                                       int[] directions) {
@@ -1106,13 +1099,12 @@ public final class AidlParcelCodec {
         final Method method;
         final Class<?>[] rawTypes;
         final Type[] genericTypes;
+        private final Map<Class<?>, Parcelable.Creator<?>> creators = new HashMap<>();
+        private final Map<Class<?>, Method> asInterfaces = new HashMap<>();
         /**
          * -1 表示还没锁定编码变体。
          */
         volatile int variant = -1;
-
-        private final Map<Class<?>, Parcelable.Creator<?>> creators = new HashMap<>();
-        private final Map<Class<?>, Method> asInterfaces = new HashMap<>();
         /**
          * {@code AttributionSource} 的「跳过 enforceCallingUidAndPid」读取器，见 {@link #attributionSourceOf()}。
          */

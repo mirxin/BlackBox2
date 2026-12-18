@@ -228,8 +228,7 @@ public class FileProviderHandler {
         // 但搬不搬取决于标志位与调用路径，两处都得处理。注意用 Bundle#get 取原值：
         // getParcelableExtra 遇到 ArrayList<Uri> 会直接 ClassCastException。
         Object stream = extras.get(Intent.EXTRA_STREAM);
-        if (stream instanceof Uri) {
-            Uri uri = (Uri) stream;
+        if (stream instanceof Uri uri) {
             Uri converted = convertGuestUriInternal(context, uri);
             if (converted != null) {
                 intent.putExtra(Intent.EXTRA_STREAM, converted);
@@ -277,8 +276,7 @@ public class FileProviderHandler {
                 }
             }
             Object initial = extras.get(Intent.EXTRA_INITIAL_INTENTS);
-            if (initial instanceof Parcelable[]) {
-                Parcelable[] array = (Parcelable[]) initial;
+            if (initial instanceof Parcelable[] array) {
                 Parcelable[] replaced = new Parcelable[array.length];
                 boolean arrayChanged = false;
                 for (int i = 0; i < array.length; i++) {

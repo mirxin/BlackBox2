@@ -27,8 +27,6 @@ import xin.micro.blackbox.client.VMCore;
  * 实现必须是线程安全的，且不能做阻塞 I/O。</p>
  */
 public final class NativeBinderInterceptor {
-    private static final String TAG = "NativeBinderInterceptor";
-
     /**
      * 未认领这条事务：native 必须原样转发给真实 binder。
      */
@@ -37,6 +35,7 @@ public final class NativeBinderInterceptor {
      * 已在本地处理完，reply 已写好：native 直接报成功，不再走驱动。
      */
     public static final int HANDLED = 1;
+    private static final String TAG = "NativeBinderInterceptor";
 
     private NativeBinderInterceptor() {
     }

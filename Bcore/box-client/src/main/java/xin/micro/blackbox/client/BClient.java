@@ -101,12 +101,9 @@ import xin.micro.blackbox.utils.compat.StrictModeCompat;
  */
 public class BClient extends IBClient.Stub {
     public static final String TAG = "BClient";
-
+    public static final int HANDLE_FINISH = 0;
+    public static final int HANDLE_NEW_INTENT = 0;
     private static final BClient INSTANCE = new BClient(); //自初始化
-    private AppBindData boundApplication;
-    private Application initialApplication;
-    private ClientConfig clientConfig;
-    private List<ProviderInfo> providers = new ArrayList<>();
     /**
      * bind 阶段因加固壳尚未解密/挂载真实 dex 而无法实例化的 provider。
      * 壳通常在 Application.onCreate 里才把 classes*.dex 挂上 ClassLoader，
@@ -132,14 +129,154 @@ public class BClient extends IBClient.Stub {
      * 既避免重复 attachInfo，也避免壳把进程带崩。完整列表仍保留在 {@link #providers}。
      */
     private final List<ProviderInfo> advertisedProviders = new ArrayList<>();
-
-    public static final int HANDLE_FINISH = 0;
-    public static final int HANDLE_NEW_INTENT = 0;
-
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private AppBindData boundApplication;
+    private Application initialApplication;
+    private ClientConfig clientConfig;
+    private final List<ProviderInfo> providers = new ArrayList<>();
 
     public static BClient getClient() {
         return INSTANCE;
+    }
+
+    // 把 split APK（App Bundle）路径同步给 framework 的 LoadedApk。
+    //
+    // LoadedApk 只在 setApplicationInfo() 里从 ApplicationInfo 读一次 split 路径，存进
+    // mSplitAppDirs / mSplitResDirs，之后 getSplitPaths() 返回的就是这两个字段。我们在
+    // bind 阶段直接替换了 mApplicationInfo，framework 不会重算，所以这里补写一次，
+    // 保证 split 里的资源能进 Resources 的 AssetManager。
+    private static void applyGuestSplitApks(Object loadedApk, ApplicationInfo applicationInfo) {
+        String[] splitDirs = getGuestSplitDirs(applicationInfo);
+        if (loadedApk == null || splitDirs == null) {
+            return;
+        }
+        if (LoadedApk.mSplitResDirs != null) {
+            LoadedApk.mSplitResDirs.set(loadedApk, splitDirs);
+        }
+        if (LoadedApk.mSplitAppDirs != null) {
+            LoadedApk.mSplitAppDirs.set(loadedApk, splitDirs);
+        }
+        Log.i(TAG, "guest split apks: " + Arrays.toString(splitDirs));
+    }
+
+    // 访客的 split APK 路径。framework 对「uid 不是自己」的进程用 splitPublicSourceDirs，
+    // 这里两份都兜底；已经不存在的路径直接丢掉，否则 addAssetPath 会静默失败。
+    private static String[] getGuestSplitDirs(ApplicationInfo applicationInfo) {
+        if (applicationInfo == null) {
+            return null;
+        }
+        String[] splitDirs = filterReadableSplits(applicationInfo.splitSourceDirs);
+        if (splitDirs == null) {
+            splitDirs = filterReadableSplits(applicationInfo.splitPublicSourceDirs);
+        }
+        return splitDirs;
+    }
+
+    private static String[] filterReadableSplits(String[] splitDirs) {
+        if (splitDirs == null || splitDirs.length == 0) {
+            return null;
+        }
+        List<String> readable = new ArrayList<>(splitDirs.length);
+        for (String splitDir : splitDirs) {
+            if (splitDir == null) {
+                continue;
+            }
+            File file = new File(splitDir);
+            if (!file.isFile() || !file.canRead()) {
+                Log.w(TAG, "guest split apk is not readable: " + splitDir);
+                continue;
+            }
+            readable.add(splitDir);
+        }
+        return readable.isEmpty() ? null : readable.toArray(new String[0]);
+    }
+
+    private static boolean isClassAvailable(ClassLoader classLoader, String className) {
+        try {
+            // 不触发类初始化，只确认能解析到；缺父类/静态块失败也会在这里变成可捕获的 Throwable
+            classLoader.loadClass(className);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Checks ActivityThread's own record table for the token. A record is removed once the activity
+     * is destroyed, which is exactly the state that used to make the server deliver intents into
+     * the void.
+     */
+    private static boolean isActivityAlive(IBinder token) {
+        try {
+            // ActivityThread.mActivities is a mirror RefObject field: keep the m* prefix
+            // (AGENTS.md java naming rule 5). Only the local variable follows camelCase.
+            Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
+            if (activities == null) {
+                // Unknown environment: keep the previous behaviour instead of breaking launches.
+                return true;
+            }
+            synchronized (activities) {
+                return activities.containsKey(token);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "isActivityAlive: unable to inspect ActivityThread records", e);
+            return true;
+        }
+    }
+
+    public static synchronized ClientConfig getClientConfig() {
+        return getClient().clientConfig;
+    }
+
+    public static List<ProviderInfo> getProviders() {
+        return getClient().providers;
+    }
+
+    public static String getVProcessName() {
+        if (getClient().clientConfig != null) {
+            return getClient().clientConfig.processName;
+        } else if (getClient().boundApplication != null) {
+            return getClient().boundApplication.processName;
+        } else {
+            return null;
+        }
+    }
+
+    public static String getVPackageName() {
+        if (getClient().clientConfig != null) {
+            return getClient().clientConfig.packageName;
+        } else if (getClient().initialApplication != null) {
+            return getClient().initialApplication.getPackageName();
+        } else {
+            return null;
+        }
+    }
+
+    public static Application getApplication() {
+        return getClient().initialApplication;
+    }
+
+    public static int getVpid() {
+        return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
+    }
+
+    /**
+     * 父进程的 vpid；虚拟应用主进程为 -1。
+     */
+    public static int getParentVpid() {
+        return getClient().clientConfig == null ? -1 : getClient().clientConfig.parentVpid;
+    }
+
+    public static int getVuid() {
+        return getClient().clientConfig == null ? 10000 : getClient().clientConfig.vuid;
+    }
+
+    public static int getUserId() {
+        return getClient().clientConfig == null ? 0 : getClient().clientConfig.userId;
+    }
+
+    public static Object mainThread() {
+        return ActivityThread.currentActivityThread.call();
     }
 
     public void initProcess(ClientConfig clientConfig) {
@@ -192,7 +329,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
             throw new RuntimeException(
                     "Unable to instantiate service " + serviceInfo.name
-                            + ": " + e.toString(),
+                            + ": " + e,
                     e);
         }
 
@@ -215,7 +352,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
             throw new RuntimeException(
                     "Unable to create service " + serviceInfo.name
-                            + ": " + e.toString(),
+                            + ": " + e,
                     e);
         }
     }
@@ -231,7 +368,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
             throw new RuntimeException(
                     "Unable to instantiate service " + serviceInfo.name
-                            + ": " + e.toString(),
+                            + ": " + e,
                     e);
         }
 
@@ -255,7 +392,7 @@ public class BClient extends IBClient.Stub {
         } catch (Exception e) {
             throw new RuntimeException(
                     "Unable to create JobService " + serviceInfo.name
-                            + ": " + e.toString(),
+                            + ": " + e,
                     e);
         }
     }
@@ -284,24 +421,6 @@ public class BClient extends IBClient.Stub {
             conditionVariable.block();
         } else {
             handleBindApplication(packageName, processName);
-        }
-    }
-
-    public static class CrashHandler implements Thread.UncaughtExceptionHandler {
-        private Thread.UncaughtExceptionHandler defaultHandler;
-
-        public static void create() {
-            new CrashHandler();
-        }
-
-        public CrashHandler() {
-            defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
-            Thread.setDefaultUncaughtExceptionHandler(this);
-        }
-
-        @Override
-        public void uncaughtException(Thread t, Throwable e) {
-            defaultHandler.uncaughtException(t, e);
         }
     }
 
@@ -552,57 +671,7 @@ public class BClient extends IBClient.Stub {
         VirtualRuntime.setupRuntime(bindData.processName);
     }
 
-    // 把 split APK（App Bundle）路径同步给 framework 的 LoadedApk。
-    //
-    // LoadedApk 只在 setApplicationInfo() 里从 ApplicationInfo 读一次 split 路径，存进
-    // mSplitAppDirs / mSplitResDirs，之后 getSplitPaths() 返回的就是这两个字段。我们在
-    // bind 阶段直接替换了 mApplicationInfo，framework 不会重算，所以这里补写一次，
-    // 保证 split 里的资源能进 Resources 的 AssetManager。
-    private static void applyGuestSplitApks(Object loadedApk, ApplicationInfo applicationInfo) {
-        String[] splitDirs = getGuestSplitDirs(applicationInfo);
-        if (loadedApk == null || splitDirs == null) {
-            return;
-        }
-        if (LoadedApk.mSplitResDirs != null) {
-            LoadedApk.mSplitResDirs.set(loadedApk, splitDirs);
-        }
-        if (LoadedApk.mSplitAppDirs != null) {
-            LoadedApk.mSplitAppDirs.set(loadedApk, splitDirs);
-        }
-        Log.i(TAG, "guest split apks: " + Arrays.toString(splitDirs));
-    }
-
-    // 访客的 split APK 路径。framework 对「uid 不是自己」的进程用 splitPublicSourceDirs，
-    // 这里两份都兜底；已经不存在的路径直接丢掉，否则 addAssetPath 会静默失败。
-    private static String[] getGuestSplitDirs(ApplicationInfo applicationInfo) {
-        if (applicationInfo == null) {
-            return null;
-        }
-        String[] splitDirs = filterReadableSplits(applicationInfo.splitSourceDirs);
-        if (splitDirs == null) {
-            splitDirs = filterReadableSplits(applicationInfo.splitPublicSourceDirs);
-        }
-        return splitDirs;
-    }
-
-    private static String[] filterReadableSplits(String[] splitDirs) {
-        if (splitDirs == null || splitDirs.length == 0) {
-            return null;
-        }
-        List<String> readable = new ArrayList<>(splitDirs.length);
-        for (String splitDir : splitDirs) {
-            if (splitDir == null) {
-                continue;
-            }
-            File file = new File(splitDir);
-            if (!file.isFile() || !file.canRead()) {
-                Log.w(TAG, "guest split apk is not readable: " + splitDir);
-                continue;
-            }
-            readable.add(splitDir);
-        }
-        return readable.isEmpty() ? null : readable.toArray(new String[0]);
-    }
+    // =============================
 
     // util method
     //
@@ -818,16 +887,6 @@ public class BClient extends IBClient.Stub {
         }
     }
 
-    private static boolean isClassAvailable(ClassLoader classLoader, String className) {
-        try {
-            // 不触发类初始化，只确认能解析到；缺父类/静态块失败也会在这里变成可捕获的 Throwable
-            classLoader.loadClass(className);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     /**
      * bind 阶段没装上的 provider，等 Application.onCreate 跑完后再装一次。
      *
@@ -879,15 +938,13 @@ public class BClient extends IBClient.Stub {
                 } catch (Throwable e) {
                     // e.printStackTrace();
                     Slog.d(TAG, "Unable to registerReceiver " + resolve.activityInfo.name
-                            + ": " + e.toString());
+                            + ": " + e);
                 }
             }
         } catch (Throwable throwable) {
             throwable.printStackTrace();
         }
     }
-
-    // =============================
 
     @Override
     public IBinder getActivityThread() {
@@ -1013,95 +1070,6 @@ public class BClient extends IBClient.Stub {
         return true;
     }
 
-    /**
-     * Checks ActivityThread's own record table for the token. A record is removed once the activity
-     * is destroyed, which is exactly the state that used to make the server deliver intents into
-     * the void.
-     */
-    private static boolean isActivityAlive(IBinder token) {
-        try {
-            // ActivityThread.mActivities is a mirror RefObject field: keep the m* prefix
-            // (AGENTS.md java naming rule 5). Only the local variable follows camelCase.
-            Map<IBinder, Object> activities = ActivityThread.mActivities.get(BClient.mainThread());
-            if (activities == null) {
-                // Unknown environment: keep the previous behaviour instead of breaking launches.
-                return true;
-            }
-            synchronized (activities) {
-                return activities.containsKey(token);
-            }
-        } catch (Throwable e) {
-            Log.w(TAG, "isActivityAlive: unable to inspect ActivityThread records", e);
-            return true;
-        }
-    }
-
-    // =============================
-    // Getter
-    // =============================
-    public static class AppBindData {
-        int vpid;
-        String processName;
-        ApplicationInfo appInfo;
-        List<ProviderInfo> providers;
-        Object info;
-    }
-
-    public static synchronized ClientConfig getClientConfig() {
-        return getClient().clientConfig;
-    }
-
-    public static List<ProviderInfo> getProviders() {
-        return getClient().providers;
-    }
-
-    public static String getVProcessName() {
-        if (getClient().clientConfig != null) {
-            return getClient().clientConfig.processName;
-        } else if (getClient().boundApplication != null) {
-            return getClient().boundApplication.processName;
-        } else {
-            return null;
-        }
-    }
-
-    public static String getVPackageName() {
-        if (getClient().clientConfig != null) {
-            return getClient().clientConfig.packageName;
-        } else if (getClient().initialApplication != null) {
-            return getClient().initialApplication.getPackageName();
-        } else {
-            return null;
-        }
-    }
-
-    public static Application getApplication() {
-        return getClient().initialApplication;
-    }
-
-    public static int getVpid() {
-        return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
-    }
-
-    /**
-     * 父进程的 vpid；虚拟应用主进程为 -1。
-     */
-    public static int getParentVpid() {
-        return getClient().clientConfig == null ? -1 : getClient().clientConfig.parentVpid;
-    }
-
-    public static int getVuid() {
-        return getClient().clientConfig == null ? 10000 : getClient().clientConfig.vuid;
-    }
-
-    public static int getUserId() {
-        return getClient().clientConfig == null ? 0 : getClient().clientConfig.userId;
-    }
-
-    public static Object mainThread() {
-        return ActivityThread.currentActivityThread.call();
-    }
-
     // ===============TEMP==================
     @Override
     public void scheduleReceiver(ReceiverData data) throws RemoteException {
@@ -1157,5 +1125,34 @@ public class BClient extends IBClient.Stub {
                 Slog.e(TAG, "Error receiving broadcast " + intent + " in " + receiver);
             }
         });
+    }
+
+    public static class CrashHandler implements Thread.UncaughtExceptionHandler {
+        private final Thread.UncaughtExceptionHandler defaultHandler;
+
+        public CrashHandler() {
+            defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler(this);
+        }
+
+        public static void create() {
+            new CrashHandler();
+        }
+
+        @Override
+        public void uncaughtException(Thread t, Throwable e) {
+            defaultHandler.uncaughtException(t, e);
+        }
+    }
+
+    // =============================
+    // Getter
+    // =============================
+    public static class AppBindData {
+        int vpid;
+        String processName;
+        ApplicationInfo appInfo;
+        List<ProviderInfo> providers;
+        Object info;
     }
 }

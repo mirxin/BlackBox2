@@ -73,11 +73,10 @@ public final class StorageStatsStub {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args == null || args.length < 4
-                    || !(args[1] instanceof String) || !(args[2] instanceof Integer)) {
+                    || !(args[1] instanceof String packageName) || !(args[2] instanceof Integer)) {
                 // 布局对不上：不认领，原样转发。
                 return null;
             }
-            final String packageName = (String) args[1];
             final int userId = (int) args[2];
             final ApplicationInfo appInfo = BPackageManager.get()
                     .getApplicationInfo(packageName, 0, userId);

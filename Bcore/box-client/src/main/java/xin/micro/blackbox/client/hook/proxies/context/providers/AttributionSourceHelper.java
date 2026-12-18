@@ -30,9 +30,8 @@ import xin.micro.blackbox.utils.Slog;
  */
 final class AttributionSourceHelper {
 
-    private static final String TAG = "AttributionSourceHelper";
     static final String ATTRIBUTION_SOURCE = "android.content.AttributionSource";
-
+    private static final String TAG = "AttributionSourceHelper";
     private static Constructor<?> sourceCtor;
     private static Object stateCreator;
     private static Method createFromParcel;

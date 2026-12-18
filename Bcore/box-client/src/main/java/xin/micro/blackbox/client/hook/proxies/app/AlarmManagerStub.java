@@ -75,6 +75,13 @@ public final class AlarmManagerStub {
         }
     }
 
+    private static Throwable rootCause(Throwable t) {
+        Throwable c = t;
+        while (c.getCause() != null && c.getCause() != c) {
+            c = c.getCause();
+        }
+        return c;
+    }
 
     /**
      * {@code set(callingPackage, type, triggerAtTime, windowLength, interval, flags,
@@ -123,13 +130,5 @@ public final class AlarmManagerStub {
             // 从而把带访客包名的原始事务转发出去，改写白做。
             return true;
         }
-    }
-
-    private static Throwable rootCause(Throwable t) {
-        Throwable c = t;
-        while (c.getCause() != null && c.getCause() != c) {
-            c = c.getCause();
-        }
-        return c;
     }
 }

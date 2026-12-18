@@ -19,6 +19,65 @@ public final class DeviceConfig {
     public static final String DEFAULT_BSSID = "02:00:00:00:00:00";
 
     private static final DeviceConfig INSTANCE = new DeviceConfig();
+    /**
+     * Master switch, mirroring {@code VDeviceConfig.enable}.
+     */
+    public volatile boolean enable = false;
+    /**
+     * Fake IMEI / MEID ({@code getDeviceId*} family).
+     */
+    public volatile String deviceId;
+    /**
+     * Fake ICCID ({@code getIccSerialNumber*} family).
+     */
+    public volatile String iccId;
+    /**
+     * Fake Wi-Fi MAC address.
+     */
+    public volatile String wifiMac;
+    /**
+     * Fake Wi-Fi BSSID.
+     */
+    public volatile String wifiBssid;
+    /**
+     * Fake Wi-Fi SSID.
+     */
+    public volatile String wifiSsid;
+    /**
+     * Fake Bluetooth MAC address.
+     */
+    public volatile String bluetoothMac;
+    /**
+     * Fake Android ID ({@code Settings.Secure.ANDROID_ID}); null derives one per virtual app.
+     */
+    public volatile String androidId;
+    /**
+     * Fake IMSI ({@code getSubscriberId}); null keeps BlackBox's blank default.
+     */
+    public volatile String subscriberId;
+    /**
+     * Reject a small set of test-only / device-probing classes when guest providers are installed
+     * ({@code org.robolectric.*}, {@code kotlinx.coroutines.test.*}, MediaTek perf-hal factories).
+     * Production classes are never blocked.
+     */
+    public volatile boolean blockProblematicClasses = true;
+    /**
+     * Skip guest {@code ContentProvider}s that exist only to detect a sandbox/emulator and then
+     * kill the process (Meituan Hades, Douyin SecurityGuard, generic AV detectors).
+     */
+    public volatile boolean skipAntiDetectProviders = true;
+    /**
+     * Whether {@code LocationManager} should return a fake location.
+     */
+    public volatile boolean fakeLocationEnabled = false;
+    /**
+     * Fake latitude, used when {@link #fakeLocationEnabled} is set.
+     */
+    public volatile double latitude;
+    /**
+     * Fake longitude, used when {@link #fakeLocationEnabled} is set.
+     */
+    public volatile double longitude;
 
     private DeviceConfig() {
     }
@@ -26,79 +85,6 @@ public final class DeviceConfig {
     public static DeviceConfig get() {
         return INSTANCE;
     }
-
-    /**
-     * Master switch, mirroring {@code VDeviceConfig.enable}.
-     */
-    public volatile boolean enable = false;
-
-    /**
-     * Fake IMEI / MEID ({@code getDeviceId*} family).
-     */
-    public volatile String deviceId;
-
-    /**
-     * Fake ICCID ({@code getIccSerialNumber*} family).
-     */
-    public volatile String iccId;
-
-    /**
-     * Fake Wi-Fi MAC address.
-     */
-    public volatile String wifiMac;
-
-    /**
-     * Fake Wi-Fi BSSID.
-     */
-    public volatile String wifiBssid;
-
-    /**
-     * Fake Wi-Fi SSID.
-     */
-    public volatile String wifiSsid;
-
-    /**
-     * Fake Bluetooth MAC address.
-     */
-    public volatile String bluetoothMac;
-
-    /**
-     * Fake Android ID ({@code Settings.Secure.ANDROID_ID}); null derives one per virtual app.
-     */
-    public volatile String androidId;
-
-    /**
-     * Fake IMSI ({@code getSubscriberId}); null keeps BlackBox's blank default.
-     */
-    public volatile String subscriberId;
-
-    /**
-     * Reject a small set of test-only / device-probing classes when guest providers are installed
-     * ({@code org.robolectric.*}, {@code kotlinx.coroutines.test.*}, MediaTek perf-hal factories).
-     * Production classes are never blocked.
-     */
-    public volatile boolean blockProblematicClasses = true;
-
-    /**
-     * Skip guest {@code ContentProvider}s that exist only to detect a sandbox/emulator and then
-     * kill the process (Meituan Hades, Douyin SecurityGuard, generic AV detectors).
-     */
-    public volatile boolean skipAntiDetectProviders = true;
-
-    /**
-     * Whether {@code LocationManager} should return a fake location.
-     */
-    public volatile boolean fakeLocationEnabled = false;
-
-    /**
-     * Fake latitude, used when {@link #fakeLocationEnabled} is set.
-     */
-    public volatile double latitude;
-
-    /**
-     * Fake longitude, used when {@link #fakeLocationEnabled} is set.
-     */
-    public volatile double longitude;
 
     public boolean hasDeviceId() {
         return enable && deviceId != null && !deviceId.isEmpty();

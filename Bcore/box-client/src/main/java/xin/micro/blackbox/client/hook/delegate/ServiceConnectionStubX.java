@@ -172,6 +172,71 @@ public final class ServiceConnectionStubX {
     // ====================== 真实 Binder 实现 ======================
 
     /**
+     * 按目标对象的<b>实际方法</b>调用 {@code connected}。
+     *
+     * <p>不能直接写 {@code guest.connected(name, service)}：编译期看到的是 2 参数的接口，
+     * 运行期那份接口可能是 3/4 参数，直接调会 {@code NoSuchMethodError}。而按方法名 + 参数个数
+     * 反射挑选，各版本都成立；第 3 个参数（session）不可用时传 null —— 任何引用类型都接受 null，
+     * 因此不需要为 {@code IBinderSession} 建 mirror。</p>
+     */
+    private static void invokeConnected(IServiceConnection guest, ComponentName name,
+                                        IBinder service, boolean dead) {
+        if (guest == null) {
+            return;
+        }
+        try {
+            Method target = findConnected(guest.getClass());
+            if (target == null) {
+                Log.w(TAG, "no connected() on " + guest.getClass().getName());
+                return;
+            }
+            final Class<?>[] types = target.getParameterTypes();
+            final Object[] args = new Object[types.length];
+            for (int i = 0; i < types.length; i++) {
+                if (i == 0) {
+                    args[i] = name;
+                } else if (i == 1) {
+                    args[i] = service;
+                } else if (types[i] == boolean.class || types[i] == Boolean.class) {
+                    args[i] = dead;
+                } else {
+                    // session（Baklava）：本进程内拿不到，传 null 即可。
+                    args[i] = null;
+                }
+            }
+            target.setAccessible(true);
+            target.invoke(guest, args);
+        } catch (Throwable t) {
+            Log.w(TAG, "unable to deliver connected() to the guest connection", t);
+        }
+    }
+
+    // ====================== 回调访客的真实连接 ======================
+
+    /**
+     * 在 {@code type} 上找 {@code connected}。
+     *
+     * <p>优先挑参数最多的那个（新版本重载），这样 {@code dead} / session 都能带上；找不到时
+     * 退回任意一个同名的。{@code getMethods()} 包含接口方法与父类方法，覆盖
+     * {@code ServiceDispatcher.InnerConnection} 这种「Stub 子类」形态。</p>
+     */
+    private static Method findConnected(Class<?> type) {
+        Method best = null;
+        for (Method candidate : type.getMethods()) {
+            if (!"connected".equals(candidate.getName())) {
+                continue;
+            }
+            if (candidate.getParameterCount() < 2) {
+                continue;
+            }
+            if (best == null || candidate.getParameterCount() > best.getParameterCount()) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /**
      * 交给真实 AMS 的 {@link IServiceConnection}。
      *
      * <p>是 {@code IServiceConnection.Stub} 的真实子类，不是反射代理：{@code asBinder()} 返回
@@ -195,6 +260,35 @@ public final class ServiceConnectionStubX {
             this.guestBinder = guestBinder;
             this.guest = guest;
             this.targetComponent = targetComponent;
+        }
+
+        /**
+         * 读尾部那个 {@code dead} 布尔。
+         *
+         * <p>各版本布局不同，按剩余字节数判定：</p>
+         * <ul>
+         *   <li>没有剩余 → 2 参数版本，没有 dead，按「活着」处理；</li>
+         *   <li>剩 4 字节 → 3 参数版本，那一个 int 就是 dead；</li>
+         *   <li>剩 8 字节及以上 → Baklava 的 {@code [session presence][session][dead]}。
+         *       session 为 null 时紧跟的就是 dead；session 非 null 时无法在不认识类型的前提下
+         *       跳过它，此时放弃 dead（按「活着」处理）—— 丢一个 dead 标志只是少一次
+         *       {@code onServiceDisconnected} 的语义，读错 Parcel 位置会让整条回调崩掉。</li>
+         * </ul>
+         */
+        private static boolean readDeadFlag(Parcel data) {
+            final int available = data.dataAvail();
+            if (available < 4) {
+                return false;
+            }
+            if (available == 4) {
+                return data.readInt() != 0;
+            }
+            // Baklava：先看 session 的 presence。
+            final int sessionPresence = data.readInt();
+            if (sessionPresence == 0 && data.dataAvail() >= 4) {
+                return data.readInt() != 0;
+            }
+            return false;
         }
 
         /**
@@ -263,35 +357,6 @@ public final class ServiceConnectionStubX {
         }
 
         /**
-         * 读尾部那个 {@code dead} 布尔。
-         *
-         * <p>各版本布局不同，按剩余字节数判定：</p>
-         * <ul>
-         *   <li>没有剩余 → 2 参数版本，没有 dead，按「活着」处理；</li>
-         *   <li>剩 4 字节 → 3 参数版本，那一个 int 就是 dead；</li>
-         *   <li>剩 8 字节及以上 → Baklava 的 {@code [session presence][session][dead]}。
-         *       session 为 null 时紧跟的就是 dead；session 非 null 时无法在不认识类型的前提下
-         *       跳过它，此时放弃 dead（按「活着」处理）—— 丢一个 dead 标志只是少一次
-         *       {@code onServiceDisconnected} 的语义，读错 Parcel 位置会让整条回调崩掉。</li>
-         * </ul>
-         */
-        private static boolean readDeadFlag(Parcel data) {
-            final int available = data.dataAvail();
-            if (available < 4) {
-                return false;
-            }
-            if (available == 4) {
-                return data.readInt() != 0;
-            }
-            // Baklava：先看 session 的 presence。
-            final int sessionPresence = data.readInt();
-            if (sessionPresence == 0 && data.dataAvail() >= 4) {
-                return data.readInt() != 0;
-            }
-            return false;
-        }
-
-        /**
          * 换组件后交给访客的真实连接。
          */
         private void dispatch(ComponentName name, IBinder service, boolean dead) {
@@ -301,70 +366,5 @@ public final class ServiceConnectionStubX {
             }
             invokeConnected(guest, replaced, service, dead);
         }
-    }
-
-    // ====================== 回调访客的真实连接 ======================
-
-    /**
-     * 按目标对象的<b>实际方法</b>调用 {@code connected}。
-     *
-     * <p>不能直接写 {@code guest.connected(name, service)}：编译期看到的是 2 参数的接口，
-     * 运行期那份接口可能是 3/4 参数，直接调会 {@code NoSuchMethodError}。而按方法名 + 参数个数
-     * 反射挑选，各版本都成立；第 3 个参数（session）不可用时传 null —— 任何引用类型都接受 null，
-     * 因此不需要为 {@code IBinderSession} 建 mirror。</p>
-     */
-    private static void invokeConnected(IServiceConnection guest, ComponentName name,
-                                        IBinder service, boolean dead) {
-        if (guest == null) {
-            return;
-        }
-        try {
-            Method target = findConnected(guest.getClass());
-            if (target == null) {
-                Log.w(TAG, "no connected() on " + guest.getClass().getName());
-                return;
-            }
-            final Class<?>[] types = target.getParameterTypes();
-            final Object[] args = new Object[types.length];
-            for (int i = 0; i < types.length; i++) {
-                if (i == 0) {
-                    args[i] = name;
-                } else if (i == 1) {
-                    args[i] = service;
-                } else if (types[i] == boolean.class || types[i] == Boolean.class) {
-                    args[i] = dead;
-                } else {
-                    // session（Baklava）：本进程内拿不到，传 null 即可。
-                    args[i] = null;
-                }
-            }
-            target.setAccessible(true);
-            target.invoke(guest, args);
-        } catch (Throwable t) {
-            Log.w(TAG, "unable to deliver connected() to the guest connection", t);
-        }
-    }
-
-    /**
-     * 在 {@code type} 上找 {@code connected}。
-     *
-     * <p>优先挑参数最多的那个（新版本重载），这样 {@code dead} / session 都能带上；找不到时
-     * 退回任意一个同名的。{@code getMethods()} 包含接口方法与父类方法，覆盖
-     * {@code ServiceDispatcher.InnerConnection} 这种「Stub 子类」形态。</p>
-     */
-    private static Method findConnected(Class<?> type) {
-        Method best = null;
-        for (Method candidate : type.getMethods()) {
-            if (!"connected".equals(candidate.getName())) {
-                continue;
-            }
-            if (candidate.getParameterCount() < 2) {
-                continue;
-            }
-            if (best == null || candidate.getParameterCount() > best.getParameterCount()) {
-                best = candidate;
-            }
-        }
-        return best;
     }
 }

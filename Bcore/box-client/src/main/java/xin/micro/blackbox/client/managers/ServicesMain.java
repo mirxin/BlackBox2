@@ -14,8 +14,9 @@ import xin.micro.blackbox.utils.provider.ProviderCall;
 // frameworks下使用此
 // client以ipc调用BlackBoxService??
 public class ServicesMain {
-    private static ServicesMain instance = new ServicesMain();
     private static final ThreadLocal<Boolean> resolvingService = ThreadLocal.withInitial(() -> false);
+    private static final ServicesMain instance = new ServicesMain();
+    private final Map<String, IBinder> services = new ConcurrentHashMap<>();
 
     private ServicesMain() {
 
@@ -24,8 +25,6 @@ public class ServicesMain {
     public static ServicesMain getInstance() {
         return instance;
     }
-
-    private Map<String, IBinder> services = new ConcurrentHashMap<>();
 
     // getService 通过ipc跨进程binder
     public IBinder getService(String name) {

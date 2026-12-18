@@ -22,25 +22,43 @@ import xin.micro.blackbox.client.config.DeviceConfig;
 final class FakeLocationDispatcher {
 
     private static final FakeLocationDispatcher INSTANCE = new FakeLocationDispatcher();
-
-    static FakeLocationDispatcher get() {
-        return INSTANCE;
-    }
-
     private final List<Object> transports = new ArrayList<>();
     private final List<Object> statusTransports = new ArrayList<>();
     private final List<Object> nmeaTransports = new ArrayList<>();
     private final Timer timer = new Timer("BB-FakeLocation", true);
-    private boolean running;
-
     private final TimerTask task = new TimerTask() {
         @Override
         public void run() {
             dispatch();
         }
     };
+    private boolean running;
 
     private FakeLocationDispatcher() {
+    }
+
+    static FakeLocationDispatcher get() {
+        return INSTANCE;
+    }
+
+    private static void addToList(List<Object> list, Object item) {
+        if (item == null) {
+            return;
+        }
+        synchronized (list) {
+            if (!list.contains(item)) {
+                list.add(item);
+            }
+        }
+    }
+
+    private static void removeFromList(List<Object> list, Object item) {
+        if (item == null) {
+            return;
+        }
+        synchronized (list) {
+            list.remove(item);
+        }
     }
 
     void add(Object transport) {
@@ -86,26 +104,6 @@ final class FakeLocationDispatcher {
 
     void removeNmea(Object transport) {
         removeFromList(nmeaTransports, transport);
-    }
-
-    private static void addToList(List<Object> list, Object item) {
-        if (item == null) {
-            return;
-        }
-        synchronized (list) {
-            if (!list.contains(item)) {
-                list.add(item);
-            }
-        }
-    }
-
-    private static void removeFromList(List<Object> list, Object item) {
-        if (item == null) {
-            return;
-        }
-        synchronized (list) {
-            list.remove(item);
-        }
     }
 
     void clear() {

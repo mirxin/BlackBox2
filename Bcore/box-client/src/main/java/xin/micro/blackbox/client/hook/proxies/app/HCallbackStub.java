@@ -35,8 +35,18 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public class HCallbackStub implements IInjectHook, Handler.Callback {
     public static final String TAG = "HCallbackStub";
+    private static final String ITEM_RESUME = "android.app.servertransaction.ResumeActivityItem";
+    private static final String ITEM_DESTROY = "android.app.servertransaction.DestroyActivityItem";
     private Handler.Callback otherCallback;
     private AtomicBoolean being = new AtomicBoolean(false);
+
+    private static int scheduleCrashWhat() {
+        try {
+            return ActivityThread.H.SCHEDULE_CRASH != null ? ActivityThread.H.SCHEDULE_CRASH.get() : -1;
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
 
     private Handler.Callback getHCallback() {
         return mirror.android.os.Handler.mCallback.get(getH());
@@ -106,14 +116,6 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
         return false;
     }
 
-    private static int scheduleCrashWhat() {
-        try {
-            return ActivityThread.H.SCHEDULE_CRASH != null ? ActivityThread.H.SCHEDULE_CRASH.get() : -1;
-        } catch (Throwable e) {
-            return -1;
-        }
-    }
-
     private Object getLaunchActivityItem(Object clientTransaction) {
         if (clientTransaction == null) {
             return null;
@@ -135,9 +137,6 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
         }
         return null;
     }
-
-    private static final String ITEM_RESUME = "android.app.servertransaction.ResumeActivityItem";
-    private static final String ITEM_DESTROY = "android.app.servertransaction.DestroyActivityItem";
 
     /**
      * Reports resume / destroy to the server from the transaction itself. Doing it here does not

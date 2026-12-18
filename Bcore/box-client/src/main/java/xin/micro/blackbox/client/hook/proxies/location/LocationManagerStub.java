@@ -171,6 +171,88 @@ public final class LocationManagerStub {
     // ---------------------------------------------------------------- hooks
 
     /**
+     * 把 AIDL 声明为 {@code packageName} 的那个参数换成宿主包名。
+     *
+     * <p>{@code packageIndex < 0} 表示该方法没有 callingPackage 参数。</p>
+     */
+    private static void rewriteCallingPackage(Object[] args, int packageIndex) {
+        if (args == null || packageIndex < 0 || packageIndex >= args.length) {
+            return;
+        }
+        if (!(args[packageIndex] instanceof String)) {
+            return;
+        }
+        final String host = ClientCore.getInstance().getHostPackageName();
+        if (host == null || host.equals(args[packageIndex])) {
+            return;
+        }
+        args[packageIndex] = host;
+    }
+
+    /**
+     * 把参数里 {@code LocationRequest} 的 app-ops / WorkSource 标记按「本地调用」重算。
+     */
+    private static void fixLocationRequests(Object[] args) {
+        if (args == null || LocationRequestL.TYPE == null) {
+            return;
+        }
+        for (Object arg : args) {
+            if (arg != null && LocationRequestL.TYPE.isInstance(arg)) {
+                if (LocationRequestL.mHideFromAppOps != null) {
+                    LocationRequestL.mHideFromAppOps.set(arg, false);
+                }
+                if (LocationRequestL.mWorkSource != null) {
+                    LocationRequestL.mWorkSource.set(arg, null);
+                }
+            }
+        }
+    }
+
+    /**
+     * 参数里的监听器（{@code IInterface}）：AIDL 的 listener 参数都是 binder。
+     */
+    private static Object findListener(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (Object arg : args) {
+            if (arg instanceof android.os.IInterface) {
+                return arg;
+            }
+        }
+        return null;
+    }
+
+    private static boolean trySetBoolean(Object target, String field, boolean value) {
+        try {
+            final Field f = target.getClass().getDeclaredField(field);
+            f.setAccessible(true);
+            f.set(target, value);
+            return true;
+        } catch (Throwable ignored) {
+            // 字段名逐版本不同，调用方会再试另一组名字。
+            return false;
+        }
+    }
+
+    static Location createFakeLocation() {
+        final DeviceConfig config = DeviceConfig.get();
+        final Location location = new Location(LocationManager.GPS_PROVIDER);
+        location.setLatitude(config.latitude);
+        location.setLongitude(config.longitude);
+        location.setAccuracy(3f);
+        location.setTime(System.currentTimeMillis());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            location.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+        }
+        return location;
+    }
+
+    enum ListenerKind {
+        STATUS, NMEA
+    }
+
+    /**
      * GNSS 状态 / NMEA 监听的登记与注销。
      */
     static final class ListenerHook extends BinderMethodHook {
@@ -341,6 +423,8 @@ public final class LocationManagerStub {
         }
     }
 
+    // ---------------------------------------------------------------- 辅助
+
     /**
      * {@code getBestProvider(Criteria, boolean)}：伪造时恒 GPS。
      */
@@ -482,89 +566,5 @@ public final class LocationManagerStub {
         protected boolean returnsNullResult() {
             return true;
         }
-    }
-
-    enum ListenerKind {
-        STATUS, NMEA
-    }
-
-    // ---------------------------------------------------------------- 辅助
-
-    /**
-     * 把 AIDL 声明为 {@code packageName} 的那个参数换成宿主包名。
-     *
-     * <p>{@code packageIndex < 0} 表示该方法没有 callingPackage 参数。</p>
-     */
-    private static void rewriteCallingPackage(Object[] args, int packageIndex) {
-        if (args == null || packageIndex < 0 || packageIndex >= args.length) {
-            return;
-        }
-        if (!(args[packageIndex] instanceof String)) {
-            return;
-        }
-        final String host = ClientCore.getInstance().getHostPackageName();
-        if (host == null || host.equals(args[packageIndex])) {
-            return;
-        }
-        args[packageIndex] = host;
-    }
-
-    /**
-     * 把参数里 {@code LocationRequest} 的 app-ops / WorkSource 标记按「本地调用」重算。
-     */
-    private static void fixLocationRequests(Object[] args) {
-        if (args == null || LocationRequestL.TYPE == null) {
-            return;
-        }
-        for (Object arg : args) {
-            if (arg != null && LocationRequestL.TYPE.isInstance(arg)) {
-                if (LocationRequestL.mHideFromAppOps != null) {
-                    LocationRequestL.mHideFromAppOps.set(arg, false);
-                }
-                if (LocationRequestL.mWorkSource != null) {
-                    LocationRequestL.mWorkSource.set(arg, null);
-                }
-            }
-        }
-    }
-
-    /**
-     * 参数里的监听器（{@code IInterface}）：AIDL 的 listener 参数都是 binder。
-     */
-    private static Object findListener(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (Object arg : args) {
-            if (arg instanceof android.os.IInterface) {
-                return arg;
-            }
-        }
-        return null;
-    }
-
-    private static boolean trySetBoolean(Object target, String field, boolean value) {
-        try {
-            final Field f = target.getClass().getDeclaredField(field);
-            f.setAccessible(true);
-            f.set(target, value);
-            return true;
-        } catch (Throwable ignored) {
-            // 字段名逐版本不同，调用方会再试另一组名字。
-            return false;
-        }
-    }
-
-    static Location createFakeLocation() {
-        final DeviceConfig config = DeviceConfig.get();
-        final Location location = new Location(LocationManager.GPS_PROVIDER);
-        location.setLatitude(config.latitude);
-        location.setLongitude(config.longitude);
-        location.setAccuracy(3f);
-        location.setTime(System.currentTimeMillis());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            location.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
-        }
-        return location;
     }
 }

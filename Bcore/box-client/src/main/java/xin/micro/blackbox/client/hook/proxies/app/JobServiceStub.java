@@ -170,11 +170,10 @@ public final class JobServiceStub {
 
         @Override
         protected Object beforeHook(Object[] args) {
-            if (args == null || args.length == 0 || !(args[0] instanceof JobInfo)) {
+            if (args == null || args.length == 0 || !(args[0] instanceof JobInfo jobInfo)) {
                 Log.i(TAG, "schedule: invalid args");
                 return JobScheduler.RESULT_FAILURE;
             }
-            JobInfo jobInfo = (JobInfo) args[0];
             Log.i(TAG, "schedule: originalJobId=" + jobInfo.getId()
                     + ", pkg=" + jobInfo.getService());
             JobInfo proxyJobInfo = BJobManager.get().schedule(jobInfo);

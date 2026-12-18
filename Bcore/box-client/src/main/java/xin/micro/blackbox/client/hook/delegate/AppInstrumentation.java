@@ -31,6 +31,9 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     private static AppInstrumentation gDefault;
 
+    public AppInstrumentation() {
+    }
+
     public static AppInstrumentation get() {
         if (gDefault == null) {
             synchronized (AppInstrumentation.class) {
@@ -40,9 +43,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             }
         }
         return gDefault;
-    }
-
-    public AppInstrumentation() {
     }
 
     //AddInject核心方法 可理解runOnVirtualApplication

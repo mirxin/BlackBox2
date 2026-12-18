@@ -149,10 +149,9 @@ public final class WallpaperManagerStub {
             if (args != null) {
                 final String host = ClientCore.getInstance().getHostPackageName();
                 for (int i = 0; i < args.length; i++) {
-                    if (!(args[i] instanceof String)) {
+                    if (!(args[i] instanceof String value)) {
                         continue;
                     }
-                    final String value = (String) args[i];
                     if (value.equals(host)) {
                         continue;
                     }

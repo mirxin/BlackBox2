@@ -25,19 +25,13 @@ import xin.micro.blackbox.share.ServicesNames;
  */
 public class BLocationManager extends BlackManager<IBLocationManagerService> {
 
-    private static final BLocationManager instance = new BLocationManager();
-
     public static final int CLOSE_MODE = BLocationConfig.CLOSE_MODE;
     public static final int GLOBAL_MODE = BLocationConfig.GLOBAL_MODE;
     public static final int OWN_MODE = BLocationConfig.OWN_MODE;
+    private static final BLocationManager instance = new BLocationManager();
 
     public static BLocationManager get() {
         return instance;
-    }
-
-    @Override
-    protected String getServiceName() {
-        return ServicesNames.LOCATION_MANAGER;
     }
 
     /**
@@ -49,6 +43,11 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
 
     public static void disableFakeLocation(int userId, String pkg) {
         get().setPattern(userId, pkg, CLOSE_MODE);
+    }
+
+    @Override
+    protected String getServiceName() {
+        return ServicesNames.LOCATION_MANAGER;
     }
 
     public void setPattern(int userId, String pkg, int pattern) {
@@ -101,18 +100,6 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         return null;
     }
 
-    public void setGlobalLocation(BLocation location) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setGlobalLocation(location);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-    }
-
     public BLocation getGlobalLocation() {
         IBLocationManagerService service = getService();
         if (service == null) {
@@ -124,6 +111,18 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
             onRemoteException();
         }
         return null;
+    }
+
+    public void setGlobalLocation(BLocation location) {
+        IBLocationManagerService service = getService();
+        if (service == null) {
+            return;
+        }
+        try {
+            service.setGlobalLocation(location);
+        } catch (RemoteException e) {
+            onRemoteException();
+        }
     }
 
     public void setCell(int userId, String pkg, BCell cell) {

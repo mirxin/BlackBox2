@@ -17,7 +17,7 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BStorageManager {
-    private static BStorageManager storageManager = new BStorageManager();
+    private static final BStorageManager storageManager = new BStorageManager();
     private IBStorageManagerService service;
 
     public static BStorageManager get() {

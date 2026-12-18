@@ -32,8 +32,7 @@ public class MethodParameterUtils {
             return null;
         }
         for (int i = 0; i < args.length; i++) {
-            if (args[i] instanceof String) {
-                String value = (String) args[i];
+            if (args[i] instanceof String value) {
                 if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
                     args[i] = ClientCore.getInstance().getHostPackageName();
                     return value;
@@ -50,8 +49,7 @@ public class MethodParameterUtils {
         for (int i = 0; i < args.length; i++) {
             if (args[i] == null)
                 continue;
-            if (args[i] instanceof String) {
-                String value = (String) args[i];
+            if (args[i] instanceof String value) {
                 if (BPackageManager.get().isInstalled(value, BClient.getUserId())) {
                     args[i] = ClientCore.getInstance().getHostPackageName();
                 }

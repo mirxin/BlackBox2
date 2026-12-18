@@ -79,6 +79,31 @@ public final class AccessibilityManagerStub {
         }
     }
 
+    private static int lastIntIndex(Object[] args) {
+        if (args == null) {
+            return -1;
+        }
+        for (int i = args.length - 1; i >= 0; i--) {
+            if (args[i] instanceof Integer) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * 访客应用所在的 Android 用户 id；取不到返回 -1（保持原参数）。
+     */
+    private static int virtualUserId() {
+        try {
+            final ApplicationInfo info = ClientCore.getInstance().getContext()
+                    .getApplicationInfo();
+            return info == null ? -1 : BUserHandle.getUserId(info.uid);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     /**
      * 「把最后一个 int 参数（userId）换成访客应用所在的用户」再问真实服务。
      */
@@ -111,31 +136,6 @@ public final class AccessibilityManagerStub {
         @Override
         protected boolean returnsNullResult() {
             return true;
-        }
-    }
-
-    private static int lastIntIndex(Object[] args) {
-        if (args == null) {
-            return -1;
-        }
-        for (int i = args.length - 1; i >= 0; i--) {
-            if (args[i] instanceof Integer) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * 访客应用所在的 Android 用户 id；取不到返回 -1（保持原参数）。
-     */
-    private static int virtualUserId() {
-        try {
-            final ApplicationInfo info = ClientCore.getInstance().getContext()
-                    .getApplicationInfo();
-            return info == null ? -1 : BUserHandle.getUserId(info.uid);
-        } catch (Throwable t) {
-            return -1;
         }
     }
 }

@@ -74,53 +74,6 @@ public final class SearchManagerStub {
         }
     }
 
-    /**
-     * 纯转发（旧 {@code StaticMethodHook} 的等价物）。
-     */
-    static final class ForwardHook extends BinderMethodHook {
-
-        private final String methodName;
-
-        ForwardHook(String methodName) {
-            this.methodName = methodName;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return NativeCalls.callQuietly(SERVICE, methodName, args);
-        }
-
-        /**
-         * {@code launchAssist} 返回 void：真实调用成功时的 null 也算「已处理」（§6.1）。
-         */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code getSearchableInfo(in ComponentName launchActivity)}。
-     */
-    static final class GetSearchableInfoHook extends BinderMethodHook {
-        private static final String METHOD = "getSearchableInfo";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (args != null && args.length > 0 && args[0] instanceof ComponentName
-                    && realComponentExists((ComponentName) args[0])) {
-                // VirtualBox：真实（非虚拟）activity 的 searchable info 被隐藏。
-                return null;
-            }
-            return NativeCalls.callQuietly(SERVICE, METHOD, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
     private static boolean realComponentExists(ComponentName component) {
         if (component == null || component.getPackageName() == null) {
             return false;
@@ -166,6 +119,53 @@ public final class SearchManagerStub {
         } catch (Throwable t) {
             Log.w(TAG, "unable to resolve the real IPackageManager", t);
             return null;
+        }
+    }
+
+    /**
+     * 纯转发（旧 {@code StaticMethodHook} 的等价物）。
+     */
+    static final class ForwardHook extends BinderMethodHook {
+
+        private final String methodName;
+
+        ForwardHook(String methodName) {
+            this.methodName = methodName;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return NativeCalls.callQuietly(SERVICE, methodName, args);
+        }
+
+        /**
+         * {@code launchAssist} 返回 void：真实调用成功时的 null 也算「已处理」（§6.1）。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code getSearchableInfo(in ComponentName launchActivity)}。
+     */
+    static final class GetSearchableInfoHook extends BinderMethodHook {
+        private static final String METHOD = "getSearchableInfo";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (args != null && args.length > 0 && args[0] instanceof ComponentName
+                    && realComponentExists((ComponentName) args[0])) {
+                // VirtualBox：真实（非虚拟）activity 的 searchable info 被隐藏。
+                return null;
+            }
+            return NativeCalls.callQuietly(SERVICE, METHOD, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
         }
     }
 }

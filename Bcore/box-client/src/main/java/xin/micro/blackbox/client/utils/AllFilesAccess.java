@@ -33,8 +33,6 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public final class AllFilesAccess {
 
-    private static final String TAG = "AllFilesAccess";
-
     /**
      * {@code AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE} 的数值。该常量是 {@code @hide}，
      * 由 {@code AppProtoEnums.APP_OP_MANAGE_EXTERNAL_STORAGE} 定义，AOSP 里恒为 92
@@ -43,12 +41,11 @@ public final class AllFilesAccess {
      * 所以所有按 op 号放行的地方都必须先过 {@link #isSupported()}。
      */
     public static final int OP_MANAGE_EXTERNAL_STORAGE = 92;
-
     /**
      * {@code android.Manifest.permission.MANAGE_EXTERNAL_STORAGE} 的字面量。
      */
     public static final String PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE";
-
+    private static final String TAG = "AllFilesAccess";
     private static Constructor<?> syncNotedAppOpCtor;
     private static boolean syncNotedAppOpCtorResolved;
 

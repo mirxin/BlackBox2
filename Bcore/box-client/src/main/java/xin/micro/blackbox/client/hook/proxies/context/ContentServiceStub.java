@@ -131,7 +131,7 @@ public final class ContentServiceStub {
                     uri = (Uri) args[0];
                 }
             }
-            if (uri != null && isAppUri(uri)) {
+            if (isAppUri(uri)) {
                 return null;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && args != null && args.length >= 6) {
