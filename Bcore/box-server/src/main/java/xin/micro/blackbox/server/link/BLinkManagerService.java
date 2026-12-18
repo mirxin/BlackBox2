@@ -8,7 +8,9 @@ import androidx.annotation.Keep;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import xin.micro.blackbox.server.*;
+
+import xin.micro.blackbox.server.ISystemService;
+import xin.micro.blackbox.server.ServiceManager;
 
 /**
  * 把 native link 注册表（{@code link_service.cpp}）暴露成一个 Binder 服务。

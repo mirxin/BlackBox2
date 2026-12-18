@@ -31,13 +31,13 @@ import java.util.UUID;
 
 import mirror.android.app.ActivityManagerNative;
 import mirror.android.app.IActivityManager;
-import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ProcessRecord;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.server.ServiceCore;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.share.StubManifest;
+import xin.micro.blackbox.utils.ComponentUtils;
 
 /**
  * Created by Milk on 4/5/21.

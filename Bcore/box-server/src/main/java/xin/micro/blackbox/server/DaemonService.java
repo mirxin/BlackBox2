@@ -17,7 +17,6 @@ import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 
-import xin.micro.blackbox.server.R;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 

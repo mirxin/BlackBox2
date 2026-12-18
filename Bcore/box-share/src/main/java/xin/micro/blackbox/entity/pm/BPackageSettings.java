@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.CloseUtils;
 import xin.micro.blackbox.utils.FileUtils;

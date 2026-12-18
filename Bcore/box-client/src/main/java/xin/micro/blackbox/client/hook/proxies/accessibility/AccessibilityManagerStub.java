@@ -7,11 +7,11 @@ import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
 
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 无障碍服务（{@code IAccessibilityManager}）的 userId 归一，走 native binder 拦截。

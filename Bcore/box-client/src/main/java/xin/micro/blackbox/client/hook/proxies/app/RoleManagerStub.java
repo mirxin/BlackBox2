@@ -7,11 +7,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 角色管理服务（{@code IRoleManager}，Android 10+）的 hook，走 native binder 拦截。

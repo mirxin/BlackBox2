@@ -8,9 +8,9 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
 /**
  * Telephony service ({@code ITelephony})，走 native binder 拦截。

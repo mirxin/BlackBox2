@@ -24,12 +24,12 @@ import java.util.List;
 import java.util.Map;
 
 import xin.micro.blackbox.client.IBClient;
-import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserHandle;
+import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.ApplicationThreadCompat;
 import xin.micro.blackbox.utils.compat.BundleCompat;

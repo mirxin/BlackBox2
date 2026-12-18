@@ -7,12 +7,12 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.share.StubManifest;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.client.ClientCore;
+import xin.micro.blackbox.share.StubManifest;
 
 /**
  * Autofill service ({@code autofill})，走 native binder 拦截。

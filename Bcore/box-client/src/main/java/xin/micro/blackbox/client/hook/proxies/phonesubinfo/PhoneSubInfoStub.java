@@ -9,8 +9,8 @@ import xin.micro.blackbox.client.config.DeviceConfig;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.global.VirtualIdentity;
 import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
+import xin.micro.blackbox.client.hook.proxies.global.VirtualIdentity;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.phonesubinfo.PhoneSubInfoStub}.

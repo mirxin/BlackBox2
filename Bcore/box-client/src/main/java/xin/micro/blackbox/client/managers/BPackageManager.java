@@ -1,6 +1,7 @@
 package xin.micro.blackbox.client.managers;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -23,7 +24,6 @@ import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
 import xin.micro.blackbox.server.pm.IBPackageManagerService;
 import xin.micro.blackbox.share.ServicesNames;
-import android.content.Context;
 
 /**
  * Created by Milk on 4/14/21.

@@ -5,6 +5,7 @@ import android.os.RemoteException;
 import java.util.ArrayList;
 import java.util.List;
 
+import xin.micro.blackbox.entity.pm.BPackageSettings;
 import xin.micro.blackbox.entity.pm.InstallOption;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.pm.installer.CopyExecutor;
@@ -15,9 +16,6 @@ import xin.micro.blackbox.server.pm.installer.RemoveAppExecutor;
 import xin.micro.blackbox.server.pm.installer.RemoveUserExecutor;
 import xin.micro.blackbox.utils.Slog;
 
-import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
-import xin.micro.blackbox.entity.pm.BPackage;
 /**
  * Created by Milk on 4/21/21.
  * * ∧＿∧

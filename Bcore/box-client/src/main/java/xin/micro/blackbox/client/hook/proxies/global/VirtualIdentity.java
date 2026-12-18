@@ -6,8 +6,8 @@ import java.math.BigInteger;
 import java.security.MessageDigest;
 
 import xin.micro.blackbox.client.BClient;
-import xin.micro.blackbox.client.config.DeviceConfig;
 import xin.micro.blackbox.client.ClientCore;
+import xin.micro.blackbox.client.config.DeviceConfig;
 
 /**
  * Derives stable, per-virtual-app identity values.

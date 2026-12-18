@@ -10,12 +10,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 
+import xin.micro.blackbox.entity.pm.BPackage;
 import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.utils.Slog;
-
-import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
-import xin.micro.blackbox.entity.pm.BPackage;
 
 /**
  * 拆分 APK（App Bundle 的 split APK）支持。

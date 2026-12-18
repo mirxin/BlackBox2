@@ -7,8 +7,6 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Log;
 
-import dalvik.system.DexClassLoader;
-
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -33,6 +31,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
+import dalvik.system.DexClassLoader;
 import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.process.ProcessCore;

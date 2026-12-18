@@ -12,8 +12,8 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
+import xin.micro.blackbox.client.managers.BPackageManager;
 
 /**
  * Storage-stats service ({@code storagestats})，走 native binder 拦截。

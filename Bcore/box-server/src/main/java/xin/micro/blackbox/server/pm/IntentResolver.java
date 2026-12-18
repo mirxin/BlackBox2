@@ -36,11 +36,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
+import xin.micro.blackbox.entity.pm.BPackage;
 import xin.micro.blackbox.utils.Slog;
 
-import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
-import xin.micro.blackbox.entity.pm.BPackage;
 /**
  * {@hide}
  */

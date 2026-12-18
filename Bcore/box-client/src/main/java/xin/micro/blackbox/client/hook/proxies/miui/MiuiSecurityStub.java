@@ -6,10 +6,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.hook.proxies.ConstantHook;
-import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * MIUI/HyperOS vendor security service ({@code miui.security.SecurityManager})，走 native binder

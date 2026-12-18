@@ -21,6 +21,7 @@ import java.util.List;
 
 import mirror.android.content.pm.UserInfo;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.hook.provider.FileProviderHandler;
@@ -28,7 +29,6 @@ import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.entity.am.RunningServiceInfo;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.utils.compat.StartActivityCompat;
 

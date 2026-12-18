@@ -8,6 +8,7 @@ import java.util.Map;
 
 import mirror.android.app.ILocaleManager;
 import mirror.android.os.IDeviceIdentifiersPolicyService;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.proxies.accessibility.AccessibilityManagerStub;
@@ -72,7 +73,6 @@ import xin.micro.blackbox.client.hook.proxies.view.SensitiveContentProtectionStu
 import xin.micro.blackbox.client.hook.proxies.vm.WindowSessionStub;
 import xin.micro.blackbox.client.hook.proxies.wallpaper.WallpaperManagerStub;
 import xin.micro.blackbox.client.hook.proxies.wifi.WifiManagerStub;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.Md5Utils;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 

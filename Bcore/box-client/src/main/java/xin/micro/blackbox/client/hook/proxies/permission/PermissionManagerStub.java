@@ -9,8 +9,8 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.AllFilesAccess;
 import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
+import xin.micro.blackbox.client.utils.AllFilesAccess;
 
 /**
  * 权限服务 hooks，走 native binder 拦截。

@@ -1,7 +1,5 @@
 package xin.micro.blackbox.share.plugins;
 
-import java.io.File;
-
 /**
  * 一个插件 zip 的元数据（{@code boxplugin.json}）+ 启用状态。
  *

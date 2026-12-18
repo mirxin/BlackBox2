@@ -1,7 +1,5 @@
 package xin.micro.blackbox.client.hook;
 
-import xin.micro.blackbox.client.ClientCore;
-
 /**
  * native binder 拦截下的唯一 hook 基类。
  *

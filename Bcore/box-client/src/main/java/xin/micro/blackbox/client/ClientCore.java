@@ -1,7 +1,7 @@
 package xin.micro.blackbox.client;
 
-import android.util.Log;
 import android.content.Context;
+import android.util.Log;
 
 public class ClientCore {
     private static final String TAG = "ClientCore";

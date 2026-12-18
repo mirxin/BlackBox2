@@ -13,13 +13,13 @@ import java.util.List;
 import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
-import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code ILauncherApps} 代理 —— 桌面（Launcher）看到的「已安装应用」入口，走 native binder 拦截。

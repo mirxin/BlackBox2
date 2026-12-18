@@ -12,9 +12,9 @@ import android.text.TextUtils;
 import java.util.Arrays;
 
 import xin.micro.blackbox.client.IBClient;
-import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.entity.ClientConfig;
 import xin.micro.blackbox.server.link.LinkNative;
+import xin.micro.blackbox.share.StubManifest;
 
 /**
  * 一条虚拟进程记录。字段只有四个身份值：

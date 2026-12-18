@@ -12,11 +12,9 @@ import android.util.ArrayMap;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.utils.Slog;
-
-import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
 import xin.micro.blackbox.entity.pm.BPackage;
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/14/21.

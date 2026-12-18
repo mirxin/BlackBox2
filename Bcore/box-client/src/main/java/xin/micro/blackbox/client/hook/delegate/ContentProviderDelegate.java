@@ -13,9 +13,9 @@ import mirror.android.app.IActivityManager;
 import mirror.android.content.ContentProviderHolderOreo;
 import mirror.android.providers.Settings;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.proxies.context.providers.ContentProviderStub;
 import xin.micro.blackbox.client.hook.proxies.context.providers.SettingsProviderStub;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**

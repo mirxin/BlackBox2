@@ -27,8 +27,8 @@ import xin.micro.blackbox.entity.am.RunningServiceInfo;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.ServiceCore;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.utils.Slog;
 
 /**

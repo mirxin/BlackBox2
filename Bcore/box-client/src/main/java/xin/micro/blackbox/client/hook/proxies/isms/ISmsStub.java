@@ -5,10 +5,10 @@ import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
 
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.ClientCore;
 
 /**
  * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.isms.ISmsStub}.

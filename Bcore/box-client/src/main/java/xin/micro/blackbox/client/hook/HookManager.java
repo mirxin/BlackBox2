@@ -12,7 +12,6 @@ import xin.micro.blackbox.client.hook.proxies.global.PermissionCacheCompat;
 import xin.micro.blackbox.client.hook.proxies.system.LockSettingsStub;
 import xin.micro.blackbox.client.hook.proxies.system.SystemUpdateStub;
 import xin.micro.blackbox.client.hook.proxies.system.WifiScannerStub;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**

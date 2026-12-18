@@ -9,14 +9,14 @@ import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.client.ClientCore;
-import xin.micro.blackbox.utils.compat.BuildCompat;
-import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
+import xin.micro.blackbox.client.utils.AllFilesAccess;
+import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
  * {@code com.android.internal.app.IAppOpsService}（{@code ServiceManager} 名 {@code appops}）的

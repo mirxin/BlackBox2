@@ -11,18 +11,17 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.server.ServiceCore;
+import xin.micro.blackbox.entity.pm.BPackage;
+import xin.micro.blackbox.entity.pm.BPackageSettings;
+import xin.micro.blackbox.entity.pm.BPackageUserState;
 import xin.micro.blackbox.entity.pm.InstallOption;
-import xin.micro.blackbox.server.ParcelFileUtils;
 import xin.micro.blackbox.server.BProcessManager;
+import xin.micro.blackbox.server.ParcelFileUtils;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.PackageParserCompat;
-
-import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
-import xin.micro.blackbox.entity.pm.BPackage;
 
 /**
  * Created by Milk on 4/13/21.

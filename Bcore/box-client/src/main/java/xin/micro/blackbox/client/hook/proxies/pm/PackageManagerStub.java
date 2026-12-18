@@ -24,14 +24,14 @@ import java.util.Set;
 import mirror.android.content.pm.IPackageManager;
 import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
-import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * {@code android.content.pm.IPackageManager} 的全部 hook，走 native binder 拦截。

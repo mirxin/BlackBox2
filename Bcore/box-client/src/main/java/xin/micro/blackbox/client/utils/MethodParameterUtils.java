@@ -3,10 +3,11 @@ package xin.micro.blackbox.client.utils;
 import android.os.Process;
 
 import java.lang.reflect.Method;
+
 import xin.micro.blackbox.client.BClient;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 
 /**

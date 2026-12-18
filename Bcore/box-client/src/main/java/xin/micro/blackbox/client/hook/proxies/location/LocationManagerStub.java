@@ -13,13 +13,13 @@ import java.util.HashMap;
 import java.util.Map;
 
 import mirror.android.location.LocationRequestL;
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.config.DeviceConfig;
 import xin.micro.blackbox.client.hook.AidlParcelCodec;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
-import xin.micro.blackbox.client.ClientCore;
 
 /**
  * 位置服务（{@code ILocationManager}），走 native binder 拦截。

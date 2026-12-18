@@ -6,11 +6,11 @@ import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
+import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.HookUtils;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.ClientCore;
-import xin.micro.blackbox.client.hook.HookUtils;
 
 /**
  * Android 13+ 的 per-app locale（{@link android.app.LocaleManager}）hook，走 native binder 拦截。

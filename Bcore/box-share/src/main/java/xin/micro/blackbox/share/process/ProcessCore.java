@@ -4,7 +4,6 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.os.Process;
 
-import xin.micro.blackbox.share.R;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.plugins.PluginEvent;
 import xin.micro.blackbox.share.plugins.PluginManager;

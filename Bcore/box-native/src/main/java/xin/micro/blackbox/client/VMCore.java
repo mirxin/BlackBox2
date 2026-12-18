@@ -5,8 +5,6 @@ package xin.micro.blackbox.client;
 
 import android.util.Log;
 
-import androidx.annotation.Keep;
-
 public class VMCore {
     public static final String TAG = "VMCoreJava";
 

@@ -1,46 +1,29 @@
 package xin.micro.blackbox;
 
-import android.annotation.SuppressLint;
+import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
+
 import android.app.ActivityManager;
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.util.Log;
+
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
-import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
-
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.List;
 
-import mirror.android.app.ActivityThread;
 import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
-import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.client.managers.BJobManager;
-import xin.micro.blackbox.client.managers.BLocationManager;
-import xin.micro.blackbox.client.managers.BPackageManager;
-import xin.micro.blackbox.client.managers.BStorageManager;
-import xin.micro.blackbox.client.managers.BUserManager;
 import xin.micro.blackbox.client.managers.ServicesMain;
-import xin.micro.blackbox.entity.pm.InstallOption;
-import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.server.link.LinkEncapsulation;
-import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
-import xin.micro.blackbox.server.ServiceCore;
 
 public class IronCore {
     public static final String TAG = "IronCore";

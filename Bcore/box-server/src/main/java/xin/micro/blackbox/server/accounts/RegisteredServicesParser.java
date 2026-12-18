@@ -7,11 +7,8 @@ import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.os.Bundle;
 
-import xin.micro.blackbox.server.pm.BPackageManagerService;
-
 import xin.micro.blackbox.entity.pm.BPackageSettings;
-import xin.micro.blackbox.entity.pm.BPackageUserState;
-import xin.micro.blackbox.entity.pm.BPackage;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
 
 public class RegisteredServicesParser {
 

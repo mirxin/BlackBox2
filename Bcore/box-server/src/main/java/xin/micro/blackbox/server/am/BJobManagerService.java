@@ -21,13 +21,13 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
-import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.entity.JobRecord;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
-import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.ServiceCore;
+import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.share.StubManifest;
 
 /**
  * Created by Milk on 4/2/21.
