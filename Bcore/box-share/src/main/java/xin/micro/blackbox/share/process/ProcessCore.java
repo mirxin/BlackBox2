@@ -21,9 +21,8 @@ public class ProcessCore {
 
     }
 
-    public void init(Context context) {
+    public void init(Context context, ProcessType type) {
         this.context = context;
-        String processName = getProcessName(this.context);
     
         Slog.i("[CoreApp]", "Process "+Process.myPid()+" T:"+this.type);
 
@@ -62,22 +61,6 @@ public class ProcessCore {
 
     public Context getContext() {
         return context;
-    }
-
-    private static String getProcessName(Context context) {
-        int pid = Process.myPid();
-        String processName = null;
-        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.pid == pid) {
-                processName = info.processName;
-                break;
-            }
-        }
-        if (processName == null) {
-            throw new RuntimeException("processName = null");
-        }
-        return processName;
     }
 
     public String getHostPackageName() {

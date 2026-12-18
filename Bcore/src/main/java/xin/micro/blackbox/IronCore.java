@@ -22,6 +22,7 @@ import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.server.link.LinkEncapsulation;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.share.model.ProcessType;
+import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
 
@@ -38,7 +39,6 @@ public class IronCore {
 
     }
     public void doAttachBaseContext(Context context) {
-        BlackBoxCore.get().doAttachBaseContext(context);
         this.context = context;
         String processName = getProcessName(this.context);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -52,10 +52,16 @@ public class IronCore {
         } else {
             this.processType = ProcessType.BAppClient;//虚拟APP
         }
+        // Legacy Init
+        ProcessCore.getInstance().init(context,processType);
+        BlackBoxCore.get().doAttachBaseContext(context);
 
 
         // every process try start DaemonService
-        DaemonService.start(this.context);
+        if (this.processType == ProcessType.Server) {
+            ServiceCore.init(this.context);
+            LinkEncapsulation.init();
+        }
         if (this.processType == ProcessType.Main) {
             DaemonService.keepAlive(this.context);
             initJarEnv();
@@ -65,11 +71,7 @@ public class IronCore {
             ClientCore.init(this.context);
             HookManager.get().init();
         }
-        if (this.processType == ProcessType.Server) {
-            ServiceCore.init(this.context);
-            LinkEncapsulation.init();
-        }
-
+        DaemonService.start(this.context);
     }
     public void doCreate() {
         if (isVirtualProcess()) {

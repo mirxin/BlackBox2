@@ -138,8 +138,6 @@ public class BlackBoxCore {
      */
     public void doAttachBaseContext(Context context) {
         this.context = context;
-        String processName = getProcessName(this.context);
-        ProcessCore.getInstance().init(context);
         processType = ProcessCore.getInstance().getProcessType();
     }
 
