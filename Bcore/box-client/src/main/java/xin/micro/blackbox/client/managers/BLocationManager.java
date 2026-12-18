@@ -40,7 +40,9 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         return ServicesNames.LOCATION_MANAGER;
     }
 
-    /** Whether the current guest app has fake location enabled. */
+    /**
+     * Whether the current guest app has fake location enabled.
+     */
     public static boolean isFakeLocationEnable() {
         return get().getPattern(BClient.getUserId(), BClient.getVPackageName()) != CLOSE_MODE;
     }

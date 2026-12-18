@@ -111,7 +111,7 @@ static void name_list_assign(box_name_list_t *dst, const box_name_list_t *src) {
         return;
     }
     box_name_list_clear(dst);
-    (void)box_name_list_copy(dst, src);
+    (void) box_name_list_copy(dst, src);
 }
 
 // C: 等价于旧的 `dst = src`（Config::LibrarySets 的默认拷贝赋值：四个标志 + 四份表）。
@@ -185,7 +185,7 @@ static bool clients_push_locked(link_service_state_t *s, const link_service_clie
     if (s->client_count == s->client_capacity) {
         const size_t next = s->client_capacity == 0 ? 8 : s->client_capacity * 2;
         link_service_client_t *slots =
-                (link_service_client_t *)realloc(s->clients, next * sizeof(*slots));
+                (link_service_client_t *) realloc(s->clients, next * sizeof(*slots));
         if (slots == NULL) {
             LOGW("link: out of memory growing the registry");
             return false;
@@ -233,7 +233,7 @@ static bool resolve_client_by_vpid(int32_t vpid, box_link_client_info_t *info,
 
 // 扫描已注册表里第一条匹配的 pid（仅用于按 pid 回退时判断重复注册）。
 static bool is_registered_pid(int32_t pid, void *context) {
-    (void)context;
+    (void) context;
     link_service_state_t *s = state();
     pthread_mutex_lock(&s->mutex);
     const bool found = find_client_locked(s, pid) != NULL;
@@ -508,7 +508,7 @@ static bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data,
     if (size > BOX_LINK_INLINE_LIMIT && !can_use_region) {
         if (size > BOX_LINK_MAX_PAYLOAD) {
             LOGW("link: payload of %zu bytes exceeds the limit (%zu)", size,
-                 (size_t)BOX_LINK_MAX_PAYLOAD);
+                 (size_t) BOX_LINK_MAX_PAYLOAD);
             return false;
         }
         // 建不起共享内存：退回全内联，功能不受影响。
@@ -541,7 +541,7 @@ static bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data,
     box_wire_write_i32(&writer, function_id);
     box_wire_write_i32(&writer, used_region ? 1 : 0);
     if (used_region) {
-        box_wire_write_i32(&writer, (int32_t)size);
+        box_wire_write_i32(&writer, (int32_t) size);
     } else {
         box_wire_write_bytes(&writer, data, size);
     }
@@ -568,7 +568,7 @@ static bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data,
         if (reply_region != 0) {
             int32_t length = 0;
             if (!box_wire_read_i32(&reader, &length) || length < 0 ||
-                (size_t)length > BOX_LINK_MAX_PAYLOAD) {
+                (size_t) length > BOX_LINK_MAX_PAYLOAD) {
                 goto done;
             }
             bool matched = false;
@@ -577,7 +577,7 @@ static bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data,
             link_service_client_t *client = find_client_locked(s, pid);
             if (client != NULL) {
                 matched = box_link_shm_read_record(client->inbox, &payload) &&
-                          payload.size == (size_t)length;
+                          payload.size == (size_t) length;
             }
             pthread_mutex_unlock(&s->region_mutex);
             pthread_mutex_unlock(&s->mutex);
@@ -597,7 +597,7 @@ static bool invoke_client(int32_t pid, int32_t function_id, const uint8_t *data,
     }
     result = true;
 
-done:
+    done:
     box_buf_free(&payload);
     box_buf_free(&reply_body);
     return result;
@@ -618,7 +618,7 @@ static bool attach_locked(link_service_state_t *s, const box_link_client_info_t 
         remote_config_copy(&existing->config, config);
         return true;
     }
-    if (s->client_count >= (size_t)BOX_LINK_MAX_REGISTERED_CLIENTS) {
+    if (s->client_count >= (size_t) BOX_LINK_MAX_REGISTERED_CLIENTS) {
         return false;
     }
     link_service_client_t client;
@@ -743,7 +743,7 @@ static bool handle_register(int32_t peer_pid, const uint8_t *body, size_t size,
 
     if (reject_full) {
         LOGW("link: the registry is full (%zu clients); rejecting pid=%d",
-             (size_t)BOX_LINK_MAX_REGISTERED_CLIENTS, peer_pid);
+             (size_t) BOX_LINK_MAX_REGISTERED_CLIENTS, peer_pid);
         reply_with_code(reply, BOX_LINK_ERR_TOO_LARGE);
         box_config_library_sets_free(&sets);
         return true;
@@ -818,7 +818,7 @@ static bool handle_invoke(int32_t peer_pid, const uint8_t *body, size_t size,
     if (use_region != 0) {
         int32_t length = 0;
         if (!box_wire_read_i32(&reader, &length) || length < 0 ||
-            (size_t)length > BOX_LINK_MAX_PAYLOAD) {
+            (size_t) length > BOX_LINK_MAX_PAYLOAD) {
             goto done_unhandled;
         }
         bool found = false;
@@ -827,7 +827,7 @@ static bool handle_invoke(int32_t peer_pid, const uint8_t *body, size_t size,
         link_service_client_t *client = find_client_locked(s, peer_pid);
         if (client != NULL) {
             found = box_link_shm_read_record(client->inbox, &payload) &&
-                    payload.size == (size_t)length;
+                    payload.size == (size_t) length;
         }
         pthread_mutex_unlock(&s->region_mutex);
         pthread_mutex_unlock(&s->mutex);
@@ -862,10 +862,10 @@ static bool handle_invoke(int32_t peer_pid, const uint8_t *body, size_t size,
     box_wire_write_i32(&writer, BOX_LINK_OK);
     if (reply_region) {
         box_wire_write_i32(&writer, 1);
-        box_wire_write_i32(&writer, (int32_t)result.size);
+        box_wire_write_i32(&writer, (int32_t) result.size);
     } else if (result.size > BOX_LINK_MAX_PAYLOAD) {
         LOGW("link: handler %d produced %zu bytes (limit %zu); rejected", function_id,
-             result.size, (size_t)BOX_LINK_MAX_PAYLOAD);
+             result.size, (size_t) BOX_LINK_MAX_PAYLOAD);
         goto done_unhandled;
     } else {
         box_wire_write_i32(&writer, 0);
@@ -874,7 +874,7 @@ static bool handle_invoke(int32_t peer_pid, const uint8_t *body, size_t size,
     reply_take_writer(reply, &writer);
     handled = true;
 
-done_unhandled:
+    done_unhandled:
     box_buf_free(&result);
     box_buf_free(&payload);
     box_wire_writer_free(&writer);
@@ -921,7 +921,7 @@ static void link_service_peer_gone(int32_t pid) {
             if (removed_count == removed_capacity) {
                 const size_t next = removed_capacity == 0 ? 4 : removed_capacity * 2;
                 link_service_client_t *slots =
-                        (link_service_client_t *)realloc(removed, next * sizeof(*slots));
+                        (link_service_client_t *) realloc(removed, next * sizeof(*slots));
                 if (slots == NULL) {
                     out_of_memory = true;
                     release_regions(client);
@@ -1035,7 +1035,7 @@ static size_t snapshot_pids_locked(link_service_state_t *s, int32_t **out_pids) 
     if (s->client_count == 0) {
         return 0;
     }
-    int32_t *pids = (int32_t *)malloc(s->client_count * sizeof(*pids));
+    int32_t *pids = (int32_t *) malloc(s->client_count * sizeof(*pids));
     if (pids == NULL) {
         LOGW("link: out of memory snapshotting %zu client pids", s->client_count);
         return 0;
@@ -1119,9 +1119,9 @@ size_t box_link_service_set_remote_config(const box_link_remote_config_t *config
     s->has_fallback_config = true;
     use_resolver = s->config_resolver != NULL;
     if (s->client_count > 0) {
-        snapshot_pids = (int32_t *)malloc(s->client_count * sizeof(*snapshot_pids));
+        snapshot_pids = (int32_t *) malloc(s->client_count * sizeof(*snapshot_pids));
         snapshot_infos =
-                (box_link_client_info_t *)malloc(s->client_count * sizeof(*snapshot_infos));
+                (box_link_client_info_t *) malloc(s->client_count * sizeof(*snapshot_infos));
         if (snapshot_pids == NULL || snapshot_infos == NULL) {
             free(snapshot_pids);
             free(snapshot_infos);
@@ -1142,7 +1142,7 @@ size_t box_link_service_set_remote_config(const box_link_remote_config_t *config
     size_t target_count = 0;
     link_service_config_target_t *targets = NULL;
     if (snapshot_count > 0) {
-        targets = (link_service_config_target_t *)malloc(snapshot_count * sizeof(*targets));
+        targets = (link_service_config_target_t *) malloc(snapshot_count * sizeof(*targets));
         if (targets == NULL) {
             LOGW("link: out of memory building the config push list");
             free(snapshot_pids);
@@ -1192,7 +1192,7 @@ size_t box_link_service_quit(int32_t pid) {
     size_t target_count = 0;
     pthread_mutex_lock(&s->mutex);
     if (s->client_count > 0) {
-        targets = (int32_t *)malloc(s->client_count * sizeof(*targets));
+        targets = (int32_t *) malloc(s->client_count * sizeof(*targets));
         if (targets == NULL) {
             LOGW("link: out of memory snapshotting %zu clients for the quit broadcast",
                  s->client_count);

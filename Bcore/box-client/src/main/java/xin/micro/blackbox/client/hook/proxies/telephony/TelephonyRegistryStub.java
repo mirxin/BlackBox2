@@ -23,9 +23,13 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
  */
 public final class TelephonyRegistryStub {
     private static final String TAG = "TelephonyRegistryStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.ITelephonyRegistry";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "telephony.registry";
 
     private TelephonyRegistryStub() {
@@ -49,7 +53,9 @@ public final class TelephonyRegistryStub {
         }
     }
 
-    /** 把 args 里所有匹配虚拟包名的 String 替换成宿主包名，绕过 system_server 的 UID 校验。 */
+    /**
+     * 把 args 里所有匹配虚拟包名的 String 替换成宿主包名，绕过 system_server 的 UID 校验。
+     */
     static void replacePackageInArgs(Object[] args) {
         if (args == null) {
             return;
@@ -83,6 +89,15 @@ public final class TelephonyRegistryStub {
             this.methodName = methodName;
         }
 
+        private static boolean mentionsVirtualPackage(Object[] args) {
+            for (Object arg : args) {
+                if (arg instanceof String && isVirtualPackage((String) arg)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         @Override
         protected Object beforeHook(Object[] args) {
             intercepted.remove();
@@ -103,15 +118,6 @@ public final class TelephonyRegistryStub {
             final Boolean hit = intercepted.get();
             intercepted.remove();
             return Boolean.TRUE.equals(hit);
-        }
-
-        private static boolean mentionsVirtualPackage(Object[] args) {
-            for (Object arg : args) {
-                if (arg instanceof String && isVirtualPackage((String) arg)) {
-                    return true;
-                }
-            }
-            return false;
         }
     }
 }

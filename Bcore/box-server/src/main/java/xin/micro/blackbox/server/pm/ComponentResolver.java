@@ -56,6 +56,13 @@ public class ComponentResolver {
     public ComponentResolver() {
     }
 
+    private static String packageNameOf(BPackage.Provider provider) {
+        if (provider == null || provider.getComponentName() == null) {
+            return "?";
+        }
+        return provider.getComponentName().getPackageName();
+    }
+
     void addAllComponents(BPackage pkg) {
         final ArrayList<BPackage.ActivityIntentInfo> newIntents = new ArrayList<>();
         synchronized (lock) {
@@ -151,13 +158,6 @@ public class ComponentResolver {
                 }
             }
         }
-    }
-
-    private static String packageNameOf(BPackage.Provider provider) {
-        if (provider == null || provider.getComponentName() == null) {
-            return "?";
-        }
-        return provider.getComponentName().getPackageName();
     }
 
     private void addReceiversLocked(BPackage pkg) {
@@ -318,13 +318,17 @@ public class ComponentResolver {
 
     private static final class ServiceIntentResolver extends IntentResolver<BPackage.ServiceIntentInfo, ResolveInfo> {
 
+        // Keys are String (activity class name), values are Activity.
+        private final ArrayMap<ComponentName, BPackage.Service> services = new ArrayMap<>();
+        private long flags;
+
         @Override
-        public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,boolean defaultOnly, int userId) {
+        public List<ResolveInfo> queryIntent(Intent intent, String resolvedType, boolean defaultOnly, int userId) {
             flags = defaultOnly ? PackageManager.MATCH_DEFAULT_ONLY : 0;
             return super.queryIntent(intent, resolvedType, defaultOnly, userId);
         }
 
-        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags,int userId) {
+        List<ResolveInfo> queryIntent(Intent intent, String resolvedType, long flags, int userId) {
             this.flags = flags;
             return super.queryIntent(intent, resolvedType,
                     (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0,
@@ -387,7 +391,7 @@ public class ComponentResolver {
 
         @Override
         protected ResolveInfo newResult(BPackage.ServiceIntentInfo filter, int match, int userId) {
-            final BPackage.ServiceIntentInfo info = (BPackage.ServiceIntentInfo) filter;
+            final BPackage.ServiceIntentInfo info = filter;
             final BPackage.Service service = info.service;
             BPackageSettings ps = (BPackageSettings) service.owner.extras;
             if (ps == null) {
@@ -409,14 +413,15 @@ public class ComponentResolver {
             res.icon = info.icon;
             return res;
         }
-
-        // Keys are String (activity class name), values are Activity.
-        private final ArrayMap<ComponentName, BPackage.Service> services = new ArrayMap<>();
-        private long flags;
     }
 
 
     private static final class ActivityIntentResolver extends IntentResolver<BPackage.ActivityIntentInfo, ResolveInfo> {
+
+        // Keys are String (activity class name), values are Activity.
+        private final ArrayMap<ComponentName, BPackage.Activity> activities =
+                new ArrayMap<>();
+        private long flags;
 
         @Override
         public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,
@@ -515,15 +520,13 @@ public class ComponentResolver {
             res.icon = info.icon;
             return res;
         }
-
-        // Keys are String (activity class name), values are Activity.
-        private final ArrayMap<ComponentName, BPackage.Activity> activities =
-                new ArrayMap<>();
-        private long flags;
     }
 
     private static final class ProviderIntentResolver
             extends IntentResolver<BPackage.ProviderIntentInfo, ResolveInfo> {
+        private final ArrayMap<ComponentName, BPackage.Provider> providers = new ArrayMap<>();
+        private long flags;
+
         @Override
         public List<ResolveInfo> queryIntent(Intent intent, String resolvedType,
                                              boolean defaultOnly, int userId) {
@@ -631,8 +634,5 @@ public class ComponentResolver {
             res.icon = info.icon;
             return res;
         }
-
-        private final ArrayMap<ComponentName, BPackage.Provider> providers = new ArrayMap<>();
-        private long flags;
     }
 }

@@ -19,13 +19,17 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public final class ContextHubServiceStub {
     private static final String TAG = "ContextHubServiceStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.hardware.location.IContextHubService";
 
     private ContextHubServiceStub() {
     }
 
-    /** service 名随版本变化：O 起是 {@code contexthub}，更早是 {@code contexthub_service}。 */
+    /**
+     * service 名随版本变化：O 起是 {@code contexthub}，更早是 {@code contexthub_service}。
+     */
     private static String serviceName() {
         return BuildCompat.isOreo() ? "contexthub" : "contexthub_service";
     }

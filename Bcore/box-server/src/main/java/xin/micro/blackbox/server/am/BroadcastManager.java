@@ -40,188 +40,187 @@ import xin.micro.blackbox.utils.Slog;
  * </ul>
  */
 public class BroadcastManager implements PackageMonitor {
-  public static final String TAG = "BroadcastManager";
+    public static final String TAG = "BroadcastManager";
 
-  public static final int TIMEOUT = 9000;
+    public static final int TIMEOUT = 9000;
 
-  public static final int MSG_TIME_OUT = 1;
+    public static final int MSG_TIME_OUT = 1;
+    public static final String ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED";
+    public static final String ACTION_CHECKIN_NOW = "com.google.android.gms.permission.CHECKIN_NOW";
+    public static final String ACTION_CHECKIN_NOW_SERVER = "android.server.checkin.CHECKIN_NOW";
+    public static final String ACTION_MODE_CHANGED = "android.location.MODE_CHANGED";
+    public static final String ACTION_PROVIDERS_CHANGED = "android.location.PROVIDERS_CHANGED";
+    public static final String ACTION_SIM_STATE_CHANGED = "android.intent.action.SIM_STATE_CHANGED";
+    private static final Set<String> SYSTEM_ACTIONS = new HashSet<>();
+    private static volatile BroadcastManager broadcastManager;
 
-  private static volatile BroadcastManager broadcastManager;
+    static {
+        SYSTEM_ACTIONS.add("android.accounts.LOGIN_ACCOUNTS_CHANGED");
+        SYSTEM_ACTIONS.add(ACTION_BOOT_COMPLETED);
+        SYSTEM_ACTIONS.add(ACTION_CHECKIN_NOW);
+        SYSTEM_ACTIONS.add(ACTION_CHECKIN_NOW_SERVER);
+        SYSTEM_ACTIONS.add(ACTION_MODE_CHANGED);
+        SYSTEM_ACTIONS.add(ACTION_PROVIDERS_CHANGED);
+        SYSTEM_ACTIONS.add(ACTION_SIM_STATE_CHANGED);
+    }
 
-  public static final String ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED";
-  public static final String ACTION_CHECKIN_NOW = "com.google.android.gms.permission.CHECKIN_NOW";
-  public static final String ACTION_CHECKIN_NOW_SERVER = "android.server.checkin.CHECKIN_NOW";
-  public static final String ACTION_MODE_CHANGED = "android.location.MODE_CHANGED";
-  public static final String ACTION_PROVIDERS_CHANGED = "android.location.PROVIDERS_CHANGED";
-  public static final String ACTION_SIM_STATE_CHANGED = "android.intent.action.SIM_STATE_CHANGED";
-  private static final Set<String> SYSTEM_ACTIONS = new HashSet<>();
+    private final BActivityManagerService ams;
+    private final BPackageManagerService pms;
+    /**
+     * 包名 → 已注册到宿主的接收器。所有读写都要持有它自身的锁。
+     */
+    private final Map<String, List<BroadcastReceiver>> receivers = new HashMap<>();
+    private final Map<String, PendingResultData> receiversData = new HashMap<>();
+    private final Handler handler =
+            new Handler(Looper.getMainLooper()) {
+                @Override
+                public void handleMessage(Message msg) {
+                    super.handleMessage(msg);
+                    if (msg.what == MSG_TIME_OUT) {
+                        try {
+                            PendingResultData data = (PendingResultData) msg.obj;
+                            data.build().finish();
+                            Slog.d(TAG, "Timeout Receiver: " + data);
+                        } catch (Throwable ignore) {
+                        }
+                    }
+                }
+            };
 
-  private final BActivityManagerService ams;
-  private final BPackageManagerService pms;
-  /** 包名 → 已注册到宿主的接收器。所有读写都要持有它自身的锁。 */
-  private final Map<String, List<BroadcastReceiver>> receivers = new HashMap<>();
-  private final Map<String, PendingResultData> receiversData = new HashMap<>();
+    private BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
+        this.ams = ams;
+        this.pms = pms;
+    }
 
-  static {
-    SYSTEM_ACTIONS.add("android.accounts.LOGIN_ACCOUNTS_CHANGED");
-    SYSTEM_ACTIONS.add(ACTION_BOOT_COMPLETED);
-    SYSTEM_ACTIONS.add(ACTION_CHECKIN_NOW);
-    SYSTEM_ACTIONS.add(ACTION_CHECKIN_NOW_SERVER);
-    SYSTEM_ACTIONS.add(ACTION_MODE_CHANGED);
-    SYSTEM_ACTIONS.add(ACTION_PROVIDERS_CHANGED);
-    SYSTEM_ACTIONS.add(ACTION_SIM_STATE_CHANGED);
-  }
-
-  private final Handler handler =
-      new Handler(Looper.getMainLooper()) {
-        @Override
-        public void handleMessage(Message msg) {
-          super.handleMessage(msg);
-          if (msg.what == MSG_TIME_OUT) {
-            try {
-              PendingResultData data = (PendingResultData) msg.obj;
-              data.build().finish();
-              Slog.d(TAG, "Timeout Receiver: " + data);
-            } catch (Throwable ignore) {
-            }
-          }
-        }
-      };
-
-  private BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
-    this.ams = ams;
-    this.pms = pms;
-  }
-
-  public static BroadcastManager startSystem(
-      BActivityManagerService ams, BPackageManagerService pms) {
-    BroadcastManager manager = broadcastManager;
-    if (manager == null) {
-      synchronized (BroadcastManager.class) {
-        manager = broadcastManager;
+    public static BroadcastManager startSystem(
+            BActivityManagerService ams, BPackageManagerService pms) {
+        BroadcastManager manager = broadcastManager;
         if (manager == null) {
-          manager = new BroadcastManager(ams, pms);
-          broadcastManager = manager;
-        }
-      }
-    }
-    return manager;
-  }
-
-  public void startup() {
-    pms.addPackageMonitor(this);
-    for (BPackageSettings bPackageSetting : pms.getBPackageSettings()) {
-      registerPackage(bPackageSetting.pkg);
-    }
-  }
-
-  public static boolean isBlackAction(String str) {
-    return SYSTEM_ACTIONS.contains(str);
-  }
-
-  public static String proxySystemAction(String str) {
-    return "fake.black." + str;
-  }
-
-  /**
-   * 注册一个虚拟包声明的全部静态接收器。{@code Context.registerReceiver} 是跨进程调用，
-   * 一律放在 {@code receivers} 锁外，避免 system_server 回调时把注册流程整体卡住。
-   */
-  private void registerPackage(BPackage bPackage) {
-    for (BPackage.Activity receiver : bPackage.receivers) {
-      for (BPackage.ActivityIntentInfo intent : receiver.intents) {
-        // 新增功能1：类型转换获取IntentFilter
-        BPackage.IntentInfo intentInfo = (BPackage.IntentInfo) intent;
-        IntentFilter intentFilter = intentInfo.intentFilter;
-        // 新增功能2：黑名单Action处理
-        if (intentFilter != null) {
-          int countActions = intentFilter.countActions();
-          for (int i = 0; i < countActions; i++) {
-            String action = intentFilter.getAction(i);
-            if (isBlackAction(action)) {
-              intentFilter.addAction(proxySystemAction(action));
+            synchronized (BroadcastManager.class) {
+                manager = broadcastManager;
+                if (manager == null) {
+                    manager = new BroadcastManager(ams, pms);
+                    broadcastManager = manager;
+                }
             }
-          }
         }
-        StubBroadcastReceiver stubBroadcastReceiver = new StubBroadcastReceiver();
-        registerReceiver(stubBroadcastReceiver, intentFilter);
-        addReceiver(bPackage.packageName, stubBroadcastReceiver);
-      }
+        return manager;
     }
-  }
 
-  @SuppressLint("UnspecifiedRegisterReceiverFlag")
-  private static void registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
-    Context context = ServiceCore.getInstance().getContext();
-    if (Build.VERSION.SDK_INT >= 33) {
-      context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-    } else {
-      context.registerReceiver(receiver, filter);
+    public static boolean isBlackAction(String str) {
+        return SYSTEM_ACTIONS.contains(str);
     }
-  }
 
-  private void addReceiver(String packageName, BroadcastReceiver receiver) {
-    synchronized (receivers) {
-      List<BroadcastReceiver> broadcastReceivers = receivers.get(packageName);
-      if (broadcastReceivers == null) {
-        broadcastReceivers = new ArrayList<>();
-        receivers.put(packageName, broadcastReceivers);
-      }
-      broadcastReceivers.add(receiver);
+    public static String proxySystemAction(String str) {
+        return "fake.black." + str;
     }
-  }
 
-  public void sendBroadcast(PendingResultData pendingResultData) {
-    synchronized (receiversData) {
-      // Slog.d(TAG, "sendBroadcast: " + pendingResultData);
-      receiversData.put(pendingResultData.bToken, pendingResultData);
-      Message obtain = Message.obtain(handler, MSG_TIME_OUT, pendingResultData);
-      handler.sendMessageDelayed(obtain, TIMEOUT);
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private static void registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        Context context = ServiceCore.getInstance().getContext();
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            context.registerReceiver(receiver, filter);
+        }
     }
-  }
 
-  public void finishBroadcast(PendingResultData data) {
-    PendingResultData pending;
-    synchronized (receiversData) {
-      // Slog.d(TAG, "finishBroadcast: " + data);
-      pending = receiversData.remove(data.bToken);
+    public void startup() {
+        pms.addPackageMonitor(this);
+        for (BPackageSettings bPackageSetting : pms.getBPackageSettings()) {
+            registerPackage(bPackageSetting.pkg);
+        }
     }
-    if (pending != null) {
-      // 漏掉 removeMessages 这条路径时，超时消息会真的触发，把已经 finish 的 receiver 再 finish 一次。
-      handler.removeMessages(MSG_TIME_OUT, pending);
-    }
-  }
 
-  @Override
-  public void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
-    if (!removeApp) {
-      return;
+    /**
+     * 注册一个虚拟包声明的全部静态接收器。{@code Context.registerReceiver} 是跨进程调用，
+     * 一律放在 {@code receivers} 锁外，避免 system_server 回调时把注册流程整体卡住。
+     */
+    private void registerPackage(BPackage bPackage) {
+        for (BPackage.Activity receiver : bPackage.receivers) {
+            for (BPackage.ActivityIntentInfo intent : receiver.intents) {
+                // 新增功能1：类型转换获取IntentFilter
+                BPackage.IntentInfo intentInfo = (BPackage.IntentInfo) intent;
+                IntentFilter intentFilter = intentInfo.intentFilter;
+                // 新增功能2：黑名单Action处理
+                if (intentFilter != null) {
+                    int countActions = intentFilter.countActions();
+                    for (int i = 0; i < countActions; i++) {
+                        String action = intentFilter.getAction(i);
+                        if (isBlackAction(action)) {
+                            intentFilter.addAction(proxySystemAction(action));
+                        }
+                    }
+                }
+                StubBroadcastReceiver stubBroadcastReceiver = new StubBroadcastReceiver();
+                registerReceiver(stubBroadcastReceiver, intentFilter);
+                addReceiver(bPackage.packageName, stubBroadcastReceiver);
+            }
+        }
     }
-    List<BroadcastReceiver> broadcastReceivers;
-    synchronized (receivers) {
-      broadcastReceivers = receivers.remove(packageName);
-    }
-    if (broadcastReceivers == null) {
-      return;
-    }
-    Slog.d(TAG, "unregisterReceiver Package: " + packageName + ", size: " + broadcastReceivers.size());
-    Context context = ServiceCore.getInstance().getContext();
-    for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
-      try {
-        context.unregisterReceiver(broadcastReceiver);
-      } catch (Throwable ignored) {
-      }
-    }
-  }
 
-  @Override
-  public void onPackageInstalled(String packageName, int userId) {
-    synchronized (receivers) {
-      receivers.remove(packageName);
+    private void addReceiver(String packageName, BroadcastReceiver receiver) {
+        synchronized (receivers) {
+            List<BroadcastReceiver> broadcastReceivers = receivers.get(packageName);
+            if (broadcastReceivers == null) {
+                broadcastReceivers = new ArrayList<>();
+                receivers.put(packageName, broadcastReceivers);
+            }
+            broadcastReceivers.add(receiver);
+        }
     }
-    BPackageSettings bPackageSetting = pms.getBPackageSetting(packageName);
-    if (bPackageSetting != null) {
-      registerPackage(bPackageSetting.pkg);
+
+    public void sendBroadcast(PendingResultData pendingResultData) {
+        synchronized (receiversData) {
+            // Slog.d(TAG, "sendBroadcast: " + pendingResultData);
+            receiversData.put(pendingResultData.bToken, pendingResultData);
+            Message obtain = Message.obtain(handler, MSG_TIME_OUT, pendingResultData);
+            handler.sendMessageDelayed(obtain, TIMEOUT);
+        }
     }
-  }
+
+    public void finishBroadcast(PendingResultData data) {
+        PendingResultData pending;
+        synchronized (receiversData) {
+            // Slog.d(TAG, "finishBroadcast: " + data);
+            pending = receiversData.remove(data.bToken);
+        }
+        if (pending != null) {
+            // 漏掉 removeMessages 这条路径时，超时消息会真的触发，把已经 finish 的 receiver 再 finish 一次。
+            handler.removeMessages(MSG_TIME_OUT, pending);
+        }
+    }
+
+    @Override
+    public void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
+        if (!removeApp) {
+            return;
+        }
+        List<BroadcastReceiver> broadcastReceivers;
+        synchronized (receivers) {
+            broadcastReceivers = receivers.remove(packageName);
+        }
+        if (broadcastReceivers == null) {
+            return;
+        }
+        Slog.d(TAG, "unregisterReceiver Package: " + packageName + ", size: " + broadcastReceivers.size());
+        Context context = ServiceCore.getInstance().getContext();
+        for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
+            try {
+                context.unregisterReceiver(broadcastReceiver);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void onPackageInstalled(String packageName, int userId) {
+        synchronized (receivers) {
+            receivers.remove(packageName);
+        }
+        BPackageSettings bPackageSetting = pms.getBPackageSetting(packageName);
+        if (bPackageSetting != null) {
+            registerPackage(bPackageSetting.pkg);
+        }
+    }
 }

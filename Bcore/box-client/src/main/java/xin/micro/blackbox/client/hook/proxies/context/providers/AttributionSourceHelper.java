@@ -41,7 +41,9 @@ final class AttributionSourceHelper {
     private AttributionSourceHelper() {
     }
 
-    /** 宿主包名；拿不到时返回 null（调用方应保持原值）。 */
+    /**
+     * 宿主包名；拿不到时返回 null（调用方应保持原值）。
+     */
     static String hostPackageName() {
         try {
             return ClientCore.getInstance().getHostPackageName();
@@ -63,7 +65,9 @@ final class AttributionSourceHelper {
         return sourceCtor.newInstance(state);
     }
 
-    /** 把 {@code source} 的 uid / packageName（含 {@code next} 链）改成宿主身份。 */
+    /**
+     * 把 {@code source} 的 uid / packageName（含 {@code next} 链）改成宿主身份。
+     */
     static void rewriteAttributionSource(Object source, String hostPackageName) {
         if (source == null) {
             return;
@@ -77,7 +81,9 @@ final class AttributionSourceHelper {
         }
     }
 
-    /** 递归改写 {@code AttributionSourceState}（{@code next} 在 framework 里是数组）。 */
+    /**
+     * 递归改写 {@code AttributionSourceState}（{@code next} 在 framework 里是数组）。
+     */
     private static void rewriteState(Object state, String hostPackageName) {
         if (state == null) {
             return;

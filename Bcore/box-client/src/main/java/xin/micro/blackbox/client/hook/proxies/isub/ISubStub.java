@@ -18,9 +18,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
  */
 public final class ISubStub {
     private static final String TAG = "ISubStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.ISub";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "isub";
 
     private ISubStub() {

@@ -22,7 +22,9 @@ public final class VirtualIdentity {
     private VirtualIdentity() {
     }
 
-    /** 64-bit Android ID rendered as the 16 lower-case hex characters the platform uses. */
+    /**
+     * 64-bit Android ID rendered as the 16 lower-case hex characters the platform uses.
+     */
     public static String androidId() {
         DeviceConfig config = DeviceConfig.get();
         if (config.hasAndroidId()) {

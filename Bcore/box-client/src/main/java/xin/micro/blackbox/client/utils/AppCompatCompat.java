@@ -30,7 +30,9 @@ public final class AppCompatCompat {
 
     private static final String TAG = "AppCompatCompat";
 
-    /** {@code android.app.PendingIntent.PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED} */
+    /**
+     * {@code android.app.PendingIntent.PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED}
+     */
     private static final long PENDING_INTENT_EXPLICIT_MUTABILITY_REQUIRED = 160794467L;
 
     private static final Set<Long> disabledChanges = Collections.synchronizedSet(new HashSet<>());

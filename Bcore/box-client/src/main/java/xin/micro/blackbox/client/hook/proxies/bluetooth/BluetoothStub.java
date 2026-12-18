@@ -36,8 +36,10 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
 public final class BluetoothStub {
     private static final String TAG = "BluetoothStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}：16 的 .aidl 不在 frameworks/base 标准路径，以 mirror 的
-     * {@code RefClass.load("android.bluetooth.IBluetooth")} 为准（运行期由 framework 类名反查）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}：16 的 .aidl 不在 frameworks/base 标准路径，以 mirror 的
+     * {@code RefClass.load("android.bluetooth.IBluetooth")} 为准（运行期由 framework 类名反查）。
+     */
     private static final String DESCRIPTOR = "android.bluetooth.IBluetooth";
 
     private static final String SERVICE = "bluetooth_manager";

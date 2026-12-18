@@ -74,9 +74,9 @@ public class MethodParameterUtils {
      * 的 userId。访客可以用 sendBroadcastAsUser(..., UserHandle) 指定别的用户（实测传的
      * 是 user 1），但真正执行这次 Binder 调用的进程永远属于宿主所在的 Android 用户，
      * 框架会直接拒绝：
-     *   Permission Denial: broadcast from <host> asks to run as user 1 but is calling
-     *   from uid u0a205; this requires INTERACT_ACROSS_USERS_FULL or
-     *   android.permission.INTERACT_ACROSS_USERS
+     * Permission Denial: broadcast from <host> asks to run as user 1 but is calling
+     * from uid u0a205; this requires INTERACT_ACROSS_USERS_FULL or
+     * android.permission.INTERACT_ACROSS_USERS
      * 于是每次广播都抛 SecurityException，访客随即重试，日志被 1ms 一条的堆栈刷满。
      * 这里统一收敛到宿主用户：虚拟化里的访客本来就不该有能力跨用户。
      */

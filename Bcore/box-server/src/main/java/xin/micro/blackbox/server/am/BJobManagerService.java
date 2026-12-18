@@ -59,6 +59,25 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         return service;
     }
 
+    private static ComponentName toStubService(ProcessRecord processRecord) {
+        return new ComponentName(
+                ServiceCore.getInstance().getHostPackageName(),
+                StubManifest.getStubJobService(processRecord.vpid));
+    }
+
+    private static JobScheduler getJobScheduler() {
+        return (JobScheduler) ServiceCore.getInstance().getContext()
+                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
+    }
+
+    private static String formatKey(String processName, int jobId) {
+        return processName + "_" + jobId;
+    }
+
+    private static boolean matchesProcess(String key, String processName) {
+        return key.startsWith(processName + "_");
+    }
+
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
         if (info == null) {
@@ -225,17 +244,6 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         return scheduler.enqueue(info, workItem);
     }
 
-    private static ComponentName toStubService(ProcessRecord processRecord) {
-        return new ComponentName(
-                ServiceCore.getInstance().getHostPackageName(),
-                StubManifest.getStubJobService(processRecord.vpid));
-    }
-
-    private static JobScheduler getJobScheduler() {
-        return (JobScheduler) ServiceCore.getInstance().getContext()
-                .getSystemService(Context.JOB_SCHEDULER_SERVICE);
-    }
-
     /**
      * 把记录里被改写成 host stub 的 service 还原成 vapp 的原始组件。调用方需持有 {@link #jobLock}。
      */
@@ -301,14 +309,6 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             }
         }
         return jobId;
-    }
-
-    private static String formatKey(String processName, int jobId) {
-        return processName + "_" + jobId;
-    }
-
-    private static boolean matchesProcess(String key, String processName) {
-        return key.startsWith(processName + "_");
     }
 
     @Override

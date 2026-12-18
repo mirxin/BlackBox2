@@ -66,8 +66,18 @@ import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
 public final class PackageManagerStub {
     private static final String TAG = "PackageManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，必须与生成代码里的常量逐字一致。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，必须与生成代码里的常量逐字一致。
+     */
     private static final String DESCRIPTOR = "android.content.pm.IPackageManager";
+    private static final Map<String, Method> realMethods = new HashMap<>();
+    /**
+     * 真实 {@code IPackageManager}（{@code $Stub$Proxy}）。按 binder 换代失效。
+     */
+    private static volatile IBinder realBinder;
+
+    // ---------------------------------------------------------------- 分组登记
+    private static volatile Object realProxy;
 
     private PackageManagerStub() {
     }
@@ -104,9 +114,9 @@ public final class PackageManagerStub {
         }
     }
 
-    // ---------------------------------------------------------------- 分组登记
-
-    /** 「先问虚拟包，没有就交给真实 PMS」这一族。 */
+    /**
+     * 「先问虚拟包，没有就交给真实 PMS」这一族。
+     */
     private static void bindQueryHooks(Map<String, BinderMethodHook> hooks) {
         hooks.put("getPackageInfo", new PackageInfoHook());
         hooks.put("getPackageInfoVersioned", new VersionedPackageInfoHook());
@@ -193,7 +203,11 @@ public final class PackageManagerStub {
         hooks.put("checkUidPermission", new AllFilesAccessPermissionHook());
     }
 
-    /** 「包名 / uid / 组件名 → 宿主」这一族。 */
+    // ---------------------------------------------------------------- 通用 hook 基类
+
+    /**
+     * 「包名 / uid / 组件名 → 宿主」这一族。
+     */
     private static void bindRewriteHooks(Map<String, BinderMethodHook> hooks) {
         // uid → 包名反查：QQ/MSF 收到 binder 调用后会用 Binder.getCallingUid() 反查包名判断
         // 「是不是本应用发的」，查到宿主包名就丢弃请求
@@ -216,7 +230,9 @@ public final class PackageManagerStub {
         hooks.put("getInstallSourceInfo", new InstallSourceInfoHook());
     }
 
-    /** 「装着的应用列表 / 能匹配 Intent 的组件」这一族：虚拟 + 真实合并。 */
+    /**
+     * 「装着的应用列表 / 能匹配 Intent 的组件」这一族：虚拟 + 真实合并。
+     */
     private static void bindEnumerationHooks(Map<String, BinderMethodHook> hooks) {
         hooks.put("getInstalledPackages", new InstalledListHook(true));
         hooks.put("getInstalledApplications", new InstalledListHook(false));
@@ -238,8 +254,291 @@ public final class PackageManagerStub {
         hooks.put("checkUidSignatures", new CheckUidSignaturesHook());
     }
 
-    // ---------------------------------------------------------------- 通用 hook 基类
+    /**
+     * 在 hook 里再问一次<b>真实</b> PMS。
+     *
+     * <p>能这么做的原因是 native 侧的重入守卫：本次事务的描述符已经在本线程的「处理中」
+     * 表里（{@code g_active}），因此这次嵌套 {@code transact} 会被直接转给系统服务，
+     * 不会再回到 Java 的 hook 表里 —— 否则就是无限递归。</p>
+     *
+     * <p>失败返回 {@code null}，调用方按「真实结果为空」处理。</p>
+     */
+    private static Object callReal(String methodName, Object... args) {
+        try {
+            return invokeReal(methodName, args);
+        } catch (Throwable t) {
+            Log.w(TAG, "nested real call " + methodName + " failed", t);
+            return null;
+        }
+    }
 
+    private static Object invokeReal(String methodName, Object[] args) throws Throwable {
+        final Object proxy = realPackageManager();
+        final Method method = realMethod(methodName, args.length);
+        if (proxy == null || method == null) {
+            throw new IllegalStateException("no real IPackageManager for " + methodName);
+        }
+        try {
+            return method.invoke(proxy, args);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            throw cause != null ? cause : e;
+        }
+    }
+
+    private static Object realPackageManager() {
+        IBinder binder = ServiceManager.getService.call("package");
+        if (binder == null) {
+            return null;
+        }
+        if (binder != realBinder) {
+            Object proxy = IPackageManager.Stub.asInterface.call(binder);
+            if (proxy == null) {
+                return null;
+            }
+            realBinder = binder;
+            realProxy = proxy;
+        }
+        return realProxy;
+    }
+
+    // ---------------------------------------------------------------- 查询 hook
+
+    private static Method realMethod(String name, int argCount) {
+        final String key = name + '@' + argCount;
+        synchronized (realMethods) {
+            Method cached = realMethods.get(key);
+            if (cached != null) {
+                return cached;
+            }
+            Class<?> type = IPackageManager.TYPE;
+            if (type == null) {
+                return null;
+            }
+            for (Method method : type.getMethods()) {
+                if (method.getName().equals(name) && method.getParameterCount() == argCount) {
+                    method.setAccessible(true);
+                    realMethods.put(key, method);
+                    return method;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static boolean isOwnUid(Object[] args) {
+        if (args == null || args.length == 0 || !(args[0] instanceof Integer)) {
+            return false;
+        }
+        int uid = (Integer) args[0];
+        return uid == Process.myUid() || uid == BClient.getVuid();
+    }
+
+    /**
+     * 参数里是否出现了「装着」的虚拟包名 / 组件。
+     */
+    private static boolean mentionsVirtualPackage(Object[] args) {
+        if (args == null) {
+            return false;
+        }
+        for (Object arg : args) {
+            if (arg instanceof String) {
+                if (HookUtils.isVirtualPackage((String) arg)) {
+                    return true;
+                }
+            } else if (arg instanceof ComponentName) {
+                if (HookUtils.isVirtualPackage(((ComponentName) arg).getPackageName())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 「第一个装着的 String 参数」的下标；没有返回 -1。
+     */
+    private static int firstInstalledIndex(Object[] args) {
+        if (args == null) {
+            return -1;
+        }
+        for (int i = 0; i < args.length; i++) {
+            if (args[i] instanceof String
+                    && BPackageManager.get().isInstalled((String) args[i], BClient.getUserId())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Object argAt(Object[] args, int index) {
+        return args != null && index >= 0 && index < args.length ? args[index] : null;
+    }
+
+    private static String firstString(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (Object arg : args) {
+            if (arg instanceof String && !((String) arg).isEmpty()) {
+                return (String) arg;
+            }
+        }
+        return null;
+    }
+
+    private static Intent firstIntent(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (Object arg : args) {
+            if (arg instanceof Intent) {
+                return (Intent) arg;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 把 flags 参数（可能是 Integer 或 Long）统一成 long。
+     */
+    private static long flagsOf(Object arg) {
+        if (arg instanceof Long) {
+            return (Long) arg;
+        }
+        if (arg instanceof Integer) {
+            return ((Integer) arg).longValue();
+        }
+        return 0L;
+    }
+
+    private static int intOf(Object arg, int fallback) {
+        return arg instanceof Integer ? (Integer) arg : fallback;
+    }
+
+    /**
+     * {@code VersionedPackage.getPackageName()}（API 26+ 的公开方法）。
+     */
+    private static String versionedPackageName(Object versioned) {
+        try {
+            Object name = versioned.getClass().getMethod("getPackageName").invoke(versioned);
+            return name instanceof String ? (String) name : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * {@code VersionedPackage.getLongVersionCode()}；取不到返回 -1（表示「不校验版本」）。
+     */
+    private static long versionedPackageVersionCode(Object versioned) {
+        try {
+            Object code = versioned.getClass().getMethod("getLongVersionCode").invoke(versioned);
+            if (code instanceof Long) {
+                return (Long) code;
+            }
+            return -1L;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    // ---------------------------------------------------------------- uid / 组件状态
+
+    private static List<PackageInfo> virtualPackages(long flags) {
+        List<PackageInfo> list = BPackageManager.get().getInstalledPackages(flags,
+                BClient.getUserId());
+        return list != null ? list : Collections.<PackageInfo>emptyList();
+    }
+
+    private static List<ApplicationInfo> virtualApplications(long flags) {
+        List<ApplicationInfo> list = BPackageManager.get().getInstalledApplications(flags,
+                BClient.getUserId());
+        return list != null ? list : Collections.<ApplicationInfo>emptyList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> asObjectList(Object result) {
+        if (result instanceof List) {
+            return (List<Object>) result;
+        }
+        List<?> unwrapped = ParceledListSliceCompat.getList(result);
+        if (unwrapped != null) {
+            return (List<Object>) unwrapped;
+        }
+        return Collections.emptyList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<ResolveInfo> toResolveInfoList(Object result) {
+        if (result instanceof List) {
+            return (List<ResolveInfo>) result;
+        }
+        List<?> unwrapped = ParceledListSliceCompat.getList(result);
+        if (unwrapped != null) {
+            return (List<ResolveInfo>) unwrapped;
+        }
+        return null;
+    }
+
+    /**
+     * 列表项（{@code PackageInfo} / {@code ApplicationInfo}）的包名。
+     */
+    private static String packageNameOf(Object item) {
+        if (item instanceof PackageInfo) {
+            return ((PackageInfo) item).packageName;
+        }
+        if (item instanceof ApplicationInfo) {
+            return ((ApplicationInfo) item).packageName;
+        }
+        return null;
+    }
+
+    private static String componentKey(ResolveInfo info) {
+        if (info == null) {
+            return null;
+        }
+        if (info.activityInfo != null) {
+            return info.activityInfo.packageName + '/' + info.activityInfo.name;
+        }
+        if (info.serviceInfo != null) {
+            return info.serviceInfo.packageName + '/' + info.serviceInfo.name;
+        }
+        if (info.providerInfo != null) {
+            return info.providerInfo.packageName + '/' + info.providerInfo.name;
+        }
+        return null;
+    }
+
+    /**
+     * 虚拟包是否声明了全部给定权限。
+     */
+    private static boolean holdsAll(PackageInfo info, String[] permissions) {
+        if (permissions == null || permissions.length == 0) {
+            return true;
+        }
+        if (info.requestedPermissions == null) {
+            return false;
+        }
+        Set<String> requested = new LinkedHashSet<>();
+        Collections.addAll(requested, info.requestedPermissions);
+        for (String permission : permissions) {
+            if (permission != null && !requested.contains(permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- 列表 / 枚举
+
+    enum ComponentKind {
+        ACTIVITY, SERVICE, RECEIVER, PROVIDER
+    }
+
+    enum QueryKind {
+        ACTIVITIES, RECEIVERS, SERVICES, PROVIDERS
+    }
 
     /**
      * 「只对虚拟包生效」的固定返回值 hook。
@@ -358,7 +657,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** 「所有文件访问」在旧版 {@code IPackageManager} 上的放行。 */
+    /**
+     * 「所有文件访问」在旧版 {@code IPackageManager} 上的放行。
+     */
     static final class AllFilesAccessPermissionHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -370,7 +671,11 @@ public final class PackageManagerStub {
         }
     }
 
-    /** 虚拟包里装着 → 恒可用；否则交给真实 PMS。 */
+    // ---------------------------------------------------------------- 真实 PMS 调用
+
+    /**
+     * 虚拟包里装着 → 恒可用；否则交给真实 PMS。
+     */
     static final class VirtualAppAvailableHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -382,7 +687,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code canForwardTo(intent, resolvedType, sourceUserId, targetUserId)}：只允许同用户。 */
+    /**
+     * {@code canForwardTo(intent, resolvedType, sourceUserId, targetUserId)}：只允许同用户。
+     */
     static final class CanForwardToHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -393,8 +700,6 @@ public final class PackageManagerStub {
             return null;
         }
     }
-
-    // ---------------------------------------------------------------- 查询 hook
 
     static final class PackageInfoHook extends BinderMethodHook {
         @Override
@@ -454,7 +759,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** 四种组件级查询（{@code ComponentName} + flags + userId）。 */
+    /**
+     * 四种组件级查询（{@code ComponentName} + flags + userId）。
+     */
     static final class ComponentInfoHook extends BinderMethodHook {
         private final ComponentKind kind;
 
@@ -491,10 +798,6 @@ public final class PackageManagerStub {
         }
     }
 
-    enum ComponentKind {
-        ACTIVITY, SERVICE, RECEIVER, PROVIDER
-    }
-
     static final class ResolveIntentHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -510,6 +813,8 @@ public final class PackageManagerStub {
                     BClient.getUserId());
         }
     }
+
+    // ---------------------------------------------------------------- 静态辅助
 
     static final class ResolveServiceHook extends BinderMethodHook {
         @Override
@@ -591,8 +896,6 @@ public final class PackageManagerStub {
         }
     }
 
-    // ---------------------------------------------------------------- uid / 组件状态
-
     /**
      * {@code getPackagesForUid(uid)}：本进程 uid 与访客虚拟 uid 都回答
      * 「访客包名 + 宿主包名」。
@@ -619,7 +922,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code getNameForUid(uid)}：声明返回 {@code String}，只能给单个包名。 */
+    /**
+     * {@code getNameForUid(uid)}：声明返回 {@code String}，只能给单个包名。
+     */
     static final class NameForUidHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -630,7 +935,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code getNamesForUids(int[] uids)}：逐项映射，其它 uid 原样保留。 */
+    /**
+     * {@code getNamesForUids(int[] uids)}：逐项映射，其它 uid 原样保留。
+     */
     static final class NamesForUidsHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -658,7 +965,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code getComponentEnabledSetting}：虚拟包恒 ENABLED。 */
+    /**
+     * {@code getComponentEnabledSetting}：虚拟包恒 ENABLED。
+     */
     static final class ComponentEnabledHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -670,7 +979,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code getApplicationEnabledSetting(packageName, userId)}：虚拟包恒 ENABLED。 */
+    /**
+     * {@code getApplicationEnabledSetting(packageName, userId)}：虚拟包恒 ENABLED。
+     */
     static final class ApplicationEnabledHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -699,7 +1010,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code getInstallSourceInfo(packageName)}：虚拟包没有安装来源，给 null。 */
+    /**
+     * {@code getInstallSourceInfo(packageName)}：虚拟包没有安装来源，给 null。
+     */
     static final class InstallSourceInfoHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -717,8 +1030,6 @@ public final class PackageManagerStub {
             return true;
         }
     }
-
-    // ---------------------------------------------------------------- 列表 / 枚举
 
     /**
      * {@code getInstalledPackages} / {@code getInstalledApplications}：虚拟 + 真实合并去重。
@@ -801,7 +1112,9 @@ public final class PackageManagerStub {
         }
     }
 
-    /** {@code queryIntent*}：虚拟包结果 + 真实结果合并。 */
+    /**
+     * {@code queryIntent*}：虚拟包结果 + 真实结果合并。
+     */
     static final class QueryIntentHook extends BinderMethodHook {
         private final String methodName;
         private final QueryKind kind;
@@ -875,10 +1188,6 @@ public final class PackageManagerStub {
         }
     }
 
-    enum QueryKind {
-        ACTIVITIES, RECEIVERS, SERVICES, PROVIDERS
-    }
-
     static final class CheckSignaturesHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -916,193 +1225,6 @@ public final class PackageManagerStub {
         }
     }
 
-    // ---------------------------------------------------------------- 真实 PMS 调用
-
-    /** 真实 {@code IPackageManager}（{@code $Stub$Proxy}）。按 binder 换代失效。 */
-    private static volatile IBinder realBinder;
-    private static volatile Object realProxy;
-
-    private static final Map<String, Method> realMethods = new HashMap<>();
-
-    /**
-     * 在 hook 里再问一次<b>真实</b> PMS。
-     *
-     * <p>能这么做的原因是 native 侧的重入守卫：本次事务的描述符已经在本线程的「处理中」
-     * 表里（{@code g_active}），因此这次嵌套 {@code transact} 会被直接转给系统服务，
-     * 不会再回到 Java 的 hook 表里 —— 否则就是无限递归。</p>
-     *
-     * <p>失败返回 {@code null}，调用方按「真实结果为空」处理。</p>
-     */
-    private static Object callReal(String methodName, Object... args) {
-        try {
-            return invokeReal(methodName, args);
-        } catch (Throwable t) {
-            Log.w(TAG, "nested real call " + methodName + " failed", t);
-            return null;
-        }
-    }
-
-    private static Object invokeReal(String methodName, Object[] args) throws Throwable {
-        final Object proxy = realPackageManager();
-        final Method method = realMethod(methodName, args.length);
-        if (proxy == null || method == null) {
-            throw new IllegalStateException("no real IPackageManager for " + methodName);
-        }
-        try {
-            return method.invoke(proxy, args);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            throw cause != null ? cause : e;
-        }
-    }
-
-    private static Object realPackageManager() {
-        IBinder binder = ServiceManager.getService.call("package");
-        if (binder == null) {
-            return null;
-        }
-        if (binder != realBinder) {
-            Object proxy = IPackageManager.Stub.asInterface.call(binder);
-            if (proxy == null) {
-                return null;
-            }
-            realBinder = binder;
-            realProxy = proxy;
-        }
-        return realProxy;
-    }
-
-    private static Method realMethod(String name, int argCount) {
-        final String key = name + '@' + argCount;
-        synchronized (realMethods) {
-            Method cached = realMethods.get(key);
-            if (cached != null) {
-                return cached;
-            }
-            Class<?> type = IPackageManager.TYPE;
-            if (type == null) {
-                return null;
-            }
-            for (Method method : type.getMethods()) {
-                if (method.getName().equals(name) && method.getParameterCount() == argCount) {
-                    method.setAccessible(true);
-                    realMethods.put(key, method);
-                    return method;
-                }
-            }
-            return null;
-        }
-    }
-
-    // ---------------------------------------------------------------- 静态辅助
-
-    private static boolean isOwnUid(Object[] args) {
-        if (args == null || args.length == 0 || !(args[0] instanceof Integer)) {
-            return false;
-        }
-        int uid = (Integer) args[0];
-        return uid == Process.myUid() || uid == BClient.getVuid();
-    }
-
-    /** 参数里是否出现了「装着」的虚拟包名 / 组件。 */
-    private static boolean mentionsVirtualPackage(Object[] args) {
-        if (args == null) {
-            return false;
-        }
-        for (Object arg : args) {
-            if (arg instanceof String) {
-                if (HookUtils.isVirtualPackage((String) arg)) {
-                    return true;
-                }
-            } else if (arg instanceof ComponentName) {
-                if (HookUtils.isVirtualPackage(((ComponentName) arg).getPackageName())) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** 「第一个装着的 String 参数」的下标；没有返回 -1。 */
-    private static int firstInstalledIndex(Object[] args) {
-        if (args == null) {
-            return -1;
-        }
-        for (int i = 0; i < args.length; i++) {
-            if (args[i] instanceof String
-                    && BPackageManager.get().isInstalled((String) args[i], BClient.getUserId())) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static Object argAt(Object[] args, int index) {
-        return args != null && index >= 0 && index < args.length ? args[index] : null;
-    }
-
-    private static String firstString(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (Object arg : args) {
-            if (arg instanceof String && !((String) arg).isEmpty()) {
-                return (String) arg;
-            }
-        }
-        return null;
-    }
-
-    private static Intent firstIntent(Object[] args) {
-        if (args == null) {
-            return null;
-        }
-        for (Object arg : args) {
-            if (arg instanceof Intent) {
-                return (Intent) arg;
-            }
-        }
-        return null;
-    }
-
-    /** 把 flags 参数（可能是 Integer 或 Long）统一成 long。 */
-    private static long flagsOf(Object arg) {
-        if (arg instanceof Long) {
-            return (Long) arg;
-        }
-        if (arg instanceof Integer) {
-            return ((Integer) arg).longValue();
-        }
-        return 0L;
-    }
-
-    private static int intOf(Object arg, int fallback) {
-        return arg instanceof Integer ? (Integer) arg : fallback;
-    }
-
-    /** {@code VersionedPackage.getPackageName()}（API 26+ 的公开方法）。 */
-    private static String versionedPackageName(Object versioned) {
-        try {
-            Object name = versioned.getClass().getMethod("getPackageName").invoke(versioned);
-            return name instanceof String ? (String) name : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    /** {@code VersionedPackage.getLongVersionCode()}；取不到返回 -1（表示「不校验版本」）。 */
-    private static long versionedPackageVersionCode(Object versioned) {
-        try {
-            Object code = versioned.getClass().getMethod("getLongVersionCode").invoke(versioned);
-            if (code instanceof Long) {
-                return (Long) code;
-            }
-            return -1L;
-        } catch (Throwable ignored) {
-            return -1L;
-        }
-    }
-
     /**
      * 「虚拟包的共享库列表是空的」。
      *
@@ -1127,86 +1249,5 @@ public final class PackageManagerStub {
                 return null;
             }
         }
-    }
-
-    private static List<PackageInfo> virtualPackages(long flags) {
-        List<PackageInfo> list = BPackageManager.get().getInstalledPackages(flags,
-                BClient.getUserId());
-        return list != null ? list : Collections.<PackageInfo>emptyList();
-    }
-
-    private static List<ApplicationInfo> virtualApplications(long flags) {
-        List<ApplicationInfo> list = BPackageManager.get().getInstalledApplications(flags,
-                BClient.getUserId());
-        return list != null ? list : Collections.<ApplicationInfo>emptyList();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Object> asObjectList(Object result) {
-        if (result instanceof List) {
-            return (List<Object>) result;
-        }
-        List<?> unwrapped = ParceledListSliceCompat.getList(result);
-        if (unwrapped != null) {
-            return (List<Object>) unwrapped;
-        }
-        return Collections.emptyList();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<ResolveInfo> toResolveInfoList(Object result) {
-        if (result instanceof List) {
-            return (List<ResolveInfo>) result;
-        }
-        List<?> unwrapped = ParceledListSliceCompat.getList(result);
-        if (unwrapped != null) {
-            return (List<ResolveInfo>) unwrapped;
-        }
-        return null;
-    }
-
-    /** 列表项（{@code PackageInfo} / {@code ApplicationInfo}）的包名。 */
-    private static String packageNameOf(Object item) {
-        if (item instanceof PackageInfo) {
-            return ((PackageInfo) item).packageName;
-        }
-        if (item instanceof ApplicationInfo) {
-            return ((ApplicationInfo) item).packageName;
-        }
-        return null;
-    }
-
-    private static String componentKey(ResolveInfo info) {
-        if (info == null) {
-            return null;
-        }
-        if (info.activityInfo != null) {
-            return info.activityInfo.packageName + '/' + info.activityInfo.name;
-        }
-        if (info.serviceInfo != null) {
-            return info.serviceInfo.packageName + '/' + info.serviceInfo.name;
-        }
-        if (info.providerInfo != null) {
-            return info.providerInfo.packageName + '/' + info.providerInfo.name;
-        }
-        return null;
-    }
-
-    /** 虚拟包是否声明了全部给定权限。 */
-    private static boolean holdsAll(PackageInfo info, String[] permissions) {
-        if (permissions == null || permissions.length == 0) {
-            return true;
-        }
-        if (info.requestedPermissions == null) {
-            return false;
-        }
-        Set<String> requested = new LinkedHashSet<>();
-        Collections.addAll(requested, info.requestedPermissions);
-        for (String permission : permissions) {
-            if (permission != null && !requested.contains(permission)) {
-                return false;
-            }
-        }
-        return true;
     }
 }

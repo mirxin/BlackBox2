@@ -24,9 +24,13 @@ public final class SmtOpsManagerStub {
 
     private static final String TAG = "SmtOpsManagerStub";
 
-    /** 三星私有的服务名。 */
+    /**
+     * 三星私有的服务名。
+     */
     private static final String SERVICE = "smtops";
-    /** 三星私有的接口描述符。 */
+    /**
+     * 三星私有的接口描述符。
+     */
     private static final String DESCRIPTOR = "com.android.internal.app.ISmtOpsService";
 
     private SmtOpsManagerStub() {

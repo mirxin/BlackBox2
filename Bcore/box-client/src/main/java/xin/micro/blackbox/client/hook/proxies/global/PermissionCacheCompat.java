@@ -22,11 +22,6 @@ public class PermissionCacheCompat implements IInjectHook {
 
     private static volatile boolean installed;
 
-    @Override
-    public void injectHook() {
-        install();
-    }
-
     public static void install() {
         if (installed) {
             return;
@@ -52,5 +47,10 @@ public class PermissionCacheCompat implements IInjectHook {
             AllFilesAccess.disableFrameworkCaches();
             installed = true;
         }
+    }
+
+    @Override
+    public void injectHook() {
+        install();
     }
 }

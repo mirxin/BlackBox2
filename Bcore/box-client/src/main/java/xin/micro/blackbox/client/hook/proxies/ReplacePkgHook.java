@@ -16,9 +16,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  * {@link #intercepted} 用 {@link ThreadLocal} 传递本次是否截断了 null。</p>
  */
 public final class ReplacePkgHook extends BinderMethodHook {
-    /** 改写「第一个装着的」包名参数。 */
+    /**
+     * 改写「第一个装着的」包名参数。
+     */
     public static final int FIRST = 1;
-    /** 改写最后一个 String 参数。 */
+    /**
+     * 改写最后一个 String 参数。
+     */
     public static final int LAST = 2;
 
     private final String service;

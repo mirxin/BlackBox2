@@ -57,7 +57,9 @@ final class ProviderCallBridge extends Binder {
     private static final String TAG = "ProviderCallBridge";
     private static final String DESCRIPTOR = "android.content.IContentProvider";
 
-    /** {@code IContentProvider.call} 的兜底事务号：{@code FIRST_CALL_TRANSACTION + 20}。 */
+    /**
+     * {@code IContentProvider.call} 的兜底事务号：{@code FIRST_CALL_TRANSACTION + 20}。
+     */
     private static final int FALLBACK_CALL_TRANSACTION = IBinder.FIRST_CALL_TRANSACTION + 20;
 
     /**
@@ -73,7 +75,9 @@ final class ProviderCallBridge extends Binder {
             "CANONICALIZE_ASYNC", "UNCANONICALIZE_ASYNC"
     };
 
-    /** Android 12+（含 16）事务号的兜底表，仅当运行期反射失败时使用。 */
+    /**
+     * Android 12+（含 16）事务号的兜底表，仅当运行期反射失败时使用。
+     */
     private static final Object[][] MODERN_FALLBACK_CODES = {
             {"QUERY", IBinder.FIRST_CALL_TRANSACTION + 0},
             {"INSERT", IBinder.FIRST_CALL_TRANSACTION + 2},
@@ -93,10 +97,12 @@ final class ProviderCallBridge extends Binder {
             {"UNCANONICALIZE_ASYNC", IBinder.FIRST_CALL_TRANSACTION + 30},
     };
 
-    /** 事务号 → 首参是否 {@code AttributionSource}（false 表示 String 包名）。 */
+    /**
+     * 事务号 → 首参是否 {@code AttributionSource}（false 表示 String 包名）。
+     */
     private static volatile Map<Integer, Boolean> rewriteCodes;
     private static volatile int cachedCallCode = -1;
-
+    private static int failureLogs;
     private final IBinder target;
     private final String hostPackageName;
     private final boolean settingsMode;
@@ -110,11 +116,11 @@ final class ProviderCallBridge extends Binder {
     /**
      * 把真实 provider 包成「改身份」的代理。
      *
-     * @param provider         真实 provider 的 IInterface（来自 ContentProviderHolder /
-     *                         ProviderClientRecord，或 ContentProviderClient.mContentProvider）
-     * @param hostPackageName  要替换成的宿主包名；null 时只改 uid 不改包名
-     * @param settingsMode     true 时 {@code call} 事务先走 {@link SettingsProviderStub} 的虚拟
-     *                         读写
+     * @param provider        真实 provider 的 IInterface（来自 ContentProviderHolder /
+     *                        ProviderClientRecord，或 ContentProviderClient.mContentProvider）
+     * @param hostPackageName 要替换成的宿主包名；null 时只改 uid 不改包名
+     * @param settingsMode    true 时 {@code call} 事务先走 {@link SettingsProviderStub} 的虚拟
+     *                        读写
      * @return 可直接当作 {@code IContentProvider} 用的对象；包装失败时返回原 provider
      */
     static IInterface wrap(IInterface provider, String hostPackageName, boolean settingsMode) {
@@ -144,12 +150,134 @@ final class ProviderCallBridge extends Binder {
         }
     }
 
-    /** 该 IInterface 是否已经被本 bridge 包过（给去重 / 调试用）。 */
+    /**
+     * 该 IInterface 是否已经被本 bridge 包过（给去重 / 调试用）。
+     */
     static boolean isWrapped(IInterface provider) {
         try {
             return provider != null && provider.asBinder() instanceof ProviderCallBridge;
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    private static void swallowSettingsSecurityException(Parcel reply) {
+        if (reply == null) {
+            return;
+        }
+        try {
+            reply.setDataPosition(0);
+            reply.readException();
+            reply.setDataPosition(0);
+        } catch (SecurityException se) {
+            try {
+                reply.setDataPosition(0);
+                reply.setDataSize(0);
+                reply.writeNoException();
+                reply.writeBundle(null);
+                reply.setDataPosition(0);
+            } catch (Throwable ignored) {
+                // 连 reply 都改不动就只能把异常交给调用方。
+            }
+        } catch (Throwable t) {
+            // 非 SecurityException 的失败：位置复原，原始 reply 保留。
+            try {
+                reply.setDataPosition(0);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void resolveCodes() {
+        if (rewriteCodes != null) {
+            return;
+        }
+        synchronized (ProviderCallBridge.class) {
+            if (rewriteCodes != null) {
+                return;
+            }
+            final Map<Integer, Boolean> codes = new HashMap<>();
+            final boolean attribution = Build.VERSION.SDK_INT >= 31;
+            final Set<String> wanted = new HashSet<>();
+            for (String name : IDENTITY_FIRST_ARG) {
+                wanted.add(name);
+            }
+            boolean discovered = false;
+            try {
+                Class<?> iface = Class.forName(DESCRIPTOR);
+                for (Field field : iface.getDeclaredFields()) {
+                    String fieldName = field.getName();
+                    if (!fieldName.endsWith("_TRANSACTION") || field.getType() != int.class) {
+                        continue;
+                    }
+                    String name = fieldName.substring(0, fieldName.length() - "_TRANSACTION".length());
+                    if (!wanted.contains(name)) {
+                        continue;
+                    }
+                    try {
+                        // 接口字段是 public static final，直接 getInt 就行；setAccessible 只在
+                        // 非 public 的 ROM 实现上兜底，隐藏 API 限制拦它也不能让整张表空掉。
+                        int transaction;
+                        try {
+                            transaction = field.getInt(null);
+                        } catch (Throwable ignoredAccess) {
+                            field.setAccessible(true);
+                            transaction = field.getInt(null);
+                        }
+                        codes.put(transaction, attribution);
+                        discovered = true;
+                    } catch (Throwable ignored) {
+                        // 单个字段读不到：继续看其它字段。
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "unable to read IContentProvider constants: " + t);
+            }
+            if (!discovered && attribution) {
+                // Android 12+ 的编号在 12–16 之间稳定，反射失败时用兜底表。
+                for (Object[] row : MODERN_FALLBACK_CODES) {
+                    if (wanted.contains((String) row[0])) {
+                        codes.put((Integer) row[1], Boolean.TRUE);
+                    }
+                }
+            }
+            if (codes.isEmpty()) {
+                Log.w(TAG, "no IContentProvider transaction codes resolved; "
+                        + "provider calls will be forwarded without rewriting");
+            }
+            rewriteCodes = codes;
+        }
+    }
+
+    // ---------------------------------------------------------------- 事务号解析
+
+    private static int callCode() {
+        if (cachedCallCode != -1) {
+            return cachedCallCode;
+        }
+        resolveCodes();
+        int code = FALLBACK_CALL_TRANSACTION;
+        // 正常路径：resolveCodes 已把 CALL 的事务号填进表里，但值只是 boolean，这里重新读一遍。
+        try {
+            Class<?> iface = Class.forName(DESCRIPTOR);
+            Field field = iface.getDeclaredField("CALL_TRANSACTION");
+            try {
+                code = field.getInt(null);
+            } catch (Throwable ignoredAccess) {
+                field.setAccessible(true);
+                code = field.getInt(null);
+            }
+        } catch (Throwable ignored) {
+            // Android 16 的 IContentProvider$Stub 已删，但接口常量仍在；都读不到就用兜底值。
+        }
+        cachedCallCode = code;
+        return code;
+    }
+
+    private static void logFailure(Throwable t) {
+        if (failureLogs < 5) {
+            failureLogs++;
+            Log.w(TAG, "provider rewrite failed, forward raw transaction: " + t);
         }
     }
 
@@ -257,128 +385,6 @@ final class ProviderCallBridge extends Binder {
             } catch (Throwable inner) {
                 throw new RemoteException();
             }
-        }
-    }
-
-    private static void swallowSettingsSecurityException(Parcel reply) {
-        if (reply == null) {
-            return;
-        }
-        try {
-            reply.setDataPosition(0);
-            reply.readException();
-            reply.setDataPosition(0);
-        } catch (SecurityException se) {
-            try {
-                reply.setDataPosition(0);
-                reply.setDataSize(0);
-                reply.writeNoException();
-                reply.writeBundle(null);
-                reply.setDataPosition(0);
-            } catch (Throwable ignored) {
-                // 连 reply 都改不动就只能把异常交给调用方。
-            }
-        } catch (Throwable t) {
-            // 非 SecurityException 的失败：位置复原，原始 reply 保留。
-            try {
-                reply.setDataPosition(0);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- 事务号解析
-
-    private static void resolveCodes() {
-        if (rewriteCodes != null) {
-            return;
-        }
-        synchronized (ProviderCallBridge.class) {
-            if (rewriteCodes != null) {
-                return;
-            }
-            final Map<Integer, Boolean> codes = new HashMap<>();
-            final boolean attribution = Build.VERSION.SDK_INT >= 31;
-            final Set<String> wanted = new HashSet<>();
-            for (String name : IDENTITY_FIRST_ARG) {
-                wanted.add(name);
-            }
-            boolean discovered = false;
-            try {
-                Class<?> iface = Class.forName(DESCRIPTOR);
-                for (Field field : iface.getDeclaredFields()) {
-                    String fieldName = field.getName();
-                    if (!fieldName.endsWith("_TRANSACTION") || field.getType() != int.class) {
-                        continue;
-                    }
-                    String name = fieldName.substring(0, fieldName.length() - "_TRANSACTION".length());
-                    if (!wanted.contains(name)) {
-                        continue;
-                    }
-                    try {
-                        // 接口字段是 public static final，直接 getInt 就行；setAccessible 只在
-                        // 非 public 的 ROM 实现上兜底，隐藏 API 限制拦它也不能让整张表空掉。
-                        int transaction;
-                        try {
-                            transaction = field.getInt(null);
-                        } catch (Throwable ignoredAccess) {
-                            field.setAccessible(true);
-                            transaction = field.getInt(null);
-                        }
-                        codes.put(transaction, attribution);
-                        discovered = true;
-                    } catch (Throwable ignored) {
-                        // 单个字段读不到：继续看其它字段。
-                    }
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "unable to read IContentProvider constants: " + t);
-            }
-            if (!discovered && attribution) {
-                // Android 12+ 的编号在 12–16 之间稳定，反射失败时用兜底表。
-                for (Object[] row : MODERN_FALLBACK_CODES) {
-                    if (wanted.contains((String) row[0])) {
-                        codes.put((Integer) row[1], Boolean.TRUE);
-                    }
-                }
-            }
-            if (codes.isEmpty()) {
-                Log.w(TAG, "no IContentProvider transaction codes resolved; "
-                        + "provider calls will be forwarded without rewriting");
-            }
-            rewriteCodes = codes;
-        }
-    }
-
-    private static int callCode() {
-        if (cachedCallCode != -1) {
-            return cachedCallCode;
-        }
-        resolveCodes();
-        int code = FALLBACK_CALL_TRANSACTION;
-        // 正常路径：resolveCodes 已把 CALL 的事务号填进表里，但值只是 boolean，这里重新读一遍。
-        try {
-            Class<?> iface = Class.forName(DESCRIPTOR);
-            Field field = iface.getDeclaredField("CALL_TRANSACTION");
-            try {
-                code = field.getInt(null);
-            } catch (Throwable ignoredAccess) {
-                field.setAccessible(true);
-                code = field.getInt(null);
-            }
-        } catch (Throwable ignored) {
-            // Android 16 的 IContentProvider$Stub 已删，但接口常量仍在；都读不到就用兜底值。
-        }
-        cachedCallCode = code;
-        return code;
-    }
-
-    private static int failureLogs;
-
-    private static void logFailure(Throwable t) {
-        if (failureLogs < 5) {
-            failureLogs++;
-            Log.w(TAG, "provider rewrite failed, forward raw transaction: " + t);
         }
     }
 

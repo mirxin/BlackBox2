@@ -68,13 +68,19 @@ public final class ServiceConnectionStubX {
 
     private static final String TAG = "ServiceConnectionStubX";
 
-    /** 与 AIDL 生成代码里的 {@code Stub.DESCRIPTOR} 逐字一致。 */
+    /**
+     * 与 AIDL 生成代码里的 {@code Stub.DESCRIPTOR} 逐字一致。
+     */
     private static final String DESCRIPTOR = "android.app.IServiceConnection";
 
-    /** {@code IServiceConnection.Stub.TRANSACTION_connected}。 */
+    /**
+     * {@code IServiceConnection.Stub.TRANSACTION_connected}。
+     */
     private static final int TRANSACTION_connected = IBinder.FIRST_CALL_TRANSACTION;
 
-    /** key = 原始 IServiceConnection.asBinder()，value = 交给真实 AMS 的那个包装。 */
+    /**
+     * key = 原始 IServiceConnection.asBinder()，value = 交给真实 AMS 的那个包装。
+     */
     private static final Map<IBinder, IServiceConnection> PROXY_CACHE = new WeakHashMap<>();
 
     private ServiceConnectionStubX() {
@@ -137,7 +143,9 @@ public final class ServiceConnectionStubX {
         }
     }
 
-    /** 兼容旧调用：从原始 binder 反查我们交给 AMS 的那个包装。 */
+    /**
+     * 兼容旧调用：从原始 binder 反查我们交给 AMS 的那个包装。
+     */
     public static IServiceConnection getDelegate(IBinder iBinder) {
         if (iBinder == null) {
             return null;
@@ -170,11 +178,17 @@ public final class ServiceConnectionStubX {
      * 自己，{@code connected} 走正常虚分发。</p>
      */
     private static final class Connection extends IServiceConnection.Stub {
-        /** 访客连接自己的 binder，用作缓存的 key。 */
+        /**
+         * 访客连接自己的 binder，用作缓存的 key。
+         */
         private final IBinder guestBinder;
-        /** 访客的连接对象（LoadedApk 的 ServiceDispatcher.InnerConnection）。 */
+        /**
+         * 访客的连接对象（LoadedApk 的 ServiceDispatcher.InnerConnection）。
+         */
         private final IServiceConnection guest;
-        /** 要回填给访客的组件；null 表示不替换。 */
+        /**
+         * 要回填给访客的组件；null 表示不替换。
+         */
         private volatile ComponentName targetComponent;
 
         Connection(IBinder guestBinder, IServiceConnection guest, ComponentName targetComponent) {
@@ -277,7 +291,9 @@ public final class ServiceConnectionStubX {
             return false;
         }
 
-        /** 换组件后交给访客的真实连接。 */
+        /**
+         * 换组件后交给访客的真实连接。
+         */
         private void dispatch(ComponentName name, IBinder service, boolean dead) {
             ComponentName replaced = this.targetComponent;
             if (replaced == null) {
@@ -298,7 +314,7 @@ public final class ServiceConnectionStubX {
      * 因此不需要为 {@code IBinderSession} 建 mirror。</p>
      */
     private static void invokeConnected(IServiceConnection guest, ComponentName name,
-                                         IBinder service, boolean dead) {
+                                        IBinder service, boolean dead) {
         if (guest == null) {
             return;
         }

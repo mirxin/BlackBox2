@@ -32,14 +32,14 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * 简单解释：
  * 原始调用：虚拟微信 -> 系统Settings Provider
  * content://settings/system
- * 
+ * <p>
  * Hook后：虚拟微信 -> 代理Provider -> 虚拟环境数据
  * content://settings/system -> 重定向到 -> 虚拟微信的私有数据
  */
 // @formatter:off
 public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
-    private static Set<String> injected = new HashSet<>();
+    private static final Set<String> injected = new HashSet<>();
 
     /**
      * 更新ContentProviderHolder中的ContentProvider实例

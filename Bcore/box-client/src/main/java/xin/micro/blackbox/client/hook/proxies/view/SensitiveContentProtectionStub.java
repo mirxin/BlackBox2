@@ -27,10 +27,14 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class SensitiveContentProtectionStub {
     private static final String TAG = "SensitiveContentProtectionStub";
-    /** 兜底描述符（旧代码用 {@code android.view.ISensitiveContentProtectionManager$Stub}）。 */
+    /**
+     * 兜底描述符（旧代码用 {@code android.view.ISensitiveContentProtectionManager$Stub}）。
+     */
     private static final String FALLBACK_DESCRIPTOR =
             "android.view.ISensitiveContentProtectionManager";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "sensitive_content_protection_service";
 
     private SensitiveContentProtectionStub() {

@@ -44,7 +44,9 @@ public final class AllFilesAccess {
      */
     public static final int OP_MANAGE_EXTERNAL_STORAGE = 92;
 
-    /** {@code android.Manifest.permission.MANAGE_EXTERNAL_STORAGE} 的字面量。 */
+    /**
+     * {@code android.Manifest.permission.MANAGE_EXTERNAL_STORAGE} 的字面量。
+     */
     public static final String PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
     private static Constructor<?> syncNotedAppOpCtor;
@@ -53,7 +55,9 @@ public final class AllFilesAccess {
     private AllFilesAccess() {
     }
 
-    /** 「所有文件访问」自 Android 11 起才有，早于 R 的 op 号不能按 92 放行。 */
+    /**
+     * 「所有文件访问」自 Android 11 起才有，早于 R 的 op 号不能按 92 放行。
+     */
     public static boolean isSupported() {
         return BuildCompat.isR();
     }
@@ -102,7 +106,7 @@ public final class AllFilesAccess {
      * @return 构造失败时返回 null
      */
     public static Object newSyncNotedAppOp(int opMode, int opCode, String attributionTag,
-            String packageName) {
+                                           String packageName) {
         if (!isSupported()) {
             return null;
         }
@@ -131,9 +135,11 @@ public final class AllFilesAccess {
         }
     }
 
-    /** {@link #newSyncNotedAppOp} 的「已允许」快捷方式。 */
+    /**
+     * {@link #newSyncNotedAppOp} 的「已允许」快捷方式。
+     */
     public static Object newAllowedSyncNotedAppOp(int opCode, String attributionTag,
-            String packageName) {
+                                                  String packageName) {
         return newSyncNotedAppOp(AppOpsManager.MODE_ALLOWED, opCode, attributionTag, packageName);
     }
 

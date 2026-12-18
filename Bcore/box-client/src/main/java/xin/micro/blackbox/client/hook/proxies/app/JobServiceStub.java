@@ -43,9 +43,13 @@ public final class JobServiceStub {
 
     public static final String TAG = "JobServiceStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code frameworks/base/apex/jobscheduler/.../IJobScheduler.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code frameworks/base/apex/jobscheduler/.../IJobScheduler.aidl}。
+     */
     private static final String DESCRIPTOR = "android.app.job.IJobScheduler";
-    /** {@code Context.JOB_SCHEDULER_SERVICE}。 */
+    /**
+     * {@code Context.JOB_SCHEDULER_SERVICE}。
+     */
     private static final String SERVICE = "jobscheduler";
 
     private JobServiceStub() {
@@ -78,7 +82,9 @@ public final class JobServiceStub {
         }
     }
 
-    /** 取当前访客进程名（{@code BJobManager} 按它分桶）。 */
+    /**
+     * 取当前访客进程名（{@code BJobManager} 按它分桶）。
+     */
     private static String processName() {
         return BClient.getClientConfig().processName;
     }
@@ -128,7 +134,9 @@ public final class JobServiceStub {
         }
     }
 
-    /** {@code JobInfo getPendingJob(int jobId)}。 */
+    /**
+     * {@code JobInfo getPendingJob(int jobId)}。
+     */
     static final class GetPendingJobHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -187,7 +195,9 @@ public final class JobServiceStub {
         }
     }
 
-    /** {@code void cancel(int jobId)}：只取消访客自己的作业，绝不落到真实服务。 */
+    /**
+     * {@code void cancel(int jobId)}：只取消访客自己的作业，绝不落到真实服务。
+     */
     static final class CancelHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -211,7 +221,9 @@ public final class JobServiceStub {
         }
     }
 
-    /** {@code void cancelAll()}：只清访客自己的那一批。 */
+    /**
+     * {@code void cancelAll()}：只清访客自己的那一批。
+     */
     static final class CancelAllHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

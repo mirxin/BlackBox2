@@ -25,9 +25,13 @@ import xin.micro.blackbox.client.hook.proxies.global.VirtualIdentity;
  */
 public final class PhoneSubInfoStub {
     private static final String TAG = "PhoneSubInfoStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.IPhoneSubInfo";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "iphonesubinfo";
 
     private PhoneSubInfoStub() {
@@ -89,7 +93,9 @@ public final class PhoneSubInfoStub {
         }
     }
 
-    /** 硬件标识符：优先用配置的假值，否则返回空串（截断型，不访问真实服务）。 */
+    /**
+     * 硬件标识符：优先用配置的假值，否则返回空串（截断型，不访问真实服务）。
+     */
     static final class EmptyIdentifierHook extends BinderMethodHook {
         private final boolean iccId;
 
@@ -113,7 +119,9 @@ public final class PhoneSubInfoStub {
         }
     }
 
-    /** IMSI：配置了假值就用假值，否则空串。截断型。 */
+    /**
+     * IMSI：配置了假值就用假值，否则空串。截断型。
+     */
     static final class SubscriberIdHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

@@ -18,9 +18,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
  */
 public final class MmsStub {
     private static final String TAG = "MmsStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.IMms";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "imms";
 
     private MmsStub() {
@@ -58,7 +62,9 @@ public final class MmsStub {
         }
     }
 
-    /** 旧 ReplaceSpecPkgMethodHook(name, 1)：改指定下标的包名，代问真实服务。 */
+    /**
+     * 旧 ReplaceSpecPkgMethodHook(name, 1)：改指定下标的包名，代问真实服务。
+     */
     static final class ReplaceIndexPkgHook extends BinderMethodHook {
         private final String methodName;
         private final int index;

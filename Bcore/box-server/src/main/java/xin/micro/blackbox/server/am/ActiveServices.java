@@ -49,6 +49,16 @@ public class ActiveServices {
     private final Map<IBinder, ConnectedServiceRecord> connectedServices = new HashMap<>();
     private final Map<IBinder, RunningServiceRecord> runningTokens = new HashMap<>();
 
+    private static void startServiceAsync(Intent stubServiceIntent) {
+        new Thread(() -> {
+            try {
+                ServiceCore.getInstance().getContext().startService(stubServiceIntent);
+            } catch (Throwable e) {
+                Log.e(TAG, "start service error", e);
+            }
+        }, "bb-start-service").start();
+    }
+
     public void startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null) {
@@ -68,16 +78,6 @@ public class ActiveServices {
         // startService() 会走 AMS，回调期间可能重新进入本类（onServiceDestroy 等），
         // 所以放到工作线程执行，绝不能在持有 serviceLock 时调用。
         startServiceAsync(stubServiceIntent);
-    }
-
-    private static void startServiceAsync(Intent stubServiceIntent) {
-        new Thread(() -> {
-            try {
-                ServiceCore.getInstance().getContext().startService(stubServiceIntent);
-            } catch (Throwable e) {
-                Log.e(TAG, "start service error", e);
-            }
-        }, "bb-start-service").start();
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {
@@ -246,7 +246,9 @@ public class ActiveServices {
         return runningServiceRecord;
     }
 
-    /** 调用方需持有 {@link #serviceLock}。 */
+    /**
+     * 调用方需持有 {@link #serviceLock}。
+     */
     private RunningServiceRecord findRunningServiceRecordLocked(Intent intent) {
         return runningServiceRecords.get(new Intent.FilterComparison(intent));
     }
@@ -316,30 +318,6 @@ public class ActiveServices {
         return BPackageManagerService.get().resolveService(intent, 0, resolvedType, userId);
     }
 
-    /**
-     * 客户端 binder 死亡时清掉连接记录。写成了独立类而不是匿名类：匿名内部类持有 {@code binder}
-     * 的隐式引用，原实现在回调里调用 {@code binder.unlinkToDeath(this, 0)} 属于自引用，
-     * 这里显式传参更清楚，也顺手补上了对 {@code serviceLock} 的加锁。
-     */
-    private final class ServiceBinderDeathRecipient implements IBinder.DeathRecipient {
-        private final IBinder binder;
-
-        ServiceBinderDeathRecipient(IBinder binder) {
-            this.binder = binder;
-        }
-
-        @Override
-        public void binderDied() {
-            try {
-                binder.unlinkToDeath(this, 0);
-            } catch (Throwable ignored) {
-            }
-            synchronized (serviceLock) {
-                connectedServices.remove(binder);
-            }
-        }
-    }
-
     public static class RunningServiceRecord extends IEmpty.Stub {
         // onStartCommand startId
         private final AtomicInteger startId = new AtomicInteger(1);
@@ -371,5 +349,29 @@ public class ActiveServices {
     public static class ConnectedServiceRecord {
         private IBinder iBinder;
         private Intent intent;
+    }
+
+    /**
+     * 客户端 binder 死亡时清掉连接记录。写成了独立类而不是匿名类：匿名内部类持有 {@code binder}
+     * 的隐式引用，原实现在回调里调用 {@code binder.unlinkToDeath(this, 0)} 属于自引用，
+     * 这里显式传参更清楚，也顺手补上了对 {@code serviceLock} 的加锁。
+     */
+    private final class ServiceBinderDeathRecipient implements IBinder.DeathRecipient {
+        private final IBinder binder;
+
+        ServiceBinderDeathRecipient(IBinder binder) {
+            this.binder = binder;
+        }
+
+        @Override
+        public void binderDied() {
+            try {
+                binder.unlinkToDeath(this, 0);
+            } catch (Throwable ignored) {
+            }
+            synchronized (serviceLock) {
+                connectedServices.remove(binder);
+            }
+        }
     }
 }

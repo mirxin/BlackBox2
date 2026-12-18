@@ -32,7 +32,9 @@ public final class LockSettingsStub implements IInjectHook {
     public LockSettingsStub() {
     }
 
-    /** 静态入口：供 {@link #injectHook()} 与需要显式注入的调用方使用。 */
+    /**
+     * 静态入口：供 {@link #injectHook()} 与需要显式注入的调用方使用。
+     */
     public static void inject() {
         try {
             if (ServiceManager.checkService == null
@@ -60,12 +62,12 @@ public final class LockSettingsStub implements IInjectHook {
 
     static final class EmptyLockSettings extends ILockSettings.Stub {
         @Override
-        public void setRecoverySecretTypes(int[] secretTypes) {
+        public int[] getRecoverySecretTypes() {
+            return new int[0];
         }
 
         @Override
-        public int[] getRecoverySecretTypes() {
-            return new int[0];
+        public void setRecoverySecretTypes(int[] secretTypes) {
         }
     }
 }

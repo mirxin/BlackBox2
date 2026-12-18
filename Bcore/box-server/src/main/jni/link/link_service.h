@@ -53,15 +53,15 @@ typedef bool (*box_link_service_client_resolver_t)(int32_t pid, box_link_client_
 // 返回 false 表示这个 vpid 不在注册表里（service 侧查不到 ProcessRecord），
 // 此时退回按 pid 的三级解析 + 兜底配置。
 typedef bool (*box_link_service_vpid_resolver_t)(int32_t vpid, box_link_client_info_t *info,
-                                                box_link_remote_config_t *config);
+                                                 box_link_remote_config_t *config);
 
 // 给「只报了父进程 vpid」的子孙进程分配 vpid 并登记。parent_vpid 来自客户端的
 // 注册请求，pid 来自 SO_PEERCRED。实现方（Java）负责从子进程池里取号、把记录
 // 登记到进程管理里，并回填 clientconfig —— 返回 false 表示父 vpid 查不到或池子
 // 已满，此时客户端会按退避重试。
 typedef bool (*box_link_service_child_resolver_t)(int32_t parent_vpid, int32_t pid,
-                                                 box_link_client_info_t *info,
-                                                 box_link_remote_config_t *config);
+                                                  box_link_client_info_t *info,
+                                                  box_link_remote_config_t *config);
 
 // 给一个已解析的身份构造运行时配置（虚拟根目录、外部虚拟根目录、宿主包名）。
 // 每个虚拟应用的前缀不同，所以必须逐个算，不能用一份全局配置。
@@ -69,7 +69,7 @@ typedef bool (*box_link_service_child_resolver_t)(int32_t parent_vpid, int32_t p
 //
 // C: 旧实现是 `const Link::ClientInfo &` 引用参数；C 里改成 const 指针。
 typedef bool (*box_link_service_config_resolver_t)(const box_link_client_info_t *info,
-                                                  box_link_remote_config_t *config);
+                                                   box_link_remote_config_t *config);
 
 // 对端断开时回调（客户端连接关闭 = 该 pid 的 link 会话结束）。Java 侧用它回收
 // 子孙进程记录 —— 那些进程没有 binder 记录，linkToDeath 那条路走不到它们身上。

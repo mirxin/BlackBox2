@@ -25,9 +25,13 @@ import xin.micro.blackbox.client.managers.BPackageManager;
  */
 public final class StorageStatsStub {
     private static final String TAG = "StorageStatsStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.usage.IStorageStatsManager";
-    /** ServiceManager 里的名字（{@code Context.STORAGE_STATS_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.STORAGE_STATS_SERVICE}）。
+     */
     private static final String SERVICE = "storagestats";
 
     private StorageStatsStub() {

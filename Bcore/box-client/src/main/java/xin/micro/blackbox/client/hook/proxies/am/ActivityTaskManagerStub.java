@@ -48,9 +48,13 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
 public final class ActivityTaskManagerStub {
     public static final String TAG = "ActivityTaskManager";
 
-    /** AIDL 的 {@code DESCRIPTOR}，与 framework 里逐字一致。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，与 framework 里逐字一致。
+     */
     private static final String DESCRIPTOR = "android.app.IActivityTaskManager";
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = "activity_task";
 
     private ActivityTaskManagerStub() {

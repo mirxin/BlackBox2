@@ -45,13 +45,24 @@ public final class UserManagerStub {
 
     private static final String TAG = "UserManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code android/os/IUserManager.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code android/os/IUserManager.aidl}。
+     */
     private static final String DESCRIPTOR = "android.os.IUserManager";
-    /** {@code Context.USER_SERVICE}。 */
+    /**
+     * {@code Context.USER_SERVICE}。
+     */
     private static final String SERVICE = "user";
+    /**
+     * {@code android.content.pm.UserInfo} 的 {@code (int id, String name, int flags)} 构造器。
+     */
+    private static volatile Constructor<?> userInfoCtor;
+    private static volatile int flagPrimary = -1;
 
     private UserManagerStub() {
     }
+
+    // ---------------------------------------------------------------- hook 实现
 
     public static void register() {
         final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
@@ -112,7 +123,9 @@ public final class UserManagerStub {
         }
     }
 
-    /** 只在接口确实声明了该方法时登记（版本间方法名有增删）。 */
+    /**
+     * 只在接口确实声明了该方法时登记（版本间方法名有增删）。
+     */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name, BinderMethodHook hook) {
         if (HookUtils.findMethod(interfaceClass, name) == null) {
@@ -121,96 +134,6 @@ public final class UserManagerStub {
         }
         hooks.put(name, hook);
     }
-
-    // ---------------------------------------------------------------- hook 实现
-
-    /** {@link FixedHook} 支持的几种结果形态（按是哪个方法决定的）。 */
-    private enum Kind {
-        /** {@code UserInfo getUserInfo(int)}。 */
-        SINGLE_USER,
-        /** {@code List<UserInfo> getUsers(...)}。 */
-        SINGLE_USER_LIST,
-        /** {@code List<...> getProfiles(...)}：空列表。 */
-        EMPTY_LIST,
-        /** {@code Bundle getUserRestrictions(int)}：空 Bundle。 */
-        EMPTY_BUNDLE
-    }
-
-    /** 固定结果 hook：值在注册期算好。 */
-    static final class FixedHook extends BinderMethodHook {
-        private final Object result;
-
-        FixedHook(Kind kind) {
-            this.result = valueOf(kind);
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return result;
-        }
-
-        private static Object valueOf(Kind kind) {
-            switch (kind) {
-                case SINGLE_USER:
-                    return singleUser();
-                case SINGLE_USER_LIST:
-                    return Collections.singletonList(singleUser());
-                case EMPTY_BUNDLE:
-                    return new Bundle();
-                case EMPTY_LIST:
-                default:
-                    return Collections.emptyList();
-            }
-        }
-    }
-
-    /**
-     * 按被 hook 方法的<b>声明返回类型</b>给一个「没有 / 已当成功」的截断值。
-     *
-     * <p>返回类型在注册期从 {@link Method} 上读定，之后每次调用只读不写。{@code void} 与引用
-     * 类型都必须声明 {@link #returnsNullResult()}：否则 {@code dispatch} 会把 null 判成
-     * 「不拦截」，把事务转发出去 —— 对「创建用户 / 删除用户」这类方法，转发就意味着真的在
-     * 系统里创建 / 删除一个用户。</p>
-     */
-    static final class TruncatedHook extends BinderMethodHook {
-        private final Object value;
-
-        TruncatedHook(Method method) {
-            this.value = defaultValue(method.getReturnType());
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return value;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // void 与「正确答案就是 null」的引用类型都靠这一句截断；boolean / int 的
-            // null 也会被 dispatch 按声明类型写成 false / 0，语义是「没成功 / 没有」。
-            return true;
-        }
-
-        private static Object defaultValue(Class<?> type) {
-            if (type == boolean.class) {
-                return Boolean.FALSE;
-            }
-            if (type == int.class) {
-                return 0;
-            }
-            if (type == long.class) {
-                return 0L;
-            }
-            // void / UserInfo / Bundle / List / ParceledListSlice：null 就是「没有」。
-            return null;
-        }
-    }
-
-    // ---------------------------------------------------------------- UserInfo
-
-    /** {@code android.content.pm.UserInfo} 的 {@code (int id, String name, int flags)} 构造器。 */
-    private static volatile Constructor<?> userInfoCtor;
-    private static volatile int flagPrimary = -1;
 
     /**
      * 造一个 {@code UserInfo(0, "Admin", FLAG_PRIMARY)}。
@@ -234,7 +157,11 @@ public final class UserManagerStub {
         }
     }
 
-    /** {@code UserInfo.FLAG_PRIMARY}。 */
+    // ---------------------------------------------------------------- UserInfo
+
+    /**
+     * {@code UserInfo.FLAG_PRIMARY}。
+     */
     private static int primaryFlag() {
         int cached = flagPrimary;
         if (cached >= 0) {
@@ -249,5 +176,98 @@ public final class UserManagerStub {
         }
         flagPrimary = value;
         return value;
+    }
+    /**
+     * {@link FixedHook} 支持的几种结果形态（按是哪个方法决定的）。
+     */
+    private enum Kind {
+        /**
+         * {@code UserInfo getUserInfo(int)}。
+         */
+        SINGLE_USER,
+        /**
+         * {@code List<UserInfo> getUsers(...)}。
+         */
+        SINGLE_USER_LIST,
+        /**
+         * {@code List<...> getProfiles(...)}：空列表。
+         */
+        EMPTY_LIST,
+        /**
+         * {@code Bundle getUserRestrictions(int)}：空 Bundle。
+         */
+        EMPTY_BUNDLE
+    }
+
+    /**
+     * 固定结果 hook：值在注册期算好。
+     */
+    static final class FixedHook extends BinderMethodHook {
+        private final Object result;
+
+        FixedHook(Kind kind) {
+            this.result = valueOf(kind);
+        }
+
+        private static Object valueOf(Kind kind) {
+            switch (kind) {
+                case SINGLE_USER:
+                    return singleUser();
+                case SINGLE_USER_LIST:
+                    return Collections.singletonList(singleUser());
+                case EMPTY_BUNDLE:
+                    return new Bundle();
+                case EMPTY_LIST:
+                default:
+                    return Collections.emptyList();
+            }
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return result;
+        }
+    }
+
+    /**
+     * 按被 hook 方法的<b>声明返回类型</b>给一个「没有 / 已当成功」的截断值。
+     *
+     * <p>返回类型在注册期从 {@link Method} 上读定，之后每次调用只读不写。{@code void} 与引用
+     * 类型都必须声明 {@link #returnsNullResult()}：否则 {@code dispatch} 会把 null 判成
+     * 「不拦截」，把事务转发出去 —— 对「创建用户 / 删除用户」这类方法，转发就意味着真的在
+     * 系统里创建 / 删除一个用户。</p>
+     */
+    static final class TruncatedHook extends BinderMethodHook {
+        private final Object value;
+
+        TruncatedHook(Method method) {
+            this.value = defaultValue(method.getReturnType());
+        }
+
+        private static Object defaultValue(Class<?> type) {
+            if (type == boolean.class) {
+                return Boolean.FALSE;
+            }
+            if (type == int.class) {
+                return 0;
+            }
+            if (type == long.class) {
+                return 0L;
+            }
+            // void / UserInfo / Bundle / List / ParceledListSlice：null 就是「没有」。
+            return null;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return value;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            // void 与「正确答案就是 null」的引用类型都靠这一句截断；boolean / int 的
+            // null 也会被 dispatch 按声明类型写成 false / 0，语义是「没成功 / 没有」。
+            return true;
+        }
     }
 }

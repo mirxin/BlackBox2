@@ -37,7 +37,7 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * android.os.DeadObjectException: Transaction failed on small parcel ...
  * libbinder.IPCThreadState: Transaction failed because process frozen.
  * </pre>
- *
+ * <p>
  * 这就是 {@code bindService()}/{@code resolveService()} 偶发失败、WebView
  * bindIsolatedService 报错的根因。保证前台状态的两个关键点：
  * <ul>
@@ -50,21 +50,12 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public class DaemonService extends Service {
     public static final String TAG = "DaemonService";
 
-    /** 固定的通知 id，不能复用 startId 之类的动态值，否则取消/更新会错位。 */
+    /**
+     * 固定的通知 id，不能复用 startId 之类的动态值，否则取消/更新会错位。
+     */
     private static final int NOTIFY_ID = 0x0B1A;
     private static final String CHANNEL_SUFFIX = ".blackbox.daemon";
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        // 非 null 才能让 guest 进程用 BIND_IMPORTANT 绑住本服务，
-        // 从而把 :black 进程的 oom_adj 抬到 PERCEPTIBLE，彻底躲开 cached 冻结。
-        return KEEP_ALIVE_BINDER;
-    }
-
     private static final IBinder KEEP_ALIVE_BINDER = new android.os.Binder();
-
-    private static volatile boolean keepAliveBound = false;
-
     private static final ServiceConnection KEEP_ALIVE_CONNECTION = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
@@ -76,6 +67,7 @@ public class DaemonService extends Service {
             keepAliveBound = false;
         }
     };
+    private static volatile boolean keepAliveBound = false;
 
     /**
      * 让当前进程用 {@link Context#BIND_IMPORTANT} 绑住服务端进程。
@@ -97,6 +89,37 @@ public class DaemonService extends Service {
         } catch (Throwable e) {
             Log.w(TAG, "keepAlive bind failed", e);
         }
+    }
+
+    /**
+     * 安全地从任意进程拉起守护服务。
+     *
+     * <p>Android 12+ 禁止后台启动前台服务，若服务端进程是被后台的 ContentProvider
+     * 访问拉起的，这里可能抛
+     * {@code ForegroundServiceStartNotAllowedException}（{@link IllegalStateException}
+     * 的子类）。此时不要放弃：等宿主回到前台（{@code doCreate()}）时会再次尝试。</p>
+     */
+    public static void start(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(context, DaemonService.class);
+            if (BuildCompat.isOreo()) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "start daemon failed (will retry when foreground)", e);
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        // 非 null 才能让 guest 进程用 BIND_IMPORTANT 绑住本服务，
+        // 从而把 :black 进程的 oom_adj 抬到 PERCEPTIBLE，彻底躲开 cached 冻结。
+        return KEEP_ALIVE_BINDER;
     }
 
     @Override
@@ -138,30 +161,6 @@ public class DaemonService extends Service {
         try {
             startService(new Intent(this, DaemonService.class));
         } catch (Throwable ignored) {
-        }
-    }
-
-    /**
-     * 安全地从任意进程拉起守护服务。
-     *
-     * <p>Android 12+ 禁止后台启动前台服务，若服务端进程是被后台的 ContentProvider
-     * 访问拉起的，这里可能抛
-     * {@code ForegroundServiceStartNotAllowedException}（{@link IllegalStateException}
-     * 的子类）。此时不要放弃：等宿主回到前台（{@code doCreate()}）时会再次尝试。</p>
-     */
-    public static void start(Context context) {
-        if (context == null) {
-            return;
-        }
-        try {
-            Intent intent = new Intent(context, DaemonService.class);
-            if (BuildCompat.isOreo()) {
-                context.startForegroundService(intent);
-            } else {
-                context.startService(intent);
-            }
-        } catch (Throwable e) {
-            Log.w(TAG, "start daemon failed (will retry when foreground)", e);
         }
     }
 

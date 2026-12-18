@@ -19,7 +19,7 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BUserManager {
-    private static BUserManager userManager = new BUserManager();
+    private static final BUserManager userManager = new BUserManager();
     private IBUserManagerService service;
 
     public static BUserManager get() {

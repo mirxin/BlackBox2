@@ -43,6 +43,18 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
         loadUidLpw();
     }
 
+    private static boolean hasSignatures(BPackage pkg) {
+        if (pkg == null) {
+            return false;
+        }
+        if (pkg.signingDetails != null
+                && pkg.signingDetails.signatures != null
+                && pkg.signingDetails.signatures.length > 0) {
+            return true;
+        }
+        return pkg.signatures != null && pkg.signatures.length > 0;
+    }
+
     BPackageSettings getPackageLpw(String name, PackageParser.Package aPackage) {
         BPackageSettings pkgSettings;
         BPackageSettings origSettings = new BPackageSettings();
@@ -248,17 +260,5 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
             Slog.e(TAG, "failed to parse updated package " + packagePath, e);
             return null;
         }
-    }
-
-    private static boolean hasSignatures(BPackage pkg) {
-        if (pkg == null) {
-            return false;
-        }
-        if (pkg.signingDetails != null
-                && pkg.signingDetails.signatures != null
-                && pkg.signingDetails.signatures.length > 0) {
-            return true;
-        }
-        return pkg.signatures != null && pkg.signatures.length > 0;
     }
 }

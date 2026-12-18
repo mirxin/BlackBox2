@@ -25,9 +25,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class MiuiSecurityStub {
     private static final String TAG = "MiuiSecurityStub";
-    /** 兜底描述符。 */
+    /**
+     * 兜底描述符。
+     */
     private static final String FALLBACK_DESCRIPTOR = "miui.security.ISecurityManager";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "miui.security.SecurityManager";
 
     private MiuiSecurityStub() {

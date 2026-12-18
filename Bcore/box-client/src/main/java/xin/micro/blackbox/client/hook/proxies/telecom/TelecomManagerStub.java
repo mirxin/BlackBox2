@@ -17,9 +17,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplacePkgHook;
  */
 public final class TelecomManagerStub {
     private static final String TAG = "TelecomManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telecom.ITelecomService";
-    /** ServiceManager 里的名字（{@code Context.TELECOM_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.TELECOM_SERVICE}）。
+     */
     private static final String SERVICE = "telecom";
 
     private TelecomManagerStub() {

@@ -42,9 +42,13 @@ public final class RoleManagerStub {
 
     public static final String TAG = "RoleManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code IRoleManager.aidl}（packages/modules/Permission）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code IRoleManager.aidl}（packages/modules/Permission）。
+     */
     private static final String DESCRIPTOR = "android.app.role.IRoleManager";
-    /** {@code Context.ROLE_SERVICE}；低版本 android.jar 里没有这个常量，用字面量。 */
+    /**
+     * {@code Context.ROLE_SERVICE}；低版本 android.jar 里没有这个常量，用字面量。
+     */
     private static final String SERVICE = "role";
 
     private RoleManagerStub() {
@@ -68,7 +72,9 @@ public final class RoleManagerStub {
             "clearRoleHoldersAsUser",
     };
 
-    /** 声明为 {@code void} 的接口：真实调用没有返回值。 */
+    /**
+     * 声明为 {@code void} 的接口：真实调用没有返回值。
+     */
     private static final String[] VOID_CALLS = {
             "addRoleHolderAsUser",
             "removeRoleHolderAsUser",
@@ -137,7 +143,9 @@ public final class RoleManagerStub {
             return voidMethod;
         }
 
-        /** {@code void} 以外的方法声明返回 boolean 或 List&lt;String&gt;。 */
+        /**
+         * {@code void} 以外的方法声明返回 boolean 或 List&lt;String&gt;。
+         */
         private Object defaultValue() {
             // {@code getRoleHoldersAsUser} 声明 List<String>：给空列表，调用方拿去遍历不会 NPE。
             return "getRoleHoldersAsUser".equals(method) ? Collections.emptyList() : Boolean.FALSE;

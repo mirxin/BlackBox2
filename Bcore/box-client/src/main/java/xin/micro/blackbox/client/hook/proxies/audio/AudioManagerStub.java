@@ -24,9 +24,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class AudioManagerStub {
     private static final String TAG = "AudioManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.media.IAudioService";
-    /** ServiceManager 里的名字（{@code Context.AUDIO_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.AUDIO_SERVICE}）。
+     */
     private static final String SERVICE = "audio";
 
     private AudioManagerStub() {

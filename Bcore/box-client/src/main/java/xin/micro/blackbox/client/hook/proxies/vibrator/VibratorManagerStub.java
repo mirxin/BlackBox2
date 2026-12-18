@@ -24,9 +24,13 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
  */
 public final class VibratorManagerStub {
     private static final String TAG = "VibratorManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.os.IVibratorManagerService";
-    /** ServiceManager 里的名字（{@code Context.VIBRATOR_MANAGER_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.VIBRATOR_MANAGER_SERVICE}）。
+     */
     private static final String SERVICE = "vibrator_manager";
 
     private VibratorManagerStub() {
@@ -51,7 +55,9 @@ public final class VibratorManagerStub {
         }
     }
 
-    /** 把 {@code uid}/{@code opPkg} 改写为宿主身份后问真实服务。 */
+    /**
+     * 把 {@code uid}/{@code opPkg} 改写为宿主身份后问真实服务。
+     */
     static final class VibrateHook extends BinderMethodHook {
         private final String method;
 

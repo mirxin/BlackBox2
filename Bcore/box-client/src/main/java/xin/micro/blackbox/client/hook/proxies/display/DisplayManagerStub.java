@@ -32,10 +32,14 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 public final class DisplayManagerStub {
     private static final String TAG = "DisplayManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IDisplayManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IDisplayManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.hardware.display.IDisplayManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = "display";
 
     private DisplayManagerStub() {
@@ -59,7 +63,9 @@ public final class DisplayManagerStub {
         }
     }
 
-    /** {@code createVirtualDisplay(...)}：改写 callingPackage 后问真实服务。 */
+    /**
+     * {@code createVirtualDisplay(...)}：改写 callingPackage 后问真实服务。
+     */
     static final class CreateVirtualDisplayHook extends BinderMethodHook {
         private static final String METHOD = "createVirtualDisplay";
 

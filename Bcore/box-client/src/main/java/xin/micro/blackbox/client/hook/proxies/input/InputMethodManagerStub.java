@@ -33,9 +33,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class InputMethodManagerStub {
     private static final String TAG = "InputMethodManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 {@code IInputMethodManager.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 {@code IInputMethodManager.aidl}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.view.IInputMethodManager";
-    /** {@code ServiceManager} 里的名字（{@code Context.INPUT_METHOD_SERVICE}）。 */
+    /**
+     * {@code ServiceManager} 里的名字（{@code Context.INPUT_METHOD_SERVICE}）。
+     */
     private static final String SERVICE = "input_method";
 
     private InputMethodManagerStub() {
@@ -63,9 +67,12 @@ public final class InputMethodManagerStub {
         }
     }
 
-    /** 把最后一个 Integer 参数（userId）从访客 uid 改成宿主的。 */
+    /**
+     * 把最后一个 Integer 参数（userId）从访客 uid 改成宿主的。
+     */
     static final class ReplaceLastUserIdHook extends BinderMethodHook {
         private final String method;
+        private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();
 
         ReplaceLastUserIdHook(String method) {
             this.method = method;
@@ -84,8 +91,6 @@ public final class InputMethodManagerStub {
             return result;
         }
 
-        private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();
-
         @Override
         protected boolean returnsNullResult() {
             final Boolean hit = claimed.get();
@@ -94,7 +99,9 @@ public final class InputMethodManagerStub {
         }
     }
 
-    /** 把参数里 {@link EditorInfo} 的 {@code packageName} 换成宿主包名，再问真实服务。 */
+    /**
+     * 把参数里 {@link EditorInfo} 的 {@code packageName} 换成宿主包名，再问真实服务。
+     */
     static final class EditorInfoPkgHook extends BinderMethodHook {
         private final String method;
         private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();

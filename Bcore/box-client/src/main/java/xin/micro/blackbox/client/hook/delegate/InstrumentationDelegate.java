@@ -31,6 +31,22 @@ public class InstrumentationDelegate extends Instrumentation {
     protected Instrumentation base;
     protected Instrumentation root;
 
+    private static Method findDeclaredMethod(Object obj, String name, Class<?>... args) throws NoSuchMethodException {
+        Class<?> cls = obj.getClass();
+        while (cls != null) {
+            try {
+                Method method = cls.getDeclaredMethod(name, args);
+                if (!method.isAccessible()) {
+                    method.setAccessible(true);
+                }
+                return method;
+            } catch (NoSuchMethodException e) {
+                cls = cls.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException("Method " + name + " with parameters " + Arrays.asList(args) + " not found in " + obj.getClass());
+    }
+
     @Override
     public void onCreate(Bundle arguments) {
         root.onCreate(arguments);
@@ -280,7 +296,6 @@ public class InstrumentationDelegate extends Instrumentation {
         base.callActivityOnNewIntent(activity, intent);
     }
 
-
     @Override
     public void callActivityOnStart(Activity activity) {
         base.callActivityOnStart(activity);
@@ -293,7 +308,7 @@ public class InstrumentationDelegate extends Instrumentation {
 
     @Override
     public void callActivityOnResume(Activity activity) {
-         base.callActivityOnResume(activity);
+        base.callActivityOnResume(activity);
     }
 
     @Override
@@ -334,7 +349,7 @@ public class InstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder iBinder, IBinder iBinder2, String str, Intent intent, int i, Bundle bundle) throws Throwable {
-         return (ActivityResult) findDeclaredMethod(base, "execStartActivity", Context.class, IBinder.class, IBinder.class, String.class, Intent.class, Integer.TYPE, Bundle.class).invoke(base, new Object[]{context, iBinder, iBinder2, str, intent, i, bundle});
+        return (ActivityResult) findDeclaredMethod(base, "execStartActivity", Context.class, IBinder.class, IBinder.class, String.class, Intent.class, Integer.TYPE, Bundle.class).invoke(base, new Object[]{context, iBinder, iBinder2, str, intent, i, bundle});
     }
 
     public ActivityResult execStartActivity(Context context, IBinder iBinder, IBinder iBinder2, Fragment fragment, Intent intent, int i) throws Throwable {
@@ -352,21 +367,5 @@ public class InstrumentationDelegate extends Instrumentation {
     @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
     public ActivityResult execStartActivity(Context context, IBinder iBinder, IBinder iBinder2, Activity activity, Intent intent, int i, Bundle bundle, UserHandle userHandle) throws Throwable {
         return (ActivityResult) findDeclaredMethod(base, "execStartActivity", Context.class, IBinder.class, IBinder.class, Activity.class, Intent.class, Integer.TYPE, Bundle.class, UserHandle.class).invoke(base, new Object[]{context, iBinder, iBinder2, activity, intent, i, bundle, userHandle});
-    }
-
-    private static Method findDeclaredMethod(Object obj, String name, Class<?>... args) throws NoSuchMethodException {
-        Class<?> cls = obj.getClass();
-        while (cls != null) {
-            try {
-                Method method = cls.getDeclaredMethod(name, args);
-                if (!method.isAccessible()) {
-                    method.setAccessible(true);
-                }
-                return method;
-            } catch (NoSuchMethodException e) {
-                cls = cls.getSuperclass();
-            }
-        }
-        throw new NoSuchMethodException("Method " + name + " with parameters " + Arrays.asList(args) + " not found in " + obj.getClass());
     }
 }

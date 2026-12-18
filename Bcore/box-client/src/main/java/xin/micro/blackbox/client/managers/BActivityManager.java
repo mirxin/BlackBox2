@@ -27,7 +27,7 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BActivityManager {
-    private static BActivityManager activityManager = new BActivityManager();
+    private static final BActivityManager activityManager = new BActivityManager();
     private IBActivityManagerService service;
 
     public static BActivityManager get() {
@@ -60,7 +60,7 @@ public class BActivityManager {
     }
 
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
-            int requestCode, int flags, Bundle options) {
+                                int requestCode, int flags, Bundle options) {
         try {
             return getService().startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
                     options);

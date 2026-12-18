@@ -17,35 +17,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * しーＪ
  * 此处无Bug
  */
+
 /**
  * 用于管理 Android Service 绑定的记录类
  */
 public class ServiceRecord {
     private Service service;
-    private Map<Intent.FilterComparison, BoundInfo> bounds = new HashMap<>();
+    private final Map<Intent.FilterComparison, BoundInfo> bounds = new HashMap<>();
     private boolean rebind;
     private int startId;
-
-    public class BoundInfo {
-        private IBinder iBinder;
-        private AtomicInteger bindCount = new AtomicInteger(0);
-
-        public int incrementAndGetBindCount() {
-            return bindCount.incrementAndGet();
-        }
-
-        public int decrementAndGetBindCount() {
-            return bindCount.decrementAndGet();
-        }
-
-        public IBinder getIBinder() {
-            return iBinder;
-        }
-
-        public void setIBinder(IBinder binder) {
-            iBinder = binder;
-        }
-    }
 
     public int getStartId() {
         return startId;
@@ -105,11 +85,8 @@ public class ServiceRecord {
         if (boundInfo == null)
             return true;
         int i = boundInfo.decrementAndGetBindCount();
-        if (i <= 0) {
-//            bounds.remove(filterComparison);
-            return true;
-        }
-        return false;
+        //            bounds.remove(filterComparison);
+        return i <= 0;
     }
 
     public BoundInfo getOrCreateBoundInfo(Intent intent) {
@@ -128,5 +105,26 @@ public class ServiceRecord {
 
     public void setRebind(boolean rebind) {
         this.rebind = rebind;
+    }
+
+    public class BoundInfo {
+        private IBinder iBinder;
+        private final AtomicInteger bindCount = new AtomicInteger(0);
+
+        public int incrementAndGetBindCount() {
+            return bindCount.incrementAndGet();
+        }
+
+        public int decrementAndGetBindCount() {
+            return bindCount.decrementAndGet();
+        }
+
+        public IBinder getIBinder() {
+            return iBinder;
+        }
+
+        public void setIBinder(IBinder binder) {
+            iBinder = binder;
+        }
     }
 }

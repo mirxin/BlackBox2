@@ -74,7 +74,9 @@ public class ActivityFixer {
         }
     }
 
-    /** 取一个安全的主题色，避免 icon 为 null 时最近任务卡片全灰。 */
+    /**
+     * 取一个安全的主题色，避免 icon 为 null 时最近任务卡片全灰。
+     */
     private static int getTaskColor(Activity activity) {
         try {
             // 优先用应用主题的 colorPrimary

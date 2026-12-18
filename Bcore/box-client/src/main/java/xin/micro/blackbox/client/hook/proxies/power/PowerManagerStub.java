@@ -24,9 +24,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class PowerManagerStub {
     private static final String TAG = "PowerManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.os.IPowerManager";
-    /** ServiceManager 里的名字（{@code Context.POWER_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.POWER_SERVICE}）。
+     */
     private static final String SERVICE = "power";
 
     private PowerManagerStub() {
@@ -81,7 +85,9 @@ public final class PowerManagerStub {
     static final class ReplacePkgAndAskHook extends BinderMethodHook {
         private final String method;
         private final boolean clearWorkSource;
-        /** 0 表示按「最后一个 String」；>0 表示按出现次序（1-based，对齐 replaceSequenceAppPkg）。 */
+        /**
+         * 0 表示按「最后一个 String」；>0 表示按出现次序（1-based，对齐 replaceSequenceAppPkg）。
+         */
         int sequence;
 
         ReplacePkgAndAskHook(String method, boolean clearWorkSource) {
@@ -113,7 +119,9 @@ public final class PowerManagerStub {
         }
     }
 
-    /** 清 WorkSource 后直接截断（void 方法，不调用真实服务）。 */
+    /**
+     * 清 WorkSource 后直接截断（void 方法，不调用真实服务）。
+     */
     static final class UpdateWakeLockWorkSourceHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

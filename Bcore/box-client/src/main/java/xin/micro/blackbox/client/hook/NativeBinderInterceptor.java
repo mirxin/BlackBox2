@@ -29,9 +29,13 @@ import xin.micro.blackbox.client.VMCore;
 public final class NativeBinderInterceptor {
     private static final String TAG = "NativeBinderInterceptor";
 
-    /** 未认领这条事务：native 必须原样转发给真实 binder。 */
+    /**
+     * 未认领这条事务：native 必须原样转发给真实 binder。
+     */
     public static final int NOT_HANDLED = 0;
-    /** 已在本地处理完，reply 已写好：native 直接报成功，不再走驱动。 */
+    /**
+     * 已在本地处理完，reply 已写好：native 直接报成功，不再走驱动。
+     */
     public static final int HANDLED = 1;
 
     private NativeBinderInterceptor() {
@@ -58,12 +62,16 @@ public final class NativeBinderInterceptor {
         return target.dispatch(code, data, reply, argsOffset);
     }
 
-    /** 内部诊断用：当前登记了多少个接口。 */
+    /**
+     * 内部诊断用：当前登记了多少个接口。
+     */
     public static int registeredInterfaceCount() {
         return NativeBinderRegistry.count();
     }
 
-    /** 诊断用：把 native 计数与登记数打成一行日志。排「为什么这条没被拦」时先用它。 */
+    /**
+     * 诊断用：把 native 计数与登记数打成一行日志。排「为什么这条没被拦」时先用它。
+     */
     public static void dumpStats() {
         long[] stats = VMCore.native_binderStats();
         if (stats == null || stats.length < 4) {

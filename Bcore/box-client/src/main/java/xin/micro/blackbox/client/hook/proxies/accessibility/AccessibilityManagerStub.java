@@ -39,10 +39,14 @@ import xin.micro.blackbox.server.user.BUserHandle;
 public final class AccessibilityManagerStub {
     private static final String TAG = "AccessibilityManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IAccessibilityManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IAccessibilityManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.view.accessibility.IAccessibilityManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.ACCESSIBILITY_SERVICE;
 
     private AccessibilityManagerStub() {
@@ -75,7 +79,9 @@ public final class AccessibilityManagerStub {
         }
     }
 
-    /** 「把最后一个 int 参数（userId）换成访客应用所在的用户」再问真实服务。 */
+    /**
+     * 「把最后一个 int 参数（userId）换成访客应用所在的用户」再问真实服务。
+     */
     static final class ReplaceLastUserIdHook extends BinderMethodHook {
 
         private final String methodName;
@@ -120,7 +126,9 @@ public final class AccessibilityManagerStub {
         return -1;
     }
 
-    /** 访客应用所在的 Android 用户 id；取不到返回 -1（保持原参数）。 */
+    /**
+     * 访客应用所在的 Android 用户 id；取不到返回 -1（保持原参数）。
+     */
     private static int virtualUserId() {
         try {
             final ApplicationInfo info = ClientCore.getInstance().getContext()

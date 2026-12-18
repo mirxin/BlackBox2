@@ -62,10 +62,14 @@ public final class LauncherAppsStub {
 
     private static final String TAG = "LauncherAppsStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 ILauncherApps.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 ILauncherApps.aidl。
+     */
     private static final String DESCRIPTOR = "android.content.pm.ILauncherApps";
 
-    /** {@code ServiceManager} 里的名字（{@code Context.LAUNCHER_APPS_SERVICE} = "launcherapps"）。 */
+    /**
+     * {@code ServiceManager} 里的名字（{@code Context.LAUNCHER_APPS_SERVICE} = "launcherapps"）。
+     */
     private static final String SERVICE = "launcherapps";
 
     private LauncherAppsStub() {
@@ -99,161 +103,8 @@ public final class LauncherAppsStub {
     // ---------------------------------------------------------------- hooks
 
     /**
-     * {@code getLauncherActivities(callingPackage, packageName, UserHandle)}。
-     *
-     * <p>切片元素类型在 S 前后<strong>不一样</strong>，这是本 hook 最容易写错的地方：</p>
-     * <ul>
-     *   <li>Android 11 及更早：{@code LauncherAppsService.getLauncherActivities} 返回
-     *       {@code ParceledListSlice<ResolveInfo>}，直接把自己的 {@code ResolveInfo} 列表
-     *       打包回去即可；</li>
-     *   <li>Android 12 起：元素换成 @hide 的 {@code LauncherActivityInfoInternal}，构造器是
-     *       {@code (ActivityInfo, IncrementalStatesInfo, UserHandle, boolean)}，只能反射构造。</li>
-     * </ul>
-     * <p>无论哪一支，构造不出来时都回<b>空切片</b>而不是 null —— 客户端拿到 null 会 NPE。</p>
+     * 服务端查询「这个包所有带 LAUNCHER 类别的 Activity」。
      */
-    static final class GetLauncherActivitiesHook extends BinderMethodHook {
-        private static final String METHOD = "getLauncherActivities";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            final String packageName = virtualTarget(args);
-            if (packageName == null) {
-                return forward(METHOD, args);
-            }
-            final List<ResolveInfo> activities = queryLauncherActivities(packageName);
-            if (activities == null || activities.isEmpty()) {
-                return ParceledListSliceCompat.create(Collections.emptyList());
-            }
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                // Android 11 及更早：切片元素就是 ResolveInfo
-                // （LauncherAppsService.getLauncherActivities 返回 ParceledListSlice<ResolveInfo>），
-                // 可以原样交给客户端。
-                return ParceledListSliceCompat.create(new ArrayList<>(activities));
-            }
-            final Object internal = buildLauncherActivityInfoList(activities);
-            if (internal != null) {
-                return internal;
-            }
-            // 隐藏类构造失败：回空切片比返回 null（客户端会 NPE）或让系统抛异常安全。
-            return ParceledListSliceCompat.create(Collections.emptyList());
-        }
-
-        /** 命中了虚拟包就一定给出非 null 结果，所以只在「转发」分支上需要 null 认领。 */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code resolveLauncherActivityInternal(callingPackage, ComponentName, UserHandle)}。 */
-    static final class ResolveLauncherActivityHook extends BinderMethodHook {
-        private static final String METHOD = "resolveLauncherActivityInternal";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            final ComponentName component = HookUtils.firstComponent(args);
-            if (component == null || !HookUtils.isVirtualPackage(component.getPackageName())) {
-                return forward(METHOD, args);
-            }
-            final ActivityInfo info = BPackageManager.get().getActivityInfo(component, 0,
-                    BClient.getUserId());
-            if (info == null) {
-                return null;
-            }
-            final ResolveInfo resolveInfo = new ResolveInfo();
-            resolveInfo.activityInfo = info;
-            final Object internal = buildLauncherActivityInfoList(
-                    Collections.singletonList(resolveInfo));
-            return internal != null ? firstOf(internal) : null;
-        }
-
-        /** 真实服务 / 本 hook 都可能回答 null（虚拟包没有这个 activity），必须认领。 */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code isPackageEnabled(callingPackage, packageName, UserHandle)}。 */
-    static final class IsPackageEnabledHook extends BinderMethodHook {
-        private static final String METHOD = "isPackageEnabled";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (virtualTarget(args) != null) {
-                return Boolean.TRUE;
-            }
-            final Object result = forward(METHOD, args);
-            // forward 失败（callQuietly 给 null）时按「未启用」截断，不退回原始转发 ——
-            // 那会带着访客 callingPackage 再打一次真实服务并抛 SecurityException。
-            return result != null ? result : Boolean.FALSE;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code isActivityEnabled(callingPackage, ComponentName, UserHandle)}。 */
-    static final class IsActivityEnabledHook extends BinderMethodHook {
-        private static final String METHOD = "isActivityEnabled";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            final ComponentName component = HookUtils.firstComponent(args);
-            if (component != null && HookUtils.isVirtualPackage(component.getPackageName())) {
-                // 服务端包表里能查到具体 Activity 才算启用。
-                return BPackageManager.get().getActivityInfo(component, 0,
-                        BClient.getUserId()) != null;
-            }
-            final Object result = forward(METHOD, args);
-            return result != null ? result : Boolean.FALSE;
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code getApplicationInfo(callingPackage, packageName, flags, UserHandle)}。 */
-    static final class GetApplicationInfoHook extends BinderMethodHook {
-        private static final String METHOD = "getApplicationInfo";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            final String packageName = virtualTarget(args);
-            if (packageName != null) {
-                final int flags = flagsIndex(args);
-                return BPackageManager.get().getApplicationInfo(packageName, flags,
-                        BClient.getUserId());
-            }
-            return forward(METHOD, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code shouldHideFromSuggestions(String packageName, UserHandle)}：恒 {@code true}。
-     *
-     * <p>旧实现是 {@code ResultStaticMethodHook(..., Boolean.TRUE)}，这里保持。注意它没有
-     * callingPackage 参数，所以不需要走 {@link #forward}。</p>
-     */
-    static final class HideFromSuggestionsHook extends BinderMethodHook {
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return Boolean.TRUE;
-        }
-    }
-
-    // ---------------------------------------------------------------- 辅助
-
-    /** 服务端查询「这个包所有带 LAUNCHER 类别的 Activity」。 */
     private static List<ResolveInfo> queryLauncherActivities(String packageName) {
         final android.content.Intent intent = new android.content.Intent(
                 android.content.Intent.ACTION_MAIN);
@@ -302,7 +153,7 @@ public final class LauncherAppsStub {
         try {
             final Object incremental = incrementalClass.getConstructor(int.class).newInstance(0);
             return internalClass.getConstructor(ActivityInfo.class, incrementalClass,
-                    android.os.UserHandle.class, boolean.class)
+                            android.os.UserHandle.class, boolean.class)
                     .newInstance(info, incremental, user, false);
         } catch (Throwable ignored) {
             // 继续试老签名
@@ -369,6 +220,8 @@ public final class LauncherAppsStub {
         return NativeCalls.callQuietly(SERVICE, methodName, args);
     }
 
+    // ---------------------------------------------------------------- 辅助
+
     private static void rewriteCallingPackage(Object[] args) {
         if (args == null || args.length == 0 || !(args[0] instanceof String)) {
             return;
@@ -380,7 +233,9 @@ public final class LauncherAppsStub {
         }
     }
 
-    /** 参数里的 flags（int）——{@code getApplicationInfo} 的签名里它在包名之后。 */
+    /**
+     * 参数里的 flags（int）——{@code getApplicationInfo} 的签名里它在包名之后。
+     */
     private static int flagsIndex(Object[] args) {
         if (args == null) {
             return 0;
@@ -391,5 +246,170 @@ public final class LauncherAppsStub {
             }
         }
         return 0;
+    }
+
+    /**
+     * {@code getLauncherActivities(callingPackage, packageName, UserHandle)}。
+     *
+     * <p>切片元素类型在 S 前后<strong>不一样</strong>，这是本 hook 最容易写错的地方：</p>
+     * <ul>
+     *   <li>Android 11 及更早：{@code LauncherAppsService.getLauncherActivities} 返回
+     *       {@code ParceledListSlice<ResolveInfo>}，直接把自己的 {@code ResolveInfo} 列表
+     *       打包回去即可；</li>
+     *   <li>Android 12 起：元素换成 @hide 的 {@code LauncherActivityInfoInternal}，构造器是
+     *       {@code (ActivityInfo, IncrementalStatesInfo, UserHandle, boolean)}，只能反射构造。</li>
+     * </ul>
+     * <p>无论哪一支，构造不出来时都回<b>空切片</b>而不是 null —— 客户端拿到 null 会 NPE。</p>
+     */
+    static final class GetLauncherActivitiesHook extends BinderMethodHook {
+        private static final String METHOD = "getLauncherActivities";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final String packageName = virtualTarget(args);
+            if (packageName == null) {
+                return forward(METHOD, args);
+            }
+            final List<ResolveInfo> activities = queryLauncherActivities(packageName);
+            if (activities == null || activities.isEmpty()) {
+                return ParceledListSliceCompat.create(Collections.emptyList());
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                // Android 11 及更早：切片元素就是 ResolveInfo
+                // （LauncherAppsService.getLauncherActivities 返回 ParceledListSlice<ResolveInfo>），
+                // 可以原样交给客户端。
+                return ParceledListSliceCompat.create(new ArrayList<>(activities));
+            }
+            final Object internal = buildLauncherActivityInfoList(activities);
+            if (internal != null) {
+                return internal;
+            }
+            // 隐藏类构造失败：回空切片比返回 null（客户端会 NPE）或让系统抛异常安全。
+            return ParceledListSliceCompat.create(Collections.emptyList());
+        }
+
+        /**
+         * 命中了虚拟包就一定给出非 null 结果，所以只在「转发」分支上需要 null 认领。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code resolveLauncherActivityInternal(callingPackage, ComponentName, UserHandle)}。
+     */
+    static final class ResolveLauncherActivityHook extends BinderMethodHook {
+        private static final String METHOD = "resolveLauncherActivityInternal";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final ComponentName component = HookUtils.firstComponent(args);
+            if (component == null || !HookUtils.isVirtualPackage(component.getPackageName())) {
+                return forward(METHOD, args);
+            }
+            final ActivityInfo info = BPackageManager.get().getActivityInfo(component, 0,
+                    BClient.getUserId());
+            if (info == null) {
+                return null;
+            }
+            final ResolveInfo resolveInfo = new ResolveInfo();
+            resolveInfo.activityInfo = info;
+            final Object internal = buildLauncherActivityInfoList(
+                    Collections.singletonList(resolveInfo));
+            return internal != null ? firstOf(internal) : null;
+        }
+
+        /**
+         * 真实服务 / 本 hook 都可能回答 null（虚拟包没有这个 activity），必须认领。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code isPackageEnabled(callingPackage, packageName, UserHandle)}。
+     */
+    static final class IsPackageEnabledHook extends BinderMethodHook {
+        private static final String METHOD = "isPackageEnabled";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (virtualTarget(args) != null) {
+                return Boolean.TRUE;
+            }
+            final Object result = forward(METHOD, args);
+            // forward 失败（callQuietly 给 null）时按「未启用」截断，不退回原始转发 ——
+            // 那会带着访客 callingPackage 再打一次真实服务并抛 SecurityException。
+            return result != null ? result : Boolean.FALSE;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code isActivityEnabled(callingPackage, ComponentName, UserHandle)}。
+     */
+    static final class IsActivityEnabledHook extends BinderMethodHook {
+        private static final String METHOD = "isActivityEnabled";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final ComponentName component = HookUtils.firstComponent(args);
+            if (component != null && HookUtils.isVirtualPackage(component.getPackageName())) {
+                // 服务端包表里能查到具体 Activity 才算启用。
+                return BPackageManager.get().getActivityInfo(component, 0,
+                        BClient.getUserId()) != null;
+            }
+            final Object result = forward(METHOD, args);
+            return result != null ? result : Boolean.FALSE;
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code getApplicationInfo(callingPackage, packageName, flags, UserHandle)}。
+     */
+    static final class GetApplicationInfoHook extends BinderMethodHook {
+        private static final String METHOD = "getApplicationInfo";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final String packageName = virtualTarget(args);
+            if (packageName != null) {
+                final int flags = flagsIndex(args);
+                return BPackageManager.get().getApplicationInfo(packageName, flags,
+                        BClient.getUserId());
+            }
+            return forward(METHOD, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code shouldHideFromSuggestions(String packageName, UserHandle)}：恒 {@code true}。
+     *
+     * <p>旧实现是 {@code ResultStaticMethodHook(..., Boolean.TRUE)}，这里保持。注意它没有
+     * callingPackage 参数，所以不需要走 {@link #forward}。</p>
+     */
+    static final class HideFromSuggestionsHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return Boolean.TRUE;
+        }
     }
 }

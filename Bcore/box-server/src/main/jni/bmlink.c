@@ -62,7 +62,7 @@ static JNIEnv *attach_env(JavaVM *vm) {
         return NULL;
     }
     JNIEnv *env = NULL;
-    const jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    const jint status = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6);
     if (status == JNI_OK) {
         return env;
     }
@@ -93,7 +93,7 @@ static void copy_java_string(JNIEnv *env, jstring value, char *out, size_t capac
 }
 
 static jstring array_field(JNIEnv *env, jobjectArray array, jsize index) {
-    return (jstring)(*env)->GetObjectArrayElement(env, array, index);
+    return (jstring) (*env)->GetObjectArrayElement(env, array, index);
 }
 
 static void copy_java_number(JNIEnv *env, jstring value, int32_t *out) {
@@ -104,7 +104,7 @@ static void copy_java_number(JNIEnv *env, jstring value, int32_t *out) {
     if (chars == NULL) {
         return;
     }
-    *out = (int32_t)atoi(chars);
+    *out = (int32_t) atoi(chars);
     (*env)->ReleaseStringUTFChars(env, value, chars);
 }
 
@@ -117,7 +117,7 @@ static int32_t span_to_int32(const char *text, size_t length) {
         return 0;
     }
     size_t index = 0;
-    while (index < length && isspace((unsigned char)text[index])) {
+    while (index < length && isspace((unsigned char) text[index])) {
         ++index;
     }
     bool negative = false;
@@ -127,10 +127,10 @@ static int32_t span_to_int32(const char *text, size_t length) {
     }
     long long value = 0;
     while (index < length && text[index] >= '0' && text[index] <= '9') {
-        value = value * 10 + (long long)(text[index] - '0');
+        value = value * 10 + (long long) (text[index] - '0');
         ++index;
     }
-    return (int32_t)(negative ? -value : value);
+    return (int32_t) (negative ? -value : value);
 }
 
 // C: 旧实现返回 std::vector<std::string>；C 里改成往调用方已经 acquire 好的
@@ -145,7 +145,7 @@ static void fill_name_list(JNIEnv *env, jobjectArray array, box_name_list_t *lis
     }
     const jsize count = (*env)->GetArrayLength(env, array);
     for (jsize i = 0; i < count; ++i) {
-        jstring element = (jstring)(*env)->GetObjectArrayElement(env, array, i);
+        jstring element = (jstring) (*env)->GetObjectArrayElement(env, array, i);
         if (element == NULL) {
             if (!box_name_list_push(list, "")) {
                 __android_log_print(ANDROID_LOG_WARN, BOX_LINK_LOG_TAG,
@@ -166,10 +166,10 @@ static void fill_name_list(JNIEnv *env, jobjectArray array, box_name_list_t *lis
 }
 
 static jbyteArray to_byte_array(JNIEnv *env, const box_buf_t *data) {
-    const jsize size = (jsize)data->size;
+    const jsize size = (jsize) data->size;
     jbyteArray result = (*env)->NewByteArray(env, size);
     if (result != NULL && data->size > 0) {
-        (*env)->SetByteArrayRegion(env, result, 0, size, (const jbyte *)data->data);
+        (*env)->SetByteArrayRegion(env, result, 0, size, (const jbyte *) data->data);
     }
     return result;
 }
@@ -183,11 +183,11 @@ static void to_byte_buffer(JNIEnv *env, jbyteArray array, box_buf_t *out) {
     if (size <= 0) {
         return;
     }
-    if (!box_buf_reserve(out, (size_t)size)) {
+    if (!box_buf_reserve(out, (size_t) size)) {
         return;
     }
-    (*env)->GetByteArrayRegion(env, array, 0, size, (jbyte *)out->data);
-    out->size = (size_t)size;
+    (*env)->GetByteArrayRegion(env, array, 0, size, (jbyte *) out->data);
+    out->size = (size_t) size;
 }
 
 static void clear_exception(JNIEnv *env) {
@@ -210,8 +210,8 @@ static bool java_resolve_client(int32_t pid, box_link_client_info_t *info) {
     if (env == NULL) {
         return false;
     }
-    jstring resolved = (jstring)(*env)->CallStaticObjectMethod(
-            env, java->clazz, java->resolve_client, (jint)pid);
+    jstring resolved = (jstring) (*env)->CallStaticObjectMethod(
+            env, java->clazz, java->resolve_client, (jint) pid);
     if ((*env)->ExceptionCheck(env)) {
         clear_exception(env);
         return false;
@@ -231,7 +231,7 @@ static bool java_resolve_client(int32_t pid, box_link_client_info_t *info) {
     for (size_t index = 0; index < 4 && cursor != NULL; ++index) {
         const char *comma = strchr(cursor, ',');
         fields[index] = cursor;
-        lengths[index] = comma != NULL ? (size_t)(comma - cursor) : strlen(cursor);
+        lengths[index] = comma != NULL ? (size_t) (comma - cursor) : strlen(cursor);
         cursor = comma != NULL ? comma + 1 : NULL;
     }
     if (fields[0] != NULL && lengths[0] > 0) {
@@ -270,8 +270,8 @@ static bool java_resolve_config(const box_link_client_info_t *info,
         clear_exception(env);
         return false;
     }
-    jobjectArray result = (jobjectArray)(*env)->CallStaticObjectMethod(
-            env, java->clazz, java->resolve_config, (jint)info->user_id, (jint)info->vpid,
+    jobjectArray result = (jobjectArray) (*env)->CallStaticObjectMethod(
+            env, java->clazz, java->resolve_config, (jint) info->user_id, (jint) info->vpid,
             package_name);
     if ((*env)->ExceptionCheck(env)) {
         clear_exception(env);
@@ -283,9 +283,9 @@ static bool java_resolve_config(const box_link_client_info_t *info,
         }
         return false;
     }
-    jstring internal_prefix = (jstring)(*env)->GetObjectArrayElement(env, result, 0);
-    jstring external_prefix = (jstring)(*env)->GetObjectArrayElement(env, result, 1);
-    jstring host_package = (jstring)(*env)->GetObjectArrayElement(env, result, 2);
+    jstring internal_prefix = (jstring) (*env)->GetObjectArrayElement(env, result, 0);
+    jstring external_prefix = (jstring) (*env)->GetObjectArrayElement(env, result, 1);
+    jstring host_package = (jstring) (*env)->GetObjectArrayElement(env, result, 2);
     copy_java_string(env, internal_prefix, config->internal_prefix,
                      sizeof(config->internal_prefix));
     copy_java_string(env, external_prefix, config->external_prefix,
@@ -348,8 +348,8 @@ static bool parse_identity_array(JNIEnv *env, jobjectArray result, box_link_clie
     copy_java_string(env, package_name, config->package_name, sizeof(config->package_name));
 
     // C: 旧实现用 range-for 遍历 9 个 jstring 局部引用；C 里改成定长数组 + 下标。
-    const jstring fields[9] = {own_vpid,        parent_vpid,   vuid,          user_id,
-                               package_name,    process_name,  internal_prefix, external_prefix,
+    const jstring fields[9] = {own_vpid, parent_vpid, vuid, user_id,
+                               package_name, process_name, internal_prefix, external_prefix,
                                host_package};
     for (size_t index = 0; index < 9; ++index) {
         if (fields[index] != NULL) {
@@ -377,8 +377,8 @@ static bool java_resolve_by_vpid(int32_t vpid, box_link_client_info_t *info,
     if (env == NULL) {
         return false;
     }
-    jobjectArray result = (jobjectArray)(*env)->CallStaticObjectMethod(
-            env, java->clazz, java->resolve_by_vpid, (jint)vpid);
+    jobjectArray result = (jobjectArray) (*env)->CallStaticObjectMethod(
+            env, java->clazz, java->resolve_by_vpid, (jint) vpid);
     if ((*env)->ExceptionCheck(env)) {
         clear_exception(env);
         return false;
@@ -398,8 +398,8 @@ static bool java_resolve_child(int32_t parent_vpid, int32_t pid, box_link_client
     if (env == NULL) {
         return false;
     }
-    jobjectArray result = (jobjectArray)(*env)->CallStaticObjectMethod(
-            env, java->clazz, java->resolve_child, (jint)parent_vpid, (jint)pid);
+    jobjectArray result = (jobjectArray) (*env)->CallStaticObjectMethod(
+            env, java->clazz, java->resolve_child, (jint) parent_vpid, (jint) pid);
     if ((*env)->ExceptionCheck(env)) {
         clear_exception(env);
         return false;
@@ -418,7 +418,7 @@ static void java_client_gone(int32_t pid) {
     if (env == NULL) {
         return;
     }
-    (*env)->CallStaticVoidMethod(env, java->clazz, java->client_gone, (jint)pid);
+    (*env)->CallStaticVoidMethod(env, java->clazz, java->client_gone, (jint) pid);
     if ((*env)->ExceptionCheck(env)) {
         clear_exception(env);
     }
@@ -431,7 +431,7 @@ static void java_client_gone(int32_t pid) {
 // 安装 Java 侧的解析器，之后 pid → 身份 / 身份 → 配置都由 Java 回答。
 JNIEXPORT jboolean JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1installResolvers(JNIEnv *env, jclass clazz) {
-    (void)clazz;
+    (void) clazz;
     java_bridge_t *java = bridge();
     if (java->clazz == NULL) {
         jclass local = (*env)->FindClass(env, g_link_native_class);
@@ -442,7 +442,7 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1installResolvers(JNIEnv *
                                 g_link_native_class);
             return JNI_FALSE;
         }
-        java->clazz = (jclass)(*env)->NewGlobalRef(env, local);
+        java->clazz = (jclass) (*env)->NewGlobalRef(env, local);
         (*env)->DeleteLocalRef(env, local);
         if (java->clazz == NULL) {
             clear_exception(env);
@@ -511,15 +511,15 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1installResolvers(JNIEnv *
 
 JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1clientCount(JNIEnv *env, jclass clazz) {
-    (void)env;
-    (void)clazz;
-    return (jint)box_link_service_client_count();
+    (void) env;
+    (void) clazz;
+    return (jint) box_link_service_client_count();
 }
 
 // 每个元素是 "pid,vpid,parentVpid,vuid,userId,packageName,processName"。
 JNIEXPORT jobjectArray JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1clientSnapshot(JNIEnv *env, jclass clazz) {
-    (void)clazz;
+    (void) clazz;
     // C: 旧实现拿的是 std::vector<ClientInfo>（一次性拷贝）；C 的接口是「调用方
     //    提供缓冲 + 容量」，所以先问总数、再分配、再取一次。两次调用之间注册表可能
     //    变化（客户端只会在 peer_gone / shutdown 时消失，也可能有新注册），因此用
@@ -528,7 +528,7 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1clientSnapshot(JNIEnv *en
     box_link_client_info_t *clients = NULL;
     size_t count = 0;
     if (total > 0) {
-        clients = (box_link_client_info_t *)calloc(total, sizeof(*clients));
+        clients = (box_link_client_info_t *) calloc(total, sizeof(*clients));
         if (clients == NULL) {
             __android_log_print(ANDROID_LOG_ERROR, BOX_LINK_LOG_TAG,
                                 "unable to allocate room for %zu client records", total);
@@ -544,7 +544,7 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1clientSnapshot(JNIEnv *en
         free(clients);
         return NULL;
     }
-    jobjectArray array = (*env)->NewObjectArray(env, (jsize)count, string_class, NULL);
+    jobjectArray array = (*env)->NewObjectArray(env, (jsize) count, string_class, NULL);
     if (array == NULL) {
         clear_exception(env);
         (*env)->DeleteLocalRef(env, string_class);
@@ -565,7 +565,7 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1clientSnapshot(JNIEnv *en
             free(clients);
             return array;
         }
-        (*env)->SetObjectArrayElement(env, array, (jsize)i, element);
+        (*env)->SetObjectArrayElement(env, array, (jsize) i, element);
         (*env)->DeleteLocalRef(env, element);
     }
     // C: 旧实现里 clients 是 std::vector（函数返回时自动释放）；C 里必须显式 free。
@@ -584,7 +584,7 @@ JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1setLibrarySets(
         JNIEnv *env, jclass clazz, jobjectArray hidden, jobjectArray self, jobjectArray shim,
         jobjectArray directories) {
-    (void)clazz;
+    (void) clazz;
     box_config_library_sets_t sets;
     box_config_library_sets_init(&sets);
     if (hidden != NULL) {
@@ -603,22 +603,22 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1setLibrarySets(
         sets.has_directories = true;
         fill_name_list(env, directories, &sets.directories);
     }
-    const jint delivered = (jint)box_link_service_set_library_sets(&sets);
+    const jint delivered = (jint) box_link_service_set_library_sets(&sets);
     box_config_library_sets_free(&sets);
     return delivered;
 }
 
 JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1setHiddenLibraries(JNIEnv *env, jclass clazz,
-                                                                        jobjectArray libraries) {
-    (void)clazz;
+                                                                          jobjectArray libraries) {
+    (void) clazz;
     // C: 旧实现把 to_string_vector 的返回值直接当实参传给 service_set_hidden_libraries；
     //    C 里定长表要先 acquire、用完 release。
     box_name_list_t list;
     memset(&list, 0, sizeof(list));
     box_name_list_acquire(&list, BOX_CONFIG_MAX_LIBRARIES, BOX_CONFIG_MAX_LIBRARY_NAME);
     fill_name_list(env, libraries, &list);
-    const jint delivered = (jint)box_link_service_set_hidden_libraries(&list);
+    const jint delivered = (jint) box_link_service_set_hidden_libraries(&list);
     box_name_list_release(&list);
     return delivered;
 }
@@ -628,7 +628,7 @@ JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1setRemoteConfig(
         JNIEnv *env, jclass clazz, jint user_id, jint vpid, jstring package_name,
         jstring internal_prefix, jstring external_prefix, jstring host_package) {
-    (void)clazz;
+    (void) clazz;
     box_link_remote_config_t config;
     box_link_remote_config_init(&config);
     config.user_id = user_id;
@@ -637,21 +637,21 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1setRemoteConfig(
     copy_java_string(env, internal_prefix, config.internal_prefix, sizeof(config.internal_prefix));
     copy_java_string(env, external_prefix, config.external_prefix, sizeof(config.external_prefix));
     copy_java_string(env, host_package, config.host_package, sizeof(config.host_package));
-    return (jint)box_link_service_set_remote_config(&config);
+    return (jint) box_link_service_set_remote_config(&config);
 }
 
 JNIEXPORT jint JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1quit(JNIEnv *env, jclass clazz, jint pid) {
-    (void)env;
-    (void)clazz;
-    return (jint)box_link_service_quit(pid);
+    (void) env;
+    (void) clazz;
+    return (jint) box_link_service_quit(pid);
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1invokeClient(JNIEnv *env, jclass clazz,
-                                                                   jint pid, jint function_id,
-                                                                   jbyteArray payload) {
-    (void)clazz;
+                                                                    jint pid, jint function_id,
+                                                                    jbyteArray payload) {
+    (void) clazz;
     box_buf_t request = BOX_BUF_INIT;
     to_byte_buffer(env, payload, &request);
     box_buf_t reply = BOX_BUF_INIT;
@@ -668,24 +668,24 @@ Java_xin_micro_blackbox_server_link_LinkNative_native_1invokeClient(JNIEnv *env,
 
 JNIEXPORT void JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1shutdown(JNIEnv *env, jclass clazz) {
-    (void)env;
-    (void)clazz;
+    (void) env;
+    (void) clazz;
     box_link_service_shutdown();
 }
 
 // 打开 socket 通道。只在宿主 :black 进程里调用（见 LinkEncapsulation.init）。
 JNIEXPORT jboolean JNICALL
 Java_xin_micro_blackbox_server_link_LinkNative_native_1startSocketServer(JNIEnv *env,
-                                                                        jclass clazz) {
-    (void)env;
-    (void)clazz;
-    return box_link_service_socket_start((uint32_t)getuid()) ? JNI_TRUE : JNI_FALSE;
+                                                                         jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return box_link_service_socket_start((uint32_t) getuid()) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
-    (void)reserved;
+    (void) reserved;
     JNIEnv *env = NULL;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+    if ((*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) {
         return JNI_EVERSION;
     }
     bridge()->vm = vm;

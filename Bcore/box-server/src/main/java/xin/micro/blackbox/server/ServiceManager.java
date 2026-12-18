@@ -32,6 +32,20 @@ public final class ServiceManager {
      */
     private final Map<String, IBinder> caches;
 
+    private ServiceManager() {
+        Map<String, IBinder> caches = new HashMap<>();
+        caches.put(ServicesNames.ACTIVITY_MANAGER, BActivityManagerService.get());
+        caches.put(ServicesNames.JOB_MANAGER, BJobManagerService.get());
+        caches.put(ServicesNames.PACKAGE_MANAGER, BPackageManagerService.get());
+        caches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
+        caches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
+        caches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
+        caches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
+        // native link 注册表的对外视图：app 主进程靠它查已注册进程、发自杀请求。
+        caches.put(ServicesNames.LINK_MANAGER, BLinkManagerService.get());
+        this.caches = Collections.unmodifiableMap(caches);
+    }
+
     public static ServiceManager get() {
         ServiceManager manager = serviceManager;
         if (manager == null) {
@@ -48,20 +62,6 @@ public final class ServiceManager {
 
     public static IBinder getService(String name) {
         return get().getServiceInternal(name);
-    }
-
-    private ServiceManager() {
-        Map<String, IBinder> caches = new HashMap<>();
-        caches.put(ServicesNames.ACTIVITY_MANAGER, BActivityManagerService.get());
-        caches.put(ServicesNames.JOB_MANAGER, BJobManagerService.get());
-        caches.put(ServicesNames.PACKAGE_MANAGER, BPackageManagerService.get());
-        caches.put(ServicesNames.STORAGE_MANAGER, BStorageManagerService.get());
-        caches.put(ServicesNames.USER_MANAGER, BUserManagerService.get());
-        caches.put(ServicesNames.LOCATION_MANAGER, BLocationManagerService.get());
-        caches.put(ServicesNames.NOTIFICATION_MANAGER, BNotificationManagerService.get());
-        // native link 注册表的对外视图：app 主进程靠它查已注册进程、发自杀请求。
-        caches.put(ServicesNames.LINK_MANAGER, BLinkManagerService.get());
-        this.caches = Collections.unmodifiableMap(caches);
     }
 
     public IBinder getServiceInternal(String name) {

@@ -37,7 +37,7 @@ public final class ContentProviderStub {
      *                        {@code ContentProviderClient.mContentProvider}）
      * @param hostPackageName 宿主包名；null 时只改 uid 不改包名
      * @return 可直接赋给 {@code IContentProvider} 字段的对象；provider 为 null 时返回 null；
-     *         包装失败时返回原 provider（保证功能不退化）
+     * 包装失败时返回原 provider（保证功能不退化）
      */
     public static IInterface wrap(IInterface provider, String hostPackageName) {
         return ProviderCallBridge.wrap(provider, hostPackageName, false);

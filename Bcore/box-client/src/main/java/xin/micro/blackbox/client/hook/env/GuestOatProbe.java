@@ -37,7 +37,9 @@ public final class GuestOatProbe {
 
     private static final String TAG = "GuestOatProbe";
 
-    /** oat 目录名用的指令集：arm64 / arm / x86 / x86_64。 */
+    /**
+     * oat 目录名用的指令集：arm64 / arm / x86 / x86_64。
+     */
     private static final String ISA = instructionSetDir();
 
     private GuestOatProbe() {
@@ -186,7 +188,9 @@ public final class GuestOatProbe {
         }
     }
 
-    /** maps 行格式：{@code addr-addr perms offset dev inode path}，perms 第 3 个字符是 x。 */
+    /**
+     * maps 行格式：{@code addr-addr perms offset dev inode path}，perms 第 3 个字符是 x。
+     */
     private static boolean isExecutableMapping(String line) {
         int space = line.indexOf(' ');
         if (space < 0) {
@@ -215,7 +219,9 @@ public final class GuestOatProbe {
         }
     }
 
-    /** 打印会让 class loader context 对不上、从而拿不到编译代码的两个条件。 */
+    /**
+     * 打印会让 class loader context 对不上、从而拿不到编译代码的两个条件。
+     */
     private static void dumpContextRisks(ApplicationInfo info, ClassLoader guestClassLoader) {
         try {
             String[] sharedLibraryFiles = info.sharedLibraryFiles;

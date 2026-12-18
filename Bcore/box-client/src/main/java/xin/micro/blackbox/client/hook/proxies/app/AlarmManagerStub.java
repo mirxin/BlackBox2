@@ -38,9 +38,13 @@ public final class AlarmManagerStub {
 
     private static final String TAG = "AlarmManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code frameworks/base/apex/jobscheduler/.../IAlarmManager.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code frameworks/base/apex/jobscheduler/.../IAlarmManager.aidl}。
+     */
     private static final String DESCRIPTOR = "android.app.IAlarmManager";
-    /** {@code Context.ALARM_SERVICE}。 */
+    /**
+     * {@code Context.ALARM_SERVICE}。
+     */
     private static final String SERVICE = "alarm";
 
     private AlarmManagerStub() {

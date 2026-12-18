@@ -48,10 +48,14 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 public final class ConnectivityManagerStub {
     private static final String TAG = "ConnectivityManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IConnectivityManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IConnectivityManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.net.IConnectivityManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.CONNECTIVITY_SERVICE;
 
     private ConnectivityManagerStub() {

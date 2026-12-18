@@ -56,10 +56,14 @@ public final class MediaSessionManagerStub {
 
     public static final String TAG = "MediaSessionManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 ISessionManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 ISessionManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.media.session.ISessionManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.MEDIA_SESSION_SERVICE;
 
     private MediaSessionManagerStub() {

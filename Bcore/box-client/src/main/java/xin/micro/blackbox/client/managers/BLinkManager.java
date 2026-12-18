@@ -50,16 +50,18 @@ public class BLinkManager extends BlackManager<ILinkManager> {
     public static final int FIELD_PACKAGE_NAME = 5;
     public static final int FIELD_PROCESS_NAME = 6;
 
-    /** 一行快照的字段数。 */
+    /**
+     * 一行快照的字段数。
+     */
     public static final int FIELD_COUNT = 7;
 
     private static final BLinkManager instance = new BLinkManager();
 
-    public static BLinkManager get() {
-        return instance;
+    private BLinkManager() {
     }
 
-    private BLinkManager() {
+    public static BLinkManager get() {
+        return instance;
     }
 
     @Override
@@ -67,7 +69,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
         return ServicesNames.LINK_MANAGER;
     }
 
-    /** link 服务是否可用（服务端进程在、且已经发布 LINK_MANAGER）。 */
+    /**
+     * link 服务是否可用（服务端进程在、且已经发布 LINK_MANAGER）。
+     */
     public boolean isReady() {
         return getService() != null;
     }
@@ -94,7 +98,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
         return new String[0];
     }
 
-    /** 已注册进程数；不可用时返回 0。 */
+    /**
+     * 已注册进程数；不可用时返回 0。
+     */
     public int getClientCount() {
         ILinkManager service = getService();
         if (service == null) {
@@ -155,7 +161,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
         return 0;
     }
 
-    /** 广播自杀请求给所有已注册进程；返回成功送达的进程数。 */
+    /**
+     * 广播自杀请求给所有已注册进程；返回成功送达的进程数。
+     */
     public int quitAll() {
         ILinkManager service = getService();
         if (service == null) {
@@ -274,14 +282,20 @@ public class BLinkManager extends BlackManager<ILinkManager> {
 
         public final int pid;
         public final int vpid;
-        /** 父进程的 vpid；-1 表示这是虚拟应用的主进程。 */
+        /**
+         * 父进程的 vpid；-1 表示这是虚拟应用的主进程。
+         */
         public final int parentVpid;
         public final int vuid;
         public final int userId;
-        /** 可能是空串：exec 出来的 native 子进程只有祖先链归属，未必知道包名。 */
+        /**
+         * 可能是空串：exec 出来的 native 子进程只有祖先链归属，未必知道包名。
+         */
         @NonNull
         public final String packageName;
-        /** 可能是空串，同上。 */
+        /**
+         * 可能是空串，同上。
+         */
         @NonNull
         public final String processName;
 
@@ -331,7 +345,19 @@ public class BLinkManager extends BlackManager<ILinkManager> {
                     parts[FIELD_PACKAGE_NAME], parts[FIELD_PROCESS_NAME]);
         }
 
-        /** 列表主标题：优先进程名，其次包名，最后退回 pid。 */
+        private static void append(StringBuilder builder, String key, int value) {
+            if (value <= 0) {
+                return;
+            }
+            if (builder.length() > 0) {
+                builder.append("  ");
+            }
+            builder.append(key).append('=').append(value);
+        }
+
+        /**
+         * 列表主标题：优先进程名，其次包名，最后退回 pid。
+         */
         @NonNull
         public String displayName() {
             if (!processName.isEmpty()) {
@@ -343,7 +369,9 @@ public class BLinkManager extends BlackManager<ILinkManager> {
             return "pid " + pid;
         }
 
-        /** 副标题：包名 + 各类 id，方便排查哪个进程没退干净。 */
+        /**
+         * 副标题：包名 + 各类 id，方便排查哪个进程没退干净。
+         */
         @NonNull
         public String detail() {
             StringBuilder builder = new StringBuilder();
@@ -358,16 +386,6 @@ public class BLinkManager extends BlackManager<ILinkManager> {
             append(builder, "vuid", vuid);
             append(builder, "user", userId);
             return builder.toString();
-        }
-
-        private static void append(StringBuilder builder, String key, int value) {
-            if (value <= 0) {
-                return;
-            }
-            if (builder.length() > 0) {
-                builder.append("  ");
-            }
-            builder.append(key).append('=').append(value);
         }
 
         @NonNull

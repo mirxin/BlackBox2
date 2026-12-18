@@ -50,7 +50,7 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public class HookManager {
     public static final String TAG = "HookManager";
 
-    private static HookManager hookManager = new HookManager();
+    private static final HookManager hookManager = new HookManager();
 
     /**
      * 只装「不是 Binder 代理」的 {@link IInjectHook}。
@@ -58,43 +58,43 @@ public class HookManager {
      * <p>Binder 服务的 hook 全部在 {@link NativeBinderInterceptors#install()} 里按描述符登记，
      * 不再经过这里 —— 见类注释。</p>
      */
-    private Map<Class<?>, IInjectHook> injectors = new HashMap<>();
+    private final Map<Class<?>, IInjectHook> injectors = new HashMap<>();
 
     public static HookManager get() {
         return hookManager;
     }
 
     public void init() {
-            // 第一步：装 native binder 拦截并按描述符登记全部服务的 hook。
-            //
-            // 顺序是语义性的：NativeBinderInterceptors.install() 内部会先 native attach + 装
-            // inline hook，再下发描述符（登记项要携带 attach 阶段才造得出的 Java 令牌）。
-            // 它自己吞掉所有异常 —— 装不上只意味着「本进程这一套 hook 不生效」，绝不能中断启动。
-            NativeBinderInterceptors.install();
+        // 第一步：装 native binder 拦截并按描述符登记全部服务的 hook。
+        //
+        // 顺序是语义性的：NativeBinderInterceptors.install() 内部会先 native attach + 装
+        // inline hook，再下发描述符（登记项要携带 attach 阶段才造得出的 Java 令牌）。
+        // 它自己吞掉所有异常 —— 装不上只意味着「本进程这一套 hook 不生效」，绝不能中断启动。
+        NativeBinderInterceptors.install();
 
-            // 第二步：剩下的非 Binder-代理注入器。
-            //
-            // HCallbackStub 换的是 ActivityThread.mH 的 Handler.Callback（消息分发，不是 binder）；
-            // AppInstrumentation 换的是 Instrumentation（生命周期插桩）；
-            // PermissionCacheCompat 只做反射式权限缓存修正。三者在旧模型下也是 IInjectHook，
-            // 与 Binder 代理无关，保持不变。
-            addInjector(new HCallbackStub());
-            addInjector(AppInstrumentation.get());
-            addInjector(new PermissionCacheCompat());
+        // 第二步：剩下的非 Binder-代理注入器。
+        //
+        // HCallbackStub 换的是 ActivityThread.mH 的 Handler.Callback（消息分发，不是 binder）；
+        // AppInstrumentation 换的是 Instrumentation（生命周期插桩）；
+        // PermissionCacheCompat 只做反射式权限缓存修正。三者在旧模型下也是 IInjectHook，
+        // 与 Binder 代理无关，保持不变。
+        addInjector(new HCallbackStub());
+        addInjector(AppInstrumentation.get());
+        addInjector(new PermissionCacheCompat());
 
-            // 第三步：「系统缺这个服务」的兜底。
-            //
-            // 这三个的语义是「ServiceManager.checkService(name) == null 时往 sCache 塞一个假实现」。
-            // native 拦截<b>做不到</b>这件事：服务为 null 时调用方在 transact 之前就可能 NPE。
-            // 但它们塞进去的是真实 Binder 子类（Xxx.Stub 的匿名子类），不是反射代理，
-            // 不违反「无动态代理」的目标，所以保留在 injectors 里。
-            if (BuildCompat.isN()) {
-                addInjector(new WifiScannerStub());
-            }
-            if (BuildCompat.isPie()) {
-                addInjector(new SystemUpdateStub());
-                addInjector(new LockSettingsStub());
-            }
+        // 第三步：「系统缺这个服务」的兜底。
+        //
+        // 这三个的语义是「ServiceManager.checkService(name) == null 时往 sCache 塞一个假实现」。
+        // native 拦截<b>做不到</b>这件事：服务为 null 时调用方在 transact 之前就可能 NPE。
+        // 但它们塞进去的是真实 Binder 子类（Xxx.Stub 的匿名子类），不是反射代理，
+        // 不违反「无动态代理」的目标，所以保留在 injectors 里。
+        if (BuildCompat.isN()) {
+            addInjector(new WifiScannerStub());
+        }
+        if (BuildCompat.isPie()) {
+            addInjector(new SystemUpdateStub());
+            addInjector(new LockSettingsStub());
+        }
         injectAll();
     }
 

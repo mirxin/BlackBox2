@@ -34,9 +34,6 @@ import xin.micro.blackbox.share.ServicesNames;
  * 此处无Bug
  */
 public class BPackageManager {
-    private static BPackageManager packageManager = new BPackageManager();
-    private IBPackageManagerService service;
-
     /**
      * {@link #isInstalled(String, int)} 的正/负结果缓存。
      *
@@ -47,9 +44,92 @@ public class BPackageManager {
             new ConcurrentHashMap<String, Boolean>());
     private static final Set<String> notInstalledCache = Collections.newSetFromMap(
             new ConcurrentHashMap<String, Boolean>());
+    private static final BPackageManager packageManager = new BPackageManager();
+    private IBPackageManagerService service;
 
     public static BPackageManager get() {
         return packageManager;
+    }
+
+    /**
+     * Safety net for replies that still carry a component without {@code applicationInfo}.
+     *
+     * <p>The server (BPackageManagerService#getPackageInfo) now points every component at the
+     * same instance as {@code PackageInfo.applicationInfo}, which both keeps the reply small
+     * (Parcel squashes the repeats on API 30+) and keeps the field non-null: AOSP
+     * {@code ComponentInfo.writeToParcel} dereferences it without a null check. Older servers
+     * nulled the field out instead, so a virtual process talking to one would see nulls here.
+     * Fill those in from the enclosing ApplicationInfo - never hand out a null, and reuse the one
+     * instance rather than cloning it per component (a package can have thousands of
+     * components).</p>
+     */
+    private static PackageInfo restoreComponentApplicationInfo(PackageInfo packageInfo) {
+        if (packageInfo == null) {
+            return null;
+        }
+        if (packageInfo.applicationInfo == null) {
+            // A reply produced before the server started sharing its ApplicationInfo may have
+            // dropped both the top-level copy and the component ones; nothing to restore from then.
+            packageInfo.applicationInfo = findComponentApplicationInfo(packageInfo);
+            if (packageInfo.applicationInfo == null) {
+                return packageInfo;
+            }
+        }
+        restoreComponentApplicationInfo(packageInfo.activities, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.receivers, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.services, packageInfo.applicationInfo);
+        restoreComponentApplicationInfo(packageInfo.providers, packageInfo.applicationInfo);
+        return packageInfo;
+    }
+
+    private static ApplicationInfo findComponentApplicationInfo(PackageInfo packageInfo) {
+        ComponentInfo[][] groups = {
+                packageInfo.activities, packageInfo.receivers,
+                packageInfo.services, packageInfo.providers};
+        for (ComponentInfo[] group : groups) {
+            if (group == null) {
+                continue;
+            }
+            for (ComponentInfo component : group) {
+                if (component != null && component.applicationInfo != null) {
+                    return component.applicationInfo;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void restoreComponentApplicationInfo(ComponentInfo[] components,
+                                                        ApplicationInfo applicationInfo) {
+        if (components == null) {
+            return;
+        }
+        for (ComponentInfo component : components) {
+            if (component != null && component.applicationInfo == null) {
+                component.applicationInfo = applicationInfo;
+            }
+        }
+    }
+
+    private static List<PackageInfo> restoreInstalledPackages(List<PackageInfo> packageInfos) {
+        if (packageInfos == null) {
+            return Collections.emptyList();
+        }
+        for (PackageInfo packageInfo : packageInfos) {
+            restoreComponentApplicationInfo(packageInfo);
+        }
+        return packageInfos;
+    }
+
+    /**
+     * 丢弃 {@link #isInstalled} 的进程内缓存。
+     *
+     * <p>安装 / 卸载 / 服务端 binder 换代 / 用户切换时必须调用，否则「刚装好的应用」会被
+     * 记忆成未安装，表现为装完应用在列表里不出现、重启才正常。</p>
+     */
+    public static void invalidateInstalledCache() {
+        installedCache.clear();
+        notInstalledCache.clear();
     }
 
     public Intent getLaunchIntentForPackage(String packageName, int userId, Context context) {
@@ -145,66 +225,6 @@ public class BPackageManager {
         return null;
     }
 
-    /**
-     * Safety net for replies that still carry a component without {@code applicationInfo}.
-     *
-     * <p>The server (BPackageManagerService#getPackageInfo) now points every component at the
-     * same instance as {@code PackageInfo.applicationInfo}, which both keeps the reply small
-     * (Parcel squashes the repeats on API 30+) and keeps the field non-null: AOSP
-     * {@code ComponentInfo.writeToParcel} dereferences it without a null check. Older servers
-     * nulled the field out instead, so a virtual process talking to one would see nulls here.
-     * Fill those in from the enclosing ApplicationInfo - never hand out a null, and reuse the one
-     * instance rather than cloning it per component (a package can have thousands of
-     * components).</p>
-     */
-    private static PackageInfo restoreComponentApplicationInfo(PackageInfo packageInfo) {
-        if (packageInfo == null) {
-            return null;
-        }
-        if (packageInfo.applicationInfo == null) {
-            // A reply produced before the server started sharing its ApplicationInfo may have
-            // dropped both the top-level copy and the component ones; nothing to restore from then.
-            packageInfo.applicationInfo = findComponentApplicationInfo(packageInfo);
-            if (packageInfo.applicationInfo == null) {
-                return packageInfo;
-            }
-        }
-        restoreComponentApplicationInfo(packageInfo.activities, packageInfo.applicationInfo);
-        restoreComponentApplicationInfo(packageInfo.receivers, packageInfo.applicationInfo);
-        restoreComponentApplicationInfo(packageInfo.services, packageInfo.applicationInfo);
-        restoreComponentApplicationInfo(packageInfo.providers, packageInfo.applicationInfo);
-        return packageInfo;
-    }
-
-    private static ApplicationInfo findComponentApplicationInfo(PackageInfo packageInfo) {
-        ComponentInfo[][] groups = {
-                packageInfo.activities, packageInfo.receivers,
-                packageInfo.services, packageInfo.providers};
-        for (ComponentInfo[] group : groups) {
-            if (group == null) {
-                continue;
-            }
-            for (ComponentInfo component : group) {
-                if (component != null && component.applicationInfo != null) {
-                    return component.applicationInfo;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static void restoreComponentApplicationInfo(ComponentInfo[] components,
-                                                        ApplicationInfo applicationInfo) {
-        if (components == null) {
-            return;
-        }
-        for (ComponentInfo component : components) {
-            if (component != null && component.applicationInfo == null) {
-                component.applicationInfo = applicationInfo;
-            }
-        }
-    }
-
     public ServiceInfo getServiceInfo(ComponentName component, long flags, int userId) {
         try {
             return getService().getServiceInfo(component, flags, userId);
@@ -283,7 +303,8 @@ public class BPackageManager {
         return null;
     }
 
-    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) {        try {
+    public List<ProviderInfo> queryContentProviders(String processName, int uid, long flags, int userId) {
+        try {
             return getService().queryContentProviders(processName, uid, flags, userId);
         } catch (RemoteException e) {
             crash(e);
@@ -317,16 +338,6 @@ public class BPackageManager {
             e.printStackTrace();
         }
         return Collections.emptyList();
-    }
-
-    private static List<PackageInfo> restoreInstalledPackages(List<PackageInfo> packageInfos) {
-        if (packageInfos == null) {
-            return Collections.emptyList();
-        }
-        for (PackageInfo packageInfo : packageInfos) {
-            restoreComponentApplicationInfo(packageInfo);
-        }
-        return packageInfos;
     }
 
     public void uninstallPackageAsUser(String packageName, int userId) {
@@ -381,17 +392,6 @@ public class BPackageManager {
             notInstalledCache.add(key);
         }
         return result;
-    }
-
-    /**
-     * 丢弃 {@link #isInstalled} 的进程内缓存。
-     *
-     * <p>安装 / 卸载 / 服务端 binder 换代 / 用户切换时必须调用，否则「刚装好的应用」会被
-     * 记忆成未安装，表现为装完应用在列表里不出现、重启才正常。</p>
-     */
-    public static void invalidateInstalledCache() {
-        installedCache.clear();
-        notInstalledCache.clear();
     }
 
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {

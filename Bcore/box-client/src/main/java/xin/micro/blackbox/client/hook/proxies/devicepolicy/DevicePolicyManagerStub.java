@@ -24,9 +24,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class DevicePolicyManagerStub {
     private static final String TAG = "DevicePolicyManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.admin.IDevicePolicyManager";
-    /** ServiceManager 里的名字（{@code Context.DEVICE_POLICY_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.DEVICE_POLICY_SERVICE}）。
+     */
     private static final String SERVICE = "device_policy";
 
     private DevicePolicyManagerStub() {
@@ -58,7 +62,9 @@ public final class DevicePolicyManagerStub {
         }
     }
 
-    /** {@code getDeviceOwnerComponent} → 访客自己的 {@code ComponentName}（动态取包名）。 */
+    /**
+     * {@code getDeviceOwnerComponent} → 访客自己的 {@code ComponentName}（动态取包名）。
+     */
     static final class VirtualPackageComponentHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -66,7 +72,9 @@ public final class DevicePolicyManagerStub {
         }
     }
 
-    /** {@code getDeviceOwnerName} / {@code getProfileOwnerName} → 访客包名（动态取）。 */
+    /**
+     * {@code getDeviceOwnerName} / {@code getProfileOwnerName} → 访客包名（动态取）。
+     */
     static final class VirtualPackageNameHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

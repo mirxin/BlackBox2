@@ -44,7 +44,9 @@ import xin.micro.blackbox.server.user.BUserHandle;
 public final class NetworkManagementStub {
     private static final String TAG = "NetworkManagementStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 INetworkManagementService.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 INetworkManagementService.aidl。
+     */
     private static final String DESCRIPTOR = "android.os.INetworkManagementService";
 
     private static final String SERVICE = "network_management";

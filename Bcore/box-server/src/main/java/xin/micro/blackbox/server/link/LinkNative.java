@@ -32,7 +32,9 @@ public final class LinkNative {
 
     public static final String TAG = "LinkNative";
 
-    /** native 库是否加载成功。加载失败时整条 link 功能不可用，其它功能不受影响。 */
+    /**
+     * native 库是否加载成功。加载失败时整条 link 功能不可用，其它功能不受影响。
+     */
     private static final boolean LOADED;
 
     static {
@@ -49,7 +51,9 @@ public final class LinkNative {
     private LinkNative() {
     }
 
-    /** native 库是否加载成功。 */
+    /**
+     * native 库是否加载成功。
+     */
     public static boolean isLoaded() {
         return LOADED;
     }
@@ -70,7 +74,9 @@ public final class LinkNative {
         }
     }
 
-    /** 在抽象命名空间上监听。幂等。 */
+    /**
+     * 在抽象命名空间上监听。幂等。
+     */
     public static boolean startSocketServer() {
         if (!LOADED) {
             return false;
@@ -83,7 +89,9 @@ public final class LinkNative {
         }
     }
 
-    /** 当前已注册的进程数。 */
+    /**
+     * 当前已注册的进程数。
+     */
     public static int getClientCount() {
         if (!LOADED) {
             return 0;
@@ -199,7 +207,9 @@ public final class LinkNative {
         }
     }
 
-    /** 反向调用进程注册的 native 函数；失败返回 null。 */
+    /**
+     * 反向调用进程注册的 native 函数；失败返回 null。
+     */
     public static byte[] invokeClient(int pid, int functionId, byte[] payload) {
         if (!LOADED) {
             return null;
@@ -212,12 +222,16 @@ public final class LinkNative {
         }
     }
 
-    /** null 保持原样传下去（native 侧用它区分「不下发」与「下发空表」）。 */
+    /**
+     * null 保持原样传下去（native 侧用它区分「不下发」与「下发空表」）。
+     */
     private static String[] toArrayOrNull(List<String> values) {
         return values == null ? null : values.toArray(new String[0]);
     }
 
-    /** 关闭监听并清空注册表。 */
+    /**
+     * 关闭监听并清空注册表。
+     */
     public static void release() {
         if (!LOADED) {
             return;
@@ -259,8 +273,8 @@ public final class LinkNative {
      * 配置，塞进注册回包下发给子进程（子进程因此不再需要一堆配置环境变量）。
      *
      * @return {@code {vpid, parentVpid, vuid, userId, packageName, processName,
-     *         internalPrefix, externalPrefix, hostPackage}}，vpid 不在注册表里时返回
-     *         {@code null}
+     * internalPrefix, externalPrefix, hostPackage}}，vpid 不在注册表里时返回
+     * {@code null}
      */
     @Keep
     public static String[] resolveByVpid(int vpid) {
@@ -301,13 +315,13 @@ public final class LinkNative {
     private static native String[] native_clientSnapshot();
 
     private static native int native_setLibrarySets(String[] hidden, String[] self, String[] shim,
-                                             String[] directories);
+                                                    String[] directories);
 
     private static native int native_setHiddenLibraries(String[] libraries);
 
     private static native int native_setRemoteConfig(int userId, int vpid, String packageName,
-                                               String internalPrefix, String externalPrefix,
-                                               String hostPackage);
+                                                     String internalPrefix, String externalPrefix,
+                                                     String hostPackage);
 
     private static native int native_quit(int pid);
 

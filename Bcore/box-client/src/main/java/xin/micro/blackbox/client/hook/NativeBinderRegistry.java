@@ -88,7 +88,9 @@ public final class NativeBinderRegistry {
         }
     }
 
-    /** native 侧是否已成功装上拦截。 */
+    /**
+     * native 侧是否已成功装上拦截。
+     */
     public static boolean isInstalled() {
         return installed;
     }
@@ -123,7 +125,9 @@ public final class NativeBinderRegistry {
         return true;
     }
 
-    /** 按描述符查找。未命中返回 null。可从任意线程调用。 */
+    /**
+     * 按描述符查找。未命中返回 null。可从任意线程调用。
+     */
     public static Interface find(String descriptor) {
         final int count = interfaceCount;
         for (int i = 0; i < count; i++) {
@@ -151,7 +155,9 @@ public final class NativeBinderRegistry {
         private final Map<Integer, String> codeToName;
         private final Map<String, Method> nameToMethod;
         private final Map<String, BinderMethodHook> nameToHook;
-        /** 方法名 → 参数方向表；只对<b>确实有 out/inout 参数</b>的方法登记，其余走「全部 in」。 */
+        /**
+         * 方法名 → 参数方向表；只对<b>确实有 out/inout 参数</b>的方法登记，其余走「全部 in」。
+         */
         private final Map<String, int[]> nameToDirections;
 
         /**
@@ -192,79 +198,6 @@ public final class NativeBinderRegistry {
             this.nameToDirections = outParams == null
                     ? Collections.<String, int[]>emptyMap()
                     : Collections.unmodifiableMap(new HashMap<>(outParams));
-        }
-
-        /**
-         * 由 {@link NativeBinderInterceptor} 调用。返回 {@code HANDLED} 时 reply 已写好。
-         *
-         * <p>三段式，任何一段失败都退化为「原样转发」而不是硬着头皮写：</p>
-         * <ol>
-         *   <li>事务号 → 方法名 → (Method, hook)；任一缺失就不认领。</li>
-         *   <li>解码参数。失败（编码变体对不上）就不认领 —— 少一个 hook 可以接受，
-         *       把参数读错绝不可以。</li>
-         *   <li>跑 hook。{@code beforeHook} 返回 null 且 hook 未声明
-         *       {@code returnsNullResult()} 表示「不截断」，此时本层无能为力（没有目标
-         *       binder 可以转发），一律退回 NOT_HANDLED。</li>
-         * </ol>
-         */
-        int dispatch(int code, Parcel data, Parcel reply, int argsOffset) {
-            final String name = codeToName.get(code);
-            if (name == null) {
-                return NativeBinderInterceptor.NOT_HANDLED;
-            }
-            final Method method = nameToMethod.get(name);
-            final BinderMethodHook hook = nameToHook.get(name);
-            if (method == null || hook == null || !hook.isEnable()) {
-                return NativeBinderInterceptor.NOT_HANDLED;
-            }
-
-            // 写入点之前的解码必须无副作用：解码失败时 reply / data 都要保持原样。
-            final int[] directions = nameToDirections.get(name);
-            data.setDataPosition(argsOffset);
-            final Object[] args = AidlParcelCodec.decodeArgs(data, method, directions);
-            if (args == null) {
-                // decodeArgs 失败时已把指针还原。native 侧还会再还原一次，双保险。
-                return NativeBinderInterceptor.NOT_HANDLED;
-            }
-
-            final Object result;
-            try {
-                result = hook.beforeHook(args);
-            } catch (Throwable t) {
-                // 到这里还没写过 reply，可以把异常按 AIDL 约定写进去并就地结束。
-                Log.w(TAG, "hook " + name + " threw, replying with exception", t);
-                return writeException(reply, t);
-            }
-            if (result == null && !hook.returnsNullResult()) {
-                // 不截断：本层没有目标 binder，交还给 native 原样转发。
-                return NativeBinderInterceptor.NOT_HANDLED;
-            }
-
-            if (reply == null) {
-                // oneway 事务没有 reply。截断型 hook 在本地丢弃即可。
-                return NativeBinderInterceptor.HANDLED;
-            }
-            try {
-                reply.writeNoException();
-                AidlParcelCodec.writeResult(reply, method, result, directions, args);
-            } catch (Throwable t) {
-                // 不能退回转发：hook 可能已经执行过有副作用的真实调用（ask-real），再转发
-                // 原始事务就是重复执行一次（addToDisplay 重复加窗、写接口重复生效）。这里把
-                // 已写的半截 reply 清掉，按 AIDL 约定写异常结束这条事务 —— 客户端拿到的是
-                // 明确的异常而不是「参数读坏后的 null / 崩溃」。
-                Log.w(TAG, "unable to write the reply of " + name, t);
-                if (reply == null) {
-                    return NativeBinderInterceptor.HANDLED;
-                }
-                try {
-                    reply.setDataSize(0);
-                    reply.setDataPosition(0);
-                } catch (Throwable ignored) {
-                    // 清不掉就按已写内容返回：至少不要再重复执行。
-                }
-                return writeException(reply, t);
-            }
-            return NativeBinderInterceptor.HANDLED;
         }
 
         private static int writeException(Parcel reply, Throwable t) {
@@ -355,6 +288,79 @@ public final class NativeBinderRegistry {
                 return name;
             }
             return Character.toLowerCase(name.charAt(0)) + name.substring(1);
+        }
+
+        /**
+         * 由 {@link NativeBinderInterceptor} 调用。返回 {@code HANDLED} 时 reply 已写好。
+         *
+         * <p>三段式，任何一段失败都退化为「原样转发」而不是硬着头皮写：</p>
+         * <ol>
+         *   <li>事务号 → 方法名 → (Method, hook)；任一缺失就不认领。</li>
+         *   <li>解码参数。失败（编码变体对不上）就不认领 —— 少一个 hook 可以接受，
+         *       把参数读错绝不可以。</li>
+         *   <li>跑 hook。{@code beforeHook} 返回 null 且 hook 未声明
+         *       {@code returnsNullResult()} 表示「不截断」，此时本层无能为力（没有目标
+         *       binder 可以转发），一律退回 NOT_HANDLED。</li>
+         * </ol>
+         */
+        int dispatch(int code, Parcel data, Parcel reply, int argsOffset) {
+            final String name = codeToName.get(code);
+            if (name == null) {
+                return NativeBinderInterceptor.NOT_HANDLED;
+            }
+            final Method method = nameToMethod.get(name);
+            final BinderMethodHook hook = nameToHook.get(name);
+            if (method == null || hook == null || !hook.isEnable()) {
+                return NativeBinderInterceptor.NOT_HANDLED;
+            }
+
+            // 写入点之前的解码必须无副作用：解码失败时 reply / data 都要保持原样。
+            final int[] directions = nameToDirections.get(name);
+            data.setDataPosition(argsOffset);
+            final Object[] args = AidlParcelCodec.decodeArgs(data, method, directions);
+            if (args == null) {
+                // decodeArgs 失败时已把指针还原。native 侧还会再还原一次，双保险。
+                return NativeBinderInterceptor.NOT_HANDLED;
+            }
+
+            final Object result;
+            try {
+                result = hook.beforeHook(args);
+            } catch (Throwable t) {
+                // 到这里还没写过 reply，可以把异常按 AIDL 约定写进去并就地结束。
+                Log.w(TAG, "hook " + name + " threw, replying with exception", t);
+                return writeException(reply, t);
+            }
+            if (result == null && !hook.returnsNullResult()) {
+                // 不截断：本层没有目标 binder，交还给 native 原样转发。
+                return NativeBinderInterceptor.NOT_HANDLED;
+            }
+
+            if (reply == null) {
+                // oneway 事务没有 reply。截断型 hook 在本地丢弃即可。
+                return NativeBinderInterceptor.HANDLED;
+            }
+            try {
+                reply.writeNoException();
+                AidlParcelCodec.writeResult(reply, method, result, directions, args);
+            } catch (Throwable t) {
+                // 不能退回转发：hook 可能已经执行过有副作用的真实调用（ask-real），再转发
+                // 原始事务就是重复执行一次（addToDisplay 重复加窗、写接口重复生效）。这里把
+                // 已写的半截 reply 清掉，按 AIDL 约定写异常结束这条事务 —— 客户端拿到的是
+                // 明确的异常而不是「参数读坏后的 null / 崩溃」。
+                Log.w(TAG, "unable to write the reply of " + name, t);
+                if (reply == null) {
+                    return NativeBinderInterceptor.HANDLED;
+                }
+                try {
+                    reply.setDataSize(0);
+                    reply.setDataPosition(0);
+                } catch (Throwable ignored) {
+                    // 清不掉就按已写内容返回：至少不要再重复执行。
+                }
+                return writeException(reply, t);
+            }
+            return NativeBinderInterceptor.HANDLED;
         }
 
         public String getDescriptor() {

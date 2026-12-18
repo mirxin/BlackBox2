@@ -136,12 +136,16 @@ public final class LinkEncapsulation {
                 OWNED_DIRECTORIES);
     }
 
-    /** 当前生效的隐藏名单（只读）。native 侧下发失败时可据此诊断。 */
+    /**
+     * 当前生效的隐藏名单（只读）。native 侧下发失败时可据此诊断。
+     */
     public static List<String> getDefaultHiddenLibraries() {
         return HIDDEN_LIBRARIES;
     }
 
-    /** 把宿主当前的公共配置推给所有已注册进程（解析器算不出时的兜底值）。 */
+    /**
+     * 把宿主当前的公共配置推给所有已注册进程（解析器算不出时的兜底值）。
+     */
     private static void pushDefaultConfig() {
         try {
             File internal = BEnvironmentX.getVirtualRoot();
@@ -161,7 +165,9 @@ public final class LinkEncapsulation {
         return initialized;
     }
 
-    /** 当前已注册的进程数。 */
+    /**
+     * 当前已注册的进程数。
+     */
     public static int getClientCount() {
         return LinkNative.getClientCount();
     }
@@ -223,17 +229,23 @@ public final class LinkEncapsulation {
         return LinkNative.quit(pid);
     }
 
-    /** 广播自杀请求给所有已注册进程。 */
+    /**
+     * 广播自杀请求给所有已注册进程。
+     */
     public static int quitAll() {
         return LinkNative.quit(0);
     }
 
-    /** 反向调用进程注册的 native 函数；失败或没回包时返回 null。 */
+    /**
+     * 反向调用进程注册的 native 函数；失败或没回包时返回 null。
+     */
     public static byte[] invokeClient(int pid, int functionId, byte[] payload) {
         return LinkNative.invokeClient(pid, functionId, payload);
     }
 
-    /** 进程退出前调用。 */
+    /**
+     * 进程退出前调用。
+     */
     public static void release() {
         if (!initialized) {
             return;
@@ -314,8 +326,8 @@ public final class LinkEncapsulation {
      * {@link ProcessRecord}，把 identity 与目录前缀一次打包发回去。</p>
      *
      * @return {@code {vpid, parentVpid, vuid, userId, packageName, processName,
-     *         internalPrefix, externalPrefix, hostPackage}}；vpid 不在进程表里时返回
-     *         {@code null}
+     * internalPrefix, externalPrefix, hostPackage}}；vpid 不在进程表里时返回
+     * {@code null}
      */
     @Keep
     public static String[] resolveByVpid(int vpid) {

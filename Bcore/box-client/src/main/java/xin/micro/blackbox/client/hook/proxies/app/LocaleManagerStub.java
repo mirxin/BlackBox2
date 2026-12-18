@@ -53,7 +53,9 @@ public final class LocaleManagerStub {
      * 为准 —— 那是真机上验证过的名字。</p>
      */
     private static final String DESCRIPTOR = "android.app.ILocaleManager";
-    /** {@code Context.LOCALE_SERVICE}（API 33+）。 */
+    /**
+     * {@code Context.LOCALE_SERVICE}（API 33+）。
+     */
     private static final String SERVICE = "locale";
 
     private LocaleManagerStub() {
@@ -78,7 +80,9 @@ public final class LocaleManagerStub {
         }
     }
 
-    /** 只在接口确实声明了该方法时登记，避免把别的版本 / ROM 的方法名硬塞进来。 */
+    /**
+     * 只在接口确实声明了该方法时登记，避免把别的版本 / ROM 的方法名硬塞进来。
+     */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name) {
         final Method method = HookUtils.findMethod(interfaceClass, name);
@@ -90,7 +94,9 @@ public final class LocaleManagerStub {
     }
 
 
-    /** 把 {@code args[0]}（包名）换成宿主包名，再问真实服务。 */
+    /**
+     * 把 {@code args[0]}（包名）换成宿主包名，再问真实服务。
+     */
     static final class RewritePackageNameHook extends BinderMethodHook {
 
         private final String method;

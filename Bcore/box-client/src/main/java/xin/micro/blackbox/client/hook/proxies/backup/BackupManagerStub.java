@@ -27,9 +27,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class BackupManagerStub {
     private static final String TAG = "BackupManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.backup.IBackupManager";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "backup";
 
     private BackupManagerStub() {

@@ -18,9 +18,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class GraphicsStatsStub {
     private static final String TAG = "GraphicsStatsStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.view.IGraphicsStats";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "graphicsstats";
 
     private GraphicsStatsStub() {

@@ -27,31 +27,49 @@ public final class DeviceConfig {
         return INSTANCE;
     }
 
-    /** Master switch, mirroring {@code VDeviceConfig.enable}. */
+    /**
+     * Master switch, mirroring {@code VDeviceConfig.enable}.
+     */
     public volatile boolean enable = false;
 
-    /** Fake IMEI / MEID ({@code getDeviceId*} family). */
+    /**
+     * Fake IMEI / MEID ({@code getDeviceId*} family).
+     */
     public volatile String deviceId;
 
-    /** Fake ICCID ({@code getIccSerialNumber*} family). */
+    /**
+     * Fake ICCID ({@code getIccSerialNumber*} family).
+     */
     public volatile String iccId;
 
-    /** Fake Wi-Fi MAC address. */
+    /**
+     * Fake Wi-Fi MAC address.
+     */
     public volatile String wifiMac;
 
-    /** Fake Wi-Fi BSSID. */
+    /**
+     * Fake Wi-Fi BSSID.
+     */
     public volatile String wifiBssid;
 
-    /** Fake Wi-Fi SSID. */
+    /**
+     * Fake Wi-Fi SSID.
+     */
     public volatile String wifiSsid;
 
-    /** Fake Bluetooth MAC address. */
+    /**
+     * Fake Bluetooth MAC address.
+     */
     public volatile String bluetoothMac;
 
-    /** Fake Android ID ({@code Settings.Secure.ANDROID_ID}); null derives one per virtual app. */
+    /**
+     * Fake Android ID ({@code Settings.Secure.ANDROID_ID}); null derives one per virtual app.
+     */
     public volatile String androidId;
 
-    /** Fake IMSI ({@code getSubscriberId}); null keeps BlackBox's blank default. */
+    /**
+     * Fake IMSI ({@code getSubscriberId}); null keeps BlackBox's blank default.
+     */
     public volatile String subscriberId;
 
     /**
@@ -67,13 +85,19 @@ public final class DeviceConfig {
      */
     public volatile boolean skipAntiDetectProviders = true;
 
-    /** Whether {@code LocationManager} should return a fake location. */
+    /**
+     * Whether {@code LocationManager} should return a fake location.
+     */
     public volatile boolean fakeLocationEnabled = false;
 
-    /** Fake latitude, used when {@link #fakeLocationEnabled} is set. */
+    /**
+     * Fake latitude, used when {@link #fakeLocationEnabled} is set.
+     */
     public volatile double latitude;
 
-    /** Fake longitude, used when {@link #fakeLocationEnabled} is set. */
+    /**
+     * Fake longitude, used when {@link #fakeLocationEnabled} is set.
+     */
     public volatile double longitude;
 
     public boolean hasDeviceId() {
@@ -100,7 +124,9 @@ public final class DeviceConfig {
         return androidId != null && !androidId.isEmpty();
     }
 
-    /** Whether an explicit IMSI override was configured. */
+    /**
+     * Whether an explicit IMSI override was configured.
+     */
     public boolean hasSubscriberId() {
         return subscriberId != null && !subscriberId.isEmpty();
     }

@@ -27,9 +27,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class SensorPrivacyStub {
     private static final String TAG = "SensorPrivacyStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.hardware.ISensorPrivacyManager";
-    /** ServiceManager 里的名字（{@code Context.SENSOR_PRIVACY_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.SENSOR_PRIVACY_SERVICE}）。
+     */
     private static final String SERVICE = "sensor_privacy";
 
     private SensorPrivacyStub() {

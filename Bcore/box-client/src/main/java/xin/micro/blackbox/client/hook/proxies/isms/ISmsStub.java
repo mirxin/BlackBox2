@@ -22,9 +22,13 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
  */
 public final class ISmsStub {
     private static final String TAG = "ISmsStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.ISms";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "isms";
 
     private ISmsStub() {
@@ -71,7 +75,9 @@ public final class ISmsStub {
      * 原始事务再转发一遍。</p>
      */
     static final class ReplaceIndexPkgHook extends BinderMethodHook {
-        /** callingPackage 在 ISms M+ 签名里固定是第二个参数（下标 1）。 */
+        /**
+         * callingPackage 在 ISms M+ 签名里固定是第二个参数（下标 1）。
+         */
         private static final int INDEX = 1;
 
         private final String methodName;

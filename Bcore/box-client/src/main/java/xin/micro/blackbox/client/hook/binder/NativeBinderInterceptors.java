@@ -107,7 +107,9 @@ public final class NativeBinderInterceptors {
     private NativeBinderInterceptors() {
     }
 
-    /** 装 hook 并登记全部走 native 拦截的接口。幂等。 */
+    /**
+     * 装 hook 并登记全部走 native 拦截的接口。幂等。
+     */
     public static void install() {
         try {
             NativeBinderRegistry.install();
@@ -592,11 +594,6 @@ public final class NativeBinderInterceptors {
         });
     }
 
-    /** 一个登记动作。用接口而不是反射，是为了让「哪些服务被登记了」在源码里可直接搜索到。 */
-    private interface Registrar {
-        void register();
-    }
-
     /**
      * 跑一个登记动作，吞掉异常。
      *
@@ -642,5 +639,12 @@ public final class NativeBinderInterceptors {
 
         NativeBinderRegistry.register(new NativeBinderRegistry.Interface(
                 "android.os.IDeviceIdentifiersPolicyService", interfaceClass, hooks));
+    }
+
+    /**
+     * 一个登记动作。用接口而不是反射，是为了让「哪些服务被登记了」在源码里可直接搜索到。
+     */
+    private interface Registrar {
+        void register();
     }
 }

@@ -19,9 +19,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
  */
 public final class FingerprintManagerStub {
     private static final String TAG = "FingerprintManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.hardware.fingerprint.IFingerprintService";
-    /** ServiceManager 里的名字（{@code Context.FINGERPRINT_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.FINGERPRINT_SERVICE}）。
+     */
     private static final String SERVICE = "fingerprint";
 
     private FingerprintManagerStub() {

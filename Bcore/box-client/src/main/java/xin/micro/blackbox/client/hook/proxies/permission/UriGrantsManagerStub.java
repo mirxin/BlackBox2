@@ -24,9 +24,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
  */
 public final class UriGrantsManagerStub {
     private static final String TAG = "UriGrantsManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.IUriGrantsManager";
-    /** ServiceManager 里的名字（{@code Context.URI_GRANTS_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.URI_GRANTS_SERVICE}）。
+     */
     private static final String SERVICE = "uri_grants";
 
     private UriGrantsManagerStub() {

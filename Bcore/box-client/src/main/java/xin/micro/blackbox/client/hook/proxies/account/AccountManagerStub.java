@@ -31,7 +31,9 @@ import xin.micro.blackbox.client.managers.BAccountManager;
  */
 public final class AccountManagerStub {
     private static final String TAG = "AccountManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.accounts.IAccountManager";
 
     private AccountManagerStub() {

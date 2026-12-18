@@ -47,11 +47,17 @@ public final class StorageManagerStub {
 
     private static final String TAG = "StorageManagerStub";
 
-    /** Oreo+ 的接口。 */
+    /**
+     * Oreo+ 的接口。
+     */
     private static final String DESCRIPTOR_STORAGE = "android.os.storage.IStorageManager";
-    /** Oreo 之前的接口。 */
+    /**
+     * Oreo 之前的接口。
+     */
     private static final String DESCRIPTOR_MOUNT = "android.os.storage.IMountService";
-    /** 服务名。 */
+    /**
+     * 服务名。
+     */
     private static final String SERVICE = "mount";
 
     private StorageManagerStub() {
@@ -76,7 +82,9 @@ public final class StorageManagerStub {
         }
     }
 
-    /** 只在接口确实声明了该方法时登记。 */
+    /**
+     * 只在接口确实声明了该方法时登记。
+     */
     private static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                             String name, BinderMethodHook hook) {
         if (HookUtils.findMethod(interfaceClass, name) == null) {
@@ -117,6 +125,8 @@ public final class StorageManagerStub {
      * 所以这里按「最后一个 String 参数是 path」取值，两种形态都覆盖。</p>
      */
     static final class MkdirsHook extends BinderMethodHook {
+        private final ThreadLocal<Boolean> handled = new ThreadLocal<>();
+
         @Override
         protected Object beforeHook(Object[] args) {
             final String path = HookUtils.lastString(args);
@@ -147,8 +157,6 @@ public final class StorageManagerStub {
             handled.remove();
             return Boolean.TRUE.equals(hit);
         }
-
-        private final ThreadLocal<Boolean> handled = new ThreadLocal<>();
 
     }
 }

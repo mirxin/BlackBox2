@@ -66,10 +66,14 @@ public final class WallpaperManagerStub {
 
     private static final String TAG = "WallpaperManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWallpaperManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWallpaperManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.app.IWallpaperManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.WALLPAPER_SERVICE;
 
     private WallpaperManagerStub() {
@@ -129,7 +133,9 @@ public final class WallpaperManagerStub {
         }
     }
 
-    /** 把参数里「等于已安装访客包名」的 String 换成宿主包名，再问真实服务。 */
+    /**
+     * 把参数里「等于已安装访客包名」的 String 换成宿主包名，再问真实服务。
+     */
     static final class CallingPackageHook extends BinderMethodHook {
 
         private final String methodName;

@@ -91,14 +91,6 @@ public class ClientServiceManager {
         return START_NOT_STICKY;
     }
 
-    /**
-     * 把 Service 生命周期回调广播给当前进程内所有虚拟 Service。
-     * 单个虚拟 Service 抛异常不能影响其它 Service，因此逐条 try/catch。
-     */
-    private interface ServiceAction {
-        void apply(Service service);
-    }
-
     private void forEachService(ServiceAction action) {
         for (ServiceRecord record : service.values()) {
             Service service = record.getService();
@@ -225,5 +217,13 @@ public class ClientServiceManager {
         record.setService(service);
         this.service.put(new Intent.FilterComparison(intent), record);
         return service;
+    }
+
+    /**
+     * 把 Service 生命周期回调广播给当前进程内所有虚拟 Service。
+     * 单个虚拟 Service 抛异常不能影响其它 Service，因此逐条 try/catch。
+     */
+    private interface ServiceAction {
+        void apply(Service service);
     }
 }

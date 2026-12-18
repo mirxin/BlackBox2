@@ -56,7 +56,9 @@ public class FileProviderHandler {
      */
     private static final int MAX_DEPTH = 3;
 
-    /** intent 上所有与 URI 授权相关的标志位（判断「访客原本是否要授权给接收方」）。 */
+    /**
+     * intent 上所有与 URI 授权相关的标志位（判断「访客原本是否要授权给接收方」）。
+     */
     private static final int URI_GRANT_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -85,7 +87,7 @@ public class FileProviderHandler {
      * 单条 URI 的转换入口。
      *
      * @return 转换后的宿主 URI；{@code null} 表示这条 URI 不需要转换（不是访客的）或
-     *         转换不出来 —— 调用方需要自己决定是保留原样还是丢弃。
+     * 转换不出来 —— 调用方需要自己决定是保留原样还是丢弃。
      */
     public static Uri convertGuestUri(Context context, Uri uri) {
         if (uri == null || !BuildCompat.isN()) {
@@ -94,7 +96,9 @@ public class FileProviderHandler {
         return convertGuestUriInternal(context, uri);
     }
 
-    /** 这个 URI 是否指向访客自己（虚拟环境内）的 provider。 */
+    /**
+     * 这个 URI 是否指向访客自己（虚拟环境内）的 provider。
+     */
     public static boolean isGuestUri(Uri uri) {
         if (uri == null) {
             return false;
@@ -327,7 +331,9 @@ public class FileProviderHandler {
         return null;
     }
 
-    /** 访客逻辑路径 → 宿主能直接打开的虚拟真实路径（未命中映射时原样返回）。 */
+    /**
+     * 访客逻辑路径 → 宿主能直接打开的虚拟真实路径（未命中映射时原样返回）。
+     */
     private static String mapToRealPath(String path) {
         String mapped = PathRedirect.mapPath(path);
         return mapped != null ? mapped : path;

@@ -22,9 +22,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class VibratorStub {
     private static final String TAG = "VibratorStub";
-    /** AIDL 的 {@code DESCRIPTOR}（老 ROM 上 {@code IVibratorService} 的定义）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}（老 ROM 上 {@code IVibratorService} 的定义）。
+     */
     private static final String DESCRIPTOR = "android.os.IVibratorService";
-    /** ServiceManager 里的名字（{@code Context.VIBRATOR_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.VIBRATOR_SERVICE}）。
+     */
     private static final String SERVICE = "vibrator";
 
     private VibratorStub() {

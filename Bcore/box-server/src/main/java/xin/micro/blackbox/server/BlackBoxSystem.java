@@ -30,8 +30,11 @@ import xin.micro.blackbox.server.user.BUserManagerService;
  * 此处无Bug
  */
 public final class BlackBoxSystem {
-    private static volatile BlackBoxSystem blackBoxSystem;
     private static final AtomicBoolean isStartup = new AtomicBoolean(false);
+    private static volatile BlackBoxSystem blackBoxSystem;
+
+    private BlackBoxSystem() {
+    }
 
     public static BlackBoxSystem getSystem() {
         BlackBoxSystem system = blackBoxSystem;
@@ -45,9 +48,6 @@ public final class BlackBoxSystem {
             }
         }
         return system;
-    }
-
-    private BlackBoxSystem() {
     }
 
     public void startup() {

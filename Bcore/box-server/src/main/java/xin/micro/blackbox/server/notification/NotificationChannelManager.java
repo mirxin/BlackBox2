@@ -19,14 +19,14 @@ public class NotificationChannelManager {
 
     public static NotificationChannel APP_CHANNEL;
 
-    public static NotificationChannelManager get() {
-        return manager;
-    }
-
     public NotificationChannelManager() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             registerAppChannel();
         }
+    }
+
+    public static NotificationChannelManager get() {
+        return manager;
     }
 
     @RequiresApi(api = Build.VERSION_CODES.O)

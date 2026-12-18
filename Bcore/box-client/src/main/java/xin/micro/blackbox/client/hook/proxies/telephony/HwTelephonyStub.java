@@ -25,9 +25,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class HwTelephonyStub {
     private static final String TAG = "HwTelephonyStub";
-    /** 接口全限定名（AOSP rec 下无此 AIDL，取自旧 mirror 的类名）。 */
+    /**
+     * 接口全限定名（AOSP rec 下无此 AIDL，取自旧 mirror 的类名）。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.IHwTelephony";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "phone_huawei";
 
     private HwTelephonyStub() {

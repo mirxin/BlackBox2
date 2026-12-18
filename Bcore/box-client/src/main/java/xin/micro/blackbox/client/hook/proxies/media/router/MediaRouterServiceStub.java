@@ -19,9 +19,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
  */
 public final class MediaRouterServiceStub {
     private static final String TAG = "MediaRouterServiceStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.media.IMediaRouterService";
-    /** ServiceManager 里的名字（{@code Context.MEDIA_ROUTER_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.MEDIA_ROUTER_SERVICE}）。
+     */
     private static final String SERVICE = "media_router";
 
     private MediaRouterServiceStub() {

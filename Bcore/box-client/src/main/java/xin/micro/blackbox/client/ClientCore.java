@@ -6,7 +6,7 @@ import android.util.Log;
 public class ClientCore {
     private static final String TAG = "ClientCore";
     private static ClientCore INSTANCE;
-    private Context context;
+    private final Context context;
 
     private ClientCore(Context context) {
         this.context = context;

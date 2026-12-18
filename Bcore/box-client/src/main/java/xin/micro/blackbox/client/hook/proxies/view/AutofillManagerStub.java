@@ -29,9 +29,13 @@ import xin.micro.blackbox.share.StubManifest;
  */
 public final class AutofillManagerStub {
     private static final String TAG = "AutofillManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.view.autofill.IAutoFillManager";
-    /** ServiceManager 里的名字（{@code Context.AUTOFILL_MANAGER_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.AUTOFILL_MANAGER_SERVICE}）。
+     */
     private static final String SERVICE = "autofill";
 
     private AutofillManagerStub() {
@@ -65,7 +69,9 @@ public final class AutofillManagerStub {
         }
     }
 
-    /** 把最后一个 String（callingPackage）换成宿主包名后问真实服务。 */
+    /**
+     * 把最后一个 String（callingPackage）换成宿主包名后问真实服务。
+     */
     static class ReplaceLastPkgHook extends BinderMethodHook {
         final String method;
 
@@ -85,7 +91,9 @@ public final class AutofillManagerStub {
         }
     }
 
-    /** 把最后一个 user id（虚拟 uid）换成宿主 uid 后问真实服务。 */
+    /**
+     * 把最后一个 user id（虚拟 uid）换成宿主 uid 后问真实服务。
+     */
     static final class ReplaceLastUserIdHook extends ReplaceLastPkgHook {
         ReplaceLastUserIdHook(String method) {
             super(method);

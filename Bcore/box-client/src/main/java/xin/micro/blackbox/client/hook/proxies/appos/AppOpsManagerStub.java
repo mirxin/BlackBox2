@@ -49,15 +49,19 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public final class AppOpsManagerStub {
 
-    private static final String TAG = "AppOpsManagerStub";
-
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code com/android/internal/app/IAppOpsService.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code com/android/internal/app/IAppOpsService.aidl}。
+     */
     static final String DESCRIPTOR = "com.android.internal.app.IAppOpsService";
-    /** {@code Context.APP_OPS_SERVICE}。 */
+    /**
+     * {@code Context.APP_OPS_SERVICE}。
+     */
     static final String SERVICE = "appops";
-
-    /** {@code android.content.AttributionSource} 的类名（@hide，只能按名字比较）。 */
+    /**
+     * {@code android.content.AttributionSource} 的类名（@hide，只能按名字比较）。
+     */
     static final String ATTRIBUTION_SOURCE = "android.content.AttributionSource";
+    private static final String TAG = "AppOpsManagerStub";
 
     private AppOpsManagerStub() {
     }
@@ -168,7 +172,9 @@ public final class AppOpsManagerStub {
         }
     }
 
-    /** 只在接口确实声明了该方法时登记（不同 ROM / 版本上同名方法可能不存在）。 */
+    /**
+     * 只在接口确实声明了该方法时登记（不同 ROM / 版本上同名方法可能不存在）。
+     */
     static void put(Map<String, BinderMethodHook> hooks, Class<?> interfaceClass,
                     String name, BinderMethodHook hook) {
         if (HookUtils.findMethod(interfaceClass, name) == null) {
@@ -181,19 +187,120 @@ public final class AppOpsManagerStub {
 
     // ---------------------------------------------------------------- 行为分类
 
-    /** {@code AllFilesAccessAppOpHook} 的四种行为。 */
-    enum Kind {
-        /** {@code checkOperation*}：返回 int {@code MODE_ALLOWED}。 */
-        CHECK,
-        /** {@code noteOperation*} / {@code startOperation*}：按声明返回类型给「已允许」。 */
-        NOTE,
-        /** {@code finishOperation*}：返回 void。 */
-        FINISH,
-        /** {@code noteProxyOperation*}：对所有 op 都回答「已允许」。 */
-        NOTE_ALWAYS
+    /**
+     * 把 {@code args} 里的 {@code AttributionSource} 的身份改成宿主。
+     *
+     * <p>{@code noteProxyOperation} / {@code startProxyOperation} / {@code finishProxyOperation}
+     * 的第一个参数是 {@code in AttributionSource}。{@code AidlParcelCodec} 解出来的是一个<b>真正
+     * 的</b> {@code AttributionSource} 对象（走 {@code AttributionSourceState} +
+     * {@code AttributionSource(AttributionSourceState)} 构造器，绕过了
+     * {@code enforceCallingUidAndPid()}），所以可以直接就地改它内部的
+     * {@code mAttributionSourceState}。</p>
+     *
+     * <p>不能只改 {@code packageName}：真实服务先比 uid 再比包名，两边必须一起换。也不能靠
+     * {@code setAttributionSource} 一类的公开 API —— 那是 @hide 且会重建对象，
+     * 反射改字段是 {@code ContentProviderStub.replaceAttributionSource} 已经在生产上验证过的路。</p>
+     */
+    static void rewriteAttributionSource(Object[] args) {
+        if (args == null) {
+            return;
+        }
+        for (Object arg : args) {
+            if (arg == null || !ATTRIBUTION_SOURCE.equals(arg.getClass().getName())) {
+                continue;
+            }
+            try {
+                final Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
+                stateField.setAccessible(true);
+                final Object state = stateField.get(arg);
+                replaceAttributionSourceState(state);
+                // 只处理第一个（每个方法最多一个 AttributionSource 参数）；但继续扫完也无害，
+                // 这里 break 是因为后面的参数都是 message / 标志位。
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "unable to rewrite AttributionSource: " + t);
+                return;
+            }
+        }
     }
 
     // ---------------------------------------------------------------- hook 实现
+
+    /**
+     * 递归替换 {@code AttributionSourceState} 里的 uid / 包名。
+     *
+     * <p>{@code next} 在 framework 里是{@code AttributionSourceState[]}（链式代理），所以要处理
+     * 数组形态 —— 与 {@code ContentProviderStub} 一致。</p>
+     */
+    private static void replaceAttributionSourceState(Object state) {
+        if (state == null) {
+            return;
+        }
+        if (state.getClass().isArray()) {
+            for (Object item : (Object[]) state) {
+                replaceAttributionSourceState(item);
+            }
+            return;
+        }
+        try {
+            final Field uidField = state.getClass().getDeclaredField("uid");
+            uidField.setAccessible(true);
+            uidField.setInt(state, Process.myUid());
+
+            final Field pkgField = state.getClass().getDeclaredField("packageName");
+            pkgField.setAccessible(true);
+            pkgField.set(state, ClientCore.getInstance().getHostPackageName());
+
+            try {
+                final Field nextField = state.getClass().getDeclaredField("next");
+                nextField.setAccessible(true);
+                replaceAttributionSourceState(nextField.get(state));
+            } catch (NoSuchFieldException ignored) {
+                // 老版本没有 next 字段：正常。
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "unable to rewrite AttributionSourceState: " + t);
+        }
+    }
+
+    /**
+     * 与 {@code ReplaceUidAndPackageMethodHook.replaceUidAndPackage} 逐字一致。
+     */
+    static void replaceUidAndPackage(Object[] args, int pkgIndex) {
+        if (args == null || pkgIndex < 0 || pkgIndex >= args.length) {
+            return;
+        }
+        args[pkgIndex] = ClientCore.getInstance().getHostPackageName();
+        int uidIndex = pkgIndex - 1;
+        if (uidIndex >= 0 && args[uidIndex] instanceof Integer) {
+            args[uidIndex] = Process.myUid();
+        }
+    }
+
+    /**
+     * {@code AllFilesAccessAppOpHook} 的四种行为。
+     */
+    enum Kind {
+        /**
+         * {@code checkOperation*}：返回 int {@code MODE_ALLOWED}。
+         */
+        CHECK,
+        /**
+         * {@code noteOperation*} / {@code startOperation*}：按声明返回类型给「已允许」。
+         */
+        NOTE,
+        /**
+         * {@code finishOperation*}：返回 void。
+         */
+        FINISH,
+        /**
+         * {@code noteProxyOperation*}：对所有 op 都回答「已允许」。
+         */
+        NOTE_ALWAYS
+    }
+
+
+    // ---------------------------------------------------------------- AttributionSource
 
     /**
      * 改写 {@code (uid, packageName)} 成宿主身份后问真实服务。
@@ -265,6 +372,8 @@ public final class AppOpsManagerStub {
         }
     }
 
+    // ---------------------------------------------------------------- 静态辅助
+
     /**
      * 「所有文件访问」放行 + 兜底的 uid/包名改写。
      *
@@ -280,10 +389,14 @@ public final class AppOpsManagerStub {
         private final String descriptor;
         private final String method;
         private final int opIndex;
-        /** 包名参数下标；负数表示「不知道，也不猜」（proxy op 族）。 */
+        /**
+         * 包名参数下标；负数表示「不知道，也不猜」（proxy op 族）。
+         */
         private final int pkgIndex;
         private final Kind kind;
-        /** 声明返回类型，首次使用时解析一次。 */
+        /**
+         * 声明返回类型，首次使用时解析一次。
+         */
         private volatile Class<?> returnType;
 
         AllFilesAccessAppOpHook(String service, String descriptor, String method,
@@ -342,7 +455,9 @@ public final class AppOpsManagerStub {
             return true;
         }
 
-        /** {@link #opIndex} 指向的 op 数值；取不到返回 -1。 */
+        /**
+         * {@link #opIndex} 指向的 op 数值；取不到返回 -1。
+         */
         private int opCode(Object[] args) {
             if (args == null || opIndex < 0 || opIndex >= args.length) {
                 return -1;
@@ -375,7 +490,9 @@ public final class AppOpsManagerStub {
             return AllFilesAccess.newAllowedSyncNotedAppOp(opCode, null, null);
         }
 
-        /** 解析并缓存被 hook 方法的声明返回类型。 */
+        /**
+         * 解析并缓存被 hook 方法的声明返回类型。
+         */
         private Class<?> returnType() {
             Class<?> cached = returnType;
             if (cached != null) {
@@ -399,98 +516,6 @@ public final class AppOpsManagerStub {
             }
             returnType = cached;
             return cached;
-        }
-    }
-
-
-
-    // ---------------------------------------------------------------- AttributionSource
-
-    /**
-     * 把 {@code args} 里的 {@code AttributionSource} 的身份改成宿主。
-     *
-     * <p>{@code noteProxyOperation} / {@code startProxyOperation} / {@code finishProxyOperation}
-     * 的第一个参数是 {@code in AttributionSource}。{@code AidlParcelCodec} 解出来的是一个<b>真正
-     * 的</b> {@code AttributionSource} 对象（走 {@code AttributionSourceState} +
-     * {@code AttributionSource(AttributionSourceState)} 构造器，绕过了
-     * {@code enforceCallingUidAndPid()}），所以可以直接就地改它内部的
-     * {@code mAttributionSourceState}。</p>
-     *
-     * <p>不能只改 {@code packageName}：真实服务先比 uid 再比包名，两边必须一起换。也不能靠
-     * {@code setAttributionSource} 一类的公开 API —— 那是 @hide 且会重建对象，
-     * 反射改字段是 {@code ContentProviderStub.replaceAttributionSource} 已经在生产上验证过的路。</p>
-     */
-    static void rewriteAttributionSource(Object[] args) {
-        if (args == null) {
-            return;
-        }
-        for (Object arg : args) {
-            if (arg == null || !ATTRIBUTION_SOURCE.equals(arg.getClass().getName())) {
-                continue;
-            }
-            try {
-                final Field stateField = arg.getClass().getDeclaredField("mAttributionSourceState");
-                stateField.setAccessible(true);
-                final Object state = stateField.get(arg);
-                replaceAttributionSourceState(state);
-                // 只处理第一个（每个方法最多一个 AttributionSource 参数）；但继续扫完也无害，
-                // 这里 break 是因为后面的参数都是 message / 标志位。
-                return;
-            } catch (Throwable t) {
-                Log.w(TAG, "unable to rewrite AttributionSource: " + t);
-                return;
-            }
-        }
-    }
-
-    /**
-     * 递归替换 {@code AttributionSourceState} 里的 uid / 包名。
-     *
-     * <p>{@code next} 在 framework 里是{@code AttributionSourceState[]}（链式代理），所以要处理
-     * 数组形态 —— 与 {@code ContentProviderStub} 一致。</p>
-     */
-    private static void replaceAttributionSourceState(Object state) {
-        if (state == null) {
-            return;
-        }
-        if (state.getClass().isArray()) {
-            for (Object item : (Object[]) state) {
-                replaceAttributionSourceState(item);
-            }
-            return;
-        }
-        try {
-            final Field uidField = state.getClass().getDeclaredField("uid");
-            uidField.setAccessible(true);
-            uidField.setInt(state, Process.myUid());
-
-            final Field pkgField = state.getClass().getDeclaredField("packageName");
-            pkgField.setAccessible(true);
-            pkgField.set(state, ClientCore.getInstance().getHostPackageName());
-
-            try {
-                final Field nextField = state.getClass().getDeclaredField("next");
-                nextField.setAccessible(true);
-                replaceAttributionSourceState(nextField.get(state));
-            } catch (NoSuchFieldException ignored) {
-                // 老版本没有 next 字段：正常。
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "unable to rewrite AttributionSourceState: " + t);
-        }
-    }
-
-    // ---------------------------------------------------------------- 静态辅助
-
-    /** 与 {@code ReplaceUidAndPackageMethodHook.replaceUidAndPackage} 逐字一致。 */
-    static void replaceUidAndPackage(Object[] args, int pkgIndex) {
-        if (args == null || pkgIndex < 0 || pkgIndex >= args.length) {
-            return;
-        }
-        args[pkgIndex] = ClientCore.getInstance().getHostPackageName();
-        int uidIndex = pkgIndex - 1;
-        if (uidIndex >= 0 && args[uidIndex] instanceof Integer) {
-            args[uidIndex] = Process.myUid();
         }
     }
 }

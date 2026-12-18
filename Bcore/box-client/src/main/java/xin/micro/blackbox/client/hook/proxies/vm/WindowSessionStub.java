@@ -89,7 +89,9 @@ import xin.micro.blackbox.client.hook.binder.NativeCalls;
 public final class WindowSessionStub {
     public static final String TAG = "WindowSessionStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWindowSession.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWindowSession.aidl。
+     */
     private static final String DESCRIPTOR = "android.view.IWindowSession";
 
     private WindowSessionStub() {
@@ -211,6 +213,74 @@ public final class WindowSessionStub {
         return directions;
     }
 
+    private static void rewriteParams(WindowManager.LayoutParams attrs) {
+        attrs.packageName = ClientCore.getInstance().getHostPackageName();
+
+        boolean drawOverlays = false;
+        switch (attrs.type) {
+            case WindowManager.LayoutParams.TYPE_PHONE:
+            case WindowManager.LayoutParams.TYPE_PRIORITY_PHONE:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_ALERT:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_ERROR:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY:
+            case WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY:
+                drawOverlays = true;
+                break;
+            default:
+                break;
+        }
+        if (drawOverlays && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && vAppTargetSdk() >= Build.VERSION_CODES.O) {
+            attrs.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        }
+    }
+
+    private static int vAppTargetSdk() {
+        try {
+            final android.app.Application application = BClient.getApplication();
+            if (application != null && application.getApplicationInfo() != null) {
+                return application.getApplicationInfo().targetSdkVersion;
+            }
+        } catch (Throwable ignored) {
+            // fall through
+        }
+        return Build.VERSION_CODES.O;
+    }
+
+    /**
+     * 真实 session binder（{@code WindowManagerGlobal.sWindowSession}）。
+     *
+     * <p>那是本进程 {@code ViewRootImpl} 正在使用的 {@code IWindowSession} —— 我们不替换它，
+     * 只借它把「改写后的参数」再发一次。字段是 {@code private static IWindowSession}，@hide 类
+     * 的私有静态字段在 {@code BlackBoxCore.doAttachBaseContext()} 放开 hidden API 之后可读。</p>
+     *
+     * <p>每次现读、不缓存：session 在进程生命周期内可能被重建，缓存一个旧 binder 会让改写后的
+     * 事务打到一个已死的对象上。</p>
+     */
+    private static IBinder realSession() {
+        try {
+            final Object session = windowSessionField().get(null);
+            if (session == null) {
+                return null;
+            }
+            final IBinder binder = ((android.os.IInterface) session).asBinder();
+            if (binder == null || !binder.isBinderAlive()) {
+                return null;
+            }
+            return binder;
+        } catch (Throwable t) {
+            Log.w(TAG, "unable to read WindowManagerGlobal.sWindowSession", t);
+            return null;
+        }
+    }
+
+    private static Field windowSessionField() throws Exception {
+        final Field field = Class.forName("android.view.WindowManagerGlobal")
+                .getDeclaredField("sWindowSession");
+        field.setAccessible(true);
+        return field;
+    }
+
     /**
      * VirtualBox {@code BaseMethodProxy} 的等价物：改写 {@code LayoutParams} 后再问真实 session。
      *
@@ -282,73 +352,5 @@ public final class WindowSessionStub {
             // 只有「声明返回 void」的方法才允许「null 即已处理」。
             return handled && "grantInputChannel".equals(methodName);
         }
-    }
-
-    private static void rewriteParams(WindowManager.LayoutParams attrs) {
-        attrs.packageName = ClientCore.getInstance().getHostPackageName();
-
-        boolean drawOverlays = false;
-        switch (attrs.type) {
-            case WindowManager.LayoutParams.TYPE_PHONE:
-            case WindowManager.LayoutParams.TYPE_PRIORITY_PHONE:
-            case WindowManager.LayoutParams.TYPE_SYSTEM_ALERT:
-            case WindowManager.LayoutParams.TYPE_SYSTEM_ERROR:
-            case WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY:
-            case WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY:
-                drawOverlays = true;
-                break;
-            default:
-                break;
-        }
-        if (drawOverlays && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && vAppTargetSdk() >= Build.VERSION_CODES.O) {
-            attrs.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-        }
-    }
-
-    private static int vAppTargetSdk() {
-        try {
-            final android.app.Application application = BClient.getApplication();
-            if (application != null && application.getApplicationInfo() != null) {
-                return application.getApplicationInfo().targetSdkVersion;
-            }
-        } catch (Throwable ignored) {
-            // fall through
-        }
-        return Build.VERSION_CODES.O;
-    }
-
-    /**
-     * 真实 session binder（{@code WindowManagerGlobal.sWindowSession}）。
-     *
-     * <p>那是本进程 {@code ViewRootImpl} 正在使用的 {@code IWindowSession} —— 我们不替换它，
-     * 只借它把「改写后的参数」再发一次。字段是 {@code private static IWindowSession}，@hide 类
-     * 的私有静态字段在 {@code BlackBoxCore.doAttachBaseContext()} 放开 hidden API 之后可读。</p>
-     *
-     * <p>每次现读、不缓存：session 在进程生命周期内可能被重建，缓存一个旧 binder 会让改写后的
-     * 事务打到一个已死的对象上。</p>
-     */
-    private static IBinder realSession() {
-        try {
-            final Object session = windowSessionField().get(null);
-            if (session == null) {
-                return null;
-            }
-            final IBinder binder = ((android.os.IInterface) session).asBinder();
-            if (binder == null || !binder.isBinderAlive()) {
-                return null;
-            }
-            return binder;
-        } catch (Throwable t) {
-            Log.w(TAG, "unable to read WindowManagerGlobal.sWindowSession", t);
-            return null;
-        }
-    }
-
-    private static Field windowSessionField() throws Exception {
-        final Field field = Class.forName("android.view.WindowManagerGlobal")
-                .getDeclaredField("sWindowSession");
-        field.setAccessible(true);
-        return field;
     }
 }

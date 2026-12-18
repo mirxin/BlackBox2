@@ -46,32 +46,12 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     private final BPackageManagerService pms = BPackageManagerService.get();
     private final BroadcastManager broadcastManager;
 
-    @FunctionalInterface
-    private interface StackAction {
-        void run(ActivityStack stack) throws RemoteException;
-    }
-
-    @FunctionalInterface
-    private interface StackFunction<T> {
-        T run(ActivityStack stack) throws RemoteException;
-    }
-
-    @FunctionalInterface
-    private interface ServiceAction {
-        void run(ActiveServices services) throws RemoteException;
-    }
-
-    @FunctionalInterface
-    private interface ServiceFunction<T> {
-        T run(ActiveServices services) throws RemoteException;
+    private BActivityManagerService() {
+        broadcastManager = BroadcastManager.startSystem(this, pms);
     }
 
     public static BActivityManagerService get() {
         return service;
-    }
-
-    private BActivityManagerService() {
-        broadcastManager = BroadcastManager.startSystem(this, pms);
     }
 
     private ProcessRecord findProcessByCallingPid() {
@@ -143,8 +123,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
         for (ResolveInfo resolve : resolves) {
             ProcessRecord processRecord = BProcessManager.get().findProcessRecord(
-                    resolve.activityInfo.packageName, 
-                    resolve.activityInfo.processName, 
+                    resolve.activityInfo.packageName,
+                    resolve.activityInfo.processName,
                     userId);
             if (processRecord == null) {
                 continue;
@@ -283,8 +263,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         broadcastManager.sendBroadcast(pendingResultData);
         for (ResolveInfo resolve : resolves) {
             ProcessRecord processRecord = BProcessManager.get().findProcessRecord(
-                    resolve.activityInfo.packageName, 
-                    resolve.activityInfo.processName, 
+                    resolve.activityInfo.packageName,
+                    resolve.activityInfo.processName,
                     userId);
             if (processRecord != null) {
                 ReceiverData data = new ReceiverData();
@@ -422,7 +402,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
-            int requestCode, int flags, Bundle options) throws RemoteException {
+                                int requestCode, int flags, Bundle options) throws RemoteException {
         return readWithStackLocked(userId,
                 stack -> stack.startActivityLocked(userId, intent, resolvedType, resultTo, resultWho, requestCode,
                         flags, options));
@@ -438,5 +418,25 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public void systemReady() {
         broadcastManager.startup();
+    }
+
+    @FunctionalInterface
+    private interface StackAction {
+        void run(ActivityStack stack) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface StackFunction<T> {
+        T run(ActivityStack stack) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface ServiceAction {
+        void run(ActiveServices services) throws RemoteException;
+    }
+
+    @FunctionalInterface
+    private interface ServiceFunction<T> {
+        T run(ActiveServices services) throws RemoteException;
     }
 }

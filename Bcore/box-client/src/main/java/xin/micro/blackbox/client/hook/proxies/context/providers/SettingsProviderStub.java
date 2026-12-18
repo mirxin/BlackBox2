@@ -62,7 +62,9 @@ public final class SettingsProviderStub {
         return ProviderCallBridge.wrap(provider, hostPackageName, true);
     }
 
-    /** 该 provider 是否已被包装（与 {@link ContentProviderStub#isWrapped} 同义）。 */
+    /**
+     * 该 provider 是否已被包装（与 {@link ContentProviderStub#isWrapped} 同义）。
+     */
     public static boolean isWrapped(IInterface provider) {
         return ProviderCallBridge.isWrapped(provider);
     }

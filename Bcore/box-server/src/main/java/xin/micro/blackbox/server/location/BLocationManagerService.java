@@ -38,14 +38,6 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     private final SparseArray<HashMap<String, BLocationConfig>> locationConfigs = new SparseArray<>();
     private final BLocationConfig globalConfig = new BLocationConfig();
 
-    /**
-     * 从一份 {@link BLocationConfig} 里取字段。用自建接口而不是 {@code java.util.function.Function}：
-     * 后者的 minSdk 是 24，本模块 minSdk 23 且没有开 core library desugaring。
-     */
-    private interface ConfigValue<T> {
-        T get(BLocationConfig config);
-    }
-
     public static BLocationManagerService get() {
         return service;
     }
@@ -113,18 +105,18 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     @Override
+    public BLocation getGlobalLocation() {
+        synchronized (globalConfig) {
+            return globalConfig.location;
+        }
+    }
+
+    @Override
     public void setGlobalLocation(BLocation location) {
         synchronized (globalConfig) {
             globalConfig.location = location;
         }
         save();
-    }
-
-    @Override
-    public BLocation getGlobalLocation() {
-        synchronized (globalConfig) {
-            return globalConfig.location;
-        }
     }
 
     @Override
@@ -183,6 +175,13 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     @Override
+    public List<BCell> getGlobalNeighboringCell() {
+        synchronized (globalConfig) {
+            return globalConfig.neighboringCellInfo;
+        }
+    }
+
+    @Override
     public void setGlobalNeighboringCell(List<BCell> cells) {
         synchronized (globalConfig) {
             globalConfig.neighboringCellInfo = cells;
@@ -191,21 +190,9 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     @Override
-    public List<BCell> getGlobalNeighboringCell() {
-        synchronized (globalConfig) {
-            return globalConfig.neighboringCellInfo;
-        }
-    }
-
-    @Override
     public void systemReady() {
         loadConfig();
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Persistence. Written with an explicit field order (rather than Parcel.writeMap) so the format
-    // does not depend on how Parcel serialises boxed values across ROM versions.
-    // ---------------------------------------------------------------------------------------------
 
     public void save() {
         synchronized (globalConfig) {
@@ -216,6 +203,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             }
         }
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Persistence. Written with an explicit field order (rather than Parcel.writeMap) so the format
+    // does not depend on how Parcel serialises boxed values across ROM versions.
+    // ---------------------------------------------------------------------------------------------
 
     private void writeConfig(android.os.Parcel parcel) {
         globalConfig.writeToParcel(parcel, 0);
@@ -267,5 +259,13 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 locationConfigs.put(userId, packages);
             }
         }
+    }
+
+    /**
+     * 从一份 {@link BLocationConfig} 里取字段。用自建接口而不是 {@code java.util.function.Function}：
+     * 后者的 minSdk 是 24，本模块 minSdk 23 且没有开 core library desugaring。
+     */
+    private interface ConfigValue<T> {
+        T get(BLocationConfig config);
     }
 }

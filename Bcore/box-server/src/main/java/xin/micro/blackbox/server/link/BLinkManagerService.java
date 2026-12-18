@@ -28,7 +28,9 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
 
     public static final String TAG = "BLinkManager";
 
-    /** {@link #getClients()} 每个字段的位置，和 native 侧拼串的顺序一致。 */
+    /**
+     * {@link #getClients()} 每个字段的位置，和 native 侧拼串的顺序一致。
+     */
     public static final int FIELD_PID = 0;
     public static final int FIELD_VPID = 1;
     public static final int FIELD_PARENT_VPID = 2;
@@ -39,11 +41,11 @@ public class BLinkManagerService extends ILinkManager.Stub implements ISystemSer
 
     private static final BLinkManagerService service = new BLinkManagerService();
 
-    public static BLinkManagerService get() {
-        return service;
+    private BLinkManagerService() {
     }
 
-    private BLinkManagerService() {
+    public static BLinkManagerService get() {
+        return service;
     }
 
     @Override

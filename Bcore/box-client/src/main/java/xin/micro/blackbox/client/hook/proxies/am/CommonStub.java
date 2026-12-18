@@ -69,12 +69,64 @@ public final class CommonStub {
     private CommonStub() {
     }
 
+    public static boolean isSelf(Intent intent) {
+        if (intent == null) return false;
+        ComponentName component = intent.getComponent();
+        if (component == null || BClient.getVPackageName() == null) return false;
+        return component.getPackageName().equals(BClient.getVPackageName());
+    }
+
+    // ---------------------------------------------------------------- 启动 Activity
+
+    public static boolean isSelf(Intent[] intent) {
+        for (Intent intent1 : intent) {
+            if (!isSelf(intent1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 找 {@code args} 里第一个 {@link Intent} 的位置。
+     *
+     * <p>新模型下 {@code beforeHook} 拿不到 {@code Method}（只有实参），而 AM 与 ATM 的
+     * {@code startActivity} 签名里 Intent 的位置不同（分别为 2 和 3）。按<b>值</b>定位在这里
+     * 是安全的：这些方法至多只有一个 Intent 参数。找不到时退回注册处给的下标。</p>
+     */
+    static int intentIndex(Object[] args, int fallback) {
+        if (args != null) {
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Intent) {
+                    return i;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * 找 {@code args} 里第一个 {@code Intent[]} 的位置，理由同 {@link #intentIndex}。
+     */
+    static int intentsIndex(Object[] args, int fallback) {
+        if (args != null) {
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Intent[]) {
+                    return i;
+                }
+            }
+        }
+        return fallback;
+    }
+
     /**
      * 会自己写回复的 hook 的公共基类：持有 {@code ServiceManager} 里的服务名（ask-real 用），
      * 并声明「返回 null 也算截断」。
      */
     abstract static class ForwardingHook extends BinderMethodHook {
-        /** {@code "activity"} 或 {@code "activity_task"}。 */
+        /**
+         * {@code "activity"} 或 {@code "activity_task"}。
+         */
         protected final String service;
 
         ForwardingHook(String service) {
@@ -97,12 +149,16 @@ public final class CommonStub {
         }
     }
 
-    // ---------------------------------------------------------------- 启动 Activity
+    // ---------------------------------------------------------------- 生命周期 / 栈
 
     static final class StartActivity extends ForwardingHook {
-        /** 方法名，同时作为 ask-real 的名字。 */
+        /**
+         * 方法名，同时作为 ask-real 的名字。
+         */
         private static final String METHOD = "startActivity";
-        /** {@code args} 里 Intent 的兜底下标：AM 为 2，ATM(R+) 为 3。 */
+        /**
+         * {@code args} 里 Intent 的兜底下标：AM 为 2，ATM(R+) 为 3。
+         */
         private final int fallbackIntentIndex;
 
         StartActivity(String service, int fallbackIntentIndex) {
@@ -167,7 +223,9 @@ public final class CommonStub {
 
     static final class StartActivities extends ForwardingHook {
         private static final String METHOD = "startActivities";
-        /** {@code args} 里 Intent[] 的兜底下标：AM 为 1，ATM(R+) 为 3。 */
+        /**
+         * {@code args} 里 Intent[] 的兜底下标：AM 为 1，ATM(R+) 为 3。
+         */
         private final int fallbackIntentsIndex;
 
         StartActivities(String service, int fallbackIntentsIndex) {
@@ -219,24 +277,6 @@ public final class CommonStub {
                     intents, resolvedTypes, resultTo, options);
         }
     }
-
-    public static boolean isSelf(Intent intent) {
-        if (intent == null) return false;
-        ComponentName component = intent.getComponent();
-        if (component == null || BClient.getVPackageName() == null) return false;
-        return component.getPackageName().equals(BClient.getVPackageName());
-    }
-
-    public static boolean isSelf(Intent[] intent) {
-        for (Intent intent1 : intent) {
-            if (!isSelf(intent1)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // ---------------------------------------------------------------- 生命周期 / 栈
 
     static final class ActivityResumed extends ForwardingHook {
         private static final String METHOD = "activityResumed";
@@ -310,7 +350,9 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetCallingActivity}；null 的处理同上一处。 */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetCallingActivity}；null 的处理同上一处。
+     */
     static final class GetCallingActivity extends ForwardingHook {
         GetCallingActivity(String service) {
             super(service);
@@ -340,20 +382,6 @@ public final class CommonStub {
             super(service);
         }
 
-        @Override
-        protected Object beforeHook(Object[] args) {
-            // 先问真实服务再加工：重入闸门保证这里拿到的是真实结果。
-            Object result = askReal(METHOD, args);
-            if (result instanceof List) {
-                for (Object item : (List<?>) result) {
-                    if (item instanceof ActivityManager.RunningTaskInfo) {
-                        patch((ActivityManager.RunningTaskInfo) item);
-                    }
-                }
-            }
-            return result;
-        }
-
         private static void patch(ActivityManager.RunningTaskInfo info) {
             try {
                 ComponentName top = BActivityManager.get().getTaskTopActivity(info.id);
@@ -367,6 +395,20 @@ public final class CommonStub {
             } catch (Throwable ignored) {
                 // best effort
             }
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            // 先问真实服务再加工：重入闸门保证这里拿到的是真实结果。
+            Object result = askReal(METHOD, args);
+            if (result instanceof List) {
+                for (Object item : (List<?>) result) {
+                    if (item instanceof ActivityManager.RunningTaskInfo) {
+                        patch((ActivityManager.RunningTaskInfo) item);
+                    }
+                }
+            }
+            return result;
         }
     }
 
@@ -410,6 +452,22 @@ public final class CommonStub {
             super(service);
         }
 
+        private static Bitmap drawableToBitmap(Drawable drawable) {
+            if (drawable == null) {
+                return null;
+            }
+            if (drawable instanceof BitmapDrawable) {
+                return ((BitmapDrawable) drawable).getBitmap();
+            }
+            int width = Math.max(1, drawable.getIntrinsicWidth());
+            int height = Math.max(1, drawable.getIntrinsicHeight());
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            drawable.draw(canvas);
+            return bitmap;
+        }
+
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 1
@@ -438,25 +496,11 @@ public final class CommonStub {
             }
             return askReal(METHOD, args);
         }
-
-        private static Bitmap drawableToBitmap(Drawable drawable) {
-            if (drawable == null) {
-                return null;
-            }
-            if (drawable instanceof BitmapDrawable) {
-                return ((BitmapDrawable) drawable).getBitmap();
-            }
-            int width = Math.max(1, drawable.getIntrinsicWidth());
-            int height = Math.max(1, drawable.getIntrinsicHeight());
-            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-            drawable.draw(canvas);
-            return bitmap;
-        }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.ShouldUpRecreateTask}. */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.ShouldUpRecreateTask}.
+     */
     static final class ShouldUpRecreateTask extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -464,7 +508,9 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageProcessState}. */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetPackageProcessState}.
+     */
     static final class GetPackageProcessState extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -473,7 +519,9 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.isUserRunning} (single-user model). */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.isUserRunning} (single-user model).
+     */
     static final class IsUserRunning extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -481,7 +529,9 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetCurrentUser}. */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetCurrentUser}.
+     */
     static final class GetCurrentUser extends ForwardingHook {
         GetCurrentUser(String service) {
             super(service);
@@ -502,7 +552,11 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageForToken}. */
+    // ---------------------------------------------------------------- 参数定位小工具
+
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetPackageForToken}.
+     */
     static final class GetPackageForToken extends ForwardingHook {
         GetPackageForToken(String service) {
             super(service);
@@ -520,43 +574,13 @@ public final class CommonStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.StartNextMatchingActivity} (blocked). */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.StartNextMatchingActivity} (blocked).
+     */
     static final class StartNextMatchingActivity extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
             return false;
         }
-    }
-
-    // ---------------------------------------------------------------- 参数定位小工具
-
-    /**
-     * 找 {@code args} 里第一个 {@link Intent} 的位置。
-     *
-     * <p>新模型下 {@code beforeHook} 拿不到 {@code Method}（只有实参），而 AM 与 ATM 的
-     * {@code startActivity} 签名里 Intent 的位置不同（分别为 2 和 3）。按<b>值</b>定位在这里
-     * 是安全的：这些方法至多只有一个 Intent 参数。找不到时退回注册处给的下标。</p>
-     */
-    static int intentIndex(Object[] args, int fallback) {
-        if (args != null) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] instanceof Intent) {
-                    return i;
-                }
-            }
-        }
-        return fallback;
-    }
-
-    /** 找 {@code args} 里第一个 {@code Intent[]} 的位置，理由同 {@link #intentIndex}。 */
-    static int intentsIndex(Object[] args, int fallback) {
-        if (args != null) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] instanceof Intent[]) {
-                    return i;
-                }
-            }
-        }
-        return fallback;
     }
 }

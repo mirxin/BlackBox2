@@ -83,10 +83,14 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 public final class LocationManagerStub {
     private static final String TAG = "LocationManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 ILocationManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 ILocationManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.location.ILocationManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.LOCATION_SERVICE;
 
     private LocationManagerStub() {
@@ -166,7 +170,9 @@ public final class LocationManagerStub {
 
     // ---------------------------------------------------------------- hooks
 
-    /** GNSS 状态 / NMEA 监听的登记与注销。 */
+    /**
+     * GNSS 状态 / NMEA 监听的登记与注销。
+     */
     static final class ListenerHook extends BinderMethodHook {
 
         private final String methodName;
@@ -205,14 +211,18 @@ public final class LocationManagerStub {
             return NativeCalls.callQuietly(SERVICE, methodName, args);
         }
 
-        /** 四条都是 void：真实调用返回 null 时也要算「已处理」（契约 §6.1）。 */
+        /**
+         * 四条都是 void：真实调用返回 null 时也要算「已处理」（契约 §6.1）。
+         */
         @Override
         protected boolean returnsNullResult() {
             return true;
         }
     }
 
-    /** 位置更新登记 / 注销（{@code ILocationListener}）。 */
+    /**
+     * 位置更新登记 / 注销（{@code ILocationListener}）。
+     */
     static final class LocationUpdatesHook extends BinderMethodHook {
 
         private final String methodName;
@@ -311,7 +321,9 @@ public final class LocationManagerStub {
         }
     }
 
-    /** {@code getAllProviders()}：伪造时只暴露 GPS + NETWORK 两个提供者。 */
+    /**
+     * {@code getAllProviders()}：伪造时只暴露 GPS + NETWORK 两个提供者。
+     */
     static final class GetAllProvidersHook extends BinderMethodHook {
         private static final String METHOD = "getAllProviders";
 
@@ -329,7 +341,9 @@ public final class LocationManagerStub {
         }
     }
 
-    /** {@code getBestProvider(Criteria, boolean)}：伪造时恒 GPS。 */
+    /**
+     * {@code getBestProvider(Criteria, boolean)}：伪造时恒 GPS。
+     */
     static final class GetBestProviderHook extends BinderMethodHook {
         private static final String METHOD = "getBestProvider";
 
@@ -374,14 +388,18 @@ public final class LocationManagerStub {
             return result != null ? result : Boolean.FALSE;
         }
 
-        /** 声明返回 boolean，恒截断（理由见 beforeHook）。 */
+        /**
+         * 声明返回 boolean，恒截断（理由见 beforeHook）。
+         */
         @Override
         protected boolean returnsNullResult() {
             return true;
         }
     }
 
-    /** {@code isLocationEnabledForUser(int userId)}。 */
+    /**
+     * {@code isLocationEnabledForUser(int userId)}。
+     */
     static final class LocationEnabledHook extends BinderMethodHook {
         private static final String METHOD = "isLocationEnabledForUser";
 
@@ -491,7 +509,9 @@ public final class LocationManagerStub {
         args[packageIndex] = host;
     }
 
-    /** 把参数里 {@code LocationRequest} 的 app-ops / WorkSource 标记按「本地调用」重算。 */
+    /**
+     * 把参数里 {@code LocationRequest} 的 app-ops / WorkSource 标记按「本地调用」重算。
+     */
     private static void fixLocationRequests(Object[] args) {
         if (args == null || LocationRequestL.TYPE == null) {
             return;
@@ -508,7 +528,9 @@ public final class LocationManagerStub {
         }
     }
 
-    /** 参数里的监听器（{@code IInterface}）：AIDL 的 listener 参数都是 binder。 */
+    /**
+     * 参数里的监听器（{@code IInterface}）：AIDL 的 listener 参数都是 binder。
+     */
     private static Object findListener(Object[] args) {
         if (args == null) {
             return null;

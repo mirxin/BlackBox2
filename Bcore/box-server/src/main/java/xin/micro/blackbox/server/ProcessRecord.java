@@ -34,6 +34,17 @@ import xin.micro.blackbox.share.StubManifest;
  * 字段、以及重复保存宿主 appId 的 {@code baseVuid} 字段都已删除。
  */
 public class ProcessRecord extends Binder implements Parcelable {
+    public static final Creator<ProcessRecord> CREATOR = new Creator<ProcessRecord>() {
+        @Override
+        public ProcessRecord createFromParcel(Parcel source) {
+            return new ProcessRecord(source);
+        }
+
+        @Override
+        public ProcessRecord[] newArray(int size) {
+            return new ProcessRecord[size];
+        }
+    };
     public final ApplicationInfo info;
     final public String processName;
     public IBClient client;
@@ -44,7 +55,6 @@ public class ProcessRecord extends Binder implements Parcelable {
     public int parentVpid = -1;
     public int callingVuid;
     public int userId;
-
     public ConditionVariable initLock = new ConditionVariable();
     /**
      * 是否有人正在初始化这条记录（已登记、正在等访客 attach）。
@@ -64,11 +74,24 @@ public class ProcessRecord extends Binder implements Parcelable {
         this.processName = processName;
     }
 
+    protected ProcessRecord(Parcel in) {
+        this.info = in.readParcelable(ApplicationInfo.class.getClassLoader());
+        this.processName = in.readString();
+        this.pid = in.readInt();
+        this.vuid = in.readInt();
+        this.vpid = in.readInt();
+        this.parentVpid = in.readInt();
+        this.callingVuid = in.readInt();
+        this.userId = in.readInt();
+    }
+
     public int getCallingVuid() {
         return callingVuid;
     }
 
-    /** 这条记录是不是宿主直接拉起的虚拟应用主进程（而不是它派生出来的子孙进程）。 */
+    /**
+     * 这条记录是不是宿主直接拉起的虚拟应用主进程（而不是它派生出来的子孙进程）。
+     */
     public boolean isGuestRoot() {
         return parentVpid < 0;
     }
@@ -90,7 +113,7 @@ public class ProcessRecord extends Binder implements Parcelable {
 
     @Override
     public int hashCode() {
-        return Arrays.hashCode(new Object[] { processName, pid, vuid, vpid, parentVpid, userId });
+        return Arrays.hashCode(new Object[]{processName, pid, vuid, vpid, parentVpid, userId});
     }
 
     public String getProviderAuthority() {
@@ -144,27 +167,4 @@ public class ProcessRecord extends Binder implements Parcelable {
         dest.writeInt(this.callingVuid);
         dest.writeInt(this.userId);
     }
-
-    protected ProcessRecord(Parcel in) {
-        this.info = in.readParcelable(ApplicationInfo.class.getClassLoader());
-        this.processName = in.readString();
-        this.pid = in.readInt();
-        this.vuid = in.readInt();
-        this.vpid = in.readInt();
-        this.parentVpid = in.readInt();
-        this.callingVuid = in.readInt();
-        this.userId = in.readInt();
-    }
-
-    public static final Creator<ProcessRecord> CREATOR = new Creator<ProcessRecord>() {
-        @Override
-        public ProcessRecord createFromParcel(Parcel source) {
-            return new ProcessRecord(source);
-        }
-
-        @Override
-        public ProcessRecord[] newArray(int size) {
-            return new ProcessRecord[size];
-        }
-    };
 }

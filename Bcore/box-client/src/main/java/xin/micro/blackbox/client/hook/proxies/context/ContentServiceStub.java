@@ -29,9 +29,13 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public final class ContentServiceStub {
     private static final String TAG = "ContentServiceStub";
-    /** AIDL 的 {@code DESCRIPTOR}（{@code android.content.IContentService}）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}（{@code android.content.IContentService}）。
+     */
     private static final String DESCRIPTOR = "android.content.IContentService";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "content";
 
     private ContentServiceStub() {
@@ -89,7 +93,9 @@ public final class ContentServiceStub {
         }
     }
 
-    /** 虚拟包 authority 的 observer 不进真实服务（旧实现返回 0 截断）。 */
+    /**
+     * 虚拟包 authority 的 observer 不进真实服务（旧实现返回 0 截断）。
+     */
     static final class RegisterContentObserverHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -110,7 +116,9 @@ public final class ContentServiceStub {
         }
     }
 
-    /** 虚拟包 authority 的 notify 丢弃；真实 authority 带改写后的参数问真实服务。 */
+    /**
+     * 虚拟包 authority 的 notify 丢弃；真实 authority 带改写后的参数问真实服务。
+     */
     static final class NotifyChangeHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

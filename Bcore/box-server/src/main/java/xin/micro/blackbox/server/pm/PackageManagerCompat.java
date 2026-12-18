@@ -48,6 +48,12 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public class PackageManagerCompat {
 
     private static final String TAG = "PackageManagerCompat";
+    /**
+     * Cached {@code android.content.pm.SigningInfo} per virtual package, read from the base APK.
+     * Keyed by identity: a re-parsed package is a new {@link BPackage} and drops its stale entry.
+     */
+    private static final Map<BPackage, android.content.pm.SigningInfo> signingInfoCache =
+            Collections.synchronizedMap(new WeakHashMap<BPackage, android.content.pm.SigningInfo>());
 
     public static PackageInfo generatePackageInfo(BPackageSettings ps, long flags, BPackageUserState state, int userId) {
         if (ps == null) {
@@ -289,13 +295,6 @@ public class PackageManagerCompat {
     }
 
     /**
-     * Cached {@code android.content.pm.SigningInfo} per virtual package, read from the base APK.
-     * Keyed by identity: a re-parsed package is a new {@link BPackage} and drops its stale entry.
-     */
-    private static final Map<BPackage, android.content.pm.SigningInfo> signingInfoCache =
-            Collections.synchronizedMap(new WeakHashMap<BPackage, android.content.pm.SigningInfo>());
-
-    /**
      * Returns the guest's {@code SigningInfo} as built by the platform from the base APK.
      *
      * <p>It is deliberately not re-created here: on Android 14+ the field backing
@@ -475,7 +474,7 @@ public class PackageManagerCompat {
      * of a PackageInfo. Never return null here - fall back to a minimal shell instead.
      */
     private static ApplicationInfo generateComponentApplicationInfo(BPackage p, long flags,
-                                                                   BPackageUserState state, int userId) {
+                                                                    BPackageUserState state, int userId) {
         ApplicationInfo ai = generateApplicationInfo(p, flags, state, userId);
         if (ai != null) {
             return ai;
@@ -568,7 +567,7 @@ public class PackageManagerCompat {
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.appMetaData;
         }
-        ai.dataDir = BEnvironmentX.PrivateRoot.Data.User.getPackageDir(ai.packageName,userId).getAbsolutePath();
+        ai.dataDir = BEnvironmentX.PrivateRoot.Data.User.getPackageDir(ai.packageName, userId).getAbsolutePath();
         ai.nativeLibraryDir = BEnvironmentX.PrivateRoot.Data.App.Lib.getDir(ai.packageName).getAbsolutePath();
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
@@ -589,7 +588,7 @@ public class PackageManagerCompat {
             }
         }
         if (BuildCompat.isN()) {
-            ai.deviceProtectedDataDir = BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(p.packageName,userId).getAbsolutePath();
+            ai.deviceProtectedDataDir = BEnvironmentX.PrivateRoot.Data.UserDe.getPackageDir(p.packageName, userId).getAbsolutePath();
 
             if (ApplicationInfoN.deviceEncryptedDataDir != null) {
                 ApplicationInfoN.deviceEncryptedDataDir.set(ai, ai.deviceProtectedDataDir);
@@ -616,10 +615,7 @@ public class PackageManagerCompat {
         if (appInfo != null && ClientSystemEnv.isBlackPackage(appInfo.packageName))
             return false;
         // Returns false if the package is hidden system app until installed.
-        if (!state.installed || state.hidden) {
-            return false;
-        }
-        return true;
+        return state.installed && !state.hidden;
     }
 
     private static void fixJar(ApplicationInfo info, BPackage p) {

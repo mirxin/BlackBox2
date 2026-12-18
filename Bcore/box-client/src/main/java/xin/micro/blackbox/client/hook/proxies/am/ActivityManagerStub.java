@@ -97,9 +97,13 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
 public final class ActivityManagerStub {
     public static final String TAG = "ActivityManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，与 framework 里逐字一致（见契约 §5）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，与 framework 里逐字一致（见契约 §5）。
+     */
     private static final String DESCRIPTOR = "android.app.IActivityManager";
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = "activity";
 
     private ActivityManagerStub() {
@@ -251,13 +255,25 @@ public final class ActivityManagerStub {
     // =================================================================== hook 基类
 
     /**
+     * 是否是“开放”系统包（WebView / Camera / android ...）的服务绑定。
+     */
+    private static boolean isOpenSystemService(Intent intent) {
+        // 既看显式 ComponentName，也看 Intent#setPackage() 指定的包，避免隐式 Intent 漏判。
+        return intent != null
+                && (ClientSystemEnv.isOpenPackage(intent.getComponent())
+                || ClientSystemEnv.isOpenPackage(intent.getPackage()));
+    }
+
+    /**
      * 本类 hook 的公共基类。
      *
      * <p>统一 {@link #returnsNullResult()} 返回 {@code true}：本类的每个 hook 都「自己拥有回复」，
      * 不是「返回 null 表示放行」。放行一律显式写成 {@link #askReal}，见契约 §6.1。</p>
      */
     private abstract static class ActivityHook extends BinderMethodHook {
-        /** 带着（可能已就地改写的）参数问真实服务。 */
+        /**
+         * 带着（可能已就地改写的）参数问真实服务。
+         */
         protected final Object askReal(String methodName, Object[] args) {
             return NativeCalls.callQuietly(SERVICE, methodName, args);
         }
@@ -268,7 +284,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** 固定返回值。{@code void} 方法给它什么都不会被写进 reply（{@code writeResult} 自行处理）。 */
+    /**
+     * 固定返回值。{@code void} 方法给它什么都不会被写进 reply（{@code writeResult} 自行处理）。
+     */
     private static final class ConstantHook extends ActivityHook {
         private final Object value;
 
@@ -282,7 +300,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** 纯转发：语义与「不装 hook」完全一致，写在这里是为了让登记表把该事务也显式认领。 */
+    /**
+     * 纯转发：语义与「不装 hook」完全一致，写在这里是为了让登记表把该事务也显式认领。
+     */
     private static final class ForwardHook extends ActivityHook {
         private final String methodName;
 
@@ -296,7 +316,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** {@code void} 的本地空转（{@code registerUidObserver} 之类，旧实现返回 0 也只是被丢弃）。 */
+    /**
+     * {@code void} 的本地空转（{@code registerUidObserver} 之类，旧实现返回 0 也只是被丢弃）。
+     */
     private static final class NoOpHook extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -328,7 +350,9 @@ public final class ActivityManagerStub {
      * {@code MemoryInfo} 安全得多（某些应用会按 0 内存做决策）。</p>
      */
     private abstract static class OutParamHook extends BinderMethodHook {
-        /** 要代问的真实方法名（一个实例只挂一个方法）。 */
+        /**
+         * 要代问的真实方法名（一个实例只挂一个方法）。
+         */
         private final String methodName;
 
         OutParamHook(String methodName) {
@@ -365,7 +389,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** 把第一个「装着的包名」换成宿主包名，再问真实服务。 */
+    /**
+     * 把第一个「装着的包名」换成宿主包名，再问真实服务。
+     */
     private static final class ReplaceFirstPkgHook extends ActivityHook {
         private final String methodName;
 
@@ -380,7 +406,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** 把最后一个「装着的包名」换成宿主包名，再问真实服务。 */
+    /**
+     * 把最后一个「装着的包名」换成宿主包名，再问真实服务。
+     */
     private static final class ReplaceLastPkgHook extends ActivityHook {
         private final String methodName;
 
@@ -420,7 +448,11 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** 「所有文件访问」放行；其它权限原样交给真实服务。 */
+    // =================================================================== 进程 / 内存
+
+    /**
+     * 「所有文件访问」放行；其它权限原样交给真实服务。
+     */
     private static final class AllFilesAccessPermissionHook extends ActivityHook {
         private final String methodName;
 
@@ -437,8 +469,6 @@ public final class ActivityManagerStub {
             return askReal(methodName, args);
         }
     }
-
-    // =================================================================== 进程 / 内存
 
     /**
      * {@code getMemoryInfo(out ActivityManager.MemoryInfo)}。
@@ -492,6 +522,8 @@ public final class ActivityManagerStub {
         }
     }
 
+    // =================================================================== ContentProvider
+
     /**
      * 让 guest 看到「自己这一组进程」的完整列表，且每个进程都换成 guest 进程名。
      *
@@ -499,8 +531,8 @@ public final class ActivityManagerStub {
      * 主进程 com.tencent.mobileqq，并用调用方的 uid/pid 到这张表里校验来源。
      * 旧实现只把「当前 pid 自己」改名，于是从 MSF 进程看过去主进程仍然叫
      * xin.micro.blackboxa64:p0 —— MSF 判定「主进程不存在 / 调用方 uid 非法」
-     *（QLog: isMainProcessExistWhenConnOpen:false、
-     *  MSF_Alive_Log found invalid uid call 10205），
+     * （QLog: isMainProcessExistWhenConnOpen:false、
+     * MSF_Alive_Log found invalid uid call 10205），
      * 主进程发来的 SSO/ECDH 请求因此永远不被受理，30s 后超时(code=1013)，
      * KernelECDHServlet 拿到空包 → EOFException → QQ 显示无网络。</p>
      *
@@ -544,7 +576,11 @@ public final class ActivityManagerStub {
         }
     }
 
-    // =================================================================== ContentProvider
+    // 说明：原先这里有一个 {@code ContentProviderWrapper}，用反射按签名去调
+    // {@code ContentProviderStub.wrap(IInterface, String)}（那是批次 E 与批次 F 并行时的权宜）。
+    // 现在 ContentProviderStub 已落地，改成直接静态调用。
+
+    // =================================================================== Service
 
     /**
      * {@code getContentProvider}：把落给访客自己的 provider 换成虚拟实现，其余 provider 的
@@ -556,6 +592,33 @@ public final class ActivityManagerStub {
      */
     private static final class GetContentProvider extends ActivityHook {
         private static final String METHOD = "getContentProvider";
+
+        /**
+         * 把真实 {@code ContentProviderHolder.provider} 换成会改写调用者身份的包装。
+         */
+        private static void wrapForeignProvider(Object holder) {
+            if (holder == null) {
+                return;
+            }
+            try {
+                Object provider = Reflector.with(holder).field("provider").get();
+                if (!(provider instanceof IInterface)) {
+                    return;
+                }
+                IInterface wrapped = ContentProviderStub.wrap(
+                        (IInterface) provider, ClientCore.getInstance().getHostPackageName());
+                if (wrapped != null) {
+                    Reflector.with(holder).field("provider").set(wrapped);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "unable to wrap the content provider binder", t);
+            }
+        }
+
+        private static int authIndex() {
+            // 10.0 (Q) 起 getContentProvider 多了 callingPackage 参数，authority 后移一位。
+            return BuildCompat.isQ() ? 2 : 1;
+        }
 
         @Override
         protected Object beforeHook(Object[] args) {
@@ -625,40 +688,11 @@ public final class ActivityManagerStub {
             }
             return content;
         }
-
-        /** 把真实 {@code ContentProviderHolder.provider} 换成会改写调用者身份的包装。 */
-        private static void wrapForeignProvider(Object holder) {
-            if (holder == null) {
-                return;
-            }
-            try {
-                Object provider = Reflector.with(holder).field("provider").get();
-                if (!(provider instanceof IInterface)) {
-                    return;
-                }
-                IInterface wrapped = ContentProviderStub.wrap(
-                        (IInterface) provider, ClientCore.getInstance().getHostPackageName());
-                if (wrapped != null) {
-                    Reflector.with(holder).field("provider").set(wrapped);
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "unable to wrap the content provider binder", t);
-            }
-        }
-
-        private static int authIndex() {
-            // 10.0 (Q) 起 getContentProvider 多了 callingPackage 参数，authority 后移一位。
-            return BuildCompat.isQ() ? 2 : 1;
-        }
     }
 
-    // 说明：原先这里有一个 {@code ContentProviderWrapper}，用反射按签名去调
-    // {@code ContentProviderStub.wrap(IInterface, String)}（那是批次 E 与批次 F 并行时的权宜）。
-    // 现在 ContentProviderStub 已落地，改成直接静态调用。
-
-    // =================================================================== Service
-
-    /** {@code startService}：虚拟应用的服务自己在服务端拉起，其它交给真实服务。 */
+    /**
+     * {@code startService}：虚拟应用的服务自己在服务端拉起，其它交给真实服务。
+     */
     private static final class StartService extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -677,7 +711,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** {@code stopService}：同上。 */
+    /**
+     * {@code stopService}：同上。
+     */
     private static final class StopService extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -813,7 +849,11 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** {@code peekService}：服务的 binder 由服务端决定，拿不到就回 null（语义本来就是可空）。 */
+    // =================================================================== IntentSender
+
+    /**
+     * {@code peekService}：服务的 binder 由服务端决定，拿不到就回 null（语义本来就是可空）。
+     */
     private static final class PeekService extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -826,8 +866,6 @@ public final class ActivityManagerStub {
                     .peekService(intent, resolvedType, BClient.getUserId());
         }
     }
-
-    // =================================================================== IntentSender
 
     /**
      * {@code getIntentSender} / {@code getIntentSenderWithFeature}。
@@ -842,6 +880,18 @@ public final class ActivityManagerStub {
 
         GetIntentSender(String methodName) {
             this.methodName = methodName;
+        }
+
+        /**
+         * {@code intents} 参数的位置：R+ 的 {@code getIntentSender} 前面多了 featureId。
+         */
+        private static int intentsIndex(Object[] args) {
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Intent[]) {
+                    return i;
+                }
+            }
+            return BuildCompat.isR() ? 6 : 5;
         }
 
         @Override
@@ -895,19 +945,11 @@ public final class ActivityManagerStub {
             }
             return result;
         }
-
-        /** {@code intents} 参数的位置：R+ 的 {@code getIntentSender} 前面多了 featureId。 */
-        private static int intentsIndex(Object[] args) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] instanceof Intent[]) {
-                    return i;
-                }
-            }
-            return BuildCompat.isR() ? 6 : 5;
-        }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetPackageForIntentSender}. */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetPackageForIntentSender}.
+     */
     private static final class GetPackageForIntentSender extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -922,7 +964,9 @@ public final class ActivityManagerStub {
         }
     }
 
-    /** Ported from VirtualBox {@code am/MethodProxies.GetUidForIntentSender}. */
+    /**
+     * Ported from VirtualBox {@code am/MethodProxies.GetUidForIntentSender}.
+     */
     private static final class GetUidForIntentSender extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -936,6 +980,8 @@ public final class ActivityManagerStub {
             return askReal("getUidForIntentSender", args);
         }
     }
+
+    // =================================================================== 广播 / 注册器
 
     /**
      * 访客调用 {@code ActivityManager.getHistoricalProcessExitReasons()} 时，进程 uid 属于宿主，
@@ -958,8 +1004,6 @@ public final class ActivityManagerStub {
         }
     }
 
-    // =================================================================== 广播 / 注册器
-
     /**
      * {@code broadcastIntent} / {@code broadcastIntentWithFeature}。
      *
@@ -973,6 +1017,15 @@ public final class ActivityManagerStub {
 
         BroadcastIntent(String methodName) {
             this.methodName = methodName;
+        }
+
+        private static int intentIndex(Object[] args) {
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Intent) {
+                    return i;
+                }
+            }
+            return 1;
         }
 
         @Override
@@ -1008,18 +1061,11 @@ public final class ActivityManagerStub {
             MethodParameterUtils.replaceBroadcastUserId(args);
             return askReal(methodName, args);
         }
-
-        private static int intentIndex(Object[] args) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] instanceof Intent) {
-                    return i;
-                }
-            }
-            return 1;
-        }
     }
 
-    /** {@code registerReceiver}：换掉 callerPackage，并清空 requiredPermission（同广播）。 */
+    /**
+     * {@code registerReceiver}：换掉 callerPackage，并清空 requiredPermission（同广播）。
+     */
     private static final class RegisterReceiver extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -1030,6 +1076,8 @@ public final class ActivityManagerStub {
             return askReal("registerReceiver", args);
         }
     }
+
+    // =================================================================== Uri
 
     /**
      * {@code registerReceiverWithFeature}：换 callerPackage、把 flags 补成
@@ -1052,7 +1100,7 @@ public final class ActivityManagerStub {
         }
     }
 
-    // =================================================================== Uri
+    // =================================================================== 小工具
 
     /**
      * {@code grantUriPermission}：userId 收敛到宿主，并把目标 URI 换成宿主 FileProvider 的 URI。
@@ -1062,13 +1110,6 @@ public final class ActivityManagerStub {
      * SecurityException。换成宿主 URI 后授权才落在真正会收到这次访问的那个 provider 上。</p>
      */
     private static final class GrantUriPermission extends ActivityHook {
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceLastUserId(args);
-            replaceGuestUri(args);
-            return askReal("grantUriPermission", args);
-        }
-
         private static void replaceGuestUri(Object[] args) {
             if (args == null) {
                 return;
@@ -1084,15 +1125,12 @@ public final class ActivityManagerStub {
                 }
             }
         }
-    }
 
-    // =================================================================== 小工具
-
-    /** 是否是“开放”系统包（WebView / Camera / android ...）的服务绑定。 */
-    private static boolean isOpenSystemService(Intent intent) {
-        // 既看显式 ComponentName，也看 Intent#setPackage() 指定的包，避免隐式 Intent 漏判。
-        return intent != null
-                && (ClientSystemEnv.isOpenPackage(intent.getComponent())
-                || ClientSystemEnv.isOpenPackage(intent.getPackage()));
+        @Override
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceLastUserId(args);
+            replaceGuestUri(args);
+            return askReal("grantUriPermission", args);
+        }
     }
 }

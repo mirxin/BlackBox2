@@ -58,32 +58,16 @@ import xin.micro.blackbox.utils.compat.PackageParserCompat;
 public class BPackageManagerService extends IBPackageManagerService.Stub implements ISystemService {
     public static final String TAG = "VPackageManagerService";
     private static final BPackageManagerService service = new BPackageManagerService();
-    private final Settings settings = new Settings();
-    private ComponentResolver componentResolver;
-    final Map<String, BPackageSettings> packages = settings.packages;
-    final Object installLock = new Object();
     private static final BUserManagerService userManager = BUserManagerService.get();
+    final Object installLock = new Object();
+    private final Settings settings = new Settings();
+    final Map<String, BPackageSettings> packages = settings.packages;
     /**
      * 监听者可能在回调里增删自己（{@code systemReady()} 时 BroadcastManager 注册自己），
      * 普通 ArrayList 在 for-each 中被改会抛 ConcurrentModificationException，
      * 这里改用写时复制容器；同时它会被 Binder 线程并发写入。
      */
     private final List<PackageMonitor> packageMonitors = new CopyOnWriteArrayList<>();
-
-    public static BPackageManagerService get() {
-        return service;
-    }
-
-    private BPackageManagerService() {
-        componentResolver = new ComponentResolver();
-        IntentFilter filter = new IntentFilter();
-        filter.addAction("android.intent.action.PACKAGE_ADDED");
-        filter.addAction("android.intent.action.PACKAGE_REMOVED");
-        filter.addDataScheme("package");
-        ServiceCore.getInstance().getContext()
-                .registerReceiver(packageChangedHandler, filter);
-    }
-
     private final BroadcastReceiver packageChangedHandler = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -96,6 +80,29 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
         }
     };
+    private final ComponentResolver componentResolver;
+    private String parserError;
+
+    private BPackageManagerService() {
+        componentResolver = new ComponentResolver();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction("android.intent.action.PACKAGE_ADDED");
+        filter.addAction("android.intent.action.PACKAGE_REMOVED");
+        filter.addDataScheme("package");
+        ServiceCore.getInstance().getContext()
+                .registerReceiver(packageChangedHandler, filter);
+    }
+
+    public static BPackageManagerService get() {
+        return service;
+    }
+
+    static String fixProcessName(String defProcessName, String processName) {
+        if (processName == null) {
+            return defProcessName;
+        }
+        return processName;
+    }
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
@@ -208,7 +215,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private ResolveInfo chooseBestActivity(Intent intent, String resolvedType,
-            long flags, List<ResolveInfo> query) {
+                                           long flags, List<ResolveInfo> query) {
         if (query != null) {
             final int N = query.size();
             if (N == 1) {
@@ -231,7 +238,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private List<ResolveInfo> queryIntentActivities(Intent intent,
-            String resolvedType, long flags, int userId) {
+                                                    String resolvedType, long flags, int userId) {
         final String pkgName = intent.getPackage();
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -266,7 +273,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private ActivityInfo getActivity(ComponentName component, long flags,
-            int userId) {
+                                     int userId) {
         flags = updateFlags(flags, userId);
         synchronized (packages) {
             BPackage.Activity a = componentResolver.getActivity(component);
@@ -418,7 +425,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private List<ApplicationInfo> getInstalledApplicationsListInternal(long flags, int userId,
-            int callingUid) {
+                                                                       int callingUid) {
         if (!userManager.exists(userId))
             return Collections.emptyList();
 
@@ -713,8 +720,6 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return result;
     }
 
-    private String parserError;
-
     private PackageParser.Package parserApk(String file) {
         parserError = null;
         try {
@@ -749,13 +754,6 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             t.printStackTrace();
         }
         return null;
-    }
-
-    static String fixProcessName(String defProcessName, String processName) {
-        if (processName == null) {
-            return defProcessName;
-        }
-        return processName;
     }
 
     /**

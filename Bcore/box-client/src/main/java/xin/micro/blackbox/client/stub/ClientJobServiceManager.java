@@ -28,11 +28,9 @@ public class ClientJobServiceManager {
         return serviceManager;
     }
 
-    private interface JobServiceAction {
-        void apply(JobService jobService);
-    }
-
-    /** 把生命周期回调广播给所有已创建的虚拟 JobService，单个失败不影响其它。 */
+    /**
+     * 把生命周期回调广播给所有已创建的虚拟 JobService，单个失败不影响其它。
+     */
     private void forEachJobService(JobServiceAction action) {
         for (JobRecord jobRecord : jobRecords.values()) {
             JobService jobService = jobRecord.jobService;
@@ -128,5 +126,9 @@ public class ClientJobServiceManager {
             }
             return null;
         }
+    }
+
+    private interface JobServiceAction {
+        void apply(JobService jobService);
     }
 }

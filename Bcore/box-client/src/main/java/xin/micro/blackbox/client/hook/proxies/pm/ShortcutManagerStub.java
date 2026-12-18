@@ -60,11 +60,17 @@ import xin.micro.blackbox.utils.compat.ParceledListSliceCompat;
  */
 public final class ShortcutManagerStub {
     private static final String TAG = "ShortcutManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.content.pm.IShortcutService";
-    /** ServiceManager 里的名字（{@code Context.SHORTCUT_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.SHORTCUT_SERVICE}）。
+     */
     private static final String SERVICE = "shortcut";
-    /** {@code AndroidFuture} 的类名（@hide，不能编译期引用）。 */
+    /**
+     * {@code AndroidFuture} 的类名（@hide，不能编译期引用）。
+     */
     private static final String FUTURE_CLASS = "com.android.internal.infra.AndroidFuture";
 
     private ShortcutManagerStub() {
@@ -129,15 +135,23 @@ public final class ShortcutManagerStub {
     // ---------------------------------------------------------------- 返回值交付方式
 
     private enum Mode {
-        /** 方法直接返回这个值（含 void 与 null）。 */
+        /**
+         * 方法直接返回这个值（含 void 与 null）。
+         */
         DIRECT,
-        /** 方法返回 AndroidFuture：值要包进已完成的 future。 */
+        /**
+         * 方法返回 AndroidFuture：值要包进已完成的 future。
+         */
         FUTURE_RETURN,
-        /** 方法返回 void 且末参是 AndroidFuture：值要回填进那个 future 参数。 */
+        /**
+         * 方法返回 void 且末参是 AndroidFuture：值要回填进那个 future 参数。
+         */
         FUTURE_PARAM
     }
 
-    /** 按方法<b>实际</b>的反射签名决定交付方式。 */
+    /**
+     * 按方法<b>实际</b>的反射签名决定交付方式。
+     */
     private static Mode modeOf(Method method) {
         final Class<?> returnType = method.getReturnType();
         if (isFutureType(returnType)) {
@@ -155,7 +169,9 @@ public final class ShortcutManagerStub {
         return type != null && FUTURE_CLASS.equals(type.getName());
     }
 
-    /** {@code AndroidFuture} 反射入口（@hide，不在 android.jar 里），解析一次缓存。 */
+    /**
+     * {@code AndroidFuture} 反射入口（@hide，不在 android.jar 里），解析一次缓存。
+     */
     private static final class FutureApi {
         static final Class<?> TYPE;
         static final Method COMPLETED_FUTURE;
@@ -306,7 +322,9 @@ public final class ShortcutManagerStub {
                     && mode == Mode.FUTURE_PARAM && takesStringFuture(method);
         }
 
-        /** 末参 future 的泛型实参是否为 {@code String}。 */
+        /**
+         * 末参 future 的泛型实参是否为 {@code String}。
+         */
         private static boolean takesStringFuture(Method method) {
             final Type[] generics = method.getGenericParameterTypes();
             if (generics.length == 0) {
@@ -320,7 +338,9 @@ public final class ShortcutManagerStub {
             return arguments.length == 1 && arguments[0] == String.class;
         }
 
-        /** 虚拟包场景下要交付的值（boolean / Intent / ParceledListSlice / null）。 */
+        /**
+         * 虚拟包场景下要交付的值（boolean / Intent / ParceledListSlice / null）。
+         */
         protected abstract Object virtualValue(Object[] args);
 
         @Override
@@ -348,7 +368,9 @@ public final class ShortcutManagerStub {
         }
     }
 
-    /** 虚拟包 → 返回空 {@code ParceledListSlice}；否则问真实服务。 */
+    /**
+     * 虚拟包 → 返回空 {@code ParceledListSlice}；否则问真实服务。
+     */
     static final class EmptySliceIfVirtualHook extends ShortcutHook {
         EmptySliceIfVirtualHook(Class<?> interfaceClass, String name) {
             super(interfaceClass, name);
@@ -364,7 +386,9 @@ public final class ShortcutManagerStub {
         }
     }
 
-    /** 虚拟包 → 返回给定值；否则问真实服务。 */
+    /**
+     * 虚拟包 → 返回给定值；否则问真实服务。
+     */
     static final class ValueIfVirtualHook extends ShortcutHook {
         private final Object value;
 

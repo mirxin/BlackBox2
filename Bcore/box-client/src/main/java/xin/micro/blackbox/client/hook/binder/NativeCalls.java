@@ -37,29 +37,29 @@ import mirror.android.os.ServiceManager;
 public final class NativeCalls {
     private static final String TAG = "NativeCalls";
 
-    /** 每个 `<proxyClass>#<method>@<argc>` 的反射方法，避免每次调用重新 getMethod。 */
+    /**
+     * 每个 `<proxyClass>#<method>@<argc>` 的反射方法，避免每次调用重新 getMethod。
+     */
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
-    /** `<descriptor>` → 解析好的 $Stub.asInterface。 */
+    /**
+     * `<descriptor>` → 解析好的 $Stub.asInterface。
+     */
     private static final Map<String, Method> AS_INTERFACE = new ConcurrentHashMap<>();
-    /** `<descriptor>` → 接口 Class（解析不到的用 {@link #MISSING} 占位，避免反复 Class.forName）。 */
+    /**
+     * `<descriptor>` → 接口 Class（解析不到的用 {@link #MISSING} 占位，避免反复 Class.forName）。
+     */
     private static final Map<String, Class<?>> INTERFACES = new ConcurrentHashMap<>();
-    /** 服务名 → 上一次见到的 binder 与它对应的 proxy。 */
+    /**
+     * 服务名 → 上一次见到的 binder 与它对应的 proxy。
+     */
     private static final Map<String, Real> REALS = new ConcurrentHashMap<>();
-    /** {@code ConcurrentHashMap} 不收 null：用这个哨兵表示「解析失败」。 */
+    /**
+     * {@code ConcurrentHashMap} 不收 null：用这个哨兵表示「解析失败」。
+     */
     private static final Class<?> MISSING = NativeCalls.class;
+    private static final Object[] EMPTY = new Object[0];
 
     private NativeCalls() {
-    }
-
-    /** 一次真实往返的三件套：binder 身份 + proxy + 描述符。 */
-    private static final class Real {
-        final IBinder binder;
-        final Object proxy;
-
-        Real(IBinder binder, Object proxy) {
-            this.binder = binder;
-            this.proxy = proxy;
-        }
     }
 
     /**
@@ -124,7 +124,9 @@ public final class NativeCalls {
         return invoke(real, methodName, args);
     }
 
-    /** 取真实 binder（{@code ServiceManager} 未命中返回 null）。 */
+    /**
+     * 取真实 binder（{@code ServiceManager} 未命中返回 null）。
+     */
     public static IBinder binderOf(String serviceName) {
         Real real = real(serviceName);
         return real == null ? null : real.binder;
@@ -238,8 +240,6 @@ public final class NativeCalls {
         }
     }
 
-    private static final Object[] EMPTY = new Object[0];
-
     /**
      * 按名字 + 实参个数找方法。
      *
@@ -313,5 +313,18 @@ public final class NativeCalls {
             return Character.class;
         }
         return type;
+    }
+
+    /**
+     * 一次真实往返的三件套：binder 身份 + proxy + 描述符。
+     */
+    private static final class Real {
+        final IBinder binder;
+        final Object proxy;
+
+        Real(IBinder binder, Object proxy) {
+            this.binder = binder;
+            this.proxy = proxy;
+        }
     }
 }

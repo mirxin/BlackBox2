@@ -36,7 +36,7 @@ static bool read_stat(int32_t pid, int32_t *parent) {
     if (*cursor != ' ') return false;
     ++cursor;
 
-    if (parent != NULL) *parent = (int32_t)strtol(cursor, NULL, 10);
+    if (parent != NULL) *parent = (int32_t) strtol(cursor, NULL, 10);
     return true;
 }
 

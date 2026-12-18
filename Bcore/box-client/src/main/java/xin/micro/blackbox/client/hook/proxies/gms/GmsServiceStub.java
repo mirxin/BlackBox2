@@ -38,7 +38,9 @@ public final class GmsServiceStub {
 
     private static final String SERVICE = "gms";
 
-    /** 方法名：16 的 broker 通常只有一个 {@code getService}。 */
+    /**
+     * 方法名：16 的 broker 通常只有一个 {@code getService}。
+     */
     private static final String METHOD_GET_SERVICE = "getService";
 
     private GmsServiceStub() {
@@ -68,7 +70,9 @@ public final class GmsServiceStub {
         }
     }
 
-    /** 运行期取 broker 的接口描述符；拿不到返回 {@code null}（调用方跳过登记）。 */
+    /**
+     * 运行期取 broker 的接口描述符；拿不到返回 {@code null}（调用方跳过登记）。
+     */
     private static String brokerDescriptor() {
         try {
             final IBinder binder = ServiceManager.getService.call(SERVICE);
@@ -80,6 +84,19 @@ public final class GmsServiceStub {
         } catch (Throwable t) {
             Log.w(TAG, "unable to read the gms interface descriptor", t);
             return null;
+        }
+    }
+
+    /**
+     * Best-effort rewrite of {@code GetServiceRequest.packageName}.
+     */
+    private static void setPackageName(Object request) {
+        try {
+            final Field field = request.getClass().getDeclaredField("packageName");
+            field.setAccessible(true);
+            field.set(request, ClientCore.getInstance().getHostPackageName());
+        } catch (Throwable ignored) {
+            // 字段名逐 GMS 版本不同 —— 上面的字符串改写仍然生效。
         }
     }
 
@@ -113,17 +130,6 @@ public final class GmsServiceStub {
         @Override
         protected boolean returnsNullResult() {
             return true;
-        }
-    }
-
-    /** Best-effort rewrite of {@code GetServiceRequest.packageName}. */
-    private static void setPackageName(Object request) {
-        try {
-            final Field field = request.getClass().getDeclaredField("packageName");
-            field.setAccessible(true);
-            field.set(request, ClientCore.getInstance().getHostPackageName());
-        } catch (Throwable ignored) {
-            // 字段名逐 GMS 版本不同 —— 上面的字符串改写仍然生效。
         }
     }
 }

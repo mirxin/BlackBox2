@@ -25,20 +25,6 @@ public final class ParcelFileUtils {
 
     private static final String TAG = "ParcelFileUtils";
 
-    /**
-     * 往 {@code file} 原子地写入一个 Parcel 的回调。
-     */
-    public interface Writer {
-        void write(Parcel parcel);
-    }
-
-    /**
-     * 往 {@code file} 原子地读取一个 Parcel 的回调。
-     */
-    public interface Reader {
-        void read(Parcel parcel);
-    }
-
     private ParcelFileUtils() {
     }
 
@@ -91,5 +77,19 @@ public final class ParcelFileUtils {
         } finally {
             parcel.recycle();
         }
+    }
+
+    /**
+     * 往 {@code file} 原子地写入一个 Parcel 的回调。
+     */
+    public interface Writer {
+        void write(Parcel parcel);
+    }
+
+    /**
+     * 往 {@code file} 原子地读取一个 Parcel 的回调。
+     */
+    public interface Reader {
+        void read(Parcel parcel);
     }
 }

@@ -26,7 +26,9 @@ public final class FlymePermissionServiceStub {
     private static final String TAG = "FlymePermissionServiceStub";
 
     private static final String SERVICE = "flyme_permission";
-    /** 产生描述符的接口全限定名，见仓库内 {@code mirror.oem.IFlymePermissionService}。 */
+    /**
+     * 产生描述符的接口全限定名，见仓库内 {@code mirror.oem.IFlymePermissionService}。
+     */
     private static final String DESCRIPTOR = "meizu.security.IFlymePermissionService";
 
     private FlymePermissionServiceStub() {

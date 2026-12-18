@@ -30,9 +30,13 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  */
 public final class TelephonyManagerStub {
     private static final String TAG = "TelephonyManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}，与 ITelephony.aidl 的接口全限定名一致。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，与 ITelephony.aidl 的接口全限定名一致。
+     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.ITelephony";
-    /** ServiceManager 里的名字（{@code Context.TELEPHONY_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.TELEPHONY_SERVICE}）。
+     */
     private static final String SERVICE = "phone";
 
     private TelephonyManagerStub() {
@@ -168,9 +172,13 @@ public final class TelephonyManagerStub {
      * returnsNullResult 同线程紧邻调用）。</p>
      */
     static final class RewritePkgHook extends BinderMethodHook {
-        /** 换第一个「装着」的包名参数（对应旧 ReplaceCallingPkgMethodHook）。 */
+        /**
+         * 换第一个「装着」的包名参数（对应旧 ReplaceCallingPkgMethodHook）。
+         */
         static final int FIRST = 1;
-        /** 换最后一个 String 参数（对应旧 ReplaceLastPkgMethodHook）。 */
+        /**
+         * 换最后一个 String 参数（对应旧 ReplaceLastPkgMethodHook）。
+         */
         static final int LAST = 2;
 
         private final String methodName;

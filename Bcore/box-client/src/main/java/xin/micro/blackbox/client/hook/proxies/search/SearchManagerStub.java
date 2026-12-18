@@ -42,10 +42,14 @@ import xin.micro.blackbox.client.managers.BPackageManager;
 public final class SearchManagerStub {
     private static final String TAG = "SearchManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 ISearchManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 ISearchManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.app.ISearchManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.SEARCH_SERVICE;
 
     private SearchManagerStub() {
@@ -70,7 +74,9 @@ public final class SearchManagerStub {
         }
     }
 
-    /** 纯转发（旧 {@code StaticMethodHook} 的等价物）。 */
+    /**
+     * 纯转发（旧 {@code StaticMethodHook} 的等价物）。
+     */
     static final class ForwardHook extends BinderMethodHook {
 
         private final String methodName;
@@ -84,14 +90,18 @@ public final class SearchManagerStub {
             return NativeCalls.callQuietly(SERVICE, methodName, args);
         }
 
-        /** {@code launchAssist} 返回 void：真实调用成功时的 null 也算「已处理」（§6.1）。 */
+        /**
+         * {@code launchAssist} 返回 void：真实调用成功时的 null 也算「已处理」（§6.1）。
+         */
         @Override
         protected boolean returnsNullResult() {
             return true;
         }
     }
 
-    /** {@code getSearchableInfo(in ComponentName launchActivity)}。 */
+    /**
+     * {@code getSearchableInfo(in ComponentName launchActivity)}。
+     */
     static final class GetSearchableInfoHook extends BinderMethodHook {
         private static final String METHOD = "getSearchableInfo";
 
@@ -140,7 +150,9 @@ public final class SearchManagerStub {
         }
     }
 
-    /** 真实的 {@code IPackageManager}（{@code $Stub$Proxy}）；不可用时返回 {@code null}。 */
+    /**
+     * 真实的 {@code IPackageManager}（{@code $Stub$Proxy}）；不可用时返回 {@code null}。
+     */
     private static Object realPackageManager() {
         try {
             // "package" 是 ServiceManager 里的服务名（Context.PACKAGE_SERVICE 是 @hide）。

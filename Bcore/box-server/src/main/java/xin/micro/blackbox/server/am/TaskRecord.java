@@ -19,11 +19,11 @@ import java.util.List;
  * 与调用方的写法一致。</p>
  */
 public class TaskRecord {
+    public final List<ActivityRecord> activities = new LinkedList<>();
     public int id;
     public int userId;
     public String taskAffinity;
     public Intent rootIntent;
-    public final List<ActivityRecord> activities = new LinkedList<>();
 
     public TaskRecord(int id, int userId, String taskAffinity) {
         this.id = id;

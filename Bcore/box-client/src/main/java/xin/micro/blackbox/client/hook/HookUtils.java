@@ -33,13 +33,17 @@ public final class HookUtils {
         return null;
     }
 
-    /** 参数里的 {@code packageName} 是否是虚拟环境里的应用（真实 PMS 不认识它）。 */
+    /**
+     * 参数里的 {@code packageName} 是否是虚拟环境里的应用（真实 PMS 不认识它）。
+     */
     public static boolean isVirtualPackage(String packageName) {
         return packageName != null
                 && BPackageManager.get().isInstalled(packageName, BClient.getUserId());
     }
 
-    /** 参数里第一个 {@link ComponentName}；没有返回 null。 */
+    /**
+     * 参数里第一个 {@link ComponentName}；没有返回 null。
+     */
     public static ComponentName firstComponent(Object[] args) {
         if (args == null) {
             return null;
@@ -52,7 +56,9 @@ public final class HookUtils {
         return null;
     }
 
-    /** 参数里最后一个 String；没有返回 null。 */
+    /**
+     * 参数里最后一个 String；没有返回 null。
+     */
     public static String lastString(Object[] args) {
         if (args == null) {
             return null;

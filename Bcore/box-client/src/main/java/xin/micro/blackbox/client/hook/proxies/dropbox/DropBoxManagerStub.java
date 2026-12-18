@@ -21,9 +21,13 @@ import xin.micro.blackbox.client.hook.proxies.ConstantHook;
  */
 public final class DropBoxManagerStub {
     private static final String TAG = "DropBoxManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.os} 包下）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.os} 包下）。
+     */
     private static final String DESCRIPTOR = "com.android.internal.os.IDropBoxManagerService";
-    /** ServiceManager 里的名字（{@code Context.DROPBOX_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.DROPBOX_SERVICE}）。
+     */
     private static final String SERVICE = "dropbox";
 
     private DropBoxManagerStub() {

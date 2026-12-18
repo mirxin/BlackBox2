@@ -61,9 +61,13 @@ public final class AidlParcelCodec {
 
     private static final String TAG = "AidlParcelCodec";
 
-    /** Parcelable 是否带 presence int（AIDL {@code writeTypedObject} 语义）。 */
+    /**
+     * Parcelable 是否带 presence int（AIDL {@code writeTypedObject} 语义）。
+     */
     private static final int VARIANT_PARCELABLE_PRESENCE = 1;
-    /** {@code Bundle} 是否按 {@code writeTypedObject} 编码（带 presence），否则按 {@code writeBundle}。 */
+    /**
+     * {@code Bundle} 是否按 {@code writeTypedObject} 编码（带 presence），否则按 {@code writeBundle}。
+     */
     private static final int VARIANT_BUNDLE_TYPED = 1 << 1;
 
     /**
@@ -177,11 +181,17 @@ public final class AidlParcelCodec {
         return null;
     }
 
-    /** 参数方向：正常参与编解码，且在 reply 里写回。 */
+    /**
+     * 参数方向：正常参与编解码，且在 reply 里写回。
+     */
     public static final int DIR_IN = 0;
-    /** 参数方向：不在 data 里，Stub 侧自己造空对象；在 reply 里写回。 */
+    /**
+     * 参数方向：不在 data 里，Stub 侧自己造空对象；在 reply 里写回。
+     */
     public static final int DIR_OUT = 1;
-    /** 参数方向：在 data 里，且要在 reply 里写回。 */
+    /**
+     * 参数方向：在 data 里，且要在 reply 里写回。
+     */
     public static final int DIR_INOUT = 2;
 
     private static Object[] tryDecode(Parcel data, MethodInfo info, int variant, int end,
@@ -749,8 +759,10 @@ public final class AidlParcelCodec {
         }
     }
 
-    /** 按声明的泛型写一个 {@code List<T>}（Map value / out 参数用）：String 走
-     * {@code writeStringList}、Parcelable 走 {@code writeTypedList(flags)}、其余 {@code writeList}。 */
+    /**
+     * 按声明的泛型写一个 {@code List<T>}（Map value / out 参数用）：String 走
+     * {@code writeStringList}、Parcelable 走 {@code writeTypedList(flags)}、其余 {@code writeList}。
+     */
     private static void writeListUntyped(Parcel reply, Type genericType, Object value, int flags) {
         final Type element = elementTypeOf(genericType);
         if (element == String.class) {
@@ -1006,7 +1018,9 @@ public final class AidlParcelCodec {
         return null;
     }
 
-    /** 取 {@code Map<K,V>} 的 value 类型 {@code V}；非泛型 Map 返回 null。 */
+    /**
+     * 取 {@code Map<K,V>} 的 value 类型 {@code V}；非泛型 Map 返回 null。
+     */
     private static Type mapValueTypeOf(Type genericType) {
         if (genericType instanceof ParameterizedType) {
             Type[] arguments = ((ParameterizedType) genericType).getActualTypeArguments();
@@ -1017,7 +1031,9 @@ public final class AidlParcelCodec {
         return null;
     }
 
-    /** {@link Type} 擦除后的 Class；通配符 / 类型变量解析不出时返回 null。 */
+    /**
+     * {@link Type} 擦除后的 Class；通配符 / 类型变量解析不出时返回 null。
+     */
     private static Class<?> rawOf(Type type) {
         if (type instanceof Class) {
             return (Class<?>) type;
@@ -1083,17 +1099,23 @@ public final class AidlParcelCodec {
         return info;
     }
 
-    /** 方法级缓存：参数/返回类型、CREATOR、$Stub.asInterface、已命中的编码变体。 */
+    /**
+     * 方法级缓存：参数/返回类型、CREATOR、$Stub.asInterface、已命中的编码变体。
+     */
     private static final class MethodInfo {
         final Method method;
         final Class<?>[] rawTypes;
         final Type[] genericTypes;
-        /** -1 表示还没锁定编码变体。 */
+        /**
+         * -1 表示还没锁定编码变体。
+         */
         volatile int variant = -1;
 
         private final Map<Class<?>, Parcelable.Creator<?>> creators = new HashMap<>();
         private final Map<Class<?>, Method> asInterfaces = new HashMap<>();
-        /** {@code AttributionSource} 的「跳过 enforceCallingUidAndPid」读取器，见 {@link #attributionSourceOf()}。 */
+        /**
+         * {@code AttributionSource} 的「跳过 enforceCallingUidAndPid」读取器，见 {@link #attributionSourceOf()}。
+         */
         private volatile Parcelable.Creator<?> attributionSource;
 
         MethodInfo(Method method) {

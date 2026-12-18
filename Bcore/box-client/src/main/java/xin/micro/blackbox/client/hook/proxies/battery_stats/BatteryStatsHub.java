@@ -25,9 +25,13 @@ import xin.micro.blackbox.server.user.BUserHandle;
  */
 public final class BatteryStatsHub {
     private static final String TAG = "BatteryStatsHub";
-    /** AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.app} 包下）。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.app} 包下）。
+     */
     private static final String DESCRIPTOR = "com.android.internal.app.IBatteryStats";
-    /** ServiceManager 里的名字。 */
+    /**
+     * ServiceManager 里的名字。
+     */
     private static final String SERVICE = "batterystats";
 
     private BatteryStatsHub() {

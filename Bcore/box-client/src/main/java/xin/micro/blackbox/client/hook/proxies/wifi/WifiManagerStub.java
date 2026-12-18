@@ -76,10 +76,14 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 public final class WifiManagerStub {
     private static final String TAG = "WifiManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWifiManager.aidl。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，逐字抄自 IWifiManager.aidl。
+     */
     private static final String DESCRIPTOR = "android.net.wifi.IWifiManager";
 
-    /** {@code ServiceManager} 里的名字。 */
+    /**
+     * {@code ServiceManager} 里的名字。
+     */
     private static final String SERVICE = Context.WIFI_SERVICE;
 
     private WifiManagerStub() {
@@ -115,202 +119,6 @@ public final class WifiManagerStub {
     }
 
     // ---------------------------------------------------------------- hooks
-
-    /** {@code getWifiEnabledState()}：伪造时恒「已启用」。 */
-    static final class FakeWifiStateHook extends BinderMethodHook {
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (!DeviceConfig.get().hasFakeWifi()) {
-                return null;
-            }
-            return WifiManager.WIFI_STATE_ENABLED;
-        }
-    }
-
-    /** {@code getDhcpInfo(String packageName)}：伪造时给合成 DHCP 信息。 */
-    static final class GetDhcpInfoHook extends BinderMethodHook {
-        private static final String METHOD = "getDhcpInfo";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (DeviceConfig.get().hasFakeWifi()) {
-                return createDhcpInfo(getIPInfo());
-            }
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, METHOD, args);
-        }
-
-        /** 真实服务可能没有可用的 DHCP 信息（返回 null）：改写后的调用结果要照实写回。 */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code getConnectionInfo(String callingPackage, String callingFeatureId)}。
-     *
-     * <p>伪造时直接给 {@link #createWifiInfo()}；否则问真实服务，并把 MAC / BSSID 抹成
-     * 固定不可路由值 —— 即使没配伪造档案也不能把宿主的真实硬件地址漏给访客。SSID 保持原样，
-     * 否则依赖「当前连的是哪个网络」的应用会全部失配。</p>
-     */
-    static final class GetConnectionInfoHook extends BinderMethodHook {
-        private static final String METHOD = "getConnectionInfo";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (DeviceConfig.get().hasFakeWifi()) {
-                return createWifiInfo();
-            }
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            final Object result = NativeCalls.callQuietly(SERVICE, METHOD, args);
-            if (result != null) {
-                final DeviceConfig config = DeviceConfig.get();
-                if (mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
-                    mirror.android.net.wifi.WifiInfo.mMacAddress.set(
-                            result, config.wifiMacOr(DeviceConfig.DEFAULT_MAC));
-                }
-                if (mirror.android.net.wifi.WifiInfo.mBSSID != null) {
-                    mirror.android.net.wifi.WifiInfo.mBSSID.set(
-                            result, config.wifiBssidOrDefault());
-                }
-            }
-            return result;
-        }
-
-        /**
-         * 真实值可能是 null（未连接任何网络），而改写后的参数必须生效 ——
-         * 否则「返回 null 即不认领」会退回带访客包名的原始转发（契约 §6.1 反向条款）。
-         */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code getScanResults(String callingPackage, String callingFeatureId)}。 */
-    static final class GetScanResultsHook extends BinderMethodHook {
-        private static final String METHOD = "getScanResults";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (DeviceConfig.get().hasFakeWifi()) {
-                return new ArrayList<ScanResult>();
-            }
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, METHOD, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code acquireWifiLock} / {@code updateWifiLockWorkSource} / {@code startScan}：
-     * 先清掉 {@code WorkSource} 参数（可选再还原 callingPackage），再问真实服务。
-     */
-    static final class RemoveWorkSourceHook extends BinderMethodHook {
-
-        private final String methodName;
-        private final boolean rewriteCallingPkg;
-
-        RemoveWorkSourceHook(String methodName, boolean rewriteCallingPkg) {
-            this.methodName = methodName;
-            this.rewriteCallingPkg = rewriteCallingPkg;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (args != null) {
-                for (int i = 0; i < args.length; i++) {
-                    if (args[i] instanceof WorkSource) {
-                        args[i] = null;
-                        break;
-                    }
-                }
-            }
-            if (rewriteCallingPkg) {
-                MethodParameterUtils.replaceFirstAppPkg(args);
-            }
-            return NativeCalls.callQuietly(SERVICE, methodName, args);
-        }
-
-        /** {@code updateWifiLockWorkSource} 返回 void：真实调用成功时的 null 也算「已处理」。 */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /** {@code setWifiEnabled} / {@code startLocalOnlyHotspot}：只做 callingPackage 还原。 */
-    static final class ReplaceCallingPkgHook extends BinderMethodHook {
-
-        private final String methodName;
-
-        ReplaceCallingPkgHook(String methodName) {
-            this.methodName = methodName;
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callQuietly(SERVICE, methodName, args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code getWifiApConfiguration()}：优先返回真实已配置的热点档案，没有就造一个合成档案。
-     *
-     * <p>旧实现是先用 {@code WifiManager#getConfiguredNetworks()} 找一个，再退回合成值；
-     * 现在直接问真实 {@code IWifiManager} —— 不再绕 {@code WifiManager} 单例，
-     * 也就不会因为「宿主的 WifiManager 缓存已坏」而整条 hook 失败。</p>
-     */
-    static final class GetWifiApConfigurationHook extends BinderMethodHook {
-        private static final String METHOD = "getWifiApConfiguration";
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            final Object real = NativeCalls.callQuietly(SERVICE, METHOD, args);
-            if (real instanceof WifiConfiguration) {
-                return real;
-            }
-            final WifiConfiguration config = new WifiConfiguration();
-            config.SSID = "AndroidAP_" + (new Random().nextInt(9000) + 1000);
-            config.allowedKeyManagement.set(4);
-            final String uuid = UUID.randomUUID().toString();
-            config.preSharedKey = uuid.substring(0, 8) + uuid.substring(9, 13);
-            return config;
-        }
-
-        /** 恒返回非 null（最差也是合成档案），所以 null 不会出现；声明只为语义完整。 */
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
-        }
-    }
-
-    /**
-     * {@code setWifiApConfiguration(WifiConfiguration, String packageName)}。
-     *
-     * <p>旧实现是 {@code ResultStaticMethodHook("setWifiApConfiguration", 0)}，即「直接回答 0」。
-     * AOSP 16 的返回类型是 {@code boolean}，0 对应 {@code false}，这里保持同一语义。
-     * 不改判成 true：那会让应用以为热点配置真的写进去了。</p>
-     */
-    static final class FakeApConfigHook extends BinderMethodHook {
-        @Override
-        protected Object beforeHook(Object[] args) {
-            return Boolean.FALSE;
-        }
-    }
-
-    // ---------------------------------------------------------------- 伪造数据
 
     private static WifiInfo createWifiInfo() {
         if (mirror.android.net.wifi.WifiInfo.ctor == null) {
@@ -367,14 +175,6 @@ public final class WifiManagerStub {
         return info;
     }
 
-    private static final class IPInfo {
-        NetworkInterface intf;
-        InetAddress addr;
-        String ip;
-        int ip_hex;
-        int netmask_hex;
-    }
-
     private static IPInfo getIPInfo() {
         try {
             final List<NetworkInterface> interfaces =
@@ -425,5 +225,223 @@ public final class WifiManagerStub {
             result |= (b[i] & 0xff) << (8 * i);
         }
         return result;
+    }
+
+    /**
+     * {@code getWifiEnabledState()}：伪造时恒「已启用」。
+     */
+    static final class FakeWifiStateHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (!DeviceConfig.get().hasFakeWifi()) {
+                return null;
+            }
+            return WifiManager.WIFI_STATE_ENABLED;
+        }
+    }
+
+    /**
+     * {@code getDhcpInfo(String packageName)}：伪造时给合成 DHCP 信息。
+     */
+    static final class GetDhcpInfoHook extends BinderMethodHook {
+        private static final String METHOD = "getDhcpInfo";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (DeviceConfig.get().hasFakeWifi()) {
+                return createDhcpInfo(getIPInfo());
+            }
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            return NativeCalls.callQuietly(SERVICE, METHOD, args);
+        }
+
+        /**
+         * 真实服务可能没有可用的 DHCP 信息（返回 null）：改写后的调用结果要照实写回。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    // ---------------------------------------------------------------- 伪造数据
+
+    /**
+     * {@code getConnectionInfo(String callingPackage, String callingFeatureId)}。
+     *
+     * <p>伪造时直接给 {@link #createWifiInfo()}；否则问真实服务，并把 MAC / BSSID 抹成
+     * 固定不可路由值 —— 即使没配伪造档案也不能把宿主的真实硬件地址漏给访客。SSID 保持原样，
+     * 否则依赖「当前连的是哪个网络」的应用会全部失配。</p>
+     */
+    static final class GetConnectionInfoHook extends BinderMethodHook {
+        private static final String METHOD = "getConnectionInfo";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (DeviceConfig.get().hasFakeWifi()) {
+                return createWifiInfo();
+            }
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            final Object result = NativeCalls.callQuietly(SERVICE, METHOD, args);
+            if (result != null) {
+                final DeviceConfig config = DeviceConfig.get();
+                if (mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
+                    mirror.android.net.wifi.WifiInfo.mMacAddress.set(
+                            result, config.wifiMacOr(DeviceConfig.DEFAULT_MAC));
+                }
+                if (mirror.android.net.wifi.WifiInfo.mBSSID != null) {
+                    mirror.android.net.wifi.WifiInfo.mBSSID.set(
+                            result, config.wifiBssidOrDefault());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * 真实值可能是 null（未连接任何网络），而改写后的参数必须生效 ——
+         * 否则「返回 null 即不认领」会退回带访客包名的原始转发（契约 §6.1 反向条款）。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code getScanResults(String callingPackage, String callingFeatureId)}。
+     */
+    static final class GetScanResultsHook extends BinderMethodHook {
+        private static final String METHOD = "getScanResults";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (DeviceConfig.get().hasFakeWifi()) {
+                return new ArrayList<ScanResult>();
+            }
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            return NativeCalls.callQuietly(SERVICE, METHOD, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code acquireWifiLock} / {@code updateWifiLockWorkSource} / {@code startScan}：
+     * 先清掉 {@code WorkSource} 参数（可选再还原 callingPackage），再问真实服务。
+     */
+    static final class RemoveWorkSourceHook extends BinderMethodHook {
+
+        private final String methodName;
+        private final boolean rewriteCallingPkg;
+
+        RemoveWorkSourceHook(String methodName, boolean rewriteCallingPkg) {
+            this.methodName = methodName;
+            this.rewriteCallingPkg = rewriteCallingPkg;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (args != null) {
+                for (int i = 0; i < args.length; i++) {
+                    if (args[i] instanceof WorkSource) {
+                        args[i] = null;
+                        break;
+                    }
+                }
+            }
+            if (rewriteCallingPkg) {
+                MethodParameterUtils.replaceFirstAppPkg(args);
+            }
+            return NativeCalls.callQuietly(SERVICE, methodName, args);
+        }
+
+        /**
+         * {@code updateWifiLockWorkSource} 返回 void：真实调用成功时的 null 也算「已处理」。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code setWifiEnabled} / {@code startLocalOnlyHotspot}：只做 callingPackage 还原。
+     */
+    static final class ReplaceCallingPkgHook extends BinderMethodHook {
+
+        private final String methodName;
+
+        ReplaceCallingPkgHook(String methodName) {
+            this.methodName = methodName;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            return NativeCalls.callQuietly(SERVICE, methodName, args);
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code getWifiApConfiguration()}：优先返回真实已配置的热点档案，没有就造一个合成档案。
+     *
+     * <p>旧实现是先用 {@code WifiManager#getConfiguredNetworks()} 找一个，再退回合成值；
+     * 现在直接问真实 {@code IWifiManager} —— 不再绕 {@code WifiManager} 单例，
+     * 也就不会因为「宿主的 WifiManager 缓存已坏」而整条 hook 失败。</p>
+     */
+    static final class GetWifiApConfigurationHook extends BinderMethodHook {
+        private static final String METHOD = "getWifiApConfiguration";
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            final Object real = NativeCalls.callQuietly(SERVICE, METHOD, args);
+            if (real instanceof WifiConfiguration) {
+                return real;
+            }
+            final WifiConfiguration config = new WifiConfiguration();
+            config.SSID = "AndroidAP_" + (new Random().nextInt(9000) + 1000);
+            config.allowedKeyManagement.set(4);
+            final String uuid = UUID.randomUUID().toString();
+            config.preSharedKey = uuid.substring(0, 8) + uuid.substring(9, 13);
+            return config;
+        }
+
+        /**
+         * 恒返回非 null（最差也是合成档案），所以 null 不会出现；声明只为语义完整。
+         */
+        @Override
+        protected boolean returnsNullResult() {
+            return true;
+        }
+    }
+
+    /**
+     * {@code setWifiApConfiguration(WifiConfiguration, String packageName)}。
+     *
+     * <p>旧实现是 {@code ResultStaticMethodHook("setWifiApConfiguration", 0)}，即「直接回答 0」。
+     * AOSP 16 的返回类型是 {@code boolean}，0 对应 {@code false}，这里保持同一语义。
+     * 不改判成 true：那会让应用以为热点配置真的写进去了。</p>
+     */
+    static final class FakeApConfigHook extends BinderMethodHook {
+        @Override
+        protected Object beforeHook(Object[] args) {
+            return Boolean.FALSE;
+        }
+    }
+
+    private static final class IPInfo {
+        NetworkInterface intf;
+        InetAddress addr;
+        String ip;
+        int ip_hex;
+        int netmask_hex;
     }
 }

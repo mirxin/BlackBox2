@@ -88,14 +88,15 @@ import xin.micro.blackbox.utils.compat.StrictModeCompat;
  * しーＪ
  * 此处无Bug
  */
+
 /**
- * 
+ *
  * 绑定虚拟应用程序（bindApplication）
- * 
+ * <p>
  * 创建虚拟服务（createService/createJobService）
- * 
+ * <p>
  * 管理ContentProvider代理
- * 
+ * <p>
  * 处理Activity生命周期
  */
 public class BClient extends IBClient.Stub {
@@ -163,9 +164,9 @@ public class BClient extends IBClient.Stub {
         // redirect.cpp 的配置保持同构）：vpid 不参与路径映射，只是配置元数据。
         PathRedirect.setVpid(clientConfig.vpid);
         PathRedirect.configure(clientConfig.userId,
-                                 BEnvironmentX.getVirtualRoot().getAbsolutePath(),
-                                 BEnvironmentX.getExternalVirtualRoot().getAbsolutePath(),
-                                 ClientCore.getInstance().getHostPackageName());
+                BEnvironmentX.getVirtualRoot().getAbsolutePath(),
+                BEnvironmentX.getExternalVirtualRoot().getAbsolutePath(),
+                ClientCore.getInstance().getHostPackageName());
 
         // 真机上 /data/misc/profiles/{cur,ref}/… 由 installd 在安装阶段建好；虚拟树里没有
         // installd，而 /data/misc 又被重定向了进来，于是 ART 的 ProfileSaver 每次保存 profile
@@ -322,7 +323,7 @@ public class BClient extends IBClient.Stub {
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
 
         if (packageInfo.providers == null) {
-            packageInfo.providers = new ProviderInfo[] {};
+            packageInfo.providers = new ProviderInfo[]{};
         }
         providers.addAll(Arrays.asList(packageInfo.providers));
 
@@ -1082,7 +1083,9 @@ public class BClient extends IBClient.Stub {
         return getClient().clientConfig == null ? -1 : getClient().clientConfig.vpid;
     }
 
-    /** 父进程的 vpid；虚拟应用主进程为 -1。 */
+    /**
+     * 父进程的 vpid；虚拟应用主进程为 -1。
+     */
     public static int getParentVpid() {
         return getClient().clientConfig == null ? -1 : getClient().clientConfig.parentVpid;
     }

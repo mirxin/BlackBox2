@@ -41,10 +41,9 @@ import xin.micro.blackbox.utils.compat.BuildCompat;
  * </ul>
  */
 public class BNotificationManagerService extends IBNotificationManagerService.Stub implements ISystemService {
-    private final static BNotificationManagerService service = new BNotificationManagerService();
     public static final String CHANNEL_BLACK = "@black-";
     public static final String GROUP_BLACK = "@black-group-";
-
+    private final static BNotificationManagerService service = new BNotificationManagerService();
     private final Map<String, NotificationRecord> notificationRecords = new HashMap<>();
     private final Set<String> disables = new HashSet<>();
 
@@ -55,18 +54,34 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         return service;
     }
 
-    @Override
-    public void systemReady() {
-        // 只是为了让宿主渠道在服务就绪时创建出来，引用本身没有其它用途。
-        NotificationChannelManager.get();
-    }
-
     /**
      * 所有按包/用户分桶的集合共用的 key。原来是 {@code notificationRecords} 用 "-"、
      * {@code disables} 用 ":"，同一个包在两处是不同的字符串，排查与清理都很别扭。
      */
     private static String getPackageUserKey(String packageName, int userId) {
         return packageName + "#" + userId;
+    }
+
+    /**
+     * 去掉后缀还原原始 id。后缀位置固定，所以用 {@code indexOf + substring} 而不是
+     * {@code split}：后者按正则切分，id 里出现正则元字符时会切错，而且每次都编译 Pattern。
+     */
+    private static String getRealId(String id, String suffix) {
+        if (id == null) {
+            return null;
+        }
+        int index = id.indexOf(suffix);
+        return index < 0 ? id : id.substring(0, index);
+    }
+
+    public static int getNotificationId(int userId, int notificationId, String packageName) {
+        return (packageName + userId + notificationId).hashCode();
+    }
+
+    @Override
+    public void systemReady() {
+        // 只是为了让宿主渠道在服务就绪时创建出来，引用本身没有其它用途。
+        NotificationChannelManager.get();
     }
 
     /**
@@ -352,21 +367,5 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     private String getRealGroupId(String groupId) {
         return getRealId(groupId, GROUP_BLACK);
-    }
-
-    /**
-     * 去掉后缀还原原始 id。后缀位置固定，所以用 {@code indexOf + substring} 而不是
-     * {@code split}：后者按正则切分，id 里出现正则元字符时会切错，而且每次都编译 Pattern。
-     */
-    private static String getRealId(String id, String suffix) {
-        if (id == null) {
-            return null;
-        }
-        int index = id.indexOf(suffix);
-        return index < 0 ? id : id.substring(0, index);
-    }
-
-    public static int getNotificationId(int userId, int notificationId, String packageName) {
-        return (packageName + userId + notificationId).hashCode();
     }
 }

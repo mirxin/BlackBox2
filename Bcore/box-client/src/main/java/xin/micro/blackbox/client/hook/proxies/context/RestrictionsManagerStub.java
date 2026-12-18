@@ -18,9 +18,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
  */
 public final class RestrictionsManagerStub {
     private static final String TAG = "RestrictionsManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.content.IRestrictionsManager";
-    /** ServiceManager 里的名字（{@code Context.RESTRICTIONS_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.RESTRICTIONS_SERVICE}）。
+     */
     private static final String SERVICE = "restrictions";
 
     private RestrictionsManagerStub() {

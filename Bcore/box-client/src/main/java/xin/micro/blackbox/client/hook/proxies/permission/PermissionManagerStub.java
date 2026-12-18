@@ -47,10 +47,14 @@ import xin.micro.blackbox.client.utils.AllFilesAccess;
  */
 public final class PermissionManagerStub {
     private static final String TAG = "PermissionManagerStub";
-    /** 旧登记的目标（{@code permissionmgr}）。 */
+    /**
+     * 旧登记的目标（{@code permissionmgr}）。
+     */
     private static final String DESCRIPTOR = "android.permission.IPermissionManager";
     private static final String SERVICE = "permissionmgr";
-    /** checkDeviceIdentifierAccess 在 AOSP 16 上实际所在的接口（{@code legacy_permission}）。 */
+    /**
+     * checkDeviceIdentifierAccess 在 AOSP 16 上实际所在的接口（{@code legacy_permission}）。
+     */
     private static final String LEGACY_DESCRIPTOR =
             "android.permission.ILegacyPermissionManager";
     private static final String LEGACY_SERVICE = "legacy_permission";
@@ -96,7 +100,9 @@ public final class PermissionManagerStub {
         }
     }
 
-    /** 「所有文件访问」放行：参数里出现 MANAGE_EXTERNAL_STORAGE 时直接给 GRANTED。 */
+    /**
+     * 「所有文件访问」放行：参数里出现 MANAGE_EXTERNAL_STORAGE 时直接给 GRANTED。
+     */
     static final class AllFilesAccessHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

@@ -72,9 +72,13 @@ public final class NotificationManagerStub {
 
     private static final String TAG = "NotificationManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.INotificationManager";
-    /** {@code Context.NOTIFICATION_SERVICE}。 */
+    /**
+     * {@code Context.NOTIFICATION_SERVICE}。
+     */
     private static final String SERVICE = "notification";
 
     private NotificationManagerStub() {
@@ -238,7 +242,9 @@ public final class NotificationManagerStub {
         put(hooks, type, "cancelAllNotifications", new CancelAllHook());
     }
 
-    /** 勿扰 / 自动规则：真实服务的守卫是 {@code enforcePolicyAccess}，换包名救不了。 */
+    /**
+     * 勿扰 / 自动规则：真实服务的守卫是 {@code enforcePolicyAccess}，换包名救不了。
+     */
     private static void bindZenHooks(Map<String, BinderMethodHook> hooks, Class<?> type) {
         // enforcePolicyAccess(uid) 先要 MANAGE_NOTIFICATIONS，再查调用者 uid 是否被授权为
         // 「通知策略访问」的 condition provider。这两条访客都拿不到；换包名版本还会额外走
@@ -345,7 +351,9 @@ public final class NotificationManagerStub {
         put(hooks, type, "hasEnabledNotificationListener", new FixedHook(type, "hasEnabledNotificationListener", false));
     }
 
-    /** 角标 / 历史记录 / 通知列表。 */
+    /**
+     * 角标 / 历史记录 / 通知列表。
+     */
     private static void bindBadgeAndHistoryHooks(Map<String, BinderMethodHook> hooks, Class<?> type) {
         // 角标 / 重要性锁定：checkCallerIsSystem()，与包名无关。
         put(hooks, type, "canShowBadge", new FixedHook(type, "canShowBadge", true));
@@ -374,7 +382,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** 包级通知开关 / 气泡偏好。 */
+    /**
+     * 包级通知开关 / 气泡偏好。
+     */
     private static void bindPackageStateHooks(Map<String, BinderMethodHook> hooks, Class<?> type) {
         // areNotificationsEnabledForPackage(pkg, uid)：访客包名走存储，其余问真实服务。
         put(hooks, type, "areNotificationsEnabledForPackage", new AreEnabledHook());
@@ -459,7 +469,9 @@ public final class NotificationManagerStub {
         return vPkg != null ? vPkg : host;
     }
 
-    /** 裸 {@code List} 与 {@code ParceledListSlice} 都还原成 List，其它类型返回 null。 */
+    /**
+     * 裸 {@code List} 与 {@code ParceledListSlice} 都还原成 List，其它类型返回 null。
+     */
     private static List<?> asList(Object arg) {
         if (arg instanceof List) {
             return (List<?>) arg;
@@ -481,7 +493,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code enqueueNotificationWithTag} 一族：jobbing 到服务端存储。 */
+    /**
+     * {@code enqueueNotificationWithTag} 一族：jobbing 到服务端存储。
+     */
     static final class EnqueueHook extends StoreHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -499,7 +513,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code cancelNotificationWithTag(pkg, opPkg, tag, id, userId)}。 */
+    /**
+     * {@code cancelNotificationWithTag(pkg, opPkg, tag, id, userId)}。
+     */
     static final class CancelWithTagHook extends StoreHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -573,9 +589,13 @@ public final class NotificationManagerStub {
     static final class GetChannelsHook extends StoreHook {
         private final String name;
         private final boolean byPackage;
-        /** 分组查询还是渠道查询（决定走存储的哪个桶）。 */
+        /**
+         * 分组查询还是渠道查询（决定走存储的哪个桶）。
+         */
         private final boolean group;
-        /** 声明返回 {@code ParceledListSlice} 时必须包一层。 */
+        /**
+         * 声明返回 {@code ParceledListSlice} 时必须包一层。
+         */
         private final boolean needsSlice;
 
         /**
@@ -591,6 +611,36 @@ public final class NotificationManagerStub {
             final Method method = HookUtils.findMethod(type, name);
             this.needsSlice = method != null
                     && ParceledListSliceCompat.isReturnParceledListSlice(method);
+        }
+
+        /**
+         * 清空每个分组里的渠道，实现 {@code getNotificationChannelGroupsWithoutChannels} 的语义。
+         *
+         * <p>服务端存储里分组是带渠道的（{@code handleNotificationGroup} 会把子渠道一起写进去），
+         * 而 Android 16 的 {@code NotificationManager} 拿到分组头之后会自己按 groupId 把渠道从
+         * 渠道缓存挂回去，所以这里只回分组头即可。走 binder 拿回来的是反序列化副本，直接改
+         * 不会污染服务端数据。{@code setChannels} 是 @hide，用 mirror 字段取内部 List 再 clear。</p>
+         */
+        private static void stripChannels(List<?> groups) {
+            if (groups == null
+                    || mirror.android.app.NotificationChannelGroup.mChannels == null) {
+                return;
+            }
+            for (Object group : groups) {
+                if (!(group instanceof NotificationChannelGroup)) {
+                    continue;
+                }
+                try {
+                    final List<NotificationChannel> channels =
+                            mirror.android.app.NotificationChannelGroup.mChannels.get(
+                                    (NotificationChannelGroup) group);
+                    if (channels != null) {
+                        channels.clear();
+                    }
+                } catch (Throwable ignored) {
+                    // mirror 字段在个别 ROM 上取不到，保持原样即可，不影响功能。
+                }
+            }
         }
 
         @Override
@@ -623,39 +673,11 @@ public final class NotificationManagerStub {
                 return null;
             }
         }
-
-        /**
-         * 清空每个分组里的渠道，实现 {@code getNotificationChannelGroupsWithoutChannels} 的语义。
-         *
-         * <p>服务端存储里分组是带渠道的（{@code handleNotificationGroup} 会把子渠道一起写进去），
-         * 而 Android 16 的 {@code NotificationManager} 拿到分组头之后会自己按 groupId 把渠道从
-         * 渠道缓存挂回去，所以这里只回分组头即可。走 binder 拿回来的是反序列化副本，直接改
-         * 不会污染服务端数据。{@code setChannels} 是 @hide，用 mirror 字段取内部 List 再 clear。</p>
-         */
-        private static void stripChannels(List<?> groups) {
-            if (groups == null
-                    || mirror.android.app.NotificationChannelGroup.mChannels == null) {
-                return;
-            }
-            for (Object group : groups) {
-                if (!(group instanceof NotificationChannelGroup)) {
-                    continue;
-                }
-                try {
-                    final List<NotificationChannel> channels =
-                            mirror.android.app.NotificationChannelGroup.mChannels.get(
-                                    (NotificationChannelGroup) group);
-                    if (channels != null) {
-                        channels.clear();
-                    }
-                } catch (Throwable ignored) {
-                    // mirror 字段在个别 ROM 上取不到，保持原样即可，不影响功能。
-                }
-            }
-        }
     }
 
-    /** {@code getNotificationChannelGroup(String pkg, String groupId)}。 */
+    /**
+     * {@code getNotificationChannelGroup(String pkg, String groupId)}。
+     */
     static final class GetChannelGroupHook extends StoreHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -677,7 +699,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code getConversationNotificationChannel(...)}：退化成普通渠道查询。 */
+    /**
+     * {@code getConversationNotificationChannel(...)}：退化成普通渠道查询。
+     */
     static final class GetConversationChannelHook extends StoreHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -689,7 +713,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** 按 id 从服务端存储里查单个渠道 / 分组。 */
+    /**
+     * 按 id 从服务端存储里查单个渠道 / 分组。
+     */
     static final class ChannelByIdHook extends StoreHook {
         private final int index;
         private final boolean group;
@@ -731,7 +757,9 @@ public final class NotificationManagerStub {
      */
     static final class CountChannelsHook extends StoreHook {
         private final String name;
-        /** 声明返回 {@code boolean}（只有 {@code onlyHasDefaultChannel} 是）。 */
+        /**
+         * 声明返回 {@code boolean}（只有 {@code onlyHasDefaultChannel} 是）。
+         */
         private final boolean booleanResult;
 
         CountChannelsHook(String name, Class<?> type) {
@@ -758,7 +786,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** 渠道 / 分组删除。 */
+    /**
+     * 渠道 / 分组删除。
+     */
     static final class DeleteChannelHook extends StoreHook {
         private final String name;
 
@@ -799,6 +829,22 @@ public final class NotificationManagerStub {
             this.method = method;
         }
 
+        /**
+         * 把第一个「装着的」包名换成宿主包名（{@code replaceFirstAppPkg} 的语义）。
+         */
+        private static void replaceFirstInstalledPackage(Object[] args) {
+            for (int i = 0; i < args.length; i++) {
+                if (!(args[i] instanceof String)) {
+                    continue;
+                }
+                final String value = (String) args[i];
+                if (HookUtils.isVirtualPackage(value)) {
+                    args[i] = ClientCore.getInstance().getHostPackageName();
+                    return;
+                }
+            }
+        }
+
         @Override
         protected Object beforeHook(Object[] args) {
             if (args == null) {
@@ -814,23 +860,11 @@ public final class NotificationManagerStub {
             // 截断 —— 否则原始访客身份的事务会被转发出去。
             return true;
         }
-
-        /** 把第一个「装着的」包名换成宿主包名（{@code replaceFirstAppPkg} 的语义）。 */
-        private static void replaceFirstInstalledPackage(Object[] args) {
-            for (int i = 0; i < args.length; i++) {
-                if (!(args[i] instanceof String)) {
-                    continue;
-                }
-                final String value = (String) args[i];
-                if (HookUtils.isVirtualPackage(value)) {
-                    args[i] = ClientCore.getInstance().getHostPackageName();
-                    return;
-                }
-            }
-        }
     }
 
-    /** {@code getAppActiveNotifications(callingPkg, userId)}：包名换宿主、userId 换 0。 */
+    /**
+     * {@code getAppActiveNotifications(callingPkg, userId)}：包名换宿主、userId 换 0。
+     */
     static final class AppActiveNotificationsHook extends BinderMethodHook {
         private static final String METHOD = "getAppActiveNotifications";
 
@@ -853,7 +887,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code cancelAllNotifications(pkg, userId)}：访客包名走存储，其余问真实服务。 */
+    /**
+     * {@code cancelAllNotifications(pkg, userId)}：访客包名走存储，其余问真实服务。
+     */
     static final class CancelAllHook extends BinderMethodHook {
         private static final String METHOD = "cancelAllNotifications";
 
@@ -874,7 +910,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code areNotificationsEnabledForPackage(pkg, uid)}。 */
+    /**
+     * {@code areNotificationsEnabledForPackage(pkg, uid)}。
+     */
     static final class AreEnabledHook extends BinderMethodHook {
         private static final String METHOD = "areNotificationsEnabledForPackage";
 
@@ -895,7 +933,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code setNotificationsEnabledForPackage(pkg, uid, enabled)} 及其别名。 */
+    /**
+     * {@code setNotificationsEnabledForPackage(pkg, uid, enabled)} 及其别名。
+     */
     static final class SetEnabledHook extends BinderMethodHook {
         private final String method;
 
@@ -922,7 +962,9 @@ public final class NotificationManagerStub {
         }
     }
 
-    /** {@code getBubblePreferenceForPackage(String pkg, int uid)}：成对改写包名 + uid。 */
+    /**
+     * {@code getBubblePreferenceForPackage(String pkg, int uid)}：成对改写包名 + uid。
+     */
     static final class UidAndPackageHook extends BinderMethodHook {
         private final String method;
         private final int pkgIndex;
@@ -1006,7 +1048,9 @@ public final class NotificationManagerStub {
      */
     static final class FixedHook extends BinderMethodHook {
 
-        /** 声明返回切片时每次现造；{@code null} 表示不需要现造。 */
+        /**
+         * 声明返回切片时每次现造；{@code null} 表示不需要现造。
+         */
         private final boolean slice;
         private final List<Object> emptyList;
         private final Object value;
@@ -1032,28 +1076,6 @@ public final class NotificationManagerStub {
                 this.emptyList = Collections.emptyList();
                 this.value = coerce(value, returnType);
             }
-        }
-
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (!slice) {
-                return value;
-            }
-            // 空切片<b>每次调用现造</b>：{@link ParceledListSliceCompat#create} 在构造器解析不到
-            // 的老 ROM 上会抛异常，而 hook 实例是注册期一次性建好的 —— 那时一抛会把整张表带走。
-            try {
-                return ParceledListSliceCompat.create(emptyList);
-            } catch (Throwable t) {
-                Log.w(TAG, "cannot build an empty ParceledListSlice, replying null", t);
-                return null;
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // void / 引用类型 / 「正确答案就是 null」/ 切片造不出来：都必须截断，
-            // 否则会被判成不拦截并转发给真实服务，那里对访客必抛 SecurityException。
-            return true;
         }
 
         /**
@@ -1116,6 +1138,28 @@ public final class NotificationManagerStub {
                 return Boolean.FALSE;
             }
             return null;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (!slice) {
+                return value;
+            }
+            // 空切片<b>每次调用现造</b>：{@link ParceledListSliceCompat#create} 在构造器解析不到
+            // 的老 ROM 上会抛异常，而 hook 实例是注册期一次性建好的 —— 那时一抛会把整张表带走。
+            try {
+                return ParceledListSliceCompat.create(emptyList);
+            } catch (Throwable t) {
+                Log.w(TAG, "cannot build an empty ParceledListSlice, replying null", t);
+                return null;
+            }
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            // void / 引用类型 / 「正确答案就是 null」/ 切片造不出来：都必须截断，
+            // 否则会被判成不拦截并转发给真实服务，那里对访客必抛 SecurityException。
+            return true;
         }
     }
 }

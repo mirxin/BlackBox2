@@ -22,9 +22,13 @@ import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
  */
 public final class ClipBoardStub {
     private static final String TAG = "ClipBoardStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.content.IClipboard";
-    /** ServiceManager 里的名字（{@code Context.CLIPBOARD_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.CLIPBOARD_SERVICE}）。
+     */
     private static final String SERVICE = "clipboard";
 
     private ClipBoardStub() {

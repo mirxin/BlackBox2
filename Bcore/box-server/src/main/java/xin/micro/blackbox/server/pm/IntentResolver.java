@@ -45,8 +45,97 @@ import xin.micro.blackbox.utils.Slog;
 public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Object> {
     final private static String TAG = "IntentResolver";
     final private static boolean DEBUG = false;
-    final private static boolean localLogv = DEBUG || false;
-    final private static boolean localVerificationLogv = DEBUG || false;
+    final private static boolean localLogv = DEBUG;
+    final private static boolean localVerificationLogv = DEBUG;
+    // Sorts a List of IntentFilter objects into descending priority order.
+    @SuppressWarnings("rawtypes")
+    private static final Comparator resolvePrioritySorter = new Comparator() {
+        public int compare(Object o1, Object o2) {
+            final int q1 = ((IntentFilter) o1).getPriority();
+            final int q2 = ((IntentFilter) o2).getPriority();
+            return (q1 > q2) ? -1 : ((q1 < q2) ? 1 : 0);
+        }
+    };
+    /**
+     * All filters that have been registered.
+     */
+    private final HashSet<F> filters = new HashSet<>();
+    /**
+     * All of the MIME types that have been registered, such as "image/jpeg",
+     * "image/*", or "{@literal *}/*".
+     */
+    private final ArrayMap<String, F[]> typeToFilter = new ArrayMap<String, F[]>();
+    /**
+     * The base names of all of all fully qualified MIME types that have been
+     * registered, such as "image" or "*".  Wild card MIME types such as
+     * "image/*" will not be here.
+     */
+    private final ArrayMap<String, F[]> baseTypeToFilter = new ArrayMap<String, F[]>();
+    /**
+     * The base names of all of the MIME types with a sub-type wildcard that
+     * have been registered.  For example, a filter with "image/*" will be
+     * included here as "image" but one with "image/jpeg" will not be
+     * included here.  This also includes the "*" for the "{@literal *}/*"
+     * MIME type.
+     */
+    private final ArrayMap<String, F[]> wildTypeToFilter = new ArrayMap<String, F[]>();
+    /**
+     * All of the URI schemes (such as http) that have been registered.
+     */
+    private final ArrayMap<String, F[]> schemeToFilter = new ArrayMap<String, F[]>();
+    /**
+     * All of the actions that have been registered, but only those that did
+     * not specify data.
+     */
+    private final ArrayMap<String, F[]> actionToFilter = new ArrayMap<String, F[]>();
+    /**
+     * All of the actions that have been registered and specified a MIME type.
+     */
+    private final ArrayMap<String, F[]> typedActionToFilter = new ArrayMap<String, F[]>();
+
+    public static boolean filterEquals(IntentFilter f1, IntentFilter f2) {
+        int s1 = f1.countActions();
+        int s2 = f2.countActions();
+        if (s1 != s2) {
+            return false;
+        }
+        for (int i = 0; i < s1; i++) {
+            if (!f2.hasAction(f1.getAction(i))) {
+                return false;
+            }
+        }
+        s1 = f1.countCategories();
+        s2 = f2.countCategories();
+        if (s1 != s2) {
+            return false;
+        }
+        for (int i = 0; i < s1; i++) {
+            if (!f2.hasCategory(f1.getCategory(i))) {
+                return false;
+            }
+        }
+        s1 = f1.countDataSchemes();
+        s2 = f2.countDataSchemes();
+        if (s1 != s2) {
+            return false;
+        }
+        for (int i = 0; i < s1; i++) {
+            if (!f2.hasDataScheme(f1.getDataScheme(i))) {
+                return false;
+            }
+        }
+        s1 = f1.countDataSchemeSpecificParts();
+        s2 = f2.countDataSchemeSpecificParts();
+        return s1 == s2;
+    }
+
+    private static FastImmutableArraySet<String> getFastIntentCategories(Intent intent) {
+        final Set<String> categories = intent.getCategories();
+        if (categories == null) {
+            return null;
+        }
+        return new FastImmutableArraySet<String>(categories.toArray(new String[categories.size()]));
+    }
 
     public void addFilter(F f) {
         if (localLogv) {
@@ -69,49 +158,10 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
         }
     }
 
-    public static boolean filterEquals(IntentFilter f1, IntentFilter f2) {
-        int s1 = f1.countActions();
-        int s2 = f2.countActions();
-        if (s1 != s2) {
-            return false;
-        }
-        for (int i=0; i<s1; i++) {
-            if (!f2.hasAction(f1.getAction(i))) {
-                return false;
-            }
-        }
-        s1 = f1.countCategories();
-        s2 = f2.countCategories();
-        if (s1 != s2) {
-            return false;
-        }
-        for (int i=0; i<s1; i++) {
-            if (!f2.hasCategory(f1.getCategory(i))) {
-                return false;
-            }
-        }
-        s1 = f1.countDataSchemes();
-        s2 = f2.countDataSchemes();
-        if (s1 != s2) {
-            return false;
-        }
-        for (int i=0; i<s1; i++) {
-            if (!f2.hasDataScheme(f1.getDataScheme(i))) {
-                return false;
-            }
-        }
-        s1 = f1.countDataSchemeSpecificParts();
-        s2 = f2.countDataSchemeSpecificParts();
-        if (s1 != s2) {
-            return false;
-        }
-        return true;
-    }
-
     private ArrayList<F> collectFilters(F[] array, IntentFilter matching) {
         ArrayList<F> res = null;
         if (array != null) {
-            for (int i=0; i<array.length; i++) {
+            for (int i = 0; i < array.length; i++) {
                 F cur = array[i];
                 if (cur == null) {
                     break;
@@ -178,21 +228,21 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     boolean dumpMap(PrintWriter out, String titlePrefix, String title,
-            String prefix, ArrayMap<String, F[]> map, String packageName,
-            boolean printFilter, boolean collapseDuplicates) {
+                    String prefix, ArrayMap<String, F[]> map, String packageName,
+                    boolean printFilter, boolean collapseDuplicates) {
         final String eprefix = prefix + "  ";
         final String fprefix = prefix + "    ";
         final ArrayMap<Object, MutableInt> found = new ArrayMap<>();
         boolean printedSomething = false;
         Printer printer = null;
-        for (int mapi=0; mapi<map.size(); mapi++) {
+        for (int mapi = 0; mapi < map.size(); mapi++) {
             F[] a = map.valueAt(mapi);
             final int N = a.length;
             boolean printedHeader = false;
             F filter;
             if (collapseDuplicates && !printFilter) {
                 found.clear();
-                for (int i=0; i<N && (filter=a[i]) != null; i++) {
+                for (int i = 0; i < N && (filter = a[i]) != null; i++) {
                     if (packageName != null && !isPackageForFilter(packageName, filter)) {
                         continue;
                     }
@@ -204,29 +254,35 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
                         found.valueAt(index).value++;
                     }
                 }
-                for (int i=0; i<found.size(); i++) {
+                for (int i = 0; i < found.size(); i++) {
                     if (title != null) {
-                        out.print(titlePrefix); out.println(title);
+                        out.print(titlePrefix);
+                        out.println(title);
                         title = null;
                     }
                     if (!printedHeader) {
-                        out.print(eprefix); out.print(map.keyAt(mapi)); out.println(":");
+                        out.print(eprefix);
+                        out.print(map.keyAt(mapi));
+                        out.println(":");
                         printedHeader = true;
                     }
                     printedSomething = true;
                     dumpFilterLabel(out, fprefix, found.keyAt(i), found.valueAt(i).value);
                 }
             } else {
-                for (int i=0; i<N && (filter=a[i]) != null; i++) {
+                for (int i = 0; i < N && (filter = a[i]) != null; i++) {
                     if (packageName != null && !isPackageForFilter(packageName, filter)) {
                         continue;
                     }
                     if (title != null) {
-                        out.print(titlePrefix); out.println(title);
+                        out.print(titlePrefix);
+                        out.println(title);
                         title = null;
                     }
                     if (!printedHeader) {
-                        out.print(eprefix); out.print(map.keyAt(mapi)); out.println(":");
+                        out.print(eprefix);
+                        out.print(map.keyAt(mapi));
+                        out.println(":");
                         printedHeader = true;
                     }
                     printedSomething = true;
@@ -241,31 +297,6 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
             }
         }
         return printedSomething;
-    }
-
-    private class IteratorWrapper implements Iterator<F> {
-        private final Iterator<F> iter;
-        private F cur;
-
-        IteratorWrapper(Iterator<F> it) {
-            iter = it;
-        }
-
-        public boolean hasNext() {
-            return iter.hasNext();
-        }
-
-        public F next() {
-            return (cur = iter.next());
-        }
-
-        public void remove() {
-            if (cur != null) {
-                removeFilterInternal(cur);
-            }
-            iter.remove();
-        }
-
     }
 
     /**
@@ -283,7 +314,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     public List<R> queryIntentFromList(Intent intent, String resolvedType, boolean defaultOnly,
-            ArrayList<F[]> listCut, int userId) {
+                                       ArrayList<F[]> listCut, int userId) {
         ArrayList<R> resultList = new ArrayList<R>();
 
         final boolean debug = localLogv ||
@@ -302,7 +333,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     public List<R> queryIntent(Intent intent, String resolvedType, boolean defaultOnly,
-            int userId) {
+                               int userId) {
         String scheme = intent.getScheme();
 
         ArrayList<R> finalList = new ArrayList<R>();
@@ -311,8 +342,8 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
                 ((intent.getFlags() & Intent.FLAG_DEBUG_LOG_RESOLUTION) != 0);
 
         if (debug) Slog.v(
-            TAG, "Resolving type=" + resolvedType + " scheme=" + scheme
-            + " defaultOnly=" + defaultOnly + " userId=" + userId + " of " + intent);
+                TAG, "Resolving type=" + resolvedType + " scheme=" + scheme
+                        + " defaultOnly=" + defaultOnly + " userId=" + userId + " of " + intent);
 
         F[] firstTypeCut = null;
         F[] secondTypeCut = null;
@@ -326,8 +357,8 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
             if (slashpos > 0) {
                 final String baseType = resolvedType.substring(0, slashpos);
                 if (!baseType.equals("*")) {
-                    if (resolvedType.length() != slashpos+2
-                            || resolvedType.charAt(slashpos+1) != '*') {
+                    if (resolvedType.length() != slashpos + 2
+                            || resolvedType.charAt(slashpos + 1) != '*') {
                         // Not a wild card, so we can just look for all filters that
                         // completely match or wildcards whose base type matches.
                         firstTypeCut = typeToFilter.get(resolvedType);
@@ -395,7 +426,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
 
         if (debug) {
             Slog.v(TAG, "Final result list:");
-            for (int i=0; i<finalList.size(); i++) {
+            for (int i = 0; i < finalList.size(); i++) {
                 Slog.v(TAG, "  " + finalList.get(i));
             }
         }
@@ -431,7 +462,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
 
     @SuppressWarnings("unchecked")
     protected R newResult(F filter, int match, int userId) {
-        return (R)filter;
+        return (R) filter;
     }
 
     @SuppressWarnings("unchecked")
@@ -446,7 +477,8 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     protected void dumpFilter(PrintWriter out, String prefix, F filter) {
-        out.print(prefix); out.println(filter);
+        out.print(prefix);
+        out.println(filter);
     }
 
     protected Object filterToLabel(F filter) {
@@ -454,25 +486,28 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     protected void dumpFilterLabel(PrintWriter out, String prefix, Object label, int count) {
-        out.print(prefix); out.print(label); out.print(": "); out.println(count);
+        out.print(prefix);
+        out.print(label);
+        out.print(": ");
+        out.println(count);
     }
 
     private final void addFilter(ArrayMap<String, F[]> map, String name, F filter) {
         F[] array = map.get(name);
         if (array == null) {
             array = newArray(2);
-            map.put(name,  array);
+            map.put(name, array);
             array[0] = filter;
         } else {
             final int N = array.length;
             int i = N;
-            while (i > 0 && array[i-1] == null) {
+            while (i > 0 && array[i - 1] == null) {
                 i--;
             }
             if (i < N) {
                 array[i] = filter;
             } else {
-                F[] newa = newArray((N*3)/2);
+                F[] newa = newArray((N * 3) / 2);
                 System.arraycopy(array, 0, newa, 0, N);
                 newa[N] = filter;
                 map.put(name, newa);
@@ -542,7 +577,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     private final int register_intent_filter(F filter, Iterator<String> i,
-            ArrayMap<String, F[]> dest, String prefix) {
+                                             ArrayMap<String, F[]> dest, String prefix) {
         if (i == null) {
             return 0;
         }
@@ -558,7 +593,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     private final int unregister_intent_filter(F filter, Iterator<String> i,
-            ArrayMap<String, F[]> dest, String prefix) {
+                                               ArrayMap<String, F[]> dest, String prefix) {
         if (i == null) {
             return 0;
         }
@@ -574,18 +609,18 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
     }
 
     private final void remove_all_objects(ArrayMap<String, F[]> map, String name,
-            Object object) {
+                                          Object object) {
         F[] array = map.get(name);
         if (array != null) {
-            int LAST = array.length-1;
+            int LAST = array.length - 1;
             while (LAST >= 0 && array[LAST] == null) {
                 LAST--;
             }
-            for (int idx=LAST; idx>=0; idx--) {
+            for (int idx = LAST; idx >= 0; idx--) {
                 if (array[idx] == object) {
                     final int remain = LAST - idx;
                     if (remain > 0) {
-                        System.arraycopy(array, idx+1, array, idx, remain);
+                        System.arraycopy(array, idx + 1, array, idx, remain);
                     }
                     array[LAST] = null;
                     LAST--;
@@ -593,25 +628,17 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
             }
             if (LAST < 0) {
                 map.remove(name);
-            } else if (LAST < (array.length/2)) {
-                F[] newa = newArray(LAST+2);
-                System.arraycopy(array, 0, newa, 0, LAST+1);
+            } else if (LAST < (array.length / 2)) {
+                F[] newa = newArray(LAST + 2);
+                System.arraycopy(array, 0, newa, 0, LAST + 1);
                 map.put(name, newa);
             }
         }
     }
 
-    private static FastImmutableArraySet<String> getFastIntentCategories(Intent intent) {
-        final Set<String> categories = intent.getCategories();
-        if (categories == null) {
-            return null;
-        }
-        return new FastImmutableArraySet<String>(categories.toArray(new String[categories.size()]));
-    }
-
     private void buildResolveList(Intent intent, FastImmutableArraySet<String> categories,
-            boolean debug, boolean defaultOnly, String resolvedType, String scheme,
-            F[] src, List<R> dest, int userId) {
+                                  boolean debug, boolean defaultOnly, String resolvedType, String scheme,
+                                  F[] src, List<R> dest, int userId) {
         final String action = intent.getAction();
         final Uri data = intent.getData();
         final String packageName = intent.getPackage();
@@ -622,7 +649,7 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
         boolean hasNonDefaults = false;
         int i;
         F filter;
-        for (i=0; i<N && (filter=src[i]) != null; i++) {
+        for (i = 0; i < N && (filter = src[i]) != null; i++) {
             int match;
             if (debug) Slog.v(TAG, "Matching against filter " + filter);
 
@@ -667,11 +694,21 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
                 if (debug) {
                     String reason;
                     switch (match) {
-                        case IntentFilter.NO_MATCH_ACTION: reason = "action"; break;
-                        case IntentFilter.NO_MATCH_CATEGORY: reason = "category"; break;
-                        case IntentFilter.NO_MATCH_DATA: reason = "data"; break;
-                        case IntentFilter.NO_MATCH_TYPE: reason = "type"; break;
-                        default: reason = "unknown reason"; break;
+                        case IntentFilter.NO_MATCH_ACTION:
+                            reason = "action";
+                            break;
+                        case IntentFilter.NO_MATCH_CATEGORY:
+                            reason = "category";
+                            break;
+                        case IntentFilter.NO_MATCH_DATA:
+                            reason = "data";
+                            break;
+                        case IntentFilter.NO_MATCH_TYPE:
+                            reason = "type";
+                            break;
+                        default:
+                            reason = "unknown reason";
+                            break;
                     }
                     Slog.v(TAG, "  Filter did not match: " + reason);
                 }
@@ -687,56 +724,28 @@ public abstract class IntentResolver<F extends BPackage.IntentInfo, R extends Ob
         }
     }
 
-    // Sorts a List of IntentFilter objects into descending priority order.
-    @SuppressWarnings("rawtypes")
-    private static final Comparator resolvePrioritySorter = new Comparator() {
-        public int compare(Object o1, Object o2) {
-            final int q1 = ((IntentFilter) o1).getPriority();
-            final int q2 = ((IntentFilter) o2).getPriority();
-            return (q1 > q2) ? -1 : ((q1 < q2) ? 1 : 0);
+    private class IteratorWrapper implements Iterator<F> {
+        private final Iterator<F> iter;
+        private F cur;
+
+        IteratorWrapper(Iterator<F> it) {
+            iter = it;
         }
-    };
 
-    /**
-     * All filters that have been registered.
-     */
-    private final HashSet<F> filters = new HashSet<>();
+        public boolean hasNext() {
+            return iter.hasNext();
+        }
 
-    /**
-     * All of the MIME types that have been registered, such as "image/jpeg",
-     * "image/*", or "{@literal *}/*".
-     */
-    private final ArrayMap<String, F[]> typeToFilter = new ArrayMap<String, F[]>();
+        public F next() {
+            return (cur = iter.next());
+        }
 
-    /**
-     * The base names of all of all fully qualified MIME types that have been
-     * registered, such as "image" or "*".  Wild card MIME types such as
-     * "image/*" will not be here.
-     */
-    private final ArrayMap<String, F[]> baseTypeToFilter = new ArrayMap<String, F[]>();
+        public void remove() {
+            if (cur != null) {
+                removeFilterInternal(cur);
+            }
+            iter.remove();
+        }
 
-    /**
-     * The base names of all of the MIME types with a sub-type wildcard that
-     * have been registered.  For example, a filter with "image/*" will be
-     * included here as "image" but one with "image/jpeg" will not be
-     * included here.  This also includes the "*" for the "{@literal *}/*"
-     * MIME type.
-     */
-    private final ArrayMap<String, F[]> wildTypeToFilter = new ArrayMap<String, F[]>();
-
-    /**
-     * All of the URI schemes (such as http) that have been registered.
-     */
-    private final ArrayMap<String, F[]> schemeToFilter = new ArrayMap<String, F[]>();
-
-    /**
-     * All of the actions that have been registered, but only those that did
-     * not specify data.
-     */
-    private final ArrayMap<String, F[]> actionToFilter = new ArrayMap<String, F[]>();
-
-    /**
-     * All of the actions that have been registered and specified a MIME type.
-     */
-    private final ArrayMap<String, F[]> typedActionToFilter = new ArrayMap<String, F[]>();
+    }
 }

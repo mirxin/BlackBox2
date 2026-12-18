@@ -26,9 +26,13 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
  */
 public final class UsageStatsManagerStub {
     private static final String TAG = "UsageStatsManagerStub";
-    /** AIDL 的 {@code DESCRIPTOR}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}。
+     */
     private static final String DESCRIPTOR = "android.app.usage.IUsageStatsManager";
-    /** ServiceManager 里的名字（{@code Context.USAGE_STATS_SERVICE}）。 */
+    /**
+     * ServiceManager 里的名字（{@code Context.USAGE_STATS_SERVICE}）。
+     */
     private static final String SERVICE = "usagestats";
 
     private UsageStatsManagerStub() {

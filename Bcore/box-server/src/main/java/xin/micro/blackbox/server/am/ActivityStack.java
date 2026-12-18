@@ -49,7 +49,10 @@ import xin.micro.blackbox.utils.ComponentUtils;
  */
 public class ActivityStack {
     public static final String TAG = "ActivityStack";
-
+    public static final int LAUNCH_TIME_OUT = 0;
+    private static final long LAUNCH_TIME_OUT_DELAY = 5000L;
+    private static final long LAUNCH_RECORD_MAX_AGE = 5 * 60 * 1000L;
+    private static final long UNCONFIRMED_LAUNCH_MAX_AGE = 60 * 1000L;
     private final ActivityManager ams;
     private final Map<Integer, TaskRecord> tasks = new LinkedHashMap<>();
     /**
@@ -70,16 +73,6 @@ public class ActivityStack {
      * {@link TaskRecord} outside this snapshot may describe a task that no longer exists.
      */
     private final Set<Integer> systemTaskIds = new HashSet<>();
-    /**
-     * False when the last {@link #synchronizeTasks()} could not ask the system (permission /
-     * vendor failure). {@link #systemTaskIds} is meaningless then.
-     */
-    private boolean systemTaskIdsValid;
-
-    public static final int LAUNCH_TIME_OUT = 0;
-    private static final long LAUNCH_TIME_OUT_DELAY = 5000L;
-    private static final long LAUNCH_RECORD_MAX_AGE = 5 * 60 * 1000L;
-    private static final long UNCONFIRMED_LAUNCH_MAX_AGE = 60 * 1000L;
     private final Handler handler = new Handler(Looper.getMainLooper()) {
         @Override
         public void handleMessage(Message msg) {
@@ -102,6 +95,11 @@ public class ActivityStack {
             }
         }
     };
+    /**
+     * False when the last {@link #synchronizeTasks()} could not ask the system (permission /
+     * vendor failure). {@link #systemTaskIds} is meaningless then.
+     */
+    private boolean systemTaskIdsValid;
 
     public ActivityStack() {
         ams = (ActivityManager) ServiceCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
@@ -259,10 +257,7 @@ public class ActivityStack {
 
         ActivityRecord topActivityRecord = taskRecord.getTopActivityRecord();
 
-        boolean notStartToFront = false;
-        if (clearTop || singleTop || clearTask) {
-            notStartToFront = true;
-        }
+        boolean notStartToFront = clearTop || singleTop || clearTask;
 
         // Only a task level launch (FLAG_ACTIVITY_NEW_TASK) may be answered by just bringing the
         // task forward. A plain startActivity from inside a task must always place a new activity
@@ -521,7 +516,9 @@ public class ActivityStack {
         return top != null ? top.getTopActivityRecord() : null;
     }
 
-    /** 调用方需持有 {@code tasks} 的锁；{@code tasks} 是 LinkedHashMap，末位即最近使用的 task。 */
+    /**
+     * 调用方需持有 {@code tasks} 的锁；{@code tasks} 是 LinkedHashMap，末位即最近使用的 task。
+     */
     private TaskRecord lastTaskLocked() {
         TaskRecord last = null;
         for (TaskRecord task : tasks.values()) {
@@ -552,8 +549,8 @@ public class ActivityStack {
         String stubActivityName = StubManifest.getStubActivity(vpid);
 
         shadow.setComponent(new ComponentName(
-            ServiceCore.getInstance().getHostPackageName(),
-            stubActivityName
+                ServiceCore.getInstance().getHostPackageName(),
+                stubActivityName
         ));
 
         StubActivityRecord.saveStub(shadow, intent, target.activityInfo, target.activityRecordId, target.userId);

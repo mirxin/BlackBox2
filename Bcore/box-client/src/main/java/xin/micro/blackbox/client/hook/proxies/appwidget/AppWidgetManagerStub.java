@@ -47,34 +47,14 @@ public final class AppWidgetManagerStub {
 
     private static final String TAG = "AppWidgetManagerStub";
 
-    /** AIDL 的 {@code DESCRIPTOR}，见 {@code com/android/internal/appwidget/IAppWidgetService.aidl}。 */
+    /**
+     * AIDL 的 {@code DESCRIPTOR}，见 {@code com/android/internal/appwidget/IAppWidgetService.aidl}。
+     */
     private static final String DESCRIPTOR = "com.android.internal.appwidget.IAppWidgetService";
-    /** {@code Context.APPWIDGET_SERVICE}。 */
+    /**
+     * {@code Context.APPWIDGET_SERVICE}。
+     */
     private static final String SERVICE = "appwidget";
-
-    private AppWidgetManagerStub() {
-    }
-
-    public static void register() {
-        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
-        if (interfaceClass == null) {
-            Log.w(TAG, DESCRIPTOR + " unavailable; appwidget hooks stay un-installed");
-            return;
-        }
-        try {
-            final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            bindTruncatedHooks(hooks, interfaceClass);
-            bindRewriteHooks(hooks, interfaceClass);
-
-            NativeBinderRegistry.register(
-                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
-        } catch (Throwable t) {
-            Log.e(TAG, "unable to register appwidget hooks", t);
-        }
-    }
-
-    // ---------------------------------------------------------------- 登记
-
     /**
      * 截断型方法清单（沿用旧 {@code onBindMethod()} 的名字集合）。
      *
@@ -111,8 +91,31 @@ public final class AppWidgetManagerStub {
             "isBoundWidgetPackage",
     };
 
+    private AppWidgetManagerStub() {
+    }
+
+    // ---------------------------------------------------------------- 登记
+
+    public static void register() {
+        final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
+        if (interfaceClass == null) {
+            Log.w(TAG, DESCRIPTOR + " unavailable; appwidget hooks stay un-installed");
+            return;
+        }
+        try {
+            final Map<String, BinderMethodHook> hooks = new HashMap<>();
+            bindTruncatedHooks(hooks, interfaceClass);
+            bindRewriteHooks(hooks, interfaceClass);
+
+            NativeBinderRegistry.register(
+                    new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
+        } catch (Throwable t) {
+            Log.e(TAG, "unable to register appwidget hooks", t);
+        }
+    }
+
     private static void bindTruncatedHooks(Map<String, BinderMethodHook> hooks,
-                                          Class<?> interfaceClass) {
+                                           Class<?> interfaceClass) {
         for (String name : TRUNCATED) {
             final Method method = HookUtils.findMethod(interfaceClass, name);
             if (method == null) {
@@ -168,31 +171,6 @@ public final class AppWidgetManagerStub {
             this.value = slice ? null : defaultValue(method.getReturnType());
         }
 
-        @Override
-        protected Object beforeHook(Object[] args) {
-            if (!slice) {
-                return value;
-            }
-            // 空切片<b>每次调用现造</b>：{@link ParceledListSliceCompat#create} 在构造器解析
-            // 不到的老 ROM 上会抛异常，而 hook 实例是注册期一次性建好的 —— 那时一抛会把整张
-            // 表带走。现造失败返回 null（配合同样为 true 的 returnsNullResult()），
-            // 甲方拿到的是「空列表」而不是崩溃。
-            try {
-                return ParceledListSliceCompat.create(Collections.emptyList());
-            } catch (Throwable t) {
-                Log.w(TAG, "cannot build an empty ParceledListSlice, replying null", t);
-                return null;
-            }
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            // void / 引用类型（含切片造不出来时的 null）都必须截断：返回 null 若不声明，
-            // dispatch 会判成「不拦截」并把事务转发给真实服务，那里对访客包名会抛
-            // SecurityException（checkCallerIsSameApp 的 widget 归属校验）。
-            return true;
-        }
-
         /**
          * 与 {@code AutoResultStaticMethodHook.getDefaultValue} 同语义，但对数组返回
          * <b>空数组</b>、对 {@code Bundle} 返回空 {@code Bundle} 而不是 null：
@@ -236,6 +214,31 @@ public final class AppWidgetManagerStub {
             // 其余引用类型（RemoteViews / IntentSender / AppWidgetProviderInfo）：
             // null 就是「正确答案」。
             return null;
+        }
+
+        @Override
+        protected Object beforeHook(Object[] args) {
+            if (!slice) {
+                return value;
+            }
+            // 空切片<b>每次调用现造</b>：{@link ParceledListSliceCompat#create} 在构造器解析
+            // 不到的老 ROM 上会抛异常，而 hook 实例是注册期一次性建好的 —— 那时一抛会把整张
+            // 表带走。现造失败返回 null（配合同样为 true 的 returnsNullResult()），
+            // 甲方拿到的是「空列表」而不是崩溃。
+            try {
+                return ParceledListSliceCompat.create(Collections.emptyList());
+            } catch (Throwable t) {
+                Log.w(TAG, "cannot build an empty ParceledListSlice, replying null", t);
+                return null;
+            }
+        }
+
+        @Override
+        protected boolean returnsNullResult() {
+            // void / 引用类型（含切片造不出来时的 null）都必须截断：返回 null 若不声明，
+            // dispatch 会判成「不拦截」并把事务转发给真实服务，那里对访客包名会抛
+            // SecurityException（checkCallerIsSameApp 的 widget 归属校验）。
+            return true;
         }
     }
 
