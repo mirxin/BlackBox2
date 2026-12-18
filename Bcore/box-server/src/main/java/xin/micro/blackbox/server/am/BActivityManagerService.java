@@ -29,7 +29,6 @@ import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.ServiceCore;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
 /**
@@ -158,7 +157,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         }
 
         Intent shadow = new Intent(intent);
-        shadow.setPackage(ProcessCore.getInstance().getHostPackageName());
+        shadow.setPackage(ServiceCore.getInstance().getHostPackageName());
         shadow.setComponent(null);
         shadow.setAction(intent.getAction());
         return shadow;

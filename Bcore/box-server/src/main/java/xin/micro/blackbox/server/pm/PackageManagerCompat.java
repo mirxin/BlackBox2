@@ -29,7 +29,6 @@ import xin.micro.blackbox.BEnvironmentX;
 import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.client.hook.env.ClientSystemEnv;
 import xin.micro.blackbox.client.utils.AllFilesAccess;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ArrayUtils;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.SystemLibraryCompat;
@@ -74,7 +73,7 @@ public class PackageManagerCompat {
 
         PackageInfo pi = null;
         try {
-            pi = ServiceCore.getPackageManager().getPackageInfo(ProcessCore.getInstance().getHostPackageName(), PackageManager.PackageInfoFlags.of(flags));
+            pi = ServiceCore.getPackageManager().getPackageInfo(ServiceCore.getInstance().getHostPackageName(), PackageManager.PackageInfoFlags.of(flags));
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
         }
@@ -544,7 +543,7 @@ public class PackageManagerCompat {
         ApplicationInfo baseApplication = null;
         try {
             baseApplication = ServiceCore.getPackageManager().getApplicationInfo(
-                    ProcessCore.getInstance().getHostPackageName(),
+                    ServiceCore.getInstance().getHostPackageName(),
                     PackageManager.ApplicationInfoFlags.of(flags));
         } catch (Throwable e) {
             Slog.w(TAG, "host getApplicationInfo failed, using the process uid", e);

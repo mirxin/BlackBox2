@@ -11,7 +11,6 @@ import java.util.Collections;
 import java.util.List;
 
 import xin.micro.blackbox.BEnvironmentX;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.server.*;
 
 /**
@@ -94,9 +93,6 @@ public final class LinkEncapsulation {
             if (initialized) {
                 return;
             }
-            if (!ProcessCore.getInstance().isServerProcess()) {
-                return;
-            }
             if (!LinkNative.isLoaded()) {
                 Log.w(TAG, "the native link is unavailable on this device");
                 return;
@@ -148,7 +144,7 @@ public final class LinkEncapsulation {
         try {
             File internal = BEnvironmentX.getVirtualRoot();
             File external = BEnvironmentX.getExternalVirtualRoot();
-            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            String hostPackage = ServiceCore.getInstance().getHostPackageName();
             if (internal == null || external == null || TextUtils.isEmpty(hostPackage)) {
                 return;
             }
@@ -294,7 +290,7 @@ public final class LinkEncapsulation {
             if (internal == null || external == null) {
                 return null;
             }
-            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            String hostPackage = ServiceCore.getInstance().getHostPackageName();
             if (TextUtils.isEmpty(hostPackage)) {
                 return null;
             }
@@ -337,7 +333,7 @@ public final class LinkEncapsulation {
         try {
             File internal = BEnvironmentX.getVirtualRoot();
             File external = BEnvironmentX.getExternalVirtualRoot();
-            String hostPackage = ProcessCore.getInstance().getHostPackageName();
+            String hostPackage = ServiceCore.getInstance().getHostPackageName();
             if (internal == null || external == null || TextUtils.isEmpty(hostPackage)) {
                 return null;
             }

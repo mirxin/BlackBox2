@@ -26,7 +26,6 @@ import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.IEmpty;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.server.ServiceCore;
 
 /**
@@ -229,7 +228,7 @@ public class ActiveServices {
 
     private Intent createStubServiceIntent(Intent targetIntent, ServiceInfo serviceInfo, ProcessRecord processRecord, RunningServiceRecord runningServiceRecord) {
         Intent stub = new Intent();
-        ComponentName stubComp = new ComponentName(ProcessCore.getInstance().getHostPackageName(), StubManifest.getStubService(processRecord.vpid));
+        ComponentName stubComp = new ComponentName(ServiceCore.getInstance().getHostPackageName(), StubManifest.getStubService(processRecord.vpid));
         stub.setComponent(stubComp);
         stub.setAction(UUID.randomUUID().toString());
         StubServiceRecord.saveStub(stub, targetIntent, serviceInfo, processRecord.userId, runningServiceRecord.startId.get());

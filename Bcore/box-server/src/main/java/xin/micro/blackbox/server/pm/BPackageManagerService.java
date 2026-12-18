@@ -39,7 +39,6 @@ import xin.micro.blackbox.entity.pm.InstalledPackage;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.user.BUserManagerService;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.AbiUtils;
 import xin.micro.blackbox.utils.FileUtils;
 import xin.micro.blackbox.utils.ProcessUtils;
@@ -104,7 +103,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
         if (!userManager.exists(userId))
             return null;
-        if (ObjectsCompat.equals(packageName, ProcessCore.getInstance().getHostPackageName())) {
+        if (ObjectsCompat.equals(packageName, ServiceCore.getInstance().getHostPackageName())) {
             try {
                 return ServiceCore.getPackageManager().getApplicationInfo(packageName,
                         PackageManager.ApplicationInfoFlags.of(flags));
@@ -288,7 +287,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public PackageInfo getPackageInfo(String packageName, long flags, int userId) {
         if (!userManager.exists(userId))
             return null;
-        if (ObjectsCompat.equals(packageName, ProcessCore.getInstance().getHostPackageName())) {
+        if (ObjectsCompat.equals(packageName, ServiceCore.getInstance().getHostPackageName())) {
             try {
                 return ServiceCore.getPackageManager().getPackageInfo(packageName,
                         PackageManager.PackageInfoFlags.of(flags));

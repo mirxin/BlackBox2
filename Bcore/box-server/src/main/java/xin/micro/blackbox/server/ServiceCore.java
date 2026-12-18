@@ -22,6 +22,11 @@ public class ServiceCore {
     public static PackageManager getPackageManager() {
         return INSTANCE.context.getPackageManager();
     }
+    
+    public String getHostPackageName() {
+        return context.getPackageName();//xin.micro.blackbox ?
+    }
+
     public Context getContext() {
         return this.context;
     }

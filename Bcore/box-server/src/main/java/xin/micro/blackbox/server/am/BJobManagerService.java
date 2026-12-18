@@ -27,7 +27,6 @@ import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.server.ServiceCore;
 
 /**
@@ -228,7 +227,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     private static ComponentName toStubService(ProcessRecord processRecord) {
         return new ComponentName(
-                ProcessCore.getInstance().getHostPackageName(),
+                ServiceCore.getInstance().getHostPackageName(),
                 StubManifest.getStubJobService(processRecord.vpid));
     }
 

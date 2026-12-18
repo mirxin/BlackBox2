@@ -36,7 +36,6 @@ import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
 import xin.micro.blackbox.server.ServiceCore;
 
@@ -486,7 +485,7 @@ public class ActivityStack {
 
             int index = 0;
             args[index++] = appThread;
-            args[index++] = ProcessCore.getInstance().getHostPackageName();
+            args[index++] = ServiceCore.getInstance().getHostPackageName();
             args[index++] = intent;
             args[index++] = resolvedType;
             args[index++] = resultTo;
@@ -553,7 +552,7 @@ public class ActivityStack {
         String stubActivityName = StubManifest.getStubActivity(vpid);
 
         shadow.setComponent(new ComponentName(
-            ProcessCore.getInstance().getHostPackageName(),
+            ServiceCore.getInstance().getHostPackageName(),
             stubActivityName
         ));
 
@@ -832,7 +831,7 @@ public class ActivityStack {
                     return resultTo.info.packageName;
                 }
             }
-            return ProcessCore.getInstance().getHostPackageName();
+            return ServiceCore.getInstance().getHostPackageName();
         }
     }
 
@@ -846,7 +845,7 @@ public class ActivityStack {
                     return resultTo.component;
                 }
             }
-            return new ComponentName(ProcessCore.getInstance().getHostPackageName(), "android.app.Activity");
+            return new ComponentName(ServiceCore.getInstance().getHostPackageName(), "android.app.Activity");
         }
     }
 

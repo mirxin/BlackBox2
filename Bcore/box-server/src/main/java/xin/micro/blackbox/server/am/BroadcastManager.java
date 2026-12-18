@@ -21,7 +21,6 @@ import xin.micro.blackbox.entity.am.PendingResultData;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.pm.PackageMonitor;
 import xin.micro.blackbox.server.ServiceCore;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
 import xin.micro.blackbox.entity.pm.BPackageSettings;

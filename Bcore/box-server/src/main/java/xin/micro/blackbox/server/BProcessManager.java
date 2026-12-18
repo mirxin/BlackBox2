@@ -30,7 +30,6 @@ import xin.micro.blackbox.server.am.BActivityManagerService;
 import xin.micro.blackbox.server.notification.BNotificationManagerService;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.user.BUserHandle;
-import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 import xin.micro.blackbox.utils.compat.ApplicationThreadCompat;
 import xin.micro.blackbox.utils.compat.BundleCompat;
@@ -498,7 +497,7 @@ public class BProcessManager {
         if (stubProcessName == null) {
             return -1;
         }
-        String prefix = ProcessCore.getInstance().getHostPackageName() + ":p";
+        String prefix = ServiceCore.getInstance().getHostPackageName() + ":p";
         if (stubProcessName.startsWith(prefix)) {
             try {
                 return Integer.parseInt(stubProcessName.substring(prefix.length()));
