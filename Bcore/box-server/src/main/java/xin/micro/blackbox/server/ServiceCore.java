@@ -15,8 +15,14 @@ public class ServiceCore {
         this.context = context;
     }
 
+    public static ServiceCore getInstance() {
+        return INSTANCE;
+    }
+
     public static PackageManager getPackageManager() {
         return INSTANCE.context.getPackageManager();
     }
-
+    public Context getContext() {
+        return this.context;
+    }
 }

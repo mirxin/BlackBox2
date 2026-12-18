@@ -28,6 +28,7 @@ import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.server.ServiceCore;
 
 /**
  * Created by Milk on 4/2/21.
@@ -232,7 +233,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     }
 
     private static JobScheduler getJobScheduler() {
-        return (JobScheduler) ProcessCore.getInstance().getContext()
+        return (JobScheduler) ServiceCore.getInstance().getContext()
                 .getSystemService(Context.JOB_SCHEDULER_SERVICE);
     }
 

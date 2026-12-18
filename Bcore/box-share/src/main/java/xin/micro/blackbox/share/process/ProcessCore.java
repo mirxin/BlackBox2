@@ -25,14 +25,7 @@ public class ProcessCore {
     public void init(Context context) {
         this.context = context;
         String processName = getProcessName(this.context);
-
-        if (processName.equals(this.getHostPackageName())) {
-            type = ProcessType.Main;//主线程
-        } else if (processName.endsWith(this.context.getString(R.string.black_box_service_name))) {
-            type = ProcessType.Server;//服务进程
-        } else {
-            type = ProcessType.BAppClient;//虚拟APP
-        }
+    
         Slog.i("[CoreApp]", "Process "+Process.myPid()+" T:"+this.type);
 
         // 插件加载点：按本进程的 ProcessType 只加载对应入口（见 PluginManager）。

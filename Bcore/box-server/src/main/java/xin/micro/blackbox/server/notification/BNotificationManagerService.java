@@ -21,6 +21,7 @@ import java.util.Set;
 import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
@@ -49,7 +50,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     private final Set<String> disables = new HashSet<>();
 
     private final NotificationManager realNotificationManager =
-            (NotificationManager) ProcessCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            (NotificationManager) ServiceCore.getInstance().getContext().getSystemService(Context.NOTIFICATION_SERVICE);
 
     public static BNotificationManagerService get() {
         return service;

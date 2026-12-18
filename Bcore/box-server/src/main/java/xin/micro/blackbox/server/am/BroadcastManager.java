@@ -20,6 +20,7 @@ import xin.micro.blackbox.client.stub.StubBroadcastReceiver;
 import xin.micro.blackbox.entity.am.PendingResultData;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.server.pm.PackageMonitor;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
@@ -154,7 +155,7 @@ public class BroadcastManager implements PackageMonitor {
 
   @SuppressLint("UnspecifiedRegisterReceiverFlag")
   private static void registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
-    Context context = ProcessCore.getInstance().getContext();
+    Context context = ServiceCore.getInstance().getContext();
     if (Build.VERSION.SDK_INT >= 33) {
       context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
     } else {
@@ -207,7 +208,7 @@ public class BroadcastManager implements PackageMonitor {
       return;
     }
     Slog.d(TAG, "unregisterReceiver Package: " + packageName + ", size: " + broadcastReceivers.size());
-    Context context = ProcessCore.getInstance().getContext();
+    Context context = ServiceCore.getInstance().getContext();
     for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
       try {
         context.unregisterReceiver(broadcastReceiver);

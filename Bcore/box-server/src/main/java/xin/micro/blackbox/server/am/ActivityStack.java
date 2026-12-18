@@ -38,6 +38,7 @@ import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.ComponentUtils;
+import xin.micro.blackbox.server.ServiceCore;
 
 /**
  * Created by Milk on 4/5/21.
@@ -104,7 +105,7 @@ public class ActivityStack {
     };
 
     public ActivityStack() {
-        ams = (ActivityManager) ProcessCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        ams = (ActivityManager) ServiceCore.getInstance().getContext().getSystemService(Context.ACTIVITY_SERVICE);
     }
 
     public boolean containsFlag(Intent intent, int flag) {
@@ -417,7 +418,7 @@ public class ActivityStack {
             shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             shadow.addFlags(launchMode);
 
-            ProcessCore.getInstance().getContext().startActivity(shadow);
+            ServiceCore.getInstance().getContext().startActivity(shadow);
             Log.d(TAG, "startActivityInNewTaskLocked: " + activityInfo.name);
         } catch (Throwable e) {
             discardLaunchRecord(record);

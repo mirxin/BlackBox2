@@ -28,6 +28,7 @@ import xin.micro.blackbox.server.BProcessManager;
 import xin.micro.blackbox.server.ISystemService;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
+import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.share.process.ProcessCore;
 import xin.micro.blackbox.utils.Slog;
 
@@ -230,7 +231,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
-        ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext()
+        ActivityManager manager = (ActivityManager) ServiceCore.getInstance().getContext()
                 .getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager == null ? null : manager.getRunningAppProcesses();
         Map<Integer, ActivityManager.RunningAppProcessInfo> runningProcessMap = new HashMap<>();

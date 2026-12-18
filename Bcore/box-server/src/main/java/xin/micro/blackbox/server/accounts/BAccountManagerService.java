@@ -87,7 +87,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub
   }
 
   private BAccountManagerService() {
-    context = ProcessCore.getInstance().getContext();
+    context = ServiceCore.getInstance().getContext();
     pms = BPackageManagerService.get();
   }
 

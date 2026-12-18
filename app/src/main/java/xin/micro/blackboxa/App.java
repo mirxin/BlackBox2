@@ -4,7 +4,7 @@ import android.app.Application;
 import android.content.Context;
 import android.util.Log;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.IronCore;
 import xin.micro.blackboxa.util.PerfMonitor;
 import xin.micro.blackboxa.view.main.BlackBoxLoadCallback;
 
@@ -43,7 +43,7 @@ public class App extends Application {
         // 一条日志都来不及打，命令行只能看到 result=0 无 data。所以这里必须兜住并落盘，
         // 否则「广播没送到」和「进程初始化炸了」永远分不清。
         try {
-            BlackBoxCore.get().doCreate();
+            IronCore.getInstance().doCreate();
             ControlApiStore.recordStartupLine(this, "doCreate ok, process="
                     + ControlApiStore.processName());
         } catch (Throwable error) {
@@ -69,7 +69,7 @@ public class App extends Application {
         try {
             // 只有主进程需要这个悬浮窗：:p0 / :black 等子进程也会跑 Application.onCreate，
             // 若不加判定会重复添加窗口（同 uid 下多个 overlay 叠在同一位置）。
-            if (!BlackBoxCore.get().isMainProcess()) {
+            if (!IronCore.getInstance().isMainProcess()) {
                 return;
             }
             boolean enabled = context.getSharedPreferences(context.getPackageName() + "_preferences",

@@ -23,7 +23,7 @@ import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
 import xin.micro.blackbox.server.pm.IBPackageManagerService;
 import xin.micro.blackbox.share.ServicesNames;
-import xin.micro.blackbox.share.process.ProcessCore;
+import android.content.Context;
 
 /**
  * Created by Milk on 4/14/21.
@@ -52,7 +52,7 @@ public class BPackageManager {
         return packageManager;
     }
 
-    public Intent getLaunchIntentForPackage(String packageName, int userId) {
+    public Intent getLaunchIntentForPackage(String packageName, int userId, Context context) {
         // 1. 创建初始Intent：查找带有"应用信息"类别的Activity
         Intent intentToResolve = new Intent(Intent.ACTION_MAIN);
         intentToResolve.addCategory(Intent.CATEGORY_INFO); // 应用信息页面
@@ -61,7 +61,7 @@ public class BPackageManager {
         // 2. 查询匹配的Activity列表
         List<ResolveInfo> ris = this.queryIntentActivities(intentToResolve,
                 0,
-                intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
+                intentToResolve.resolveTypeIfNeeded(context.getContentResolver()),
                 userId);
 
         // 3. 如果没有找到CATEGORY_INFO的Activity，则查找LAUNCHER (桌面图标)
@@ -73,7 +73,7 @@ public class BPackageManager {
 
             ris = this.queryIntentActivities(intentToResolve,
                     0,
-                    intentToResolve.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver()),
+                    intentToResolve.resolveTypeIfNeeded(context.getContentResolver()),
                     userId);
         }
 

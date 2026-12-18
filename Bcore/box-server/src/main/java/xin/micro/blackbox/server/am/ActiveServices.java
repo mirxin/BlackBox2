@@ -27,6 +27,7 @@ import xin.micro.blackbox.server.IEmpty;
 import xin.micro.blackbox.server.ProcessRecord;
 import xin.micro.blackbox.server.pm.BPackageManagerService;
 import xin.micro.blackbox.share.process.ProcessCore;
+import xin.micro.blackbox.server.ServiceCore;
 
 /**
  * Created by Milk on 4/7/21.
@@ -73,7 +74,7 @@ public class ActiveServices {
     private static void startServiceAsync(Intent stubServiceIntent) {
         new Thread(() -> {
             try {
-                ProcessCore.getInstance().getContext().startService(stubServiceIntent);
+                ServiceCore.getInstance().getContext().startService(stubServiceIntent);
             } catch (Throwable e) {
                 Log.e(TAG, "start service error", e);
             }
@@ -252,7 +253,7 @@ public class ActiveServices {
     }
 
     public RunningServiceInfo getRunningServiceInfo(String callerPackage, int userId) {
-        ActivityManager manager = (ActivityManager) ProcessCore.getInstance().getContext()
+        ActivityManager manager = (ActivityManager) ServiceCore.getInstance().getContext()
                 .getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningServiceInfo> runningServices = manager.getRunningServices(Integer.MAX_VALUE);
         Map<Integer, ActivityManager.RunningServiceInfo> serviceInfoMap = new HashMap<>();

@@ -56,6 +56,7 @@ import xin.micro.blackbox.server.ServiceCore;
  * 多进程 - 单例模式
  * 每个线程都会有一个BlackBoxCore
  */
+// @Deprecated
 @SuppressLint("StaticFieldLeak")
 public class BlackBoxCore {
 
@@ -136,48 +137,10 @@ public class BlackBoxCore {
      *                param clientConfiguration <-已移除
      */
     public void doAttachBaseContext(Context context) {
-        // 使用HiddenApiBypass绕过Android 14+的Hidden API限制
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            HiddenApiBypass.addHiddenApiExemptions("");
-        }
         this.context = context;
         String processName = getProcessName(this.context);
         ProcessCore.getInstance().init(context);
         processType = ProcessCore.getInstance().getProcessType();
-
-        if (this.processType == ProcessType.Main) {
-            initJarEnv();
-        }
-
-        // every process try start DaemonService
-        DaemonService.start(this.context);
-        if (this.processType != ProcessType.Server) {
-            DaemonService.keepAlive(this.context);
-        }
-
-        if (this.processType == ProcessType.Server) {
-            ServiceCore.init(this.context);
-            LinkEncapsulation.init();
-        }
-
-        if (this.processType == ProcessType.BAppClient) {
-            ClientCore.init(this.context);
-            HookManager.get().init();
-        }
-    }
-
-    // Core: 副初始化
-    // MainActivity onCreate时调用
-    public void doCreate() {
-        if (isVirtualProcess()) {
-            ContentProviderDelegate.init();
-        }
-        if (isMainProcess()) {
-            DaemonService.start(this.context);
-        }
-        if (!isServerProcess()) {
-            initService();
-        }
     }
 
     public void startActivity(Intent intent, int userId) {
@@ -185,7 +148,7 @@ public class BlackBoxCore {
     }
 
     public boolean launchApk(String packageName, int userId) {
-        Intent launchIntentForPackage = BPackageManager.get().getLaunchIntentForPackage(packageName, userId);
+        Intent launchIntentForPackage = BPackageManager.get().getLaunchIntentForPackage(packageName, userId, this.context);//MainProcessContext
         if (launchIntentForPackage == null) {
             return false;
         }

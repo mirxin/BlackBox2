@@ -83,7 +83,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         filter.addAction("android.intent.action.PACKAGE_ADDED");
         filter.addAction("android.intent.action.PACKAGE_REMOVED");
         filter.addDataScheme("package");
-        ProcessCore.getInstance().getContext()
+        ServiceCore.getInstance().getContext()
                 .registerReceiver(packageChangedHandler, filter);
     }
 
@@ -144,7 +144,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ResolveInfo> queryIntentServices(Intent intent, long flags, int userId) {
-        final String resolvedType = intent.resolveTypeIfNeeded(ProcessCore.getInstance().getContext().getContentResolver());
+        final String resolvedType = intent.resolveTypeIfNeeded(ServiceCore.getInstance().getContext().getContentResolver());
         return this.queryIntentServicesInternal(intent, resolvedType, flags, userId);
     }
 
@@ -668,7 +668,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 apkFile = new File(BEnvironmentX.PrivateRoot.Cache.getDir(), UUID.randomUUID().toString() + ".apk");
-                InputStream inputStream = ProcessCore.getInstance().getContext().getContentResolver()
+                InputStream inputStream = ServiceCore.getInstance().getContext().getContentResolver()
                         .openInputStream(Uri.parse(file));
                 FileUtils.copyFile(inputStream, apkFile);
             } else {

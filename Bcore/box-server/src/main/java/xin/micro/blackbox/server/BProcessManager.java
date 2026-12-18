@@ -489,7 +489,7 @@ public class BProcessManager {
         // startProcessIfNeedLocked 自己会加锁，这里不能再套一层 processLock：
         // 原来的双层 synchronized 是同一把锁，纯属重复加锁，且把 getProcessName 的系统调用
         // 一起关在锁里。
-        String stubProcessName = getProcessName(ProcessCore.getInstance().getContext(), callingPid);
+        String stubProcessName = getProcessName(ServiceCore.getInstance().getContext(), callingPid);
         int vpid = parseVpid(stubProcessName);
         startProcessIfNeedLocked(packageName, processName, userId, vpid, callingUid, callingPid);
     }
@@ -525,7 +525,7 @@ public class BProcessManager {
         int reportedPid = init == null ? 0 : init.getInt("_VM_|_client_pid_", 0);
         record.pid = reportedPid > 0
                 ? reportedPid
-                : getPid(ProcessCore.getInstance().getContext(), StubManifest.getProcessName(record.vpid));
+                : getPid(ServiceCore.getInstance().getContext(), StubManifest.getProcessName(record.vpid));
         if (!attachClientL(record, client)) {
             record.kill();
             return false;
@@ -604,7 +604,7 @@ public class BProcessManager {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                     return;
                 }
-                Context context = ProcessCore.getInstance().getContext();
+                Context context = ServiceCore.getInstance().getContext();
                 if (context == null) {
                     return;
                 }
