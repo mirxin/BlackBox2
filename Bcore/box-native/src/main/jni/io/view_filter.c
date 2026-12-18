@@ -63,27 +63,36 @@ bool box_io_filter_fd_stat(int fd, struct stat *info) {
     if (info == NULL) {
         return false;
     }
+    const int saved_errno = errno;
     box_io_fd_stat_filter_t filter =
             atomic_load_explicit(&g_fd_stat_filter, memory_order_acquire);
-    return filter != NULL && filter(fd, info);
+    const bool filtered = filter != NULL && filter(fd, info);
+    errno = saved_errno;
+    return filtered;
 }
 
 bool box_io_filter_fd_statx(int fd, struct statx *info) {
     if (info == NULL) {
         return false;
     }
+    const int saved_errno = errno;
     box_io_fd_statx_filter_t filter =
             atomic_load_explicit(&g_fd_statx_filter, memory_order_acquire);
-    return filter != NULL && filter(fd, info);
+    const bool filtered = filter != NULL && filter(fd, info);
+    errno = saved_errno;
+    return filtered;
 }
 
 const char *box_io_filter_path_view(const char *path) {
     if (path == NULL) {
         return NULL;
     }
+    const int saved_errno = errno;
     box_io_path_view_filter_t filter =
             atomic_load_explicit(&g_path_view_filter, memory_order_acquire);
-    return filter != NULL ? filter(path) : NULL;
+    const char *view = filter != NULL ? filter(path) : NULL;
+    errno = saved_errno;
+    return view;
 }
 
 size_t box_io_filter_dirent_buffer(void *buffer, size_t length) {

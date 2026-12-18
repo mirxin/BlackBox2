@@ -50,6 +50,9 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
         BOX_EXEC_TRACE_LINE_LIMIT) {
         return;
     }
+    // 路径与日志行不在同一时刻使用，共用一份每线程缓冲，省一份 PATH_MAX 的静态
+    // TLS（§5.5：bionic 静态 TLS 从线程栈切）。
+    static _Thread_local char trace_buffer[PATH_MAX + 160];
     int trace_fd = atomic_load_explicit(&g_trace_fd, memory_order_acquire);
     if (trace_fd < 0) {
         const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
@@ -58,15 +61,14 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
         }
         // C: 旧实现是 thread_local char 数组，C 里用 _Thread_local，语义相同（vfork 子
         //    进程只有一个线程，栈上的线程局部量不会跨进程共享）。
-        static _Thread_local char trace_path[PATH_MAX];
         box_fixed_buffer_t path_writer;
-        box_fixed_buffer_init(&path_writer, trace_path, sizeof(trace_path));
+        box_fixed_buffer_init(&path_writer, trace_buffer, PATH_MAX);
         box_fixed_buffer_append(&path_writer, config->internal_prefix);
         box_fixed_buffer_append(&path_writer, "/exec_trace.log");
         if (!path_writer.ok) {
             return;
         }
-        trace_fd = sys_open(trace_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        trace_fd = sys_open(trace_buffer, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
         if (trace_fd < 0) {
             // 记住失败，别再 open
             atomic_store_explicit(&g_trace_fd, trace_fd, memory_order_release);
@@ -79,13 +81,17 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
             if (expected >= 0) {
                 sys_close(trace_fd);
                 trace_fd = expected;
+            } else {
+                // 另一个线程已经把「打开失败」记进全局；这次新开的 fd 必须关掉，
+                // 否则既泄漏 fd 又会绕过全局的失败标记继续写。
+                sys_close(trace_fd);
+                return;
             }
         }
     }
 
-    static _Thread_local char line[PATH_MAX + 160];
     box_fixed_buffer_t writer;
-    box_fixed_buffer_init(&writer, line, sizeof(line));
+    box_fixed_buffer_init(&writer, trace_buffer, sizeof(trace_buffer));
     char number[24];
 
     box_fixed_buffer_append(&writer, "pid=");
@@ -101,7 +107,7 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
     box_fixed_buffer_append_char(&writer, '\n');
 
     if (writer.ok && writer.length > 0) {
-        const ssize_t ignored = write(trace_fd, line, writer.length);
+        const ssize_t ignored = write(trace_fd, trace_buffer, writer.length);
         (void)ignored;
         atomic_fetch_add_explicit(&g_trace_lines, 1, memory_order_relaxed);
     }
@@ -140,7 +146,8 @@ static bool build_argv(const box_exec_file_info_t *info, const char *program,
         source[argc++] = *program_to_load;
     }
 
-    for (size_t i = 1; argv[i] != NULL; ++i) {
+    // argv[0] == NULL 时 Linux 视作空 argv：不能读 argv[1]（越界读）。
+    for (size_t i = 1; argv[0] != NULL && argv[i] != NULL; ++i) {
         if (argc + 2 >= BOX_EXEC_MAX_ARGV) {
             return false;
         }

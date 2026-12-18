@@ -428,38 +428,53 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
             // vpid 为 -1 时不下发，子进程按非虚拟进程处理。
             const int vpid = config != NULL ? config->vpid : BOX_PRELOAD_VPID_UNKNOWN;
             if (vpid >= 0) {
-                box_fixed_buffer_t writer;
-                box_fixed_buffer_init(&writer, s->box_vpid_entry, sizeof(s->box_vpid_entry));
-                box_fixed_buffer_append(&writer, BOX_PRELOAD_VPID_ENV_NAME);
-                box_fixed_buffer_append_char(&writer, '=');
-                box_fixed_buffer_append_decimal(&writer, vpid);
-                if (writer.ok) {
-                    final_env[env_count++] = s->box_vpid_entry;
+                if (env_count >= BOX_EXEC_ENV_CAPACITY) {
+                    overflow = true;
+                } else {
+                    box_fixed_buffer_t writer;
+                    box_fixed_buffer_init(&writer, s->box_vpid_entry,
+                                          sizeof(s->box_vpid_entry));
+                    box_fixed_buffer_append(&writer, BOX_PRELOAD_VPID_ENV_NAME);
+                    box_fixed_buffer_append_char(&writer, '=');
+                    box_fixed_buffer_append_decimal(&writer, vpid);
+                    if (writer.ok) {
+                        final_env[env_count++] = s->box_vpid_entry;
+                    }
                 }
             }
         }
     }
 
     if (!overflow && has_ld_library_path) {
-        box_fixed_buffer_t writer;
-        box_fixed_buffer_init(&writer, s->ld_library_entry, sizeof(s->ld_library_entry));
-        box_fixed_buffer_append(&writer, "LD_LIBRARY_PATH=");
-        box_fixed_buffer_append(&writer, ld_library_path);
-        if (writer.ok) {
-            final_env[env_count++] = s->ld_library_entry;
-        } else {
+        // 非 inject_guest 分支没有上面那条 +INJECTED_ENV_ENTRIES 的粗粒度检查：
+        // envp 本身接近上限时，这里必须逐条确认还有槽位（含结尾 NULL 那格）。
+        if (env_count >= BOX_EXEC_ENV_CAPACITY) {
             overflow = true;
+        } else {
+            box_fixed_buffer_t writer;
+            box_fixed_buffer_init(&writer, s->ld_library_entry, sizeof(s->ld_library_entry));
+            box_fixed_buffer_append(&writer, "LD_LIBRARY_PATH=");
+            box_fixed_buffer_append(&writer, ld_library_path);
+            if (writer.ok) {
+                final_env[env_count++] = s->ld_library_entry;
+            } else {
+                overflow = true;
+            }
         }
     }
     if (!overflow && has_ld_preload) {
-        box_fixed_buffer_t writer;
-        box_fixed_buffer_init(&writer, s->ld_preload_entry, sizeof(s->ld_preload_entry));
-        box_fixed_buffer_append(&writer, "LD_PRELOAD=");
-        box_fixed_buffer_append(&writer, ld_preload);
-        if (writer.ok) {
-            final_env[env_count++] = s->ld_preload_entry;
-        } else {
+        if (env_count >= BOX_EXEC_ENV_CAPACITY) {
             overflow = true;
+        } else {
+            box_fixed_buffer_t writer;
+            box_fixed_buffer_init(&writer, s->ld_preload_entry, sizeof(s->ld_preload_entry));
+            box_fixed_buffer_append(&writer, "LD_PRELOAD=");
+            box_fixed_buffer_append(&writer, ld_preload);
+            if (writer.ok) {
+                final_env[env_count++] = s->ld_preload_entry;
+            } else {
+                overflow = true;
+            }
         }
     }
 

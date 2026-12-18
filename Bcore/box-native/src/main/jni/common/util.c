@@ -1,5 +1,6 @@
 #include "common/util.h"
 
+#include <errno.h>
 #include <stdlib.h>
 
 void box_util_format_decimal(int value, char *out, size_t capacity) {
@@ -84,7 +85,10 @@ bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     char *out = (char *)buffer;
     size_t done = 0;
     while (done < count) {
-        const ssize_t n = sys_pread(fd, out + done, count - done, offset + (off_t)done);
+        ssize_t n;
+        do {
+            n = sys_pread(fd, out + done, count - done, offset + (off_t)done);
+        } while (n < 0 && errno == EINTR);
         if (n <= 0) {
             return false;
         }

@@ -1,5 +1,6 @@
 #include "io/io.h"
 
+#include <errno.h>
 #include <stdatomic.h>
 
 // C: 旧的 `std::atomic<Io::OpenPathFilter> g_open_path_filter{nullptr}` 换成
@@ -15,11 +16,14 @@ const char *box_io_filter_open_path(const char *path, int flags) {
     if (path == NULL) {
         return path;
     }
+    const int saved_errno = errno;
     box_io_open_path_filter_t filter =
             atomic_load_explicit(&g_open_path_filter, memory_order_acquire);
     if (filter == NULL) {
+        errno = saved_errno;
         return path;
     }
     const char *replaced = filter(path, flags);
+    errno = saved_errno;
     return replaced != NULL ? replaced : path;
 }

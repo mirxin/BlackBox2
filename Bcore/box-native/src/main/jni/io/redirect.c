@@ -1,5 +1,6 @@
 #include "io/io.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -81,24 +82,22 @@ static void publish_snapshot_locked(void) {
     atomic_store_explicit(&g_snapshot, snapshot, memory_order_release);
 }
 
-// 相对路径先解析成 guest 视角绝对路径；已是绝对路径时原样返回。
-static const char *resolve_absolute(const char *path, char *buffer) {
-    if (path[0] == '/') {
-        return path;
-    }
-    if (box_io_redirect_snapshot() == NULL) {
-        return NULL;
-    }
-    return box_io_resolve_at_path_into(AT_FDCWD, path, buffer, PATH_MAX) ? buffer : NULL;
-}
-
 // 命中写 out；未命中返回 NULL（相对路径仍归一成绝对路径）。
 static const char *redirect_path(char *out, size_t out_size, const char *path,
                                  const box_io_redirect_snapshot_t *config) {
-    static _Thread_local char g_resolved[PATH_MAX];
-    const char *absolute = resolve_absolute(path, g_resolved);
-    if (absolute == NULL) {
+    if (path == NULL || out == NULL || out_size == 0 || config == NULL) {
         return NULL;
+    }
+    const char *absolute = path;
+    char *resolved = NULL;
+    if (path[0] != '/') {
+        // resolve 结果只在本调用内有效：用环形槽而不是独立的 _Thread_local 大缓冲，
+        // 少占一份每线程的静态 TLS（bionic 的静态 TLS 是从线程栈里切的，见 §5.5）。
+        resolved = acquire_path_slot();
+        if (!box_io_resolve_at_path_into(AT_FDCWD, path, resolved, PATH_MAX)) {
+            return NULL;
+        }
+        absolute = resolved;
     }
 
     if (box_io_map_guest_path(absolute, config, out, out_size)) {
@@ -108,8 +107,8 @@ static const char *redirect_path(char *out, size_t out_size, const char *path,
     if (path[0] == '/') {
         return NULL;
     }
-    box_util_normalize_path_in_place(g_resolved);
-    return g_resolved;
+    box_util_normalize_path_in_place(resolved);
+    return resolved;
 }
 
 // 把 C 字符串写进配置缓冲：等价于旧实现的 `g_config_x = value`。
@@ -169,30 +168,46 @@ const char *box_io_apply_redirect(const char *path, box_buf_t *storage) {
     if (path == NULL || storage == NULL) {
         return path;
     }
+    const int saved_errno = errno;
     const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
     if (config == NULL) {
+        errno = saved_errno;
         return path;
     }
 
-    static _Thread_local char g_mapped[PATH_MAX];
-    const char *result = redirect_path(g_mapped, sizeof(g_mapped), path, config);
+    // 这里已经不是 vfork 安全路径（storage 自己会 malloc），槽位失败时退回原路径。
+    char *mapped = acquire_path_slot();
+    const char *result = redirect_path(mapped, PATH_MAX, path, config);
     if (result == NULL || strcmp(result, path) == 0) {
+        errno = saved_errno;
         return path;
     }
     // C: 旧的 storage.assign(result) 换成 reset + append；append 失败（OOM）时
-    //    box_buf_cstr 返回空串，std::string 版在同样情况下会抛异常终止进程。
+    //    必须退回原路径，绝不能把空串交给内核（否则 mount/unlink 之类会打错目标）。
     box_buf_reset(storage);
-    box_buf_append_cstr(storage, result);
-    return box_buf_cstr(storage);
+    if (!box_buf_append_cstr(storage, result)) {
+        errno = saved_errno;
+        return path;
+    }
+    const char *text = box_buf_cstr(storage);
+    if (text == NULL || text[0] == '\0') {
+        errno = saved_errno;
+        return path;
+    }
+    errno = saved_errno;
+    return text;
 }
 
 const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_size) {
     if (path == NULL || out == NULL || out_size == 0) {
         return path;
     }
+    // 路径映射是纯翻译，不该把内部 resolve/proc 读取的 errno 泄漏给调用方。
+    const int saved_errno = errno;
     out[0] = '\0';
     const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
     if (config == NULL) {
+        errno = saved_errno;
         return path;
     }
 
@@ -204,22 +219,26 @@ const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_s
     // `stat → libc stat → hooked_stat → libc stat → …` 的多层串联；每一层都会拿
     // 到上一层已经映射好的路径，全部命中这个短路。
     if (box_io_path_is_virtual_under(path, config)) {
+        errno = saved_errno;
         return path;
     }
 
     const char *result = redirect_path(out, out_size, path, config);
     if (result == NULL || strcmp(result, path) == 0) {
         out[0] = '\0';
+        errno = saved_errno;
         return path;
     }
     const size_t length = strlen(result);
     if (length >= out_size) {
         out[0] = '\0';
+        errno = saved_errno;
         return path;
     }
     if (result != out) {
         memmove(out, result, length + 1);
     }
+    errno = saved_errno;
     return out;
 }
 
@@ -240,14 +259,18 @@ const char *box_io_apply_redirect_buf(const char *path) {
     if (path == NULL) {
         return path;
     }
+    const int saved_errno = errno;
     // 先短路再占槽：重入帧（libc 内部再次回到 hooked_*）拿到的已经是虚拟路径，
     // 直接原样返回，不消耗槽位。见 BOX_IO_PATH_SLOTS 的注释。
     const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
     if (config != NULL && box_io_path_is_virtual_under(path, config)) {
+        errno = saved_errno;
         return path;
     }
     // 每次占新槽：filter 回调里再次进入 open 时外层路径不被覆盖。
-    return box_io_apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
+    const char *result = box_io_apply_redirect_into(path, acquire_path_slot(), PATH_MAX);
+    errno = saved_errno;
+    return result;
 }
 
 box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathname) {
@@ -255,6 +278,7 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
     at.dirfd = dirfd;
     at.original = pathname;
     at.mapped = NULL;
+    const int saved_errno = errno;
     if (pathname == NULL) {
         return at;
     }
@@ -271,6 +295,7 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
     char *mapped = acquire_path_slot();
 
     if (!box_io_resolve_at_path_into(dirfd, pathname, full, PATH_MAX)) {
+        errno = saved_errno;
         return at;
     }
 
@@ -282,6 +307,7 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
         at.mapped = full;
         at.dirfd = AT_FDCWD;
     }
+    errno = saved_errno;
     return at;
 }
 

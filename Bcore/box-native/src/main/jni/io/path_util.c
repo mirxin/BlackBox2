@@ -150,27 +150,28 @@ int box_io_open_flags_from_fopen_mode(const char *mode) {
 }
 
 char *box_io_fallback_realpath(const char *path, char *resolved) {
-    if (path == NULL) {
-        errno = EINVAL;
+    if (path == NULL || path[0] == '\0') {
+        errno = path == NULL ? EINVAL : ENOENT;
         return NULL;
     }
 
-    static _Thread_local char g_absolute[PATH_MAX];
-    char *absolute = g_absolute;
+    // cwd 读进 real 后不再需要；拼绝对路径时直接复用它当输出缓冲，少一份
+    // PATH_MAX 的静态 TLS（§5.5）。
+    char *absolute = g_resolve_scratch.real;
     if (path[0] == '/') {
-        if (strlen(path) >= sizeof(g_absolute)) {
+        if (strlen(path) >= PATH_MAX) {
             errno = ENAMETOOLONG;
             return NULL;
         }
-        copy_string(absolute, sizeof(g_absolute), path);
+        copy_string(absolute, PATH_MAX, path);
     } else {
-        if (sys_getcwd(g_resolve_scratch.real, PATH_MAX) == NULL) {
+        if (sys_getcwd(absolute, PATH_MAX) == NULL) {
             return NULL;
         }
-        if (!reverse_base_into(g_resolve_scratch.real, g_resolve_scratch.base, PATH_MAX)) {
+        if (!reverse_base_into(absolute, g_resolve_scratch.base, PATH_MAX)) {
             return NULL;
         }
-        if (!join_path(g_resolve_scratch.base, path, absolute, sizeof(g_absolute))) {
+        if (!join_path(g_resolve_scratch.base, path, absolute, PATH_MAX)) {
             return NULL;
         }
     }

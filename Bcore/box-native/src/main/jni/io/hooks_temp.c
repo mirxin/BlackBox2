@@ -52,6 +52,12 @@ static void box_io_template_path_init(box_io_template_path_t *path, char *path_t
     }
 
     const size_t length = strnlen(path_template, PATH_MAX);
+    if (length >= PATH_MAX) {
+        // 超长模板 libc 也只会 ENAMETOOLONG；这里不占 scratch、不做任何改写。
+        path->tail = 0;
+        path->placeholders = 0;
+        return;
+    }
     size_t suffix = suffix_length > 0 ? (size_t)suffix_length : 0;
     if (suffix > length) {
         suffix = 0;
@@ -109,6 +115,9 @@ static void box_io_template_path_commit(const box_io_template_path_t *path) {
     }
     const size_t original_length = strnlen(path->original, PATH_MAX);
     const size_t mapped_length = strnlen(path->buffer, PATH_MAX);
+    if (original_length >= PATH_MAX || mapped_length >= PATH_MAX) {
+        return;
+    }
     if (path->tail > original_length || path->tail > mapped_length) {
         return;
     }
