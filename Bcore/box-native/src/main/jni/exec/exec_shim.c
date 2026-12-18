@@ -129,6 +129,9 @@ static bool extract_zip_entry(int apk, uint32_t local_offset, uint16_t method, u
         size_t written = 0;
         while (written < chunk) {
             const ssize_t count = write(out, buffer + written, chunk - written);
+            if (count < 0 && errno == EINTR) {
+                continue;
+            }
             if (count <= 0) {
                 ok = false;
                 break;
@@ -273,7 +276,10 @@ static bool current_package_name(char *out, size_t capacity) {
         return false;
     }
     char buffer[256];
-    const ssize_t count = sys_read(fd, buffer, sizeof(buffer) - 1);
+    ssize_t count;
+    do {
+        count = sys_read(fd, buffer, sizeof(buffer) - 1);
+    } while (count < 0 && errno == EINTR);
     sys_close(fd);
     if (count <= 0) {
         return false;

@@ -164,6 +164,32 @@ void box_io_refresh_redirect_snapshot(void) {
     pthread_mutex_unlock(&g_config_mutex);
 }
 
+void box_io_configure_redirect(const box_io_redirect_config_t *config) {
+    if (config == NULL) {
+        return;
+    }
+    // 整组字段在同一次加锁内写入、只发布一个快照：逐个 setter 会让并发进 hook 的
+    // 线程看到「internal_prefix 已生效、host_package 还没到」的半成品配置。
+    pthread_mutex_lock(&g_config_mutex);
+    if (config->user_id >= 0) {
+        g_config_user_id = config->user_id;
+    }
+    if (config->vpid >= 0) {
+        g_config_vpid = config->vpid;
+    }
+    if (config->internal_prefix != NULL && config->internal_prefix[0] != '\0') {
+        assign_config(&g_config_internal, config->internal_prefix);
+    }
+    if (config->external_prefix != NULL && config->external_prefix[0] != '\0') {
+        assign_config(&g_config_external, config->external_prefix);
+    }
+    if (config->host_package != NULL && config->host_package[0] != '\0') {
+        assign_config(&g_config_host, config->host_package);
+    }
+    publish_snapshot_locked();
+    pthread_mutex_unlock(&g_config_mutex);
+}
+
 const char *box_io_apply_redirect(const char *path, box_buf_t *storage) {
     if (path == NULL || storage == NULL) {
         return path;
@@ -253,6 +279,20 @@ const char *box_io_reverse_redirect_into(const char *path, char *out, size_t out
         return NULL;
     }
     return box_io_reverse_map_path(path, config, out, out_size);
+}
+
+char *box_io_scratch_path_slot(void) {
+    return acquire_path_slot();
+}
+
+const char *box_io_reverse_redirect_buf(const char *path) {
+    if (path == NULL) {
+        return NULL;
+    }
+    const int saved_errno = errno;
+    const char *result = box_io_reverse_redirect_into(path, acquire_path_slot(), PATH_MAX);
+    errno = saved_errno;
+    return result;
 }
 
 const char *box_io_apply_redirect_buf(const char *path) {

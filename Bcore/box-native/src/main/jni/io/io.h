@@ -246,6 +246,20 @@ typedef struct box_io_redirect_snapshot {
 const box_io_redirect_snapshot_t *box_io_redirect_snapshot(void);
 void box_io_refresh_redirect_snapshot(void);
 
+// 一次性提交整组重定向配置（同一把锁、只发布一次快照）。
+// user_id/vpid < 0、字符串为 NULL 或空串表示该项保持当前值不变。
+// 逐个 setter 会发布半成品快照：internal_prefix 已生效而 host_package 还没到时，
+// 宿主自己的 /data/data/<host> 会被错误地映射进虚拟树。
+typedef struct box_io_redirect_config {
+    int user_id;
+    int vpid;
+    const char *internal_prefix;
+    const char *external_prefix;
+    const char *host_package;
+} box_io_redirect_config_t;
+
+void box_io_configure_redirect(const box_io_redirect_config_t *config);
+
 // 命中写 storage 并返回其内容。会 malloc，**不能在 vfork 子进程里用**。
 const char *box_io_apply_redirect(const char *path, box_buf_t *storage);
 
@@ -266,6 +280,10 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
 
 const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_size);
 const char *box_io_reverse_redirect_into(const char *path, char *out, size_t out_size);
+// 反向映射到线程局部路径槽（vfork 安全）。不在虚拟根下或超长返回 NULL。
+const char *box_io_reverse_redirect_buf(const char *path);
+// 取一个线程局部 PATH_MAX 槽给 io hook 当临时缓冲，减少独立的静态 TLS（§5.5）。
+char *box_io_scratch_path_slot(void);
 bool box_io_is_virtual_path(const char *path);
 
 // guest → 真实路径映射（纯函数）。与 PathRedirect.java 一一对应，必须同步修改。

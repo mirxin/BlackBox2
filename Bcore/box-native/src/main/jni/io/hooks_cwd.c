@@ -15,10 +15,9 @@ static char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
         return NULL;
     }
 
-    // C: 旧的 thread_local char reversed[PATH_MAX] 换成 _Thread_local 静态对象。
-    static _Thread_local char g_reversed[PATH_MAX];
-    char *reversed = g_reversed;
-    if (!box_io_reverse_redirect_into(raw, reversed, sizeof(g_reversed))) {
+    // 反向结果只在本函数内用，直接借 PathArena 槽，少一份每线程 PATH_MAX TLS。
+    const char *reversed = box_io_reverse_redirect_buf(raw);
+    if (reversed == NULL) {
         return raw;
     }
 

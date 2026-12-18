@@ -129,22 +129,15 @@ static void apply_remote_config(const box_link_remote_config_t *config) {
     }
     // io 重定向的配置项各自判一遍：服务端可能只填了其中一部分（例如还没解析出包名的
     // 早期阶段），空字段不能覆盖已有的好值。
-    if (config->user_id >= 0) {
-        box_io_set_redirect_user_id(config->user_id);
-    }
-    if (config->vpid >= 0) {
-        box_io_set_vpid(config->vpid);
-    }
-    if (config->internal_prefix[0] != '\0') {
-        box_io_set_internal_directory_prefix(config->internal_prefix);
-    }
-    if (config->external_prefix[0] != '\0') {
-        box_io_set_external_directory_prefix(config->external_prefix);
-    }
-    if (config->host_package[0] != '\0') {
-        box_io_set_host_package_name(config->host_package);
-    }
-    box_io_refresh_redirect_snapshot();
+    // 一次性提交、只发布一个快照，避免并发 hook 看到半成品配置。
+    const box_io_redirect_config_t redirect = {
+            .user_id = config->user_id,
+            .vpid = config->vpid,
+            .internal_prefix = config->internal_prefix,
+            .external_prefix = config->external_prefix,
+            .host_package = config->host_package,
+    };
+    box_io_configure_redirect(&redirect);
 }
 
 // 数据面请求：把载荷写进共享内存，socket 上只发一个引用。

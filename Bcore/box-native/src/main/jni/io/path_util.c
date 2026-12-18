@@ -86,8 +86,17 @@ bool box_io_resolve_at_path_into(int dirfd, const char *pathname, char *out,
             return false;
         }
     } else {
+        if (dirfd < 0) {
+            errno = EBADF;
+            return false;
+        }
+        // 不经 snprintf：这个函数会从 vfork 子进程里的 execve hook 走到，只做手工拼接。
         char proc[64];
-        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", dirfd);
+        static const char g_fd_proc_prefix[] = "/proc/self/fd/";
+        const size_t prefix_length = sizeof(g_fd_proc_prefix) - 1;
+        memcpy(proc, g_fd_proc_prefix, prefix_length);
+        box_util_format_decimal(dirfd, proc + prefix_length,
+                                sizeof(proc) - prefix_length);
         const ssize_t length = sys_readlink(proc, real, PATH_MAX - 1);
         if (length <= 0 || (size_t)length >= PATH_MAX) {
             return false;

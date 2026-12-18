@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "common/syscall_util.h"
@@ -95,7 +96,8 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
     char number[24];
 
     box_fixed_buffer_append(&writer, "pid=");
-    box_util_format_decimal((int)getpid(), number, sizeof(number));
+    // vfork 子进程里只走裸 syscall，不碰 libc 包装（write/getpid 可能在别处被 hook 或取锁）。
+    box_util_format_decimal((int)syscall(SYS_getpid), number, sizeof(number));
     box_fixed_buffer_append(&writer, number);
     box_fixed_buffer_append(&writer, " stage=");
     box_fixed_buffer_append(&writer, stage);
@@ -107,7 +109,8 @@ static void trace_exec_failure(const char *stage, int error, const char *path) {
     box_fixed_buffer_append_char(&writer, '\n');
 
     if (writer.ok && writer.length > 0) {
-        const ssize_t ignored = write(trace_fd, trace_buffer, writer.length);
+        const long ignored =
+                syscall(SYS_write, trace_fd, trace_buffer, (long)writer.length);
         (void)ignored;
         atomic_fetch_add_explicit(&g_trace_lines, 1, memory_order_relaxed);
     }

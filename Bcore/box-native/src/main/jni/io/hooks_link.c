@@ -17,11 +17,8 @@ static ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
         return n;
     }
 
-    // C: 旧的两个 thread_local 数组换成 _Thread_local 静态对象。
-    static _Thread_local char g_target[PATH_MAX];
-    static _Thread_local char g_reversed[PATH_MAX];
-    char *target = g_target;
-    char *reversed = g_reversed;
+    // 目标串与反向串都只在本次调用内有效：借 PathArena 槽，少两份 PATH_MAX TLS。
+    char *target = box_io_scratch_path_slot();
     memcpy(target, buf, (size_t)n);
     target[n] = '\0';
 
@@ -34,7 +31,8 @@ static ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
         return (ssize_t)view_copied;
     }
 
-    if (!box_io_reverse_redirect_into(target, reversed, sizeof(g_reversed))) {
+    const char *reversed = box_io_reverse_redirect_buf(target);
+    if (reversed == NULL) {
         return n;
     }
 

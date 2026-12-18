@@ -1,4 +1,5 @@
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -12,6 +13,14 @@
 
 // C: 旧实现是 constexpr size_t kMaxLoadSegments；C 里用宏（数组长度需为编译期常量）。
 #define BOX_EXEC_MAX_LOAD_SEGMENTS 16
+
+static ssize_t pread_retry(int fd, void *buffer, size_t count, off_t offset) {
+    ssize_t result;
+    do {
+        result = sys_pread(fd, buffer, count, offset);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
 
 static void copy_cstr_truncated(const char *source, size_t length, char *destination,
                                 size_t capacity) {
@@ -36,7 +45,7 @@ static size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capac
     uint64_t cursor = offset;
     char chunk[256];
     while (written + 1 < capacity) {
-        const ssize_t n = sys_pread(fd, chunk, sizeof(chunk), (off_t)cursor);
+        const ssize_t n = pread_retry(fd, chunk, sizeof(chunk), (off_t)cursor);
         if (n <= 0) {
             break;
         }
@@ -71,7 +80,7 @@ void box_exec_inspect_exec_file(const char *path, box_exec_file_info_t *info) {
     }
 
     char buffer[256];
-    const ssize_t n = sys_pread(fd, buffer, sizeof(buffer) - 1, 0);
+    const ssize_t n = pread_retry(fd, buffer, sizeof(buffer) - 1, 0);
     sys_close(fd);
     if (n < 4) {
         return;
@@ -124,7 +133,7 @@ bool box_exec_is_elf_file_fast(const char *path) {
         return false;
     }
     unsigned char magic[4];
-    const ssize_t n = sys_pread(fd, magic, sizeof(magic), 0);
+    const ssize_t n = pread_retry(fd, magic, sizeof(magic), 0);
     sys_close(fd);
     return n == (ssize_t)sizeof(magic) && magic[0] == 0x7f && magic[1] == 'E' &&
            magic[2] == 'L' && magic[3] == 'F';
