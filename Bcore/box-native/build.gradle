@@ -97,7 +97,6 @@ dependencies {
     // -----------------------------------------------------------------------
     implementation 'com.bytedance:bytehook:1.1.2'          // prefab: bytehook::bytehook
     implementation 'com.bytedance.android:shadowhook:2.0.1' // prefab: shadowhook::shadowhook
-    // LSPlt 2.1 是最后一版（2023-03，之后未再发布）。它的 AAR 只带 prefab（没有 jni/），
-    // 因此不需要在 app/build.gradle 的 pickFirsts 里登记 liblsplt.so。
-    implementation 'org.lsposed.lsplt:lsplt:2.1'          // prefab: lsplt::lsplt
+    // LSPlt 2.1 源码已 vendored 到 src/main/jni/lsplt/（原地 mprotect 写 GOT，不再
+    // mremap file mapping），不再依赖 AAR。
 }

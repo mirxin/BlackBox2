@@ -250,6 +250,18 @@ bool box_hook_install_request(const box_hook_install_t *request) {
     return install_inline_leg(request);
 }
 
+void box_hook_batch_begin(void) {
+#if BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_LSPLT
+    box_hook_lsplt_batch_begin();
+#endif
+}
+
+void box_hook_batch_end(void) {
+#if BOX_HOOK_PLT_FRAMEWORK == BOX_HOOK_PLT_LSPLT
+    box_hook_lsplt_batch_end();
+#endif
+}
+
 void *box_hook_slot_get(const box_hook_slot_t *slot) {
     return atomic_load_explicit(&slot->fn, memory_order_acquire);
 }

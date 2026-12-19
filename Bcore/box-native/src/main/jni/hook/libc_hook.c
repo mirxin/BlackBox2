@@ -116,6 +116,7 @@ size_t box_hook_installer_install(box_hook_installer_t *installer,
     if (!box_hook_installer_valid(installer) || specs == NULL) {
         return 0;
     }
+    box_hook_batch_begin();
     size_t installed_now = 0;
     for (size_t i = 0; i < count; ++i) {
         void *address = installer_resolve(installer, specs[i].symbol);
@@ -123,5 +124,6 @@ size_t box_hook_installer_install(box_hook_installer_t *installer,
             ++installed_now;
         }
     }
+    box_hook_batch_end();
     return installed_now;
 }

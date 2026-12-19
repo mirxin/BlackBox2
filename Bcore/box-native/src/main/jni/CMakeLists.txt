@@ -98,6 +98,18 @@ add_library(vmcore SHARED
         ${VM_LSPLANT_BRIDGE_SOURCES}
 )
 
+# LSPlt 2.1 源码 vendored 到 jni/lsplt/：上游 CommitHook 会 mremap 被 hook 的
+# file mapping 到 backup 地址，破坏 /proc/self/maps 布局（访客 libc 完整性校验算错
+# load bias 后读 PROT_NONE 页），且与 ART JIT 线程并发时存在竞态。这里改用原地
+# mprotect 写 GOT 槽，不再搬移任何 mapping。
+add_library(box_lsplt STATIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/lsplt/lsplt.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/lsplt/elf_util.cc
+)
+target_include_directories(box_lsplt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/lsplt)
+target_compile_definitions(box_lsplt PRIVATE _GNU_SOURCE)
+target_link_libraries(box_lsplt PRIVATE log)
+
 # lsplt 桥接单独 STATIC，避免给 vmpreload 开 C++ 语义。
 add_library(box_lsplt_bridge STATIC ${VM_LSPLT_BRIDGE_SOURCE})
 target_include_directories(box_lsplt_bridge PRIVATE
@@ -105,7 +117,7 @@ target_include_directories(box_lsplt_bridge PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_compile_definitions(box_lsplt_bridge PRIVATE _GNU_SOURCE)
-target_link_libraries(box_lsplt_bridge PRIVATE lsplt::lsplt)
+target_link_libraries(box_lsplt_bridge PRIVATE box_lsplt)
 
 target_include_directories(vmpreload PRIVATE
         ${CMAKE_SOURCE_DIR}/../../../Dobby-latest/include
@@ -130,7 +142,6 @@ find_package(lsplant REQUIRED CONFIG)
 find_package(xz REQUIRED CONFIG)
 find_package(shadowhook REQUIRED CONFIG)
 find_package(bytehook REQUIRED CONFIG)
-find_package(lsplt REQUIRED CONFIG)
 
 target_link_libraries(vmpreload
         PRIVATE
@@ -140,7 +151,6 @@ target_link_libraries(vmpreload
         dobby
         shadowhook::shadowhook
         bytehook::bytehook
-        # lsplt::lsplt # ?
         ${log-lib}
 )
 

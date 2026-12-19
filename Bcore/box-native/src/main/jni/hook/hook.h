@@ -39,7 +39,7 @@ typedef enum box_hook_inline_outcome {
 
 // kDobby 需 12/16 字节补丁空间；kShadowhook 只写 4 字节但对短函数更安全，island 池有限。
 #define BOX_HOOK_INLINE_FRAMEWORK BOX_HOOK_INLINE_DOBBY
-#define BOX_HOOK_PLT_FRAMEWORK BOX_HOOK_PLT_BYTEHOOK
+#define BOX_HOOK_PLT_FRAMEWORK BOX_HOOK_PLT_LSPLT
 
 
 // true = 所有已加载 ELF 的 GOT 都改；false = 只改访客 so 的（按 caller 过滤）。
@@ -134,6 +134,11 @@ void box_hook_log_config(void);
 
 // true = 入口已被拦住（不代表原始实现已交付）。可并发调用。
 bool box_hook_install_request(const box_hook_install_t *request);
+
+// 批量安装边界。安装器（box_hook_installer_install）批量登记时调用，避免每个符号都
+// 触发一次全量 maps 扫描 + CommitHook（LSPlt 下会卡住几秒）。
+void box_hook_batch_begin(void);
+void box_hook_batch_end(void);
 
 // 安装器。
 void box_hook_installer_init(box_hook_installer_t *installer, const char *library);

@@ -36,6 +36,9 @@ size_t box_hook_bytehook_install(const box_hook_install_t *request, bool *regist
 /* Lsplt [plt/got] */
 bool box_hook_lsplt_prepare(void);
 bool box_hook_lsplt_install(const box_hook_install_t *request, bool *registered);
+// 一批安装开始/结束。批量路径内不逐条 CommitHook，结束时统一提交一次。
+void box_hook_lsplt_batch_begin(void);
+void box_hook_lsplt_batch_end(void);
 
 #ifdef __cplusplus
 }
