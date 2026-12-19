@@ -12,31 +12,31 @@
 
 ## 关键内容
 
-### Gradle 模块清单（`settings.gradle` 的 10 个 include）
+### Gradle 模块清单（宿主 + 独立插件工程）
 
-`settings.gradle` 共 10 行 `include`：7 个核心模块 + 3 个插件模块。
+宿主工程 `settings.gradle` 只 include 核心模块：
+`:Bcore`、`:Bcore:android-mirror`、`:Bcore:lib-lsplant`、`:Bcore:box-share`、
+`:Bcore:box-client`、`:Bcore:box-server`、`:Bcore:box-native`、`:app`。
 
-| Gradle 路径 | 源码目录 | 说明 |
+**插件已独立为 `box-plugins/` 工程**，有自己的 `build.gradle`、`settings.gradle`、
+`gradle.properties`、`gradlew`、`gradle/plugin-common.gradle`、`gradle/package-plugin.gradle`。
+它把宿主库模块按源码 include 进来（`projectDir` 指回 `../Bcore/...`，模块路径仍保持
+`:Bcore:box-share` 等），因此插件里的 `compileOnly project(':Bcore:xxx')` 不变：
+
+| box-plugins 内 Gradle 路径 | 源码目录 | 说明 |
 |---|---|---|
-| `:Bcore` | `Bcore/` | 框架门面 + 服务端 |
-| `:Bcore:android-mirror` | `Bcore/android-mirror/` | 隐藏 API 镜像 |
-| `:Bcore:lib-lsplant` | `Bcore/lib-lsplant/` | LSPlant AAR 封装 |
-| `:Bcore:box-share` | `Bcore/box-share/` | 共享实体 / AIDL |
-| `:Bcore:box-client` | `Bcore/box-client/` | 访客侧 Hook 主体 |
-| `:Bcore:box-native` | `Bcore/box-native/` | native `.so` |
-| `:app` | `app/` | 宿主 App |
-| `:plugin-kirito` | `plugins/plugin-kirito/` | 插件（含 native） |
-| `:plugin-boxdebug` | `plugins/plugin-boxdebug/` | 插件（纯 Java） |
-| `:plugin-example` | `plugins/plugin-example/` | 插件模板 |
+| `:plugin-kirito` | `box-plugins/plugin-kirito/` | 插件（含 native） |
+| `:plugin-boxdebug` | `box-plugins/plugin-boxdebug/` | 插件（纯 Java） |
+| `:plugin-example` | `box-plugins/plugin-example/` | 插件模板 |
+| `:plugin-xposed` | `box-plugins/plugin-xposed/` | 插件（Xposed API） |
+| `:plugin-cfxf` | `box-plugins/plugin-cfxf/` | 插件（碰撞体读取） |
+| `:plugin-mc` | `box-plugins/plugin-mc/` | 插件（TexInject 移植） |
 
-> **插件是 FLAT 路径，不是嵌套路径。** `settings.gradle:22-24`：
-> `project(':plugin-kirito').projectDir = new File(settingsDir, 'plugins/plugin-kirito')`
-> （其余两个同理）。源码在 `plugins/plugin-x/`，但 Gradle 路径保持平铺 `:plugin-x`，
-> 所以命令行 / 文档一律写 `./gradlew :plugin-kirito:packagePlugin`，
-> **不要**写 `:plugins:plugin-kirito`（`AGENTS_MEMORY.md` §1）。
-> 新增插件必须同时补 `include` 与 `projectDir` 两行，只写 `include` 会让 Gradle 去仓库根找
-> `plugin-xxx/` 并报 `project directory does not exist`。
-> `rootProject.name = "BlackBox"`（`settings.gradle:43`）。
+> 插件目录在 `box-plugins/` 下，但**插件工程的 Gradle 路径仍是扁平的 `:plugin-x`**（不是
+> `:plugins:plugin-x`）。构建插件要在 `box-plugins/` 目录执行它自己的 wrapper：
+> `cd box-plugins && ./gradlew :plugin-kirito:packagePlugin`。
+> 新增插件需要同时改 `box-plugins/settings.gradle` 的 `include` 与 `projectDir` 两行。
+> 宿主 `rootProject.name = "BlackBox"`，插件工程 `rootProject.name = "box-plugins"`。
 
 ### 根 `build.gradle` 关键版本
 
@@ -141,7 +141,7 @@ AGP 会把 prefab 那一份复制进 `library_jni`，于是与 AAR 自带 `jni/`
 |---|---|---|
 | `:app` | **宿主 APK** | `applicationId xin.micro.blackboxa64`，内含库模块 dex / resources / `.so`；release 跑 R8 |
 | `:Bcore` / `:box-*` / `:android-mirror` / `:lib-lsplant` | AAR（库模块） | `com.android.library`，不打成独立 APK |
-| `:plugin-*` | **zip，不是 APK** | `./gradlew :plugin-kirito:packagePlugin` → `plugins/plugin-kirito/build/outputs/plugin/kirito.zip`，含 `boxplugin.json` + `classes.dex` + `lib/arm64-v8a/*.so`（有 native 时）；公共脚本见 [`gradle/plugin-common.gradle`](../../../gradle/plugin-common.gradle) |
+| `:plugin-*`（在 `box-plugins/` 工程内） | **zip，不是 APK** | `cd box-plugins && ./gradlew :plugin-kirito:packagePlugin` → `box-plugins/plugin-kirito/build/outputs/plugin/kirito.zip`，含 `boxplugin.json` + `classes.dex` + `lib/arm64-v8a/*.so`（有 native 时）；公共脚本见 [`box-plugins/gradle/plugin-common.gradle`](../../../box-plugins/gradle/plugin-common.gradle) |
 
 > 插件三条不能破的约定（`AGENTS_MEMORY.md` §2.1）：① 依赖只能用 `compileOnly`
 > 引 `:Bcore:box-share` / `:Bcore:box-client` / `:Bcore:box-native`；② 不能开混淆（debug/release
@@ -189,7 +189,7 @@ native 全量重编（`AGENTS_MEMORY.md` §2.2）。
 | [./03-process-model.md](./03-process-model.md) | 进程模型 |
 | [../10-modules/README.md](../10-modules/README.md) | 逐 Gradle 模块代码地图 |
 | [../50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) | 改代码前的硬规则 |
-| [../../../gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | 插件公共构建脚本（compileOnly / zip / 无混淆） |
+| [../../../box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle) | 插件公共构建脚本（compileOnly / zip / 无混淆） |
 | [../../../settings.gradle](../../../settings.gradle) | 10 个 include + 插件 FLAT 路径 + 仓库解析 |
 | [../../../build.gradle](../../../build.gradle) | 根版本常量 `ext` |
 | [../../../gradle.properties](../../../gradle.properties) | 构建性能开关 |

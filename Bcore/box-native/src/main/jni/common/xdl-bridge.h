@@ -22,7 +22,7 @@ extern "C" {
 //
 // 唯一豁免：`Bcore/box-native/src/main/jni/crc/crc_svcbridge.c` 这类**自己按文件解析
 // ELF** 的模块不需要 xDL 的符号查找（它们要的是段表，不是符号），但它们的「枚举已加载
-// 模块」仍然走 box_xdl_iterate。插件（`plugins/plugin-xposed`）另编一份 xDL 是因为
+// 模块」仍然走 box_xdl_iterate。插件（`box-plugins/plugin-xposed`）另编一份 xDL 是因为
 // `System.load(绝对路径)` 给它建的是独立命名空间 —— 它调不到本库的 box_xdl_*。
 //
 // 为什么必须有这一层（真机踩过的两条）：

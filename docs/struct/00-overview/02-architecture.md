@@ -73,7 +73,7 @@ BlackBox 的架构可以横切为「Gradle 模块依赖」与「运行平面」�
 | `box-client` | `project(':Bcore:android-mirror')`、`project(':Bcore:box-share')`、`project(':Bcore:box-native')`（`Bcore/box-client/build.gradle:44-46`；`box-xposed` 依赖已删） |
 | `box-share` | `project(':Bcore:android-mirror')`（`Bcore/box-share/build.gradle:37`） |
 | `box-native` | `project(':Bcore:lib-lsplant')`、bytehook / shadowhook / dexkit / xz 的 Maven prefab 依赖 |
-| `plugin-*` | `compileOnly project(':Bcore:box-share')`、`compileOnly project(':Bcore:box-client')`、`compileOnly project(':Bcore:box-native')`（`gradle/plugin-common.gradle` 的 `dependencies`） |
+| `plugin-*` | `compileOnly project(':Bcore:box-share')`、`compileOnly project(':Bcore:box-client')`、`compileOnly project(':Bcore:box-native')`（`box-plugins/gradle/plugin-common.gradle` 的 `dependencies`） |
 
 > 这张表与 [`Bcore/module.md`](../../../Bcore/module.md) 开头的「`core<-client<-share`」**理想分层方向**
 > 不是一回事：那是当年设想的依赖方向，且文件里已注明「此处文档过时 待更新」并以

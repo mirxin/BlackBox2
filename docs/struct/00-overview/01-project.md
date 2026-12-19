@@ -55,7 +55,7 @@ BlackBox（黑盒）是一款 **Android 应用虚拟化 / 多开引擎**，Virtu
   见 [`DEVELOPER.md`](../../../DEVELOPER.md)）。
 - **反检测**：`Bcore/box-native/src/main/jni/hide/`（maps / phdr 视图伪装）、`crc/`（完整性校验对抗）、
   `syscall/`（`svc #0` 观察点）。
-- **插件体系**：`plugins/plugin-kirito` / `plugin-boxdebug` / `plugin-example`，插件产物是 zip 不是 APK，
+- **插件体系**：`box-plugins/plugin-kirito` / `plugin-boxdebug` / `plugin-example`，插件产物是 zip 不是 APK，
   `compileOnly` 依赖 `box-client` / `box-native`（详见 [04-build-and-deps.md](./04-build-and-deps.md)）。
 
 ## 硬约束 / 陷阱

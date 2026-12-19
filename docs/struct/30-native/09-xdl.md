@@ -25,7 +25,7 @@ W linker: library "/apex/com.android.art/lib64/libart.so" ...
 
 插件自己的 so 更极端：`System.load(绝对路径)` 会给它建**独立命名空间**，连宿主的
 `libvmcore.so` 都不在里面。所以插件要用 xDL 时必须**把 xDL 编进自己的 so**
-（`plugins/plugin-xposed/src/main/cpp/CMakeLists.txt` 就是这么做的，与
+（`box-plugins/plugin-xposed/src/main/cpp/CMakeLists.txt` 就是这么做的，与
 `plugin-kirito` 直接编入 Dobby 同理）。
 
 ### 2. hidden 符号不在 `.dynsym`
@@ -138,7 +138,7 @@ target_include_directories(box_xdl PUBLIC ${XDL_SOURCE_DIR} ${XDL_SOURCE_DIR}/in
 编成 **STATIC** 后链进 `vmpreload` 与 `vmcore` 两个 target。`common/` 是 glob 收集的，
 `xdl-bridge.c` 放进去就自动参与编译。
 
-### 插件（`plugins/plugin-xposed/src/main/cpp/CMakeLists.txt`）
+### 插件（`box-plugins/plugin-xposed/src/main/cpp/CMakeLists.txt`）
 
 插件有**独立命名空间**，必须自己编一份：
 

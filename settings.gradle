@@ -14,21 +14,8 @@ include ':Bcore:box-client'
 include ':Bcore:box-native'
 include ':app'
 
-// Plugins —— 源码统一放在 plugins/ 下，Gradle 路径仍保持平铺（:plugin-kirito），
-// 这样命令行/文档里不用写 :plugins:plugin-kirito。
-include ':plugin-kirito'
-include ':plugin-boxdebug'
-include ':plugin-example'
-include ':plugin-xposed'
-include ':plugin-cfxf'
-include ':plugin-mc'
-
-project(':plugin-kirito').projectDir = new File(settingsDir, 'plugins/plugin-kirito')
-project(':plugin-boxdebug').projectDir = new File(settingsDir, 'plugins/plugin-boxdebug')
-project(':plugin-example').projectDir = new File(settingsDir, 'plugins/plugin-example')
-project(':plugin-xposed').projectDir = new File(settingsDir, 'plugins/plugin-xposed')
-project(':plugin-cfxf').projectDir = new File(settingsDir, 'plugins/plugin-cfxf')
-project(':plugin-mc').projectDir = new File(settingsDir, 'plugins/plugin-mc')
+// 插件已独立为 box-plugins/ 工程（有自己的 build.gradle / settings.gradle /
+// gradle.properties / gradlew）。本宿主工程不再 include 任何 :plugin-* 模块。
 
 dependencyResolutionManagement {
     // PREFER_SETTINGS：以这里的仓库为准，project 里若还残留 repositories{}

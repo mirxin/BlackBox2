@@ -81,7 +81,7 @@ dependencies {
     // 它同时带来 Java 类（org.luckypray.dexkit.*）和原生库 jni/<abi>/libdexkit.so。
     // box-native 是 box-client 的依赖，所以两者都会被打进宿主 APK。
     //
-    // 这里必须是 api 而不是 implementation：插件模块（plugins/plugin-*）用
+    // 这里必须是 api 而不是 implementation：插件模块（box-plugins/plugin-*）用
     // compileOnly project(':Bcore:box-native') 编译，需要在它自己的编译类路径上
     // 看到 org.luckypray.dexkit.*，否则插件里没法 import DexKit 的类型。
     api('org.luckypray:dexkit:2.2.0') {

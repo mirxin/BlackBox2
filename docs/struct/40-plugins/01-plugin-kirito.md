@@ -12,10 +12,10 @@
 
 ## 职责 / 定位
 
-- **id**：`kirito`（见 `plugins/plugin-kirito/src/main/plugin/boxplugin.json` 的 `"id": "kirito"`）。
+- **id**：`kirito`（见 `box-plugins/plugin-kirito/src/main/plugin/boxplugin.json` 的 `"id": "kirito"`）。
 - **Gradle 路径**：`:plugin-kirito`（`settings.gradle:18,22` 把 `projectDir` 指向
-  `plugins/plugin-kirito`，模块名仍平铺）。
-- **`ext.pluginId = 'kirito'`**（`plugins/plugin-kirito/build.gradle:7`），决定 zip 名 `kirito.zip`
+  `box-plugins/plugin-kirito`，模块名仍平铺）。
+- **`ext.pluginId = 'kirito'`**（`box-plugins/plugin-kirito/build.gradle:7`），决定 zip 名 `kirito.zip`
   与占位 `applicationId`。
 - **入口**：`clientEntryClass = "com.kirito.plugin.Entry"`（**只声明 client**，主进程与服务进程
   都不加载它），`namespace = 'com.kirito.plugin'`。
@@ -32,8 +32,8 @@
 
 ## 源码结构表
 
-全部在 `plugins/plugin-kirito/src/main/` 下（表中路径相对该目录，`java/` / `cpp/` / `plugin/`
-三者同级；`boxplugin.json` 的完整路径即 `plugins/plugin-kirito/src/main/plugin/boxplugin.json`）：
+全部在 `box-plugins/plugin-kirito/src/main/` 下（表中路径相对该目录，`java/` / `cpp/` / `plugin/`
+三者同级；`boxplugin.json` 的完整路径即 `box-plugins/plugin-kirito/src/main/plugin/boxplugin.json`）：
 
 | 文件 | 职责 |
 |---|---|
@@ -51,10 +51,10 @@
 | `plugin/boxplugin.json` | 元数据：`apiVersion=2`、`id="kirito"`、`versionCode=3`、`clientEntryClass="com.kirito.plugin.Entry"`（无 `mainEntryClass` / `serviceEntryClass`） |
 | `AndroidManifest.xml` | 占位清单（`android:hasCode="true"` + `android:label="Kirito"`），不参与运行，打包只取 `classes.dex` |
 
-> Dobby 源目录的相对层级容易数错：`plugins/plugin-kirito/src/main/cpp/CMakeLists.txt:10` 用
+> Dobby 源目录的相对层级容易数错：`box-plugins/plugin-kirito/src/main/cpp/CMakeLists.txt:10` 用
 > `../../../../../Bcore/box-native/Dobby-latest`（从 `src/main/cpp` 上溯 **5 级**才到仓库根：
 > `cpp` → `main` → `src` → `plugin-kirito` → `plugins` → 根），而
-> `plugins/plugin-example/src/main/cpp/CMakeLists.txt:8` 注释里的示例写的是 4 级
+> `box-plugins/plugin-example/src/main/cpp/CMakeLists.txt:8` 注释里的示例写的是 4 级
 > `../../../../`（该段是注释、未参与编译）。照抄时按真实目录层级数清楚，别照注释里的层数。
 
 ---
@@ -107,7 +107,7 @@ Class.getName / getTypeName / getCanonicalName / getSimpleName / toString 被 Cl
 判定完全自动，没有任何开关：
 
 ```
-gradle/plugin-common.gradle:26
+box-plugins/gradle/plugin-common.gradle:26
    def hasNative = project.file('src/main/cpp/CMakeLists.txt').isFile()
         │
         ├─ true（kirito / example）→ android.externalNativeBuild.cmake（:47-68, :87-94）
@@ -120,7 +120,7 @@ gradle/plugin-common.gradle:26
 ```
 
 `./gradlew :plugin-kirito:packagePlugin` 产物：
-`plugins/plugin-kirito/build/outputs/plugin/kirito.zip`，含
+`box-plugins/plugin-kirito/build/outputs/plugin/kirito.zip`，含
 `boxplugin.json` + `classes.dex` + `lib/arm64-v8a/libkirito.so`（+ `libc++_shared.so`）。
 
 ---
@@ -176,8 +176,8 @@ gradle/plugin-common.gradle:26
 |---|---|
 | [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) | Native hook 后端（Dobby / ShadowHook / ByteHook）与页权限处理 |
 | [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) | Java 侧插件 ABI、六个事件与 args 约定 |
-| [plugins/plugin-kirito/src/main/plugin/boxplugin.json](../../../plugins/plugin-kirito/src/main/plugin/boxplugin.json) | 本插件七字段元数据（真实路径带 `src/main/`） |
-| [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | `hasNative` 自动判定、Dobby CMake 参数、compileOnly、不混淆 |
-| [gradle/package-plugin.gradle](../../../gradle/package-plugin.gradle) | `includeNativeLibraries` 时把 `lib/arm64-v8a/` 搬进 zip |
+| [box-plugins/plugin-kirito/src/main/plugin/boxplugin.json](../../../box-plugins/plugin-kirito/src/main/plugin/boxplugin.json) | 本插件七字段元数据（真实路径带 `src/main/`） |
+| [box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle) | `hasNative` 自动判定、Dobby CMake 参数、compileOnly、不混淆 |
+| [box-plugins/gradle/package-plugin.gradle](../../../box-plugins/gradle/package-plugin.gradle) | `includeNativeLibraries` 时把 `lib/arm64-v8a/` 搬进 zip |
 | [AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) | §3.6 插件系统、§5.5-10 插件目录重构、§4.2 hook 后端 |
 | [README.md](./README.md) / [02-plugin-boxdebug.md](./02-plugin-boxdebug.md) / [03-plugin-example.md](./03-plugin-example.md) | 插件总览 / 纯 Java 插件 / 模板插件 |

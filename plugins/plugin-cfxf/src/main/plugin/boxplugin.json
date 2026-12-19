@@ -1,9 +1,0 @@
-{
-  "apiVersion": 2,
-  "id": "cfxf",
-  "name": "超凡先锋碰撞体",
-  "description": "超凡先锋（com.netease.cfxf.m4399）悬浮窗：展开/收起，读取本进程的碰撞体快照（世界、区域、实体、刚体、形状与三角网格）并以文本显示，展开时每 2 秒自动刷新",
-  "versionCode": 1,
-  "dex": "classes.dex",
-  "clientEntryClass": "com.example.cfxf.ClientEntry"
-}

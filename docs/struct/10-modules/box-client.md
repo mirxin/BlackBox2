@@ -69,7 +69,7 @@
 > 事件**派发**（`BClient` 与 `delegate/AppInstrumentation` 里 import
 > `xin.micro.blackbox.share.plugins.*`；`ClassInvocationStub` / `BinderInvocationStubX` 的派发点已删除）。
 > Xposed 也不再是 `box-client` 的依赖 ——
-> 它是 `plugins/plugin-xposed` 插件。
+> 它是 `box-plugins/plugin-xposed` 插件。
 
 > 注意 `StubManifest.java` 实际在 `client/` 根下（`xin/micro/blackbox/client/StubManifest.java`），
 > 与 `stub/` 子包里的 Stub 组件类分开放；提供 `getStubActivity(index)` / `getStubService(index)` /

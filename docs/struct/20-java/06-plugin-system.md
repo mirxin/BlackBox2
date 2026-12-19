@@ -47,7 +47,7 @@ ABI 住在 **`box-share`** 而不是 `box-client`：`ProcessCore` 在 `box-share
   `old plugins used mainClass and must be rebuilt`）。
 - api2 仍然**没有**读内存 / 下 hook 的宿主 API：插件自己用 lsplant / Dobby
   （`compileOnly` 引 `:Bcore:box-native`），参见
-  [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle)。
+  [box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle)。
 
 ### 六个必填 + 三个可选入口
 
@@ -226,7 +226,7 @@ Activity 清单项，宿主无法 inflate 插件的布局。所以 `PluginUiPage
 
 - 插件体系总览：[40-plugins/README.md](../40-plugins/README.md)
 - 内置插件：[40-plugins/01-plugin-kirito.md](../40-plugins/01-plugin-kirito.md)、[40-plugins/02-plugin-boxdebug.md](../40-plugins/02-plugin-boxdebug.md)、[40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md)、[40-plugins/04-plugin-xposed.md](../40-plugins/04-plugin-xposed.md)
-- 插件模块与构建：[10-modules/plugins.md](../10-modules/plugins.md)、[gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle)
+- 插件模块与构建：[10-modules/plugins.md](../10-modules/plugins.md)、[box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle)
 - 插件作者指引：[doc/plugin_ai.md](../../doc/plugin_ai.md)
 - 同目录：[01-core-entry.md](./01-core-entry.md)（`ClientMain.init()` 现在**不再**加载插件）、[03-hook-framework.md](./03-hook-framework.md)（Hook 框架与 native binder 拦截）、[07-share-layer.md](./07-share-layer.md)（`ProcessCore` / `BEnvironmentX`）
 - 知识库：[AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) §3.6「插件系统」、§3.7「Xposed 插件」

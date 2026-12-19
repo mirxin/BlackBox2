@@ -27,7 +27,7 @@
 | `android.useAndroidX` | `true`（`:41`） | AndroidX 包结构 |
 | `android.nonTransitiveRClass` | `true`（`:44`） | 非传递 R 类，减小 R 体积 |
 
-配套约束（见 [02-hard-rules.md](./02-hard-rules.md) §E）：`gradle/package-plugin.gradle` 的 `doLast` 不访问 `project.*`（配置缓存违规），`dependsOn` 的 `tasks.named('assembleRelease')` 必须留在 `tasks.register` 配置闭包内，否则 `"Task with name 'assembleRelease' not found in project ':plugin-boxdebug'"`。
+配套约束（见 [02-hard-rules.md](./02-hard-rules.md) §E）：`box-plugins/gradle/package-plugin.gradle` 的 `doLast` 不访问 `project.*`（配置缓存违规），`dependsOn` 的 `tasks.named('assembleRelease')` 必须留在 `tasks.register` 配置闭包内，否则 `"Task with name 'assembleRelease' not found in project ':plugin-boxdebug'"`。
 
 #### 1.2 settings.gradle（仓库根）
 

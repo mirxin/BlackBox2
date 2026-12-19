@@ -120,17 +120,17 @@ BlackBox-Main/                         # 仓库根
 | `:Bcore:box-native` | `Bcore/box-native/src/main/` | 129 | native C++20 + 极少量 Java |
 | `:Bcore:lib-lsplant` | —（无 `src/main`） | 0（AAR only） | 仅 `lsplant-6.4-331-standalone.aar` |
 | `:Bcore` | `Bcore/src/` | 61 | 门面 + 服务端 + 宿主侧 `jni/` |
-| `:plugin-kirito` | `plugins/plugin-kirito/src/main/` | 15 | 含 native |
-| `:plugin-boxdebug` | `plugins/plugin-boxdebug/src/main/` | 24 | 纯 Java |
-| `:plugin-example` | `plugins/plugin-example/src/main/` | 8 | 模板（三入口 + native + 示例界面） |
-| `:plugin-xposed` | `plugins/plugin-xposed/src/main/` | 34 | 纯 Java，含 `de.robv.android.xposed.*` 模块 ABI |
+| `:plugin-kirito` | `box-plugins/plugin-kirito/src/main/` | 15 | 含 native |
+| `:plugin-boxdebug` | `box-plugins/plugin-boxdebug/src/main/` | 24 | 纯 Java |
+| `:plugin-example` | `box-plugins/plugin-example/src/main/` | 8 | 模板（三入口 + native + 示例界面） |
+| `:plugin-xposed` | `box-plugins/plugin-xposed/src/main/` | 34 | 纯 Java，含 `de.robv.android.xposed.*` 模块 ABI |
 
 ---
 
 ## 3. Gradle 模块 → 源码目录 → 产物
 
-模块名来自 `settings.gradle`；插件模块路径是**平铺的** `:plugin-xxx`，源码落在 `plugins/plugin-xxx/`，
-靠 `project(':plugin-xxx').projectDir` 重定向（**不是** `:plugins:plugin-xxx`）。
+模块名来自 `settings.gradle`；插件模块路径是**平铺的** `:plugin-xxx`，源码落在 `box-plugins/plugin-xxx/`，
+插件源码在独立工程 `box-plugins/`；模块路径保持扁平 `:plugin-xxx`（不是 `:plugins:plugin-xxx`）。
 
 | Gradle 模块 | 源码目录 | 主要产物 | 说明 |
 |---|---|---|---|
@@ -141,12 +141,12 @@ BlackBox-Main/                         # 仓库根
 | `:Bcore:box-client` | `Bcore/box-client/` | AAR | 访客侧 Hook 框架 / Stub（插件 ABI 已搬到 box-share） |
 | `:Bcore:box-native` | `Bcore/box-native/` | AAR + `libvmpreload.so` + `libvmcore.so` | `libvmpreload.so` 由 `LD_PRELOAD` / `DT_NEEDED` 进访客进程 |
 | `:Bcore:lib-lsplant` | `Bcore/lib-lsplant/` | 发布 AAR（`lsplant-6.4-331-standalone.aar`） | 仅供插件使用，主项目禁止 |
-| `:plugin-kirito` | `plugins/plugin-kirito/` | **`kirito.zip`** | 插件产物是 zip，**不是 APK** |
-| `:plugin-boxdebug` | `plugins/plugin-boxdebug/` | `boxdebug.zip` | 同上 |
-| `:plugin-example` | `plugins/plugin-example/` | `example.zip` | 同上 |
-| `:plugin-xposed` | `plugins/plugin-xposed/` | `xposed.zip` | 同上；宿主里不再有 xposed 包 |
+| `:plugin-kirito` | `box-plugins/plugin-kirito/` | **`kirito.zip`** | 插件产物是 zip，**不是 APK** |
+| `:plugin-boxdebug` | `box-plugins/plugin-boxdebug/` | `boxdebug.zip` | 同上 |
+| `:plugin-example` | `box-plugins/plugin-example/` | `example.zip` | 同上 |
+| `:plugin-xposed` | `box-plugins/plugin-xposed/` | `xposed.zip` | 同上；宿主里不再有 xposed 包 |
 
-插件 zip 由 `gradle/package-plugin.gradle` 从 `assembleRelease` 的 APK 里抽出
+插件 zip 由 `box-plugins/gradle/package-plugin.gradle` 从 `assembleRelease` 的 APK 里抽出
 `classes.dex` + `boxplugin.json` [+ `lib/arm64-v8a/*.so`] 重新打包，产物名 `<id>.zip`
 （`id` 必须等于 `boxplugin.json` 的 `"id"` 与文件名，见 [02-glossary.md](./02-glossary.md)）。
 
@@ -187,11 +187,11 @@ BlackBox-Main/                         # 仓库根
 - **产物与源码不要混读**：本文「源码」一律指各模块 `src/main/`；`build/`、`.cxx/`、`.gradle/`、
   `.tmp/`、`logs/` 不参与架构说明。
 - **插件产物是 zip 不是 APK**：`<id>.zip`（dex + boxplugin.json [+ so]），由
-  `gradle/package-plugin.gradle` 生成；`id` ≠ 文件名会加载失败。
+  `box-plugins/gradle/package-plugin.gradle` 生成；`id` ≠ 文件名会加载失败。
 - **插件 Gradle 路径平铺**：命令行是 `./gradlew :plugin-kirito:packagePlugin`，不存在
   `:plugins:plugin-kirito`。
 - **`binst.sh` 是开发者本地脚本**，默认不动；插件侧的构建+push 脚本在
-  `plugins/plugin-<id>-build-push.sh`（每个插件一份，自行切换到仓库根目录再调用 `./gradlew`）。
+  `box-plugins/<id>-build-install.sh`（每个插件一份，自行切换到仓库根目录再调用 `./gradlew`）。
 
 ---
 

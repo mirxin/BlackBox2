@@ -13,8 +13,8 @@
 
 ## 职责 / 定位
 
-- **id**：`xposed`（`plugins/plugin-xposed/src/main/plugin/boxplugin.json`）。
-- **Gradle 路径**：`:plugin-xposed`（`settings.gradle` 把 `projectDir` 指向 `plugins/plugin-xposed`）。
+- **id**：`xposed`（`box-plugins/plugin-xposed/src/main/plugin/boxplugin.json`）。
+- **Gradle 路径**：`:plugin-xposed`（`settings.gradle` 把 `projectDir` 指向 `box-plugins/plugin-xposed`）。
 - **`ext.pluginId = 'xposed'`**，`namespace = 'com.blackbox.plugin.xposed'`。
 - **入口**：`clientEntryClass = "com.blackbox.plugin.xposed.ClientEntry"`、
   `mainEntryClass = "com.blackbox.plugin.xposed.MainEntry"`，**没有** `serviceEntryClass`
@@ -97,7 +97,7 @@ NoClassDefFoundError: Didn't find class "android.content.res.XModuleResources"
    精确类名用 `startsWith` 会把 `XModuleResourcesFoo` 也算进来。
    **只放行到具体类，不要放行整个 `android.content.res.`**：那个包里全是真正的
    framework 类，必须由 BootClassLoader 提供。
-2. **插件里实现这几个类**（`plugins/plugin-xposed/src/main/java/android/...`）。
+2. **插件里实现这几个类**（`box-plugins/plugin-xposed/src/main/java/android/...`）。
    包名必须是 `android.content.res` / `android.app` —— 不是能选的，模块按全限定名
    引用。同包还有个实际好处：`AssetManager` 的构造器是包级私有（`@hide`），
    只有同包才能 `new AssetManager()`。
@@ -137,7 +137,7 @@ NoClassDefFoundError: Didn't find class "android.content.res.XModuleResources"
 | `BClient` 硬编码调 `XposedSupport.install(...)` | `BClient` 只派发 `PluginEvent.BEFORE_APPLICATION_CREATE`，插件自己接 |
 | `app` 依赖 `box-xposed` 直接用 `XposedModuleManager` | 插件 `MainEntry` 用 `PluginApi.registerUi(...)` 注册 `XposedUiPage` |
 | `XposedPaths.root()` = `<virtual>/cache/xposed/` | `XposedPaths.root()` = `<virtual>/cache/plugin-data/xposed/`（`PluginApi.getPluginDataDir()`）|
-| `app/.../view/xposed/XposedManagerActivity` | `plugins/plugin-xposed/.../XposedUiPage`（纯代码 View） |
+| `app/.../view/xposed/XposedManagerActivity` | `box-plugins/plugin-xposed/.../XposedUiPage`（纯代码 View） |
 
 代价（已知且可接受）：**插件没启用 / 没安装 = Xposed 完全没有**。这是插件化的本意。
 
@@ -145,7 +145,7 @@ NoClassDefFoundError: Didn't find class "android.content.res.XModuleResources"
 
 ## 源码结构
 
-全部在 `plugins/plugin-xposed/src/main/java/` 下，包名 `com.blackbox.plugin.xposed`
+全部在 `box-plugins/plugin-xposed/src/main/java/` 下，包名 `com.blackbox.plugin.xposed`
 （模块侧 ABI 除外，见最后一行）：
 
 | 路径 | 职责 |

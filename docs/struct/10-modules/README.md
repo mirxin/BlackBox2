@@ -60,7 +60,7 @@
 
 > 模块清单来自 [`../../../settings.gradle`](../../../settings.gradle)：`include ':Bcore' / ':Bcore:android-mirror' / ':Bcore:lib-lsplant' /
 > ':Bcore:box-share' / ':Bcore:box-client' / ':Bcore:box-native' / ':app'` 以及四个扁平路径的
-> `:plugin-*`（`kirito` / `boxdebug` / `example` / `xposed`，源码在 `plugins/plugin-*/`）。
+> `:plugin-*`（`kirito` / `boxdebug` / `example` / `xposed`，源码在 `box-plugins/plugin-*/`）。
 
 ---
 

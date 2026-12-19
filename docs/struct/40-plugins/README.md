@@ -67,7 +67,7 @@ loadPluginsFor(Context, ProcessType)                              PluginManager.
 api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「读内存 / 下 hook」的宿主 API**：
 插件要 hook 访客或框架，必须自己用 `lsplant`（Java 层）、`Dobby`（native 层）或 `DexKit`
 （扫描访客 dex）。这些能力通过 `compileOnly project(':Bcore:box-client')` /
-`compileOnly project(':Bcore:box-native')`（`gradle/plugin-common.gradle`）在编译期可见、
+`compileOnly project(':Bcore:box-native')`（`box-plugins/gradle/plugin-common.gradle`）在编译期可见、
 运行期由宿主进程提供。
 
 ### 三进程入口
@@ -94,7 +94,7 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 | `:plugin-xposed` | `xposed` | Xposed 支持插件：装载模块 + 管理界面 | 无（走宿主 lsplant） | `client` = `ClientEntry`、`main` = `MainEntry` |
 
 > 四个插件的 `boxplugin.json` 都在 **`src/main/plugin/boxplugin.json`**（不是模块根的 `plugin/`）。
-> `gradle/package-plugin.gradle` 的 `pluginJsonFile` 默认就指向该路径。
+> `box-plugins/gradle/package-plugin.gradle` 的 `pluginJsonFile` 默认就指向该路径。
 >
 > `plugin-boxdebug` 的 Java 包名 `com.boxdebug` **故意与插件 id 不同**：
 > `Bcore/box-client/.../core/HookRecord.java` 用 `frameClass.startsWith("com.boxdebug.")`
@@ -102,13 +102,14 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 
 ### 目录位置与 Gradle 路径
 
-- 源码统一放在 `plugins/plugin-xxx/`：`build.gradle`、`src/main/java/...`、
+- 源码统一放在 `box-plugins/plugin-xxx/`：`build.gradle`、`src/main/java/...`、
   `src/main/cpp/...`（native 插件）、`src/main/plugin/boxplugin.json`、
   `src/main/AndroidManifest.xml`。
-- `settings.gradle` 用 `project(':plugin-xxx').projectDir = new File(settingsDir, 'plugins/plugin-xxx')`
-  把模块目录重定向到 `plugins/` 下，但 **Gradle 路径保持平铺** `project(':plugin-xxx')`。
+- 插件工程已独立为 `box-plugins/`：`box-plugins/settings.gradle` 用
+  `project(':plugin-xxx').projectDir = file('plugin-xxx')`，**Gradle 路径保持平铺**
+  `project(':plugin-xxx')`，命令行在 `box-plugins/` 目录下执行它自己的 `./gradlew`。
 - 每个插件的 `build.gradle` 只有三行有效内容（`plugins{}` + `ext.pluginId` + `namespace`）
-  加一行 `apply from: rootProject.file('gradle/plugin-common.gradle')`。
+  加一行 `apply from: rootProject.file('box-plugins/gradle/plugin-common.gradle')`。
 
 ### 构建与产物
 
@@ -116,11 +117,11 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 ./gradlew :plugin-xxx:packagePlugin
 ```
 
-也可直接跑 `plugins/plugin-xxx-build-push.sh`：先 `packagePlugin`，再
-`adb push plugins/plugin-xxx/build/outputs/plugin/<id>.zip /sdcard`（脚本自行切到仓库根目录）。
+也可直接跑 `box-plugins/plugin-xxx-build-push.sh`：先 `packagePlugin`，再
+`adb push box-plugins/plugin-xxx/build/outputs/plugin/<id>.zip /sdcard`（脚本自行切到仓库根目录）。
 目前有 kirito / boxdebug / xposed 三份。
 
-产物：`plugins/plugin-xxx/build/outputs/plugin/<id>.zip`：
+产物：`box-plugins/plugin-xxx/build/outputs/plugin/<id>.zip`：
 
 ```
 <id>.zip
@@ -153,7 +154,7 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 1. **依赖只用 `compileOnly`。** 插件 dex 跑在宿主的 `DexClassLoader` 里，若用 `implementation`
    把 `:Bcore:box-share` / `:Bcore:box-client` / `:Bcore:box-native` 打进插件，就会出现两份
    `BlackBoxPlugin` / `PluginApi`，与宿主 `PluginManager` 的 `isAssignableFrom` 判定类型不匹配，
-   加载时直接抛异常。公共脚本已固定 `compileOnly`（`gradle/plugin-common.gradle`）。
+   加载时直接抛异常。公共脚本已固定 `compileOnly`（`box-plugins/gradle/plugin-common.gradle`）。
 2. **不能开混淆。** 宿主按 `boxplugin.json` 的 `*EntryClass` **字符串**反射加载入口类，
    一旦混淆掉 `com.xxx.ClientEntry` 或插件 ABI 类名，运行期直接 `ClassNotFoundException`。
    公共脚本把 debug 与 release 的 `minifyEnabled` 都写死 `false`。
@@ -194,7 +195,7 @@ api2 只提供「**加载 + 事件回调 + 界面注册**」，**没有任何「
 | [10-modules/plugins.md](../10-modules/plugins.md) | Gradle 模块视角的插件概览、三铁律、zip 产物 |
 | [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) | Native hook 后端（Dobby / ShadowHook / ByteHook）总览 |
 | [doc/plugin_ai.md](../../doc/plugin_ai.md) | 插件系统需求原文与 `boxplugin.json` 规范示例 |
-| [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | 插件公共构建约定：native 自动判定、compileOnly、不混淆、arm64-v8a |
-| [gradle/package-plugin.gradle](../../../gradle/package-plugin.gradle) | `registerPluginPackageTask`：把 APK 抽成插件 zip |
+| [box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle) | 插件公共构建约定：native 自动判定、compileOnly、不混淆、arm64-v8a |
+| [box-plugins/gradle/package-plugin.gradle](../../../box-plugins/gradle/package-plugin.gradle) | `registerPluginPackageTask`：把 APK 抽成插件 zip |
 | [AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) | §2.1 插件构建 / §3.6 插件系统 / §3.7 Xposed 插件 |
 | [01-plugin-kirito.md](./01-plugin-kirito.md) / [02-plugin-boxdebug.md](./02-plugin-boxdebug.md) / [03-plugin-example.md](./03-plugin-example.md) / [04-plugin-xposed.md](./04-plugin-xposed.md) | 四个内置插件逐个拆解 |

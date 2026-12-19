@@ -117,7 +117,7 @@
 | [`Bcore/module.md`](../../../Bcore/module.md) | 模块依赖分层（已标注「以 build.gradle 为准」、`:main` 待实现层不存在） |
 | [`Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md`](../../../Bcore/box-native/src/main/java/xin/micro/blackbox/client/native-README.md) | box-native Java 侧（`VMCore`）与 native 库入口说明 |
 | [`Bcore/box-client/src/main/java/xin/micro/blackbox/client/stub/stub-readme.md`](../../../Bcore/box-client/src/main/java/xin/micro/blackbox/client/stub/stub-readme.md) | Stub 占位组件机制说明 |
-| [`plugins/plugin-example/README.md`](../../../plugins/plugin-example/README.md) | 插件模板的目录结构、字段与打包说明 |
+| [`box-plugins/plugin-example/README.md`](../../../box-plugins/plugin-example/README.md) | 插件模板的目录结构、字段与打包说明 |
 | [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) | 知识库：根因、踩坑、硬规则、变更记录（各节见下表） |
 | [`AGENTS.md`](../../../AGENTS.md) | 协作硬约束：只交付代码，不编译/运行/测试，日志由开发者手动发回 |
 | [`DEVELOPER.md`](../../../DEVELOPER.md) | 两条必守：`PathRedirect.java` 与 `io/redirect.cpp` 同步；lsplant 只给插件用 |
@@ -149,7 +149,7 @@
 | **新人** | [00-overview/README.md](../00-overview/README.md) → [00-overview/02-architecture.md](../00-overview/02-architecture.md) → [00-overview/03-process-model.md](../00-overview/03-process-model.md) → [10-modules/README.md](../10-modules/README.md) → [50-guides/01-launch-flow.md](../50-guides/01-launch-flow.md) |
 | **Java 框架开发** | [20-java/README.md](../20-java/README.md) → [20-java/03-hook-framework.md](../20-java/03-hook-framework.md) → [20-java/04-hook-proxies.md](../20-java/04-hook-proxies.md) → [50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) → [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) §3 |
 | **Native 开发** | [30-native/README.md](../30-native/README.md) → [30-native/01-overview.md](../30-native/01-overview.md) → [30-native/02-hook-backend.md](../30-native/02-hook-backend.md) → [30-native/03-io-redirect.md](../30-native/03-io-redirect.md) → [`docs/link.md`](../../link.md) |
-| **插件作者** | [40-plugins/README.md](../40-plugins/README.md) → [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) → [40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md) → [`doc/plugin_ai.md`](../../doc/plugin_ai.md) → [`plugins/plugin-example/README.md`](../../../plugins/plugin-example/README.md) |
+| **插件作者** | [40-plugins/README.md](../40-plugins/README.md) → [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) → [40-plugins/03-plugin-example.md](../40-plugins/03-plugin-example.md) → [`doc/plugin_ai.md`](../../doc/plugin_ai.md) → [`box-plugins/plugin-example/README.md`](../../../box-plugins/plugin-example/README.md) |
 | **排障**（崩溃 / 检测 / 路径问题） | [50-guides/02-hard-rules.md](../50-guides/02-hard-rules.md) → [30-native/04-hide.md](../30-native/04-hide.md)（检测）→ [30-native/06-crc.md](../30-native/06-crc.md)（完整性检测）→ [30-native/03-io-redirect.md](../30-native/03-io-redirect.md)（路径）→ [`AGENTS_MEMORY.md`](../../../AGENTS_MEMORY.md) §5 / §8 |
 
 > 崩溃先区分 Java 还是 native：Java 侧典型是 `java.lang.reflect.Proxy` 的 CheckJNI abort

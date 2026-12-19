@@ -13,10 +13,10 @@
 
 ## 职责 / 定位
 
-- **id**：`boxdebug`（见 `plugins/plugin-boxdebug/src/main/plugin/boxplugin.json` 的 `"id": "boxdebug"`）。
+- **id**：`boxdebug`（见 `box-plugins/plugin-boxdebug/src/main/plugin/boxplugin.json` 的 `"id": "boxdebug"`）。
 - **Gradle 路径**：`:plugin-boxdebug`（`settings.gradle:19,23` 把 `projectDir` 指向
-  `plugins/plugin-boxdebug`，模块名仍平铺）。
-- **`ext.pluginId = 'boxdebug'`**（`plugins/plugin-boxdebug/build.gradle:6`），`namespace = 'com.boxdebug'`
+  `box-plugins/plugin-boxdebug`，模块名仍平铺）。
+- **`ext.pluginId = 'boxdebug'`**（`box-plugins/plugin-boxdebug/build.gradle:6`），`namespace = 'com.boxdebug'`
   （`build.gradle:9`）。
 - **入口**：`clientEntryClass = "com.boxdebug.Entry"`（只声明 client）。
 - `boxplugin.json` 的 description 原文：「全屏调试浮窗：搜索类、Hook 方法与字段、查看调用日志；
@@ -63,8 +63,8 @@ PluginEvent.AFTER_APPLICATION_CREATE（args[2] = guest Application）
 
 ## 源码结构表
 
-全部在 `plugins/plugin-boxdebug/src/main/` 下（表中路径相对该目录，**无 `cpp/` 目录**；
-`boxplugin.json` 的完整路径即 `plugins/plugin-boxdebug/src/main/plugin/boxplugin.json`）：
+全部在 `box-plugins/plugin-boxdebug/src/main/` 下（表中路径相对该目录，**无 `cpp/` 目录**；
+`boxplugin.json` 的完整路径即 `box-plugins/plugin-boxdebug/src/main/plugin/boxplugin.json`）：
 
 | 文件 / 目录 | 职责 |
 |---|---|
@@ -75,13 +75,13 @@ PluginEvent.AFTER_APPLICATION_CREATE（args[2] = guest Application）
 | `java/com/boxdebug/layout/*` | `DebugPanel`、`Screen` / `ScreenHost`、`SearchScreen` / `FavoritesScreen` / `LogsScreen` / `SettingsScreen`、`InfoSheet` / `DetailSheet`、`NavIconView`、`Ui` |
 | `plugin/boxplugin.json` | 元数据：`apiVersion=2`、`id="boxdebug"`、`versionCode=3`、`clientEntryClass="com.boxdebug.Entry"`（无 `mainEntryClass` / `serviceEntryClass`） |
 | `AndroidManifest.xml` | 占位清单（不参与运行，打包只取 `classes.dex`） |
-| `build.gradle` | `ext.pluginId = 'boxdebug'`、`namespace = 'com.boxdebug'` + `apply from: gradle/plugin-common.gradle`；注释明确「没有 `src/main/cpp`，自动跳过 native 编译与打包」（`build.gradle:12-14`） |
+| `build.gradle` | `ext.pluginId = 'boxdebug'`、`namespace = 'com.boxdebug'` + `apply from: box-plugins/gradle/plugin-common.gradle`；注释明确「没有 `src/main/cpp`，自动跳过 native 编译与打包」（`build.gradle:12-14`） |
 
 ---
 
 ## 它是「纯 Java 插件」的范例
 
-判定靠**有没有 `src/main/cpp/CMakeLists.txt`**（`gradle/plugin-common.gradle:26` 的 `hasNative`）：
+判定靠**有没有 `src/main/cpp/CMakeLists.txt`**（`box-plugins/gradle/plugin-common.gradle:26` 的 `hasNative`）：
 
 ```
 boxdebug 没有 src/main/cpp/ 目录，更没有 CMakeLists.txt
@@ -93,7 +93,7 @@ boxdebug 没有 src/main/cpp/ 目录，更没有 CMakeLists.txt
 ```
 
 `./gradlew :plugin-boxdebug:packagePlugin` 产物：
-`plugins/plugin-boxdebug/build/outputs/plugin/boxdebug.zip`，内容只有：
+`box-plugins/plugin-boxdebug/build/outputs/plugin/boxdebug.zip`，内容只有：
 
 ```
 boxplugin.json
@@ -114,7 +114,7 @@ classes.dex
 否则「浮窗为了显示日志而触发的调用」会被记进日志，形成自噪：
 
 ```java
-// plugins/plugin-boxdebug/src/main/java/com/boxdebug/core/HookRecord.java:96-115
+// box-plugins/plugin-boxdebug/src/main/java/com/boxdebug/core/HookRecord.java:96-115
 private static String buildStack() {
     StackTraceElement[] frames = Thread.currentThread().getStackTrace();
     ...
@@ -135,7 +135,7 @@ private static String buildStack() {
 - `HookRecord.java:102` 的 `frameClass.startsWith("com.boxdebug.")` 是**写死的包名前缀**。
 - 重构插件时「顺手把包名 / `namespace` 改成更体面的名字」会让这行过滤**永远命不中**，
   浮窗把自己的调用也记进日志——**静默劣化，没有异常、没有崩溃、没有日志报错**。
-- 因此 `plugins/plugin-boxdebug/build.gradle:9` 的 `namespace = 'com.boxdebug'` 与
+- 因此 `box-plugins/plugin-boxdebug/build.gradle:9` 的 `namespace = 'com.boxdebug'` 与
   `src/main/java/com/boxdebug/` 目录在 0.8.12-W 插件目录重构里**故意保持不动**
   （`AGENTS_MEMORY.md` §5.5-10 原文：「`plugin-boxdebug` 的 java 包名 `com.boxdebug` 故意没改 ——
   `core/HookRecord.java:102` 用 `frameClass.startsWith("com.boxdebug.")` 过滤自身栈帧，
@@ -173,7 +173,7 @@ private static String buildStack() {
 | 链接 | 内容 |
 |---|---|
 | [20-java/06-plugin-system.md](../20-java/06-plugin-system.md) | Java 侧插件 ABI、`AFTER_APPLICATION_CREATE` args 约定、`BClient` 事件派发点 |
-| [plugins/plugin-boxdebug/src/main/plugin/boxplugin.json](../../../plugins/plugin-boxdebug/src/main/plugin/boxplugin.json) | 本插件七字段元数据（真实路径带 `src/main/`） |
-| [gradle/plugin-common.gradle](../../../gradle/plugin-common.gradle) | `hasNative` 自动判定、compileOnly、不混淆 |
+| [box-plugins/plugin-boxdebug/src/main/plugin/boxplugin.json](../../../box-plugins/plugin-boxdebug/src/main/plugin/boxplugin.json) | 本插件七字段元数据（真实路径带 `src/main/`） |
+| [box-plugins/gradle/plugin-common.gradle](../../../box-plugins/gradle/plugin-common.gradle) | `hasNative` 自动判定、compileOnly、不混淆 |
 | [AGENTS_MEMORY.md](../../../AGENTS_MEMORY.md) | §3.6 插件系统 / §5.5-10 插件目录重构与 `com.boxdebug` 包名陷阱 |
 | [README.md](./README.md) / [01-plugin-kirito.md](./01-plugin-kirito.md) / [03-plugin-example.md](./03-plugin-example.md) | 插件总览 / 含 native 插件 / 模板插件 |

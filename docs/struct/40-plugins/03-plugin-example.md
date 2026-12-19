@@ -13,10 +13,10 @@
 
 ## 职责 / 定位
 
-- **id**：`example`（见 `plugins/plugin-example/src/main/plugin/boxplugin.json` 的 `"id": "example"`）。
+- **id**：`example`（见 `box-plugins/plugin-example/src/main/plugin/boxplugin.json` 的 `"id": "example"`）。
 - **Gradle 路径**：`:plugin-example`（`settings.gradle` 把 `projectDir` 指向
-  `plugins/plugin-example`，模块名仍平铺）。
-- **`ext.pluginId = 'example'`**（`plugins/plugin-example/build.gradle`），
+  `box-plugins/plugin-example`，模块名仍平铺）。
+- **`ext.pluginId = 'example'`**（`box-plugins/plugin-example/build.gradle`），
   `namespace = 'com.example.plugin'`。
 - **三个入口**：`clientEntryClass = "com.example.plugin.ClientEntry"`、
   `mainEntryClass = "com.example.plugin.MainEntry"`、
@@ -67,9 +67,9 @@ ServiceEntry implements BlackBoxPlugin                   ServiceEntry.java
 
 ## 源码结构表
 
-全部在 `plugins/plugin-example/src/main/` 下（表中路径相对该目录，`java/` / `cpp/` / `plugin/`
+全部在 `box-plugins/plugin-example/src/main/` 下（表中路径相对该目录，`java/` / `cpp/` / `plugin/`
 三者同级；`boxplugin.json` 的完整路径即
-`plugins/plugin-example/src/main/plugin/boxplugin.json`）：
+`box-plugins/plugin-example/src/main/plugin/boxplugin.json`）：
 
 | 文件 | 职责 |
 |---|---|
@@ -81,8 +81,8 @@ ServiceEntry implements BlackBoxPlugin                   ServiceEntry.java
 | `cpp/native-lib.cpp` | 最小 JNI：`Java_com_example_plugin_NativeBridge_native_1hello` 打一行 log 并返回 `"Hello World from native code"` |
 | `plugin/boxplugin.json` | 元数据：六必填 + 三个入口（见下） |
 | `AndroidManifest.xml` | 占位清单（不参与运行，打包只取 `classes.dex`） |
-| `build.gradle` | `plugins{}` + `ext.pluginId = 'example'` + `namespace` + `apply from: gradle/plugin-common.gradle` |
-| `README.md`（模块根 `plugins/plugin-example/README.md`） | 开新插件步骤、构建命令、产物清单、三进程入口表、四条硬约定、事件参数表 |
+| `build.gradle` | `plugins{}` + `ext.pluginId = 'example'` + `namespace` + `apply from: box-plugins/gradle/plugin-common.gradle` |
+| `README.md`（模块根 `box-plugins/plugin-example/README.md`） | 开新插件步骤、构建命令、产物清单、三进程入口表、四条硬约定、事件参数表 |
 
 > 它**有** `src/main/cpp/CMakeLists.txt`，所以和 kirito 一样被判为含 native 插件，
 > 产物 zip 里带 `lib/arm64-v8a/libexample.so`。
@@ -91,7 +91,7 @@ ServiceEntry implements BlackBoxPlugin                   ServiceEntry.java
 
 ## `boxplugin.json` 完整示例
 
-照 [`plugins/plugin-example/src/main/plugin/boxplugin.json`](../../../plugins/plugin-example/src/main/plugin/boxplugin.json)
+照 [`box-plugins/plugin-example/src/main/plugin/boxplugin.json`](../../../box-plugins/plugin-example/src/main/plugin/boxplugin.json)
 的真实内容（逐字）：
 
 ```json
@@ -123,20 +123,20 @@ ServiceEntry implements BlackBoxPlugin                   ServiceEntry.java
 三个 `*EntryClass` 都可空，但**至少一个非空**。宿主用
 `PluginDescriptor.getEntryClass(ProcessType)` 按当前进程类型取对应的那个类名，再
 `classLoader.loadClass(entryClassName)` **字符串反射**加载 —— **所以绝不能开混淆**，
-`gradle/plugin-common.gradle` 已把 debug/release 的 `minifyEnabled` 钉死 `false`。
+`box-plugins/gradle/plugin-common.gradle` 已把 debug/release 的 `minifyEnabled` 钉死 `false`。
 
 ---
 
 ## 复制这个模板开新插件
 
-1. `cp -r plugins/plugin-example plugins/plugin-myplugin`。
+1. `cp -r box-plugins/plugin-example box-plugins/plugin-myplugin`。
 2. 改 `build.gradle` 的 `ext.pluginId` → `'myplugin'`、`namespace` → 你的包名。
 3. 改 `src/main/java/com/example/plugin/` 目录名与所有 `package` 语句。
 4. 改 `src/main/plugin/boxplugin.json`：`id` → `"myplugin"`、`name`、三个 `*EntryClass`。
 5. 在 `settings.gradle` 里加两行（照抄 `:plugin-example` 那组）：
    ```groovy
    include ':plugin-myplugin'
-   project(':plugin-myplugin').projectDir = new File(settingsDir, 'plugins/plugin-myplugin')
+   project(':plugin-myplugin').projectDir = file('plugin-myplugin')
    ```
 6. 有 native 代码时同步 `native-lib.cpp` 的 JNI 符号（`Java_<包名下划线化>_NativeBridge_native_1hello`）、
    `CMakeLists.txt` 的 `add_library` 名、`NativeBridge` 里加载的 so 文件名。

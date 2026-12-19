@@ -44,6 +44,6 @@ dependencies {
     implementation project(':Bcore:android-mirror')
     implementation project(':Bcore:box-share')
     implementation project(':Bcore:box-native')
-    // Xposed 支持已经不是核心模块：它被改写成 plugins/plugin-xposed 一个普通插件，
+    // Xposed 支持已经不是核心模块：它被改写成 box-plugins/plugin-xposed 一个普通插件，
     // 通过 PluginEvent.BEFORE_APPLICATION_CREATE 拿访客 ClassLoader 自行装载模块。
 }
