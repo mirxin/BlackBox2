@@ -48,7 +48,7 @@ static void run_modules(void) {
     box_link_preload_init();
 
     LOGI("preload: initializing module hide");
-    // box_hide_preload_init();
+    box_hide_preload_init();
 
     LOGI("preload: initializing module io");
     box_io_preload_init();

@@ -11,6 +11,7 @@ import android.os.RemoteException;
 import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -103,6 +104,11 @@ final class ProviderCallBridge extends Binder {
     private static volatile Map<Integer, Boolean> rewriteCodes;
     private static volatile int cachedCallCode = -1;
     private static int failureLogs;
+    private static Method setHandlingTransactionOverride;
+    private static Field handlingTransactionField;
+    private static boolean transactionApiResolved;
+    private static final Object TRANSACTION_OVERRIDE_LOCK = new Object();
+    private static int transactionOverrideUsers;
     private final IBinder target;
     private final String hostPackageName;
     private final boolean settingsMode;
@@ -281,6 +287,77 @@ final class ProviderCallBridge extends Binder {
         }
     }
 
+    /**
+     * 同进程转发时 target 是本地 {@link Binder}，{@code Binder.transact()} 直接回调
+     * {@code onTransact()}，不会置 native 事务状态；而 Android 14+ 的
+     * {@code AttributionSource(Parcel)} 会检查 {@code Binder.isDirectlyHandlingTransaction()}，
+     * 为 false 就抛 SecurityException。这里只在本地 target 上临时打开框架自己的覆盖开关，
+     * 让被转发的 provider 能正常反序列化 AttributionSource；远程 target 由 native 事务状态
+     * 负责，不需要也不能改。
+     */
+    private static void resolveTransactionApi() {
+        if (transactionApiResolved) {
+            return;
+        }
+        synchronized (ProviderCallBridge.class) {
+            if (transactionApiResolved) {
+                return;
+            }
+            try {
+                setHandlingTransactionOverride = Binder.class.getDeclaredMethod(
+                        "setIsDirectlyHandlingTransactionOverride", boolean.class);
+                setHandlingTransactionOverride.setAccessible(true);
+            } catch (Throwable t) {
+                setHandlingTransactionOverride = null;
+                try {
+                    // Android 14 没有 Java 覆盖方法，只有同名字段；有字段就直接改字段。
+                    handlingTransactionField = Binder.class.getDeclaredField(
+                            "sIsHandlingBinderTransaction");
+                    handlingTransactionField.setAccessible(true);
+                } catch (Throwable ignored) {
+                    handlingTransactionField = null;
+                    Log.w(TAG, "Binder transaction override unavailable: " + t);
+                }
+            }
+            transactionApiResolved = true;
+        }
+    }
+
+    private static void setHandlingTransactionOverride(boolean value) {
+        try {
+            if (setHandlingTransactionOverride != null) {
+                setHandlingTransactionOverride.invoke(null, value);
+            } else if (handlingTransactionField != null) {
+                handlingTransactionField.setBoolean(null, value);
+            }
+        } catch (Throwable t) {
+            // 覆盖开关不可用时只能退回原行为。
+        }
+    }
+
+    private boolean forward(int code, Parcel data, Parcel reply, int flags)
+            throws RemoteException {
+        resolveTransactionApi();
+        if (!(target instanceof Binder)
+                || (setHandlingTransactionOverride == null && handlingTransactionField == null)) {
+            return target.transact(code, data, reply, flags);
+        }
+        synchronized (TRANSACTION_OVERRIDE_LOCK) {
+            if (transactionOverrideUsers++ == 0) {
+                setHandlingTransactionOverride(true);
+            }
+        }
+        try {
+            return target.transact(code, data, reply, flags);
+        } finally {
+            synchronized (TRANSACTION_OVERRIDE_LOCK) {
+                if (--transactionOverrideUsers == 0) {
+                    setHandlingTransactionOverride(false);
+                }
+            }
+        }
+    }
+
     @Override
     public String getInterfaceDescriptor() {
         // 保留真实描述符，方便日志 / Binder 框架做判断；queryLocalInterface 仍是 null，
@@ -292,7 +369,7 @@ final class ProviderCallBridge extends Binder {
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
         if (data == null) {
-            return target.transact(code, null, reply, flags);
+            return forward(code, null, reply, flags);
         }
         try {
             resolveCodes();
@@ -301,7 +378,7 @@ final class ProviderCallBridge extends Binder {
                 // 不带身份首参的事务（getType / getStreamTypes / createCancellationSignal /
                 // getTypeAsync 或未知事务）：原样转发。
                 data.setDataPosition(0);
-                return target.transact(code, data, reply, flags);
+                return forward(code, data, reply, flags);
             }
 
             final int start = data.dataPosition();
@@ -338,7 +415,7 @@ final class ProviderCallBridge extends Binder {
                     // 布局不认识（ROM 的编码变体）：退化成原样转发，不要拿错位的数据去拼 Parcel。
                     Log.w(TAG, "unrecognized settings call payload, forward raw transaction");
                     data.setDataPosition(0);
-                    return target.transact(code, data, reply, flags);
+                    return forward(code, data, reply, flags);
                 }
             }
 
@@ -352,7 +429,7 @@ final class ProviderCallBridge extends Binder {
                         // 异常情况：放弃改写，原样转发，绝不拼出坏数据。
                         out.recycle();
                         data.setDataPosition(0);
-                        return target.transact(code, data, reply, flags);
+                        return forward(code, data, reply, flags);
                     }
                     ((Parcelable) source).writeToParcel(out, 0);
                 } else {
@@ -363,7 +440,7 @@ final class ProviderCallBridge extends Binder {
                     out.appendFrom(data, tailStart, tailLength);
                 }
                 out.setDataPosition(0);
-                final boolean ok = target.transact(code, out, reply, flags);
+                final boolean ok = forward(code, out, reply, flags);
                 if (settingsMode && code == callCode()) {
                     // 未在本地处理的 settings call 仍可能被系统以 SecurityException 拒绝：
                     // 吞掉异常回 null，避免初始化阶段把宿主带崩（与原 SettingsProviderStub 一致）。
@@ -379,7 +456,7 @@ final class ProviderCallBridge extends Binder {
             logFailure(t);
             try {
                 data.setDataPosition(0);
-                return target.transact(code, data, reply, flags);
+                return forward(code, data, reply, flags);
             } catch (RemoteException e) {
                 throw e;
             } catch (Throwable inner) {

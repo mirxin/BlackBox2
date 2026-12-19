@@ -99,6 +99,12 @@ final class AttributionSourceHelper {
             // 必须用真实进程 UID，才能通过真实 provider 侧的 enforceCallingUid 校验。
             uidField.setInt(state, Process.myUid());
 
+            // 本地 Binder 转发时 Binder.getCallingPid() 返回本进程 pid；写成真实 pid 才能
+            // 通过 AttributionSource 的 enforceCallingPid 校验（远程事务里发送方 pid 也是它）。
+            Field pidField = state.getClass().getDeclaredField("pid");
+            pidField.setAccessible(true);
+            pidField.setInt(state, Process.myPid());
+
             if (hostPackageName != null) {
                 Field pkgField = state.getClass().getDeclaredField("packageName");
                 pkgField.setAccessible(true);
