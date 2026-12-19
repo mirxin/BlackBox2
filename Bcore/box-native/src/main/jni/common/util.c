@@ -1,6 +1,7 @@
 #include "common/util.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 void box_util_format_decimal(int value, char *out, size_t capacity) {
@@ -82,9 +83,24 @@ void box_util_normalize_path_in_place(char *path) {
 }
 
 bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset) {
+    if (count == 0) {
+        return true;
+    }
+    if (buffer == NULL) {
+        errno = EFAULT;
+        return false;
+    }
+    if (offset < 0) {
+        errno = EINVAL;
+        return false;
+    }
     char *out = (char *)buffer;
     size_t done = 0;
     while (done < count) {
+        if ((uint64_t)done > (uint64_t)(INT64_MAX - offset)) {
+            errno = EOVERFLOW;
+            return false;
+        }
         ssize_t n;
         do {
             n = sys_pread(fd, out + done, count - done, offset + (off_t)done);
@@ -96,10 +112,6 @@ bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     }
     return true;
 }
-
-// ---------------------------------------------------------------------------
-// box_fixed_buffer_t
-// ---------------------------------------------------------------------------
 
 void box_fixed_buffer_init(box_fixed_buffer_t *buf, char *target, size_t size) {
     if (buf == NULL) {
@@ -120,13 +132,12 @@ bool box_fixed_buffer_append_span(box_fixed_buffer_t *buf, const char *text, siz
     if (buf == NULL) {
         return false;
     }
-    if (!buf->ok || text == NULL) {
+    if (!buf->ok || text == NULL || buf->buffer == NULL || buf->length > buf->capacity) {
         if (buf != NULL) {
             buf->ok = false;
         }
         return false;
     }
-    // 留一个字节给 '\0'：length 达到 capacity 时已经无法再写入任何内容。
     if (buf->length >= buf->capacity || count >= buf->capacity - buf->length) {
         buf->ok = false;
         return false;

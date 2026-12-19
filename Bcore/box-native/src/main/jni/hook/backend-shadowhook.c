@@ -7,21 +7,9 @@
 #include "common/xdl-bridge.h"
 #include "log.h"
 
-// ShadowHook inline 后端（MULTI 模式）。
-//
-// MULTI：入口只写 4 字节跳转，对短函数友好，但每 ELF 的 island 池有限。不用 SHARED
-// （要手清帧栈）与 UNIQUE（同址一次，宿主进程易冲突）。
-
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
 static _Atomic(bool) g_ready = false;
 
-// 只有首次加载才触发 linker soinfo 扫描：提前 dlopen 会让 constructors_called 非 0
-// 而失败，故仅在 init 报 12 后探测。
-//
-// 探测不直接用 dlopen：它的唯一目的是把「库没被解包」与「linker 扫不到」区分开，
-// 而 dlopen 在插件那种独立命名空间里必然失败，会把前一种误报成后一种。
-// box_xdl_probe_loadable 先查已加载表，再走 xDL 的 force-load（用系统库的 caller
-// addr 调 linker 的 do_dlopen），两种原因分得开。
 static const char g_probe_library_name[] = "libshadowhook_nothing.so";
 
 static bool probe_library_loadable(void) {
@@ -34,7 +22,9 @@ static void log_hook_failure(const char *symbol, int error_number) {
         case SHADOWHOOK_ERRNO_HOOK_ISLAND_ENTER:
         case SHADOWHOOK_ERRNO_HOOK_ISLAND_REWRITE:
         case SHADOWHOOK_ERRNO_HOOK_DUP:
+        case SHADOWHOOK_ERRNO_HOOK_MULTI_DUP:
         case SHADOWHOOK_ERRNO_DUP:
+        case SHADOWHOOK_ERRNO_INTERCEPT_DUP:
         case SHADOWHOOK_ERRNO_MODE_CONFLICT:
             return;
         default:
@@ -45,7 +35,6 @@ static void log_hook_failure(const char *symbol, int error_number) {
 }
 
 static void shadowhook_init_once(void) {
-    // 诊断日志走 init 参数：init 内部会用该参数覆盖全局优先级，事后 set 会被冲掉。
     const bool previous_debuggable = shadowhook_get_debuggable();
     const int status = shadowhook_init(SHADOWHOOK_MODE_MULTI, false);
     shadowhook_set_debuggable(previous_debuggable);
@@ -109,10 +98,10 @@ box_hook_inline_outcome_t box_hook_shadowhook_install(const box_hook_install_t *
     if (stub == NULL) {
         const int error_number = shadowhook_get_errno();
         log_hook_failure(request->symbol, error_number);
-        // 入口已有代理但不能证明是何人所为：交给分发器按「已被他人改写」降级。
         if (error_number == SHADOWHOOK_ERRNO_HOOK_DUP ||
             error_number == SHADOWHOOK_ERRNO_DUP ||
             error_number == SHADOWHOOK_ERRNO_HOOK_MULTI_DUP ||
+            error_number == SHADOWHOOK_ERRNO_INTERCEPT_DUP ||
             error_number == SHADOWHOOK_ERRNO_MODE_CONFLICT) {
             return BOX_HOOK_INLINE_HOOKED_BY_OTHER;
         }

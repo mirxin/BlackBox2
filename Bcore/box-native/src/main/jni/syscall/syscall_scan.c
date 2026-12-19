@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,24 +24,13 @@
 #include "common/xdl-bridge.h"
 #include "common/syscall_util.h"
 
-// C: 旧文件是 box::Syscall 的静态成员 + 无名 namespace 里的辅助函数。C 里全部改成
-//    文件作用域 static 函数，对外接口按 syscall.h 的 box_syscall_* 声明实现。
-//    std::vector<ExecRange> -> box_syscall_exec_range_list_t（syscall.h 已定义），
-//    std::string -> 调用方缓冲 / 堆上 strdup，std::unordered_set<std::string> ->
-//    本文件的 box_syscall_str_list_t（线性查找），std::mutex -> pthread_mutex_t。
-
 #define BOX_SYSCALL_MAPS_LINE_SIZE (PATH_MAX + 128)
 #define BOX_SYSCALL_DELETED_SUFFIX " (deleted)"
 #define BOX_SYSCALL_DELETED_SUFFIX_LENGTH (sizeof(BOX_SYSCALL_DELETED_SUFFIX) - 1)
 
-// 一次安全拷贝的窗口：够大摊薄 syscall 开销，又能被 unmap 及时打断。
 #define BOX_SYSCALL_SCAN_CHUNK (64u * 1024u)
-
-// 站点可能落在块边界上，每块往前多读 16 条指令用于 x8 回溯。
 #define BOX_SYSCALL_SCAN_LOOK_BEHIND 64u
 
-// 线程局部指令缓冲的容量（字）。等价于旧实现的
-// kStagingWords = (kScanChunk + kScanLookBehind) / sizeof(uint32_t)。
 #define BOX_SYSCALL_STAGING_WORDS \
     ((BOX_SYSCALL_SCAN_CHUNK + BOX_SYSCALL_SCAN_LOOK_BEHIND) / sizeof(uint32_t))
 
@@ -59,10 +49,6 @@ static bool ranges_overlap(uintptr_t a_start, uintptr_t a_end, uintptr_t b_start
     return a_start < b_end && b_start < a_end;
 }
 
-// ---------------------------------------------------------------------------
-// 可执行区间表（替代 std::vector<ExecRange>）
-// ---------------------------------------------------------------------------
-
 void box_syscall_exec_range_list_clear(box_syscall_exec_range_list_t *list) {
     if (list == NULL) {
         return;
@@ -80,7 +66,7 @@ bool box_syscall_exec_range_list_push(box_syscall_exec_range_list_t *list, uintp
     }
     if (list->count >= list->capacity) {
         const size_t next = list->capacity == 0 ? 8 : list->capacity * 2;
-        if (next > SIZE_MAX / sizeof(box_syscall_exec_range_t)) {
+        if (next < list->capacity || next > SIZE_MAX / sizeof(box_syscall_exec_range_t)) {
             return false;
         }
         box_syscall_exec_range_t *items =
@@ -96,14 +82,6 @@ bool box_syscall_exec_range_list_push(box_syscall_exec_range_list_t *list, uintp
     ++list->count;
     return true;
 }
-
-// ---------------------------------------------------------------------------
-// 有序字符串表（替代 std::vector<std::string> 与 std::unordered_set<std::string>）
-//
-// 路径长度可以超过 box_strset_t 的 256 字节键上限，所以这里用堆上 strdup + 线性
-// 查找：条目数等于进程里的应用 so 数（个位数到几十），线性扫描的代价可以忽略，
-// 而语义（插入去重 / 删除 / 遍历顺序）与旧实现完全一致。
-// ---------------------------------------------------------------------------
 
 typedef struct box_syscall_str_list {
     char **items;
@@ -139,7 +117,7 @@ static bool str_list_push(box_syscall_str_list_t *list, const char *text) {
     }
     if (list->count >= list->capacity) {
         const size_t next = list->capacity == 0 ? 8 : list->capacity * 2;
-        if (next > SIZE_MAX / sizeof(char *)) {
+        if (next < list->capacity || next > SIZE_MAX / sizeof(char *)) {
             return false;
         }
         char **items = (char **)realloc(list->items, next * sizeof(*items));
@@ -157,7 +135,6 @@ static bool str_list_push(box_syscall_str_list_t *list, const char *text) {
     return true;
 }
 
-// 插入并返回「是不是新元素」（等价于 std::unordered_set::insert().second）。
 static bool str_list_add_unique(box_syscall_str_list_t *list, const char *text) {
     if (str_list_index_of(list, text) != SIZE_MAX) {
         return false;
@@ -170,7 +147,6 @@ static void str_list_remove_at(box_syscall_str_list_t *list, size_t index) {
         return;
     }
     free(list->items[index]);
-    // 保持顺序：与 std::set/std::unordered_set::erase 之后「其余元素不变」一致。
     if (index + 1 < list->count) {
         memmove(list->items + index, list->items + index + 1,
                 (list->count - index - 1) * sizeof(char *));
@@ -178,51 +154,105 @@ static void str_list_remove_at(box_syscall_str_list_t *list, size_t index) {
     --list->count;
 }
 
+static const char *skip_spaces(const char *cursor) {
+    while (*cursor == ' ' || *cursor == '\t') {
+        ++cursor;
+    }
+    return cursor;
+}
+
+static bool parse_hex_u64(const char **cursor, uint64_t *out) {
+    const char *p = *cursor;
+    uint64_t value = 0;
+    int digits = 0;
+    for (;;) {
+        const char c = *p;
+        unsigned d;
+        if (c >= '0' && c <= '9') {
+            d = (unsigned)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            d = (unsigned)(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            d = (unsigned)(c - 'A' + 10);
+        } else {
+            break;
+        }
+        if (value > (UINT64_MAX >> 4)) {
+            return false;
+        }
+        value = (value << 4) | d;
+        ++p;
+        ++digits;
+    }
+    if (digits == 0) {
+        return false;
+    }
+    *cursor = p;
+    *out = value;
+    return true;
+}
+
 static bool parse_maps_line(const char *line, box_syscall_maps_entry_t *entry) {
     if (line == NULL || entry == NULL) {
         return false;
     }
-
-    unsigned long start = 0;
-    unsigned long end = 0;
-    unsigned long offset = 0;
-    unsigned long inode = 0;
-    char perm[8] = {0};
-    char dev[16] = {0};
-    int path_offset = 0;
-
-    const int fields = sscanf(line, "%lx-%lx %7s %lx %15s %lu %n", &start, &end, perm, &offset,
-                              dev, &inode, &path_offset);
-    if (fields < 6 || end <= start) {
+    const char *p = line;
+    uint64_t start = 0;
+    uint64_t end = 0;
+    uint64_t offset = 0;
+    if (!parse_hex_u64(&p, &start) || *p != '-') {
         return false;
     }
-
-    entry->start = (uintptr_t)start;
-    entry->end = (uintptr_t)end;
-    entry->offset = (uint64_t)offset;
-    memcpy(entry->perm, perm, sizeof(entry->perm));
-
-    const char *path = (path_offset > 0 && (size_t)path_offset < strlen(line))
-                               ? line + path_offset
-                               : "";
-    while (*path == ' ' || *path == '\t') {
-        ++path;
+    ++p;
+    if (!parse_hex_u64(&p, &end) || end <= start) {
+        return false;
     }
+    if (*p != ' ' && *p != '\t') {
+        return false;
+    }
+    p = skip_spaces(p);
+    const char *perm_start = p;
+    while (*p != '\0' && *p != ' ' && *p != '\t') {
+        ++p;
+    }
+    const size_t perm_length = (size_t)(p - perm_start);
+    if (perm_length == 0 || perm_length >= sizeof(entry->perm)) {
+        return false;
+    }
+    memset(entry->perm, 0, sizeof(entry->perm));
+    memcpy(entry->perm, perm_start, perm_length);
+    p = skip_spaces(p);
+    if (!parse_hex_u64(&p, &offset)) {
+        return false;
+    }
+    p = skip_spaces(p);
+    if (*p == '\0') {
+        return false;
+    }
+    while (*p != '\0' && *p != ' ' && *p != '\t') {
+        ++p;
+    }
+    p = skip_spaces(p);
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    while (*p >= '0' && *p <= '9') {
+        ++p;
+    }
+    p = skip_spaces(p);
 
-    size_t length = strcspn(path, "\r\n");
+    size_t length = strcspn(p, "\r\n");
     if (length >= sizeof(entry->path)) {
         length = sizeof(entry->path) - 1;
     }
-    memcpy(entry->path, path, length);
+    memcpy(entry->path, p, length);
     entry->path[length] = '\0';
+    entry->start = (uintptr_t)start;
+    entry->end = (uintptr_t)end;
+    entry->offset = offset;
     return true;
 }
 
-// 热路径（Dobby 回调 / dlopen 入口）不分配堆内存，写入调用方缓冲。
-//
-// C: 旧实现里 strip_deleted_into（内部）与 strip_deleted_suffix（对外，返回
-//    std::string）逻辑完全相同；C 里只留一个实现，即对外声明在 syscall.h 的
-//    box_syscall_strip_deleted_suffix，内部各处直接调它。
 const char *box_syscall_strip_deleted_suffix(const char *path, char *out, size_t capacity) {
     if (out == NULL || capacity == 0) {
         return "";
@@ -247,19 +277,7 @@ static bool is_framework_owned_directory(const char *path) {
     return box_config_is_owned_directory(path);
 }
 
-static size_t compute_page_size(void) {
-    const long value = sysconf(_SC_PAGESIZE);
-    return value > 0 ? (size_t)value : 4096u;
-}
-
-// C: 旧实现用函数内 `static const size_t cached = compute_page_size();`（C++ 的
-//    线程安全静态初始化）。C 里用 pthread_once 得到同样的「只算一次、并发安全」。
-static pthread_once_t g_page_size_once = PTHREAD_ONCE_INIT;
-static size_t g_page_size_cached = 0;
-
-static void page_size_init(void) {
-    g_page_size_cached = compute_page_size();
-}
+static _Atomic size_t g_page_size = 0;
 
 static int scan_ranges(const char *source, const box_syscall_exec_range_list_t *ranges,
                        box_syscall_site_visitor_t visitor) {
@@ -274,10 +292,6 @@ static int scan_ranges(const char *source, const box_syscall_exec_range_list_t *
     }
     return total;
 }
-
-// ---------------------------------------------------------------------------
-// 按名字定位已加载模块（box_xdl_iterate）
-// ---------------------------------------------------------------------------
 
 typedef struct box_syscall_library_match {
     uintptr_t bias;
@@ -299,11 +313,14 @@ static int library_callback(struct dl_phdr_info *info, size_t size, void *data) 
     (void)size;
     box_syscall_library_query_t *query = (box_syscall_library_query_t *)data;
     if (info == NULL || info->dlpi_name == NULL || info->dlpi_name[0] == '\0') {
-        return 0;  // main executable 不参与 SO 匹配
+        return 0;
     }
 
-    char name[PATH_MAX];
-    box_syscall_strip_deleted_suffix(info->dlpi_name, name, sizeof(name));
+    const char *name = info->dlpi_name;
+    char stripped[PATH_MAX];
+    if (strstr(name, BOX_SYSCALL_DELETED_SUFFIX) != NULL) {
+        name = box_syscall_strip_deleted_suffix(name, stripped, sizeof(stripped));
+    }
 
     if (strcmp(name, query->wanted) == 0) {
         query->exact.bias = (uintptr_t)info->dlpi_addr;
@@ -313,7 +330,6 @@ static int library_callback(struct dl_phdr_info *info, size_t size, void *data) 
         return 1;
     }
 
-    // 完整路径不同（相对路径 / 软链接）时按 basename 兜底，但要求唯一。
     if (strcmp(box_syscall_basename_of(name), query->wanted_name) == 0) {
         if (query->name_seen) {
             query->name_ambiguous = true;
@@ -340,12 +356,6 @@ static bool find_library_match(const char *path, box_syscall_library_match_t *ou
     memset(&query, 0, sizeof(query));
     query.wanted = wanted;
     query.wanted_name = box_syscall_basename_of(wanted);
-    // 走 xDL 的枚举：它按 linker 的普通视图给出条目，但**不经过 linker 的命名空间
-    // 检查**，所以在 APEX / 独立命名空间的进程里同样能拿到 libart 一类库。
-    //
-    // XDL_FULL_PATHNAME 是必须的：默认模式下系统库的 dlpi_name 只有 basename，而这里
-    // 的第一判据是完整路径相等。开了之后 xDL 会去 /proc/self/maps 补齐路径（只对
-    // 非绝对路径的条目做，纯应用 so 一次都不会多读）。
     box_xdl_iterate(library_callback, &query, XDL_FULL_PATHNAME);
 
     if (query.exact.found) {
@@ -366,23 +376,17 @@ static bool find_library_match(const char *path, box_syscall_library_match_t *ou
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// maps 遍历上下文
-// ---------------------------------------------------------------------------
-
 typedef struct box_syscall_resolve_path_context {
     uintptr_t address;
     char *out;
     size_t size;
 } box_syscall_resolve_path_context_t;
 
-// 找包含 address 的映射（要求 file offset == 0，即 ELF 头那一页）。
 static bool visit_containing_entry(const box_syscall_maps_entry_t *entry, void *context) {
     box_syscall_resolve_path_context_t *ctx = (box_syscall_resolve_path_context_t *)context;
     if (ctx->address < entry->start || ctx->address >= entry->end) {
         return true;
     }
-    // address 只可能落在一条映射里；命中但不是 ELF 头映射说明是模块中段。
     if (entry->offset != 0 || entry->path[0] == '\0') {
         return false;
     }
@@ -404,7 +408,6 @@ static bool visit_query_range_entry(const box_syscall_maps_entry_t *entry, void 
         return true;
     }
     if (entry->start > ctx->cursor) {
-        // 中间有空洞：区间没有被完整映射，mprotect 也不会成功。
         ctx->covered = false;
         return false;
     }
@@ -426,12 +429,14 @@ typedef struct box_syscall_collect_maps_range_context {
 static bool visit_collect_maps_range(const box_syscall_maps_entry_t *entry, void *context) {
     box_syscall_collect_maps_range_context_t *ctx =
             (box_syscall_collect_maps_range_context_t *)context;
-    // 扫描器要直接读内存：只接受现在就可读可执行的映射。
     if (entry->path[0] == '\0' || !perm_readable(entry->perm) || !perm_executable(entry->perm)) {
         return true;
     }
-    char mapped[PATH_MAX];
-    box_syscall_strip_deleted_suffix(entry->path, mapped, sizeof(mapped));
+    const char *mapped = entry->path;
+    char stripped[PATH_MAX];
+    if (strstr(entry->path, BOX_SYSCALL_DELETED_SUFFIX) != NULL) {
+        mapped = box_syscall_strip_deleted_suffix(entry->path, stripped, sizeof(stripped));
+    }
     if (strcmp(mapped, ctx->wanted) != 0) {
         return true;
     }
@@ -466,7 +471,6 @@ static bool visit_prepare_page(const box_syscall_maps_entry_t *entry, void *cont
     if (ctx->page_base < entry->start || ctx->page_base >= entry->end) {
         return true;
     }
-    // 页跨两个映射时 mprotect 会被内核拆开，直接放弃这个站点。
     if (ctx->page_end > entry->end) {
         ctx->patchable = false;
         return false;
@@ -482,7 +486,6 @@ static bool visit_single_page(const box_syscall_maps_entry_t *entry, void *conte
     if (ctx->page_base < entry->start || ctx->page_base >= entry->end) {
         return true;
     }
-    // 页跨两个映射时权限不是一个整体，放弃这一页。
     if (ctx->page_end > entry->end) {
         return false;
     }
@@ -544,10 +547,6 @@ static bool visit_library_entry(const box_syscall_maps_entry_t *entry, void *con
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// main executable 定位
-// ---------------------------------------------------------------------------
-
 static bool read_self_exe(char *out, size_t size) {
     if (out == NULL || size == 0) {
         return false;
@@ -561,17 +560,11 @@ static bool read_self_exe(char *out, size_t size) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// maps 行缓冲
-// ---------------------------------------------------------------------------
-
-// C: 旧实现是带 append / flush 成员函数的局部结构体；C 里改成 struct + 静态函数，
-//    语义（超长行整体丢弃、flush 后复位、返回 visit 的「还要继续吗」）完全一致。
 typedef struct box_syscall_maps_line_buffer {
     char *data;
     size_t capacity;
     size_t length;
-    bool truncated;  // 超长行整体丢弃，等换行再复位
+    bool truncated;
 } box_syscall_maps_line_buffer_t;
 
 static void maps_line_buffer_append(box_syscall_maps_line_buffer_t *buffer, const char *chunk,
@@ -606,10 +599,6 @@ static bool maps_line_buffer_flush(box_syscall_maps_line_buffer_t *buffer,
     return want_more;
 }
 
-// ---------------------------------------------------------------------------
-// 扫描 / 去重
-// ---------------------------------------------------------------------------
-
 typedef struct box_syscall_scan_context {
     box_syscall_site_visitor_t visitor;
     int count;
@@ -618,7 +607,9 @@ typedef struct box_syscall_scan_context {
 
 static bool scan_callback(const char *path, int syscall_number, void *site, void *userdata) {
     box_syscall_scan_context_t *context = (box_syscall_scan_context_t *)userdata;
-    ++context->count;
+    if (context->count < INT_MAX) {
+        ++context->count;
+    }
     if (context->visitor != NULL && !context->visitor(path, syscall_number, site)) {
         context->aborted = true;
         return false;
@@ -626,8 +617,6 @@ static bool scan_callback(const char *path, int syscall_number, void *site, void
     return true;
 }
 
-// 已扫描文件去重：只有解析出可执行区间之后才标记，否则库刚 dlopen 返回、
-// 还没进 dl_iterate_phdr 时会被永久漏扫。
 static pthread_mutex_t g_scanned_mutex = PTHREAD_MUTEX_INITIALIZER;
 static box_syscall_str_list_t g_scanned_files;
 
@@ -672,21 +661,12 @@ static int scan_library_exec_ranges(const char *path, box_syscall_site_visitor_t
     return scanned;
 }
 
-// ---------------------------------------------------------------------------
-// 补丁串行化
-// ---------------------------------------------------------------------------
-
-// C: 旧实现是 `static std::mutex mutex;` 的函数内静态量；C 里用文件作用域的
-//    PTHREAD_MUTEX_INITIALIZER（C_STYLE 第 8 节：永不销毁的静态锁直接初始化）。
-//    永远不销毁：本库被 LD_PRELOAD 进访客进程，析构顺序不可控。
 static pthread_mutex_t g_patch_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 pthread_mutex_t *box_syscall_patch_mutex(void) {
     return &g_patch_mutex;
 }
 
-// C: RAII 的 PatchGuard 改成显式 enter / leave 配对（调用方用 goto done 保证所有
-//    出口前都 leave）。leave 后把 mutex 置空，重复 leave 是安全的空操作。
 void box_syscall_patch_guard_enter(box_syscall_patch_guard_t *guard) {
     if (guard == NULL) {
         return;
@@ -715,8 +695,6 @@ bool box_syscall_for_each_maps_entry(box_syscall_maps_visitor_t visit, void *con
         return false;
     }
 
-    // 线程局部：本函数会被 dlopen 入口回调 / 后台扫描线程调用，调用方栈可能很小。
-    // 回调里可能再进本函数，内层返回后外层从 0 重新 append，内层内容被完整覆盖。
     static _Thread_local char line[BOX_SYSCALL_MAPS_LINE_SIZE];
     box_syscall_maps_line_buffer_t buffer;
     buffer.data = line;
@@ -727,8 +705,6 @@ bool box_syscall_for_each_maps_entry(box_syscall_maps_visitor_t visit, void *con
     bool keep_going = true;
     bool read_failed = false;
 
-    // chunk 必须留在栈上：回调里可能再次调用本函数，内层会重写同一份缓冲，
-    // 而外层循环正按 cursor 消费它。
     char chunk[4096];
     while (keep_going) {
         const long got = syscall(SYS_read, fd, chunk, sizeof(chunk));
@@ -758,12 +734,10 @@ bool box_syscall_for_each_maps_entry(box_syscall_maps_visitor_t visit, void *con
         }
     }
 
-    // maps 正常以换行结束，但不依赖这一点：尾部半行也要处理。
     if (keep_going && buffer.length > 0) {
         maps_line_buffer_flush(&buffer, visit, context);
     }
 
-    // 裸 close 不动 fdsan 用户态属主表，fd 号复用后会让新的属主撞上陈旧 tag 并 abort。
     sys_close(fd);
 
     if (read_failed) {
@@ -785,45 +759,65 @@ bool box_syscall_path_has_shared_object_suffix(const char *path) {
     if (path == NULL) {
         return false;
     }
-
-    const char *dot = strstr(path, ".so");
-    if (dot == NULL) {
-        return false;
-    }
-
-    const char *cursor = dot + 3;
-    if (*cursor == '\0') {
-        return true;  // foo.so
-    }
-    if (*cursor != '.') {
-        return false;  // ".so" 只是文件名的一部分
-    }
-
-    // foo.so.1 / foo.so.1.2：只接受数字与点。
-    for (++cursor; *cursor != '\0'; ++cursor) {
-        if ((*cursor < '0' || *cursor > '9') && *cursor != '.') {
-            return false;
+    const char *base = box_syscall_basename_of(path);
+    const char *cursor = base;
+    while ((cursor = strstr(cursor, ".so")) != NULL) {
+        const char *tail = cursor + 3;
+        if (*tail == '\0') {
+            return true;
         }
+        if (*tail == '.') {
+            bool ok = true;
+            for (const char *digit = tail + 1; *digit != '\0'; ++digit) {
+                if ((*digit < '0' || *digit > '9') && *digit != '.') {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                return true;
+            }
+        }
+        ++cursor;
     }
-    return true;
+    return false;
 }
+
+typedef struct box_syscall_path_prefix {
+    const char *text;
+    size_t length;
+} box_syscall_path_prefix_t;
+
+#define BOX_SYSCALL_PREFIX(value) {value, sizeof(value) - 1}
+
+static const box_syscall_path_prefix_t g_system_prefixes[] = {
+    BOX_SYSCALL_PREFIX("/apex/"),
+    BOX_SYSCALL_PREFIX("/system/"),
+    BOX_SYSCALL_PREFIX("/system_ext/"),
+    BOX_SYSCALL_PREFIX("/vendor/"),
+    BOX_SYSCALL_PREFIX("/product/"),
+    BOX_SYSCALL_PREFIX("/odm/"),
+    BOX_SYSCALL_PREFIX("/oem/"),
+    BOX_SYSCALL_PREFIX("/bionic/"),
+    BOX_SYSCALL_PREFIX("/data/asan/"),
+    BOX_SYSCALL_PREFIX("/data/nativetest/"),
+    BOX_SYSCALL_PREFIX("/data/nativetest64/"),
+    BOX_SYSCALL_PREFIX("/data/local/tmp/"),
+    BOX_SYSCALL_PREFIX("/sbin/"),
+    BOX_SYSCALL_PREFIX("/bin/"),
+    BOX_SYSCALL_PREFIX("/lib/"),
+    BOX_SYSCALL_PREFIX("/lib64/"),
+    BOX_SYSCALL_PREFIX("/usr/lib/"),
+    BOX_SYSCALL_PREFIX("/usr/lib64/"),
+};
 
 bool box_syscall_is_system_library_path(const char *path) {
     if (path == NULL || path[0] != '/') {
         return false;
     }
-
-    static const char *const system_prefixes[] = {
-        "/apex/",         "/system/",         "/system_ext/",
-        "/vendor/",       "/product/",        "/odm/",
-        "/oem/",          "/bionic/",         "/data/asan/",
-        "/data/nativetest/", "/data/nativetest64/", "/data/local/tmp/",
-        "/sbin/",         "/bin/",            "/lib/",
-        "/lib64/",        "/usr/lib/",        "/usr/lib64/",
-    };
-    for (size_t i = 0; i < sizeof(system_prefixes) / sizeof(system_prefixes[0]); ++i) {
-        const char *prefix = system_prefixes[i];
-        if (strncmp(path, prefix, strlen(prefix)) == 0) {
+    for (size_t i = 0; i < sizeof(g_system_prefixes) / sizeof(g_system_prefixes[0]); ++i) {
+        const box_syscall_path_prefix_t *prefix = &g_system_prefixes[i];
+        if (strncmp(path, prefix->text, prefix->length) == 0) {
             return true;
         }
     }
@@ -832,10 +826,9 @@ bool box_syscall_is_system_library_path(const char *path) {
 
 bool box_syscall_is_app_so_path(const char *path) {
     if (path == NULL || path[0] != '/') {
-        return false;  // 解析成绝对路径之后才能判断
+        return false;
     }
 
-    // 线程局部：本函数会被 dlopen 入口回调调用，那里栈可能很小。
     static _Thread_local char normalized[PATH_MAX];
     box_syscall_strip_deleted_suffix(path, normalized, sizeof(normalized));
     if (normalized[0] == '\0') {
@@ -864,13 +857,13 @@ bool box_syscall_is_worth_scanning(const char *requested_path) {
     const char *name = box_syscall_basename_of(requested_path);
     if (name == NULL || name[0] == '\0' ||
         !box_syscall_path_has_shared_object_suffix(name)) {
-        return false;  // .apk / 资源文件 / 非共享库
+        return false;
     }
     if (is_injected_library_name(name)) {
         return false;
     }
     if (requested_path[0] != '/') {
-        return true;  // 裸名交给 linker，真实路径以 maps 为准
+        return true;
     }
 
     static _Thread_local char normalized[PATH_MAX];
@@ -890,7 +883,7 @@ bool box_syscall_query_memory_range(uintptr_t address, size_t length,
 
     const uintptr_t end = address + length;
     if (end <= address) {
-        return false;  // 溢出
+        return false;
     }
 
     box_syscall_query_range_context_t ctx;
@@ -943,7 +936,6 @@ void box_syscall_collect_exec_elf_ranges(const char *path, uintptr_t load_bias,
 
     box_syscall_exec_range_list_t maps_ranges = BOX_SYSCALL_EXEC_RANGE_LIST_INIT;
     if (!box_syscall_collect_exec_maps_ranges(path, &maps_ranges)) {
-        // 无法证明内存可读时宁可不扫，也不冒 SIGSEGV 的风险。
         LOGW("syscall scan: /proc/self/maps unavailable; skip scanning %s", path);
         box_syscall_exec_range_list_clear(&maps_ranges);
         return;
@@ -962,14 +954,15 @@ void box_syscall_collect_exec_elf_ranges(const char *path, uintptr_t load_bias,
 
         const uint64_t vaddr = (uint64_t)p->p_vaddr;
         const uint64_t memsz = (uint64_t)p->p_memsz;
-        if (vaddr > UINTPTR_MAX - load_bias ||
-            memsz > UINTPTR_MAX - (load_bias + (uintptr_t)vaddr)) {
-            // 回绕后的区间会指向任意地址，宁可漏扫。
+        if (vaddr > UINTPTR_MAX - load_bias) {
             LOGW("syscall scan: %s has a wrapped PT_LOAD segment; skip", path);
             continue;
         }
-
         const uintptr_t elf_start = load_bias + (uintptr_t)vaddr;
+        if (memsz > UINTPTR_MAX - elf_start) {
+            LOGW("syscall scan: %s has a wrapped PT_LOAD segment; skip", path);
+            continue;
+        }
         const uintptr_t elf_end = elf_start + (uintptr_t)memsz;
         for (size_t m = 0; m < maps_ranges.count; ++m) {
             const box_syscall_exec_range_t *mapping = &maps_ranges.items[m];
@@ -1008,8 +1001,6 @@ bool box_syscall_collect_loaded_library_ranges(const char *path,
     }
 
     if (out->count == 0) {
-        // linker 报告的路径可能与我们解析的完全不同（namespace / symlink）：
-        // maps 的 r+x 映射本身就是安全可读的可执行内存，直接扫它。
         if (!box_syscall_collect_exec_maps_ranges(wanted, out)) {
             return false;
         }
@@ -1018,7 +1009,6 @@ bool box_syscall_collect_loaded_library_ranges(const char *path,
 }
 
 bool box_syscall_is_library_linked(const char *path) {
-    // 轮询路径：不打日志、不解析段。
     return find_library_match(path, NULL, false);
 }
 
@@ -1028,8 +1018,6 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
         return false;
     }
 
-    // 主可执行映像不走 box_xdl_iterate：xDL 会把「dlpi_name 为空」的条目当无效 ELF
-    // 丢掉，而主程序正是这一条。桥接层的 box_xdl_main_executable 单独处理这一种。
     void *phdr = NULL;
     size_t phnum = 0;
     uintptr_t bias = 0;
@@ -1038,8 +1026,6 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
         return false;
     }
 
-    // bias != 0：PIE 主程序，load bias 落在 offset 0 的映射里，可反查路径。
-    // bias == 0：非 PIE，地址 0 没法反查，退回 /proc/self/exe。
     char executable[PATH_MAX] = {0};
     if (bias != 0) {
         box_syscall_resolve_path_context_t ctx;
@@ -1053,16 +1039,12 @@ bool box_syscall_collect_main_executable_ranges(char *path_out, size_t path_capa
         read_self_exe(executable, sizeof(executable));
     }
 
-    // 系统进程（app_process / linker64）的 main executable 不属于「直接启动的
-    // 应用 ELF」。用 linker64 加载 PROGRAM 时第一项仍是 linker64，只能跳过。
     if (executable[0] == '\0' || box_syscall_is_system_library_path(executable)) {
         return false;
     }
 
     box_syscall_collect_exec_elf_ranges(executable, bias, phdr, phnum, out);
     if (path_out != NULL && path_capacity > 0) {
-        // C: 旧实现是 `*path = executable`（std::string，必然容得下）；C 里调用方给
-        //    容量，超长按截断处理而不是留空，保证返回值与 path 一致。
         const size_t length = strnlen(executable, path_capacity - 1);
         memcpy(path_out, executable, length);
         path_out[length] = '\0';
@@ -1082,8 +1064,6 @@ size_t box_syscall_read_self_memory(uintptr_t address, void *out, size_t size) {
     remote.iov_base = (void *)address;
     remote.iov_len = size;
 
-    // raw syscall：crc 模块 hook 了 libc 的 process_vm_readv 并在 pid == self
-    // 时返回自己的数据，走 libc 会读到被替换的字节。
     const long copied =
             syscall(__NR_process_vm_readv, getpid(), &local, 1UL, &remote, 1UL, 0UL);
     if (copied <= 0) {
@@ -1093,8 +1073,14 @@ size_t box_syscall_read_self_memory(uintptr_t address, void *out, size_t size) {
 }
 
 size_t box_syscall_page_size_bytes(void) {
-    pthread_once(&g_page_size_once, page_size_init);
-    return g_page_size_cached;
+    size_t page = atomic_load_explicit(&g_page_size, memory_order_relaxed);
+    if (page != 0) {
+        return page;
+    }
+    const long value = sysconf(_SC_PAGESIZE);
+    page = value > 0 ? (size_t)value : 4096u;
+    atomic_store_explicit(&g_page_size, page, memory_order_relaxed);
+    return page;
 }
 
 bool box_syscall_is_syscall_instruction(uintptr_t address) {
@@ -1105,6 +1091,9 @@ bool box_syscall_is_syscall_instruction(uintptr_t address) {
 
 bool box_syscall_prepare_code_page_for_patch(uintptr_t address) {
     const size_t page = box_syscall_page_size_bytes();
+    if (page == 0 || (page & (page - 1)) != 0) {
+        return false;
+    }
     const uintptr_t page_base = address & ~(uintptr_t)(page - 1);
     const uintptr_t page_end = page_base + page;
     if (page_end <= page_base) {
@@ -1120,13 +1109,10 @@ bool box_syscall_prepare_code_page_for_patch(uintptr_t address) {
         return false;
     }
 
-    // 预演 Dobby 的页操作：加得上写权限、还能恢复原权限，才交给它。
-    // 用 raw syscall，避免绕回本模块自己的 mprotect hook。
     if (syscall(__NR_mprotect, page_base, page, ctx.protection | PROT_WRITE) != 0) {
         return false;
     }
     if (syscall(__NR_mprotect, page_base, page, ctx.protection) != 0) {
-        // 恢复失败比不装更糟：页面会留在可写可执行状态。
         LOGE("syscall scan: failed to restore protection at %p: errno=%d", (void *)page_base,
              errno);
         return false;
@@ -1154,7 +1140,6 @@ size_t box_syscall_capture_code_pages(uintptr_t address, size_t length,
 
     size_t captured = 0;
     for (uintptr_t current = first_page; captured < capacity; current += page) {
-        // 单页权限查询：页完整落在一个映射里才记录。
         box_syscall_page_protection_context_t ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.page_base = current;
@@ -1165,7 +1150,7 @@ size_t box_syscall_capture_code_pages(uintptr_t address, size_t length,
             out[captured].protection = ctx.protection;
             ++captured;
         }
-        if (current >= last_page) {
+        if (current >= last_page || page > UINTPTR_MAX - current) {
             break;
         }
     }
@@ -1179,7 +1164,6 @@ void box_syscall_restore_code_pages(const box_syscall_code_page_protection_t *pa
     }
     const size_t page = box_syscall_page_size_bytes();
     for (size_t i = 0; i < count; ++i) {
-        // 原本就不可写的页（普通代码段）：Dobby 留下的 r-x 正是原样。
         if ((pages[i].protection & PROT_WRITE) == 0) {
             continue;
         }
@@ -1216,7 +1200,6 @@ int box_syscall_scan_memory_range(const char *source, uintptr_t start, uintptr_t
 
     const char *origin = source != NULL ? source : "?";
 
-    // fail-closed：证明不了「整段可读（且要求时可执行）」就一个站点都不扫。
     box_syscall_memory_range_state_t state;
     memset(&state, 0, sizeof(state));
     if (!box_syscall_query_memory_range(start, end - start, &state) || !state.fully_mapped ||
@@ -1238,11 +1221,6 @@ int box_syscall_scan_memory_range(const char *source, uintptr_t start, uintptr_t
         return 0;
     }
 
-    // 线程局部的指令缓冲：热路径不重复分配，读取也不会因为目标页消失而崩。
-    //
-    // C: 旧实现是 `static thread_local std::vector<uint32_t> staging;`（线程退出时
-    //    析构）。C 里改成线程局部的裸指针，首次使用时 malloc 一次、之后不再释放 ——
-    //    与本库「永不析构」的整体约定一致（同 preload.c 的注释）。
     static _Thread_local uint32_t *staging = NULL;
     if (staging == NULL) {
         staging = (uint32_t *)malloc(BOX_SYSCALL_STAGING_WORDS * sizeof(uint32_t));
@@ -1281,7 +1259,6 @@ int box_syscall_scan_memory_range(const char *source, uintptr_t start, uintptr_t
                 }
             }
         }
-        // 整块读不到（已被 unmap）：跳过继续，不当作失败。
         cursor = hi;
     }
 
@@ -1311,7 +1288,6 @@ int box_syscall_scan_loaded_library(const char *requested_path,
         return 0;
     }
 
-    // dlopen 的入参可能是相对路径 / 软链接，真实映射路径以 maps 为准。
     box_syscall_str_list_t candidates = {NULL, 0, 0};
     box_syscall_candidate_context_t ctx;
     ctx.requested_name = requested_name;
@@ -1343,7 +1319,6 @@ int box_syscall_scan_loaded_library(const char *requested_path,
         bool found = false;
         scan_library_exec_ranges(path, visitor, &found);
         if (!found) {
-            // 还没进 dl_iterate_phdr / 还看不到执行映射：释放标记，下次重试。
             release_scan_target(path);
             continue;
         }

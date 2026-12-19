@@ -24,13 +24,6 @@
 extern "C" {
 #endif
 
-// io 层：guest 路径重定向、视图修正、以及对 libc 路径/元数据函数的整套 hook。
-//
-// 每个被 hook 的函数一个槽（box_hook_slot_t）：未发布时取到 NULL，调用方走裸
-// syscall 降级 —— 这些函数正被 inline hook，trampoline 没就位时调同名函数会重入。
-
-// 被 hook 的 libc 函数原型。libc.map.txt 里标 `# arm x86` 的符号（__open/__openat/
-// __getcwd）在 arm64 不导出。
 typedef int (*box_io_open_fn)(const char *, int, ...);
 typedef int (*box_io_openat_fn)(int, const char *, int, ...);
 typedef int (*box_io_open_fortify_fn)(const char *, int);
@@ -110,13 +103,17 @@ typedef int (*box_io_swapon_fn)(const char *, int);
 typedef int (*box_io_swapoff_fn)(const char *);
 typedef int (*box_io_quotactl_fn)(int, const char *, int, char *);
 
+typedef int (*box_io_chdir_fn)(const char *);
+typedef char *(*box_io_getcwd_fn)(char *, size_t);
+typedef char *(*box_io_getcwd_chk_fn)(char *, size_t, size_t);
+
 typedef ssize_t (*box_io_getxattr_fn)(const char *, const char *, void *, size_t);
 typedef ssize_t (*box_io_setxattr_fn)(const char *, const char *, const void *, size_t, int);
 typedef ssize_t (*box_io_listxattr_fn)(const char *, char *, size_t);
 typedef int (*box_io_removexattr_fn)(const char *, const char *);
 typedef int (*box_io_inotify_add_watch_fn)(int, const char *, uint32_t);
 
-// 被 hook 函数的槽：每个符号一个，安装时由 hook 层写入 trampoline。
+// 未发布的槽为 NULL，调用方必须走裸 syscall 兜底。
 extern box_hook_slot_t g_io_open;
 extern box_hook_slot_t g_io_openat;
 extern box_hook_slot_t g_io_open_fortify;
@@ -232,7 +229,6 @@ void box_io_set_redirect_user_id(int user_id);
 void box_io_set_internal_directory_prefix(const char *prefix);
 void box_io_set_external_directory_prefix(const char *prefix);
 void box_io_set_host_package_name(const char *package);
-// 本进程虚拟号（来自 link 的 clientconfig），execve 时写进子进程的 BOX_VPID。
 void box_io_set_vpid(int vpid);
 
 typedef struct box_io_redirect_snapshot {
@@ -246,10 +242,6 @@ typedef struct box_io_redirect_snapshot {
 const box_io_redirect_snapshot_t *box_io_redirect_snapshot(void);
 void box_io_refresh_redirect_snapshot(void);
 
-// 一次性提交整组重定向配置（同一把锁、只发布一次快照）。
-// user_id/vpid < 0、字符串为 NULL 或空串表示该项保持当前值不变。
-// 逐个 setter 会发布半成品快照：internal_prefix 已生效而 host_package 还没到时，
-// 宿主自己的 /data/data/<host> 会被错误地映射进虚拟树。
 typedef struct box_io_redirect_config {
     int user_id;
     int vpid;
@@ -260,11 +252,8 @@ typedef struct box_io_redirect_config {
 
 void box_io_configure_redirect(const box_io_redirect_config_t *config);
 
-// 命中写 storage 并返回其内容。会 malloc，**不能在 vfork 子进程里用**。
 const char *box_io_apply_redirect(const char *path, box_buf_t *storage);
 
-// vfork 安全：线程局部槽池，零分配零加锁；槽位只 8 个且会被覆盖，跨深层调用长期
-// 保存须用 box_buf_t 版。
 const char *box_io_apply_redirect_buf(const char *path);
 
 typedef struct box_io_at_path_view {
@@ -273,20 +262,17 @@ typedef struct box_io_at_path_view {
     const char *mapped;
 } box_io_at_path_view_t;
 
-// 取 view 里最终该用的路径（mapped 优先）。
 const char *box_io_at_path_view_path(const box_io_at_path_view_t *view);
 
 box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathname);
 
 const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_size);
 const char *box_io_reverse_redirect_into(const char *path, char *out, size_t out_size);
-// 反向映射到线程局部路径槽（vfork 安全）。不在虚拟根下或超长返回 NULL。
 const char *box_io_reverse_redirect_buf(const char *path);
-// 取一个线程局部 PATH_MAX 槽给 io hook 当临时缓冲，减少独立的静态 TLS（§5.5）。
 char *box_io_scratch_path_slot(void);
 bool box_io_is_virtual_path(const char *path);
 
-// guest → 真实路径映射（纯函数）。与 PathRedirect.java 一一对应，必须同步修改。
+// 与 PathRedirect.java 一一对应，必须同步修改。
 bool box_io_map_guest_path(const char *absolute_path, const box_io_redirect_snapshot_t *config,
                            char *out, size_t out_size);
 
@@ -295,25 +281,18 @@ bool box_io_path_is_virtual_under(const char *path, const box_io_redirect_snapsh
 const char *box_io_reverse_map_path(const char *path, const box_io_redirect_snapshot_t *config,
                                     char *out, size_t out_size);
 
-// dirfd + 相对路径 → guest 视角绝对路径。全程只用裸 syscall 与反向重定向，不重入 libc。
 bool box_io_resolve_at_path_into(int dirfd, const char *pathname, char *out, size_t out_size);
 
 mode_t box_io_take_open_mode(int flags, va_list args);
 
 int box_io_open_flags_from_fopen_mode(const char *mode);
 
-// 无 trampoline 时的 realpath：拼绝对路径并归一化，不解析符号链接、不校验存在性。
 char *box_io_fallback_realpath(const char *path, char *resolved);
 
-// open 家族的最后一道改写：映射之后、下发内核之前替换路径。唯一注册者是 crc（把对
-// libc.so / libart.so 的只读打开换成内存镜像）。
-// path 是映射后即将下发的路径。NULL 不改写；非 NULL 需在本调用内有效。
 typedef const char *(*box_io_open_path_filter_t)(const char *path, int flags);
 void box_io_set_open_path_filter(box_io_open_path_filter_t filter);
 const char *box_io_filter_open_path(const char *path, int flags);
 
-// 内核对象身份的视图修正，唯一注册者是 crc：只读 open 被换内容镜像后，fd 的
-// st_size / st_ino / readlink 路径任一处对不上即被判定伪造。
 typedef bool (*box_io_fd_stat_filter_t)(int fd, struct stat *info);
 typedef bool (*box_io_fd_statx_filter_t)(int fd, struct statx *info);
 typedef const char *(*box_io_path_view_filter_t)(const char *path);
@@ -328,14 +307,12 @@ bool box_io_filter_fd_stat(int fd, struct stat *info);
 bool box_io_filter_fd_statx(int fd, struct statx *info);
 const char *box_io_filter_path_view(const char *path);
 
-// 原地压缩 getdents64 结果并返回新长度。返回 0 = 这批全隐藏，必须再读一次，不能当 EOF。
 size_t box_io_filter_dirent_buffer(void *buffer, size_t length);
 
 #define BOX_IO_DIRENT_FILTER_RETRIES 8
 
 int hooked_open(const char *pathname, int flags, ...);
 int hooked_openat(int dirfd, const char *pathname, int flags, ...);
-// FORTIFY 版：flags 含 O_CREAT/O_TMPFILE 时 libc 直接 __fortify_fatal，故无 mode。
 int hooked_open_fortify(const char *pathname, int flags);
 int hooked_openat_fortify(int dirfd, const char *pathname, int flags);
 FILE *hooked_fopen(const char *pathname, const char *mode);
@@ -440,11 +417,10 @@ int hooked_inotify_add_watch(int fd, const char *pathname, uint32_t mask);
 
 void box_io_init_file_redirect_hooks(void);
 
-// preload 入口。重定向配置由 link 先行写入快照，这里不读环境变量。
 void box_io_preload_init(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // BOX_IO_IO_H
+#endif

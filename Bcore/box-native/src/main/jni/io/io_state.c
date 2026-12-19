@@ -1,10 +1,5 @@
 #include "io/io.h"
 
-// 静态数据成员的唯一类外定义：一个槽对应一个被 hook 的函数。
-//
-// C: 旧实现是 `Hook::Slot Io::g_open;` 这类类外定义；C 里 io.h 已把槽声明成
-//    `extern box_hook_slot_t g_io_open;`，这里直接给出同名定义。槽是
-//    `_Atomic(void *)`，静态存储期零初始化即 NULL（= 未发布）。
 
 box_hook_slot_t g_io_open;
 box_hook_slot_t g_io_openat;

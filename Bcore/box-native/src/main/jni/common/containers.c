@@ -5,10 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---------------------------------------------------------------------------
-// box_buf_t
-// ---------------------------------------------------------------------------
-
 void box_buf_free(box_buf_t *buf) {
     if (buf == NULL) {
         return;
@@ -29,7 +25,6 @@ void box_buf_reset(box_buf_t *buf) {
 }
 
 bool box_buf_ok(const box_buf_t *buf) {
-    // 空缓冲（所有字段为零）视为成功：读取侧只关心 data/size。
     return buf == NULL || !buf->failed;
 }
 
@@ -38,6 +33,14 @@ bool box_buf_reserve(box_buf_t *buf, size_t additional) {
         return false;
     }
     if (buf->failed) {
+        return false;
+    }
+    if (buf->capacity > 0 && buf->data == NULL) {
+        buf->failed = true;
+        return false;
+    }
+    if (buf->size > buf->capacity) {
+        buf->failed = true;
         return false;
     }
     if (additional <= buf->capacity - buf->size) {
@@ -49,7 +52,6 @@ bool box_buf_reserve(box_buf_t *buf, size_t additional) {
     }
 
     const size_t needed = buf->size + additional;
-    // 倍增增长，但不超过 needed 的两倍，避免一次要太多。
     size_t next = buf->capacity == 0 ? 64 : buf->capacity;
     while (next < needed) {
         if (next > SIZE_MAX / 2) {
@@ -123,7 +125,6 @@ bool box_buf_append_fmt(box_buf_t *buf, const char *format, ...) {
         va_end(args);
         return false;
     }
-    // 先写进尾部再提交 size：保留尾巴能给后续 box_buf_cstr 复用。
     const int written = vsnprintf((char *)buf->data + buf->size, length + 1, format, args);
     va_end(args);
     if (written < 0) {
@@ -172,7 +173,6 @@ uint8_t *box_buf_release(box_buf_t *buf, size_t *size) {
         *size = buf->failed ? 0 : buf->size;
     }
     if (buf->failed) {
-        // 失败时内容不可信：直接丢掉，别把半截缓冲区交给调用方。
         free(data);
         data = NULL;
     }
@@ -183,11 +183,10 @@ uint8_t *box_buf_release(box_buf_t *buf, size_t *size) {
     return data;
 }
 
-// ---------------------------------------------------------------------------
-// box_strset_t
-// ---------------------------------------------------------------------------
+#define STRSET_EMPTY 0
+#define STRSET_FULL 1
+#define STRSET_TOMBSTONE 2
 
-// FNV-1a：够用、无随机种子、跨进程一致（域名只在本进程内比较，不需要抗碰撞）。
 static size_t strset_hash(const char *key) {
     size_t hash = 2166136261u;
     while (*key != '\0') {
@@ -218,12 +217,11 @@ void box_strset_destroy(box_strset_t *set) {
     memset(set, 0, sizeof(*set));
 }
 
-static char *strset_slot(box_strset_t *set, size_t index) {
-    return set->keys + index * BOX_STRSET_MAX_KEY;
-}
-
-// 扩容并重排。返回 false 表示 OOM（旧表保持不变）。
 static bool strset_grow(box_strset_t *set, size_t new_slots) {
+    if (new_slots < BOX_STRSET_MIN_SLOTS || new_slots > SIZE_MAX / BOX_STRSET_MAX_KEY ||
+        new_slots > SIZE_MAX / sizeof(uint8_t)) {
+        return false;
+    }
     char *keys = (char *)calloc(new_slots, BOX_STRSET_MAX_KEY);
     if (keys == NULL) {
         return false;
@@ -236,15 +234,15 @@ static bool strset_grow(box_strset_t *set, size_t new_slots) {
 
     const size_t mask = new_slots - 1;
     for (size_t i = 0; i < set->slots; ++i) {
-        if (set->used[i] == 0) {
+        if (set->used[i] != STRSET_FULL) {
             continue;
         }
-        const char *key = strset_slot(set, i);
+        const char *key = set->keys + i * BOX_STRSET_MAX_KEY;
         size_t index = strset_hash(key) & mask;
-        while (used[index] != 0) {
+        while (used[index] != STRSET_EMPTY) {
             index = (index + 1) & mask;
         }
-        used[index] = 1;
+        used[index] = STRSET_FULL;
         memcpy(keys + index * BOX_STRSET_MAX_KEY, key, BOX_STRSET_MAX_KEY);
     }
 
@@ -256,8 +254,8 @@ static bool strset_grow(box_strset_t *set, size_t new_slots) {
     return true;
 }
 
-// 返回命中的槽位下标；未命中返回 SIZE_MAX（并在 search 里给出首个空槽）。
-static size_t strset_lookup(const box_strset_t *set, const char *key, size_t *free_slot) {
+static size_t strset_lookup(const box_strset_t *set, const char *key, size_t hash,
+                            size_t *free_slot) {
     if (set->slots == 0) {
         if (free_slot != NULL) {
             *free_slot = 0;
@@ -265,58 +263,65 @@ static size_t strset_lookup(const box_strset_t *set, const char *key, size_t *fr
         return SIZE_MAX;
     }
     const size_t mask = set->slots - 1;
-    size_t index = strset_hash(key) & mask;
+    const size_t start = hash & mask;
     size_t first_free = SIZE_MAX;
-    for (;;) {
-        if (set->used[index] == 0) {
-            if (first_free == SIZE_MAX) {
-                first_free = index;
-            }
+    for (size_t probe = 0; probe < set->slots; ++probe) {
+        const size_t index = (start + probe) & mask;
+        const uint8_t state = set->used[index];
+        if (state == STRSET_EMPTY) {
             if (free_slot != NULL) {
-                *free_slot = first_free;
+                *free_slot = first_free != SIZE_MAX ? first_free : index;
             }
             return SIZE_MAX;
         }
-        if (strncmp(set->keys + index * BOX_STRSET_MAX_KEY, key, BOX_STRSET_MAX_KEY) == 0) {
+        if (state == STRSET_FULL &&
+            strcmp(set->keys + index * BOX_STRSET_MAX_KEY, key) == 0) {
             return index;
         }
-        index = (index + 1) & mask;
-        // 全表只有一个空位也没有时不会死循环：装载因子控制在 1/2 以下。
-        if (index == (strset_hash(key) & mask) && first_free == SIZE_MAX) {
-            if (free_slot != NULL) {
-                *free_slot = SIZE_MAX;
-            }
-            return SIZE_MAX;
+        if (state == STRSET_TOMBSTONE && first_free == SIZE_MAX) {
+            first_free = index;
         }
     }
+    if (free_slot != NULL) {
+        *free_slot = first_free;
+    }
+    return SIZE_MAX;
 }
 
 bool box_strset_add(box_strset_t *set, const char *key) {
     if (set == NULL || key == NULL) {
         return false;
     }
-    if (strlen(key) >= BOX_STRSET_MAX_KEY) {
+    const size_t length = strlen(key);
+    if (length >= BOX_STRSET_MAX_KEY) {
         return false;
     }
 
-    size_t free_slot = SIZE_MAX;
-    if (strset_lookup(set, key, &free_slot) != SIZE_MAX) {
+    const size_t hash = strset_hash(key);
+    if (strset_lookup(set, key, hash, NULL) != SIZE_MAX) {
         return false;
     }
-    // 装载因子到 1/2 就扩容，保证 strset_lookup 有充足空位。
     if (set->slots == 0 || (set->count + 1) * 2 >= set->slots) {
-        const size_t next = set->slots == 0 ? BOX_STRSET_MIN_SLOTS : set->slots * 2;
-        if (!strset_grow(set, next)) {
-            return false;
+        if (set->slots == 0) {
+            if (!strset_grow(set, BOX_STRSET_MIN_SLOTS)) {
+                return false;
+            }
+        } else {
+            if (set->slots > SIZE_MAX / 2) {
+                return false;
+            }
+            if (!strset_grow(set, set->slots * 2)) {
+                return false;
+            }
         }
     }
 
     size_t slot = SIZE_MAX;
-    if (strset_lookup(set, key, &slot) != SIZE_MAX || slot == SIZE_MAX) {
+    if (strset_lookup(set, key, hash, &slot) != SIZE_MAX || slot == SIZE_MAX) {
         return false;
     }
-    memcpy(set->keys + slot * BOX_STRSET_MAX_KEY, key, strlen(key) + 1);
-    set->used[slot] = 1;
+    memcpy(set->keys + slot * BOX_STRSET_MAX_KEY, key, length + 1);
+    set->used[slot] = STRSET_FULL;
     ++set->count;
     return true;
 }
@@ -325,7 +330,7 @@ bool box_strset_contains(const box_strset_t *set, const char *key) {
     if (set == NULL || key == NULL || set->slots == 0) {
         return false;
     }
-    return strset_lookup(set, key, NULL) != SIZE_MAX;
+    return strset_lookup(set, key, strset_hash(key), NULL) != SIZE_MAX;
 }
 
 void box_strset_clear(box_strset_t *set) {
@@ -333,17 +338,17 @@ void box_strset_clear(box_strset_t *set) {
         return;
     }
     if (set->used != NULL) {
-        memset(set->used, 0, set->slots);
+        memset(set->used, STRSET_EMPTY, set->slots);
     }
     set->count = 0;
 }
 
 static pthread_mutex_t *strset_ensure_lock(box_strset_t *set) {
-    if (set->lock != NULL) {
-        return set->lock;
+    pthread_mutex_t *lock = __atomic_load_n(&set->lock, __ATOMIC_ACQUIRE);
+    if (lock != NULL) {
+        return lock;
     }
-    // 惰性创建本身不是原子的：现有用法都在单线程初始化阶段首次 add。
-    pthread_mutex_t *lock = (pthread_mutex_t *)calloc(1, sizeof(*lock));
+    lock = (pthread_mutex_t *)calloc(1, sizeof(*lock));
     if (lock == NULL) {
         return NULL;
     }
@@ -351,7 +356,13 @@ static pthread_mutex_t *strset_ensure_lock(box_strset_t *set) {
         free(lock);
         return NULL;
     }
-    set->lock = lock;
+    pthread_mutex_t *expected = NULL;
+    if (!__atomic_compare_exchange_n(&set->lock, &expected, lock, false,
+                                     __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_destroy(lock);
+        free(lock);
+        return expected;
+    }
     return lock;
 }
 
@@ -388,7 +399,7 @@ bool box_strset_pop(box_strset_t *set, char *out, size_t capacity) {
         return false;
     }
     for (size_t i = 0; i < set->slots; ++i) {
-        if (set->used[i] == 0) {
+        if (set->used[i] != STRSET_FULL) {
             continue;
         }
         const char *key = set->keys + i * BOX_STRSET_MAX_KEY;
@@ -399,30 +410,27 @@ bool box_strset_pop(box_strset_t *set, char *out, size_t capacity) {
         } else {
             memcpy(out, key, length + 1);
         }
-        set->used[i] = 0;
+        set->used[i] = STRSET_TOMBSTONE;
         --set->count;
         return true;
     }
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// box_name_list_t
-// ---------------------------------------------------------------------------
-
 void box_name_list_bind(box_name_list_t *list, char *storage, size_t count_capacity,
                         size_t item_capacity) {
     if (list == NULL) {
         return;
     }
-    list->items = storage;
-    list->count = 0;
-    list->count_capacity = storage != NULL ? count_capacity : 0;
-    list->item_capacity = storage != NULL ? item_capacity : 0;
-    list->owned = false;
-    if (list->items != NULL) {
-        memset(list->items, 0, list->count_capacity * list->item_capacity);
+    memset(list, 0, sizeof(*list));
+    if (storage == NULL || count_capacity == 0 || item_capacity == 0 ||
+        count_capacity > SIZE_MAX / item_capacity) {
+        return;
     }
+    list->items = storage;
+    list->count_capacity = count_capacity;
+    list->item_capacity = item_capacity;
+    memset(storage, 0, count_capacity * item_capacity);
 }
 
 bool box_name_list_acquire(box_name_list_t *list, size_t count_capacity, size_t item_capacity) {
@@ -474,13 +482,12 @@ void box_name_list_clear(box_name_list_t *list) {
 }
 
 bool box_name_list_push_span(box_name_list_t *list, const char *text, size_t length) {
-    if (list == NULL || text == NULL) {
+    if (list == NULL || text == NULL || list->items == NULL || list->item_capacity == 0) {
         return false;
     }
     if (list->count >= list->count_capacity) {
         return false;
     }
-    // 超长不截断：静默截断会让隐藏名单悄悄少一个字符，隐藏失效比失败更难查。
     if (length >= list->item_capacity) {
         return false;
     }
@@ -499,7 +506,8 @@ bool box_name_list_push(box_name_list_t *list, const char *text) {
 }
 
 const char *box_name_list_at(const box_name_list_t *list, size_t index) {
-    if (list == NULL || list->items == NULL || index >= list->count) {
+    if (list == NULL || list->items == NULL || index >= list->count ||
+        list->item_capacity == 0) {
         return NULL;
     }
     return list->items + index * list->item_capacity;
@@ -530,16 +538,13 @@ bool box_name_list_contains(const box_name_list_t *list, const char *text) {
         return false;
     }
     for (size_t i = 0; i < list->count; ++i) {
-        if (strcmp(box_name_list_at(list, i), text) == 0) {
+        const char *name = box_name_list_at(list, i);
+        if (name != NULL && strcmp(name, text) == 0) {
             return true;
         }
     }
     return false;
 }
-
-// ---------------------------------------------------------------------------
-// box_ptr_list_t
-// ---------------------------------------------------------------------------
 
 bool box_ptr_list_push(box_ptr_list_t *list, void *item) {
     if (list == NULL) {
@@ -549,10 +554,10 @@ bool box_ptr_list_push(box_ptr_list_t *list, void *item) {
         list->items[list->count++] = item;
         return true;
     }
-    const size_t next = list->capacity == 0 ? 8 : list->capacity * 2;
-    if (next > SIZE_MAX / sizeof(void *)) {
+    if (list->capacity > (SIZE_MAX / sizeof(void *)) / 2) {
         return false;
     }
+    const size_t next = list->capacity == 0 ? 8 : list->capacity * 2;
     void **items = (void **)realloc(list->items, next * sizeof(void *));
     if (items == NULL) {
         return false;
@@ -567,7 +572,6 @@ void box_ptr_list_remove_at(box_ptr_list_t *list, size_t index) {
     if (list == NULL || index >= list->count) {
         return;
     }
-    // 保持顺序：现有用法按插入序扫描，换位删除会改变行为。
     if (index + 1 < list->count) {
         memmove(list->items + index, list->items + index + 1,
                 (list->count - index - 1) * sizeof(void *));

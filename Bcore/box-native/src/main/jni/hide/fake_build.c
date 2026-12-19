@@ -9,7 +9,6 @@ typedef struct box_hide_build_override {
     const char *value;
 } box_hide_build_override_t;
 
-// android.os.Build 上的静态字段覆盖表。
 static const box_hide_build_override_t g_build_overrides[] = {
         {"BRAND", "samsung"},
         {"MANUFACTURER", "samsung"},
@@ -20,16 +19,11 @@ static const box_hide_build_override_t g_build_overrides[] = {
         {"HARDWARE", "qcom"},
 };
 
-// JNI 的 SetStatic*Field 不受 final 限制，也不需要反射的 hidden API 豁免。
-//
-// C: 旧实现直接用 C++ 的 env->FindClass() 等成员调用；C 里一律展开成
-//    (*env)->Xxx(env, ...) 的 JNINativeInterface 函数表调用，语义完全相同。
 bool box_hide_apply_fake_build(JNIEnv *env) {
     if (env == NULL) {
         return false;
     }
 
-    // JNI 的类名必须使用斜杠形式（package/Class），点号会被 CheckJNI 判为非法类名而 abort。
     jclass build = (*env)->FindClass(env, "android/os/Build");
     if (build == NULL) {
         if ((*env)->ExceptionCheck(env)) {

@@ -4,9 +4,7 @@
 
 #include "common/util.h"
 
-// guest → 真实路径映射（纯函数）。与 PathRedirect.java 一一对应，必须同步修改。
-
-// C: 旧实现用 constexpr 数组/常量；C 里用 static const char[] / #define，语义相同。
+// 与 PathRedirect.java 一一对应，必须同步修改。
 static const char g_virtual_marker[] = "/xin.micro.blackboxa64/virtual";
 static const char g_virtual_files_marker[] = "/xin.micro.blackboxa64/files/virtual";
 static const char g_data_data[] = "/data/data";
@@ -28,7 +26,6 @@ static const char *const g_external_aliases[] = {
         "/storage/emulated/legacy",
 };
 
-// root 为空或 "/" 时视为「没有这一侧」，任何路径都不算在它下面。
 static bool root_usable(const char *root) {
     return root != NULL && root[0] != '\0' && strcmp(root, g_root) != 0;
 }
@@ -56,7 +53,6 @@ static bool under_or_equal(const char *path, const char *root) {
     return has_boundary(path, root);
 }
 
-// prefix 后面必须是 uid 数字，且数字后是串尾或 '/'；返回数字串末尾，否则 NULL。
 static const char *uid_end(const char *path, const char *prefix) {
     const size_t length = strlen(prefix);
     if (strncmp(path, prefix, length) != 0) {
@@ -93,7 +89,6 @@ static const char *alias_suffix(const char *path, const char *alias) {
     return path[length] == '\0' || path[length] == '/' ? path + length : NULL;
 }
 
-// 宿主自己的目录保持真实：虚拟根就坐落在宿主数据目录下。
 static bool belongs_to_host(const char *path, const char *host_package) {
     if (host_package == NULL || host_package[0] == '\0') {
         return false;
@@ -118,7 +113,6 @@ static bool belongs_to_host(const char *path, const char *host_package) {
            (rest[package_length] == '\0' || rest[package_length] == '/');
 }
 
-// 命中 root 时把 root 之后的部分写进 out（root 本身换成 "/"）；未命中返回 NULL。
 static const char *reverse_under_root(const char *path, const char *root, char *out,
                                       size_t out_size) {
     if (!under_or_equal(path, root)) {
@@ -141,11 +135,11 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
     if (path == NULL || path[0] != '/' || out == NULL || out_size == 0) {
         return false;
     }
-    // C: 旧的 config 是引用（调用方保证非空）；C 里是指针，保持「快照未发布就不映射」。
     if (config == NULL) {
         return false;
     }
-    if (strstr(path, g_virtual_marker) != NULL || strstr(path, g_virtual_files_marker) != NULL) {
+    if (strstr(path, g_virtual_marker) != NULL ||
+        strstr(path, g_virtual_files_marker) != NULL) {
         return false;
     }
     if (strictly_under(path, config->internal_prefix) ||
@@ -155,11 +149,6 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
     if (belongs_to_host(path, config->host_package)) {
         return false;
     }
-    // 只放行 base.apk / split_*.apk 本身。`<apk目录>/oat` 不进真实路径：
-    // 访客 ART 一旦从中加载到 vdex/odex，`DexFile.mInternalCookie[0]` 就是 `OatFile*`
-    // 而不是 0，按「cookie[0] 是 DexFile*」写的访客 native 校验（如 com.calvin.sigcheck
-    // 的 checkMemDex）会去解引用 `OatFile+8` 的 std::string 容量字段并 SIGSEGV。
-    // 详见 AGENTS_MEMORY.md §4.3.1 的回退说明。
     if (strncmp(path, g_data_app_tmp, sizeof(g_data_app_tmp) - 1) == 0 &&
         is_real_apk_name(path)) {
         return false;
@@ -171,8 +160,6 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
         return false;
     }
 
-    // C: 旧的 FixedBuffer 换成本仓库的 box_fixed_buffer_t（同语义：越界置 ok=false，
-    //    绝不写穿缓冲区）。
     box_fixed_buffer_t sink;
     box_fixed_buffer_init(&sink, out, out_size);
 

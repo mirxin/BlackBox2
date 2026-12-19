@@ -15,14 +15,7 @@ static bool valid_mode(const char *mode) {
     return false;
 }
 
-// 交出 fd 前把 fdsan 属主表里这一格清成 unowned。
-//
-// 内核刚分给我们的 fd 号在用户态 tag 表里可能还挂着上一个属主（Parcel / 某个
-// unique_fd 之类）：它们用裸 syscall 关闭、或经 dup2/dup3 覆盖时，bionic 都不清表。
-// 任何拿到「新 fd」的代码都假定它是 unowned —— libbase 的 unique_fd::reset、
-// unwindstack 的 ReadFileToString 都以 expected_tag=0 调
-// android_fdsan_close_with_tag，撞上陈旧 tag 就 fdsan_error 直接 abort，崩点跟真正
-// 写坏表的地方毫无关系。这里在交还 fd 的必经之路上就地抹平。
+// 交还的新 fd 必须把 fdsan 陈旧属主清成 unowned。
 static int adopt_fd(int fd) {
     if (fd >= 0) {
         sys_fd_forget_owner(fd);
@@ -30,7 +23,6 @@ static int adopt_fd(int fd) {
     return fd;
 }
 
-// 无 trampoline 时用裸 syscall 复现：调用方几乎不检查 FILE* 是否可用。
 static FILE *reopen_without_trampoline(const char *pathname, const char *mode, FILE *stream) {
     const int fd = sys_open(pathname, box_io_open_flags_from_fopen_mode(mode), 0666);
     if (fd < 0) {
@@ -52,9 +44,6 @@ static FILE *reopen_without_trampoline(const char *pathname, const char *mode, F
         return NULL;
     }
     if (target != fd) {
-        // 走 sys_dup2 而不是 dup2：bionic 的 dup2/dup3 只维护 fdtrack，不碰 fdsan 的
-        // 属主表。target 是调用方 FILE* 自带的 fd 号，那一格可能还挂着 Parcel 之类
-        // 的 tag，覆盖后原属主再 close 同一号就会撞车。
         if (sys_dup2(fd, target) < 0) {
             const int error = errno;
             sys_close(fd);
@@ -67,10 +56,6 @@ static FILE *reopen_without_trampoline(const char *pathname, const char *mode, F
     return stream;
 }
 
-// 常在 vfork 子进程里出现：零分配、零加锁。
-//
-// C: 旧的 `Hook::slot_get2(...) reinterpret_cast<OpenFunc>` 换成 C 的两步：
-//    box_hook_slot_get2() 返回 void*，再强转成函数指针 typedef。
 int hooked_open(const char *pathname, int flags, ...) {
     va_list args;
     va_start(args, flags);
@@ -104,7 +89,6 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     return sys_openat(at.dirfd, path, flags, mode);
 }
 
-// FORTIFY 两参版：不 hook 会被 <bits/fortify/fcntl.h> 绕过重定向。
 int hooked_open_fortify(const char *pathname, int flags) {
     const char *path = box_io_filter_open_path(box_io_apply_redirect_buf(pathname), flags);
 

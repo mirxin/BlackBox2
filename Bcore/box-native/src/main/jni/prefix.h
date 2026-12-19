@@ -1,8 +1,3 @@
-// vmpreload / vmcore 的预编译头。
-//
-// C 重写后这里只剩 C / POSIX / bionic 头，不再有任何 C++ 标准库。两个 C++ 桥接 TU
-// （hook/lsplt_bridge.cpp、lsplant/lsplant_bridge.cpp）不用这份 PCH。
-
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif

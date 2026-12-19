@@ -6,16 +6,11 @@
 #include "common/syscall_util.h"
 #include "io/io.h"
 
-// cwd 停在真实目录会让相对路径绕过虚拟化，故 chdir 正向、getcwd 反向；两者都是
-// posix_spawn 的 vfork 动作，不分配不加锁。
-
-// buf 非空写回调用者缓冲（不足 ERANGE），为空则替换内核分配的那块。
 static char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
     if (raw == NULL) {
         return NULL;
     }
 
-    // 反向结果只在本函数内用，直接借 PathArena 槽，少一份每线程 PATH_MAX TLS。
     const char *reversed = box_io_reverse_redirect_buf(raw);
     if (reversed == NULL) {
         return raw;
@@ -33,29 +28,34 @@ static char *reverse_getcwd_result(char *raw, char *buf, size_t size) {
 
     char *duplicate = strdup(reversed);
     if (duplicate == NULL) {
-        return raw;  // 内存不足时退回内核路径，不丢结果
+        return raw;
     }
     free(raw);
     return duplicate;
 }
 
 int hooked_chdir(const char *pathname) {
+    box_io_chdir_fn original = (box_io_chdir_fn)box_hook_slot_get(&g_io_chdir);
     if (pathname == NULL) {
-        return sys_chdir(pathname);
+        return original != NULL ? original(pathname) : sys_chdir(pathname);
     }
 
+    const int entry_errno = errno;
     const char *path = box_io_apply_redirect_buf(pathname);
-    int result = sys_chdir(path);
-
-    // 映射后的目录可能不存在（guest 只建了虚拟路径），退回原路径重试。
+    int result = original != NULL ? original(path) : sys_chdir(path);
     if (result != 0 && errno == ENOENT && path != pathname) {
-        result = sys_chdir(pathname);
+        result = original != NULL ? original(pathname) : sys_chdir(pathname);
+        if (result == 0) {
+            errno = entry_errno;
+        }
     }
     return result;
 }
 
 char *hooked_getcwd(char *buf, size_t size) {
-    return reverse_getcwd_result(sys_getcwd(buf, size), buf, size);
+    box_io_getcwd_fn original = (box_io_getcwd_fn)box_hook_slot_get(&g_io_getcwd);
+    char *raw = original != NULL ? original(buf, size) : sys_getcwd(buf, size);
+    return reverse_getcwd_result(raw, buf, size);
 }
 
 char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen) {
@@ -63,5 +63,7 @@ char *hooked_getcwd_chk(char *buf, size_t size, size_t buflen) {
         errno = ERANGE;
         return NULL;
     }
-    return hooked_getcwd(buf, size);
+    box_io_getcwd_chk_fn original = (box_io_getcwd_chk_fn)box_hook_slot_get(&g_io_getcwd_chk);
+    char *raw = original != NULL ? original(buf, size, buflen) : sys_getcwd(buf, size);
+    return reverse_getcwd_result(raw, buf, size);
 }

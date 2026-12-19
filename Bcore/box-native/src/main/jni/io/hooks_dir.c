@@ -1,6 +1,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
@@ -19,12 +21,9 @@
 typedef int (*box_io_dirent_filter_t)(const struct dirent *);
 typedef int (*box_io_dirent_compare_t)(const struct dirent **, const struct dirent **);
 
-// qsort 回调与 compar 签名不同，强转是 UB：compar 放线程局部，由转发函数取条目指针。
-// C: 旧的 thread_local DirentCompare 换成 _Thread_local。
 static _Thread_local box_io_dirent_compare_t g_pending_compar = NULL;
 
 static int dirent_compare_thunk(const void *left, const void *right) {
-    // C: 旧的 static_cast + const_cast 两步换成显式 C 强转，意图相同。
     struct dirent *const *left_slot = (struct dirent *const *)left;
     struct dirent *const *right_slot = (struct dirent *const *)right;
     const struct dirent *left_entry = *left_slot;
@@ -32,7 +31,6 @@ static int dirent_compare_thunk(const void *left, const void *right) {
     return g_pending_compar(&left_entry, &right_entry);
 }
 
-// 无 trampoline：裸 syscall + fdopendir/readdir，不能调已 hook 的 opendir。
 static int scandir_at(int dirfd, const char *pathname, struct dirent ***name_list,
                       box_io_dirent_filter_t filter, box_io_dirent_compare_t compar) {
     if (name_list == NULL) {
@@ -68,8 +66,23 @@ static int scandir_at(int dirfd, const char *pathname, struct dirent ***name_lis
         if (filter != NULL && filter(entry) == 0) {
             continue;
         }
+        if (count >= (size_t)INT_MAX) {
+            result = -1;
+            errno = EOVERFLOW;
+            break;
+        }
         if (count == capacity) {
-            const size_t grown = capacity == 0 ? 32 : capacity * 2;
+            size_t grown;
+            if (capacity == 0) {
+                grown = 32;
+            } else {
+                if (capacity > SIZE_MAX / (2 * sizeof(*entries))) {
+                    result = -1;
+                    errno = ENOMEM;
+                    break;
+                }
+                grown = capacity * 2;
+            }
             struct dirent **resized =
                     (struct dirent **)realloc(entries, grown * sizeof(*entries));
             if (resized == NULL) {
@@ -80,8 +93,7 @@ static int scandir_at(int dirfd, const char *pathname, struct dirent ***name_lis
             entries = resized;
             capacity = grown;
         }
-        // readdir 缓冲会被下次调用覆盖，必须复制。
-        const size_t length = (entry->d_reclen + 3) & ~((size_t)3);
+        const size_t length = ((size_t)entry->d_reclen + 3u) & ~(size_t)3u;
         struct dirent *copy = (struct dirent *)malloc(length);
         if (copy == NULL) {
             result = -1;
@@ -105,16 +117,16 @@ static int scandir_at(int dirfd, const char *pathname, struct dirent ***name_lis
     }
 
     if (compar != NULL && count > 1) {
+        box_io_dirent_compare_t previous = g_pending_compar;
         g_pending_compar = compar;
         qsort(entries, count, sizeof(*entries), dirent_compare_thunk);
-        g_pending_compar = NULL;
+        g_pending_compar = previous;
     }
     *name_list = entries;
     return (int)count;
 }
 
-// 一批全被隐藏不是 EOF（内核已推进目录偏移）；补读用尽才当 EOF，否则调用方会提前结束
-// 枚举。
+// 一批全被隐藏不是 EOF；补读用尽才返回 0。
 ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
     box_io_getdents64_fn original =
             (box_io_getdents64_fn)box_hook_slot_get(&g_io_getdents64);
@@ -135,7 +147,6 @@ ssize_t hooked_getdents64(int fd, void *dirp, size_t count) {
     return 0;
 }
 
-// 也出现在 posix_spawn 的文件动作里：零分配。
 DIR *hooked_opendir(const char *pathname) {
     const char *path = box_io_apply_redirect_buf(pathname);
 
@@ -157,7 +168,6 @@ DIR *hooked_opendir(const char *pathname) {
 
 int hooked_scandir(const char *pathname, struct dirent ***name_list,
                    box_io_dirent_filter_t filter, box_io_dirent_compare_t compar) {
-    // C: 旧实现是 Io::hooked_scandir(...)；函数名保持 ABI，参数类型照 io.h 抄。
     const char *path = box_io_apply_redirect_buf(pathname);
 
     box_io_scandir_fn original =

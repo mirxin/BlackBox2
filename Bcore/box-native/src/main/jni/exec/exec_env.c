@@ -9,13 +9,12 @@
 #include "vm_vpid.h"
 
 #define BOX_EXEC_MAX_ENV 512
-// 留一格给结尾 NULL
 #define BOX_EXEC_ENV_CAPACITY (BOX_EXEC_MAX_ENV - 1)
 #define BOX_EXEC_LIBRARY_PATH_CAPACITY 8192
 #define BOX_EXEC_PRELOAD_CAPACITY 4096
 #define BOX_EXEC_INJECTED_ENV_ENTRIES 4
 
-// 缓冲全放 .bss：execve 可能在 vfork 子进程里执行，不能分配。
+/* vfork-safe: all large scratch lives in .bss, never on the stack or heap. */
 typedef struct box_exec_env_scratch {
     char *final_env[BOX_EXEC_MAX_ENV];
     char ld_library_path[BOX_EXEC_LIBRARY_PATH_CAPACITY];
@@ -37,16 +36,18 @@ typedef struct box_exec_env_scratch {
 
 static box_exec_env_scratch_t g_env_scratch;
 
-static bool entry_name_is(const char *entry, size_t name_length, const char *name) {
-    const size_t length = strlen(name);
-    return name_length == length && memcmp(entry, name, length) == 0;
+static bool entry_name_is(const char *entry, size_t name_length, const char *name,
+                          size_t name_size) {
+    return name_length == name_size && memcmp(entry, name, name_size) == 0;
 }
+
+#define BOX_EXEC_ENV_IS(entry, name_length, literal) \
+    entry_name_is((entry), (name_length), (literal), sizeof(literal) - 1)
 
 static bool is_blank(char value) {
     return value == ':' || value == ' ' || value == '\t' || value == '\n' || value == '\r';
 }
 
-// 切分后全等比较：libvmpreload.so 是 libvmpreload.so.bak 的子串。
 static bool preload_list_has(const char *list, const char *entry) {
     if (list == NULL || entry == NULL || entry[0] == '\0') {
         return false;
@@ -69,8 +70,6 @@ static bool preload_list_has(const char *list, const char *entry) {
     return false;
 }
 
-// 冒号分隔的路径表。旧实现是 ColonList 类，C 里改成「结构体 + 一组函数」，
-// 语义逐条对齐（add 去重、超长置 ok=false 并拒绝）。
 typedef struct box_exec_colon_list {
     char *buffer;
     size_t capacity;
@@ -134,7 +133,6 @@ static bool colon_list_add(box_exec_colon_list_t *list, const char *item) {
     return item != NULL && colon_list_add_span(list, item, strlen(item));
 }
 
-// 超长或写满返回 false：半成品路径表比原表更危险。
 static bool map_path_list_into(const char *value, char separator, char *out, size_t capacity,
                                const box_exec_shim_paths_t *shim) {
     box_fixed_buffer_t writer;
@@ -293,17 +291,12 @@ static bool append_sibling_lib(const box_exec_env_request_t *request,
     return true;
 }
 
-// NULL 表示溢出或不可用，调用方沿用原 envp。
 char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
-    // C: 旧实现的入参是 const ExecEnvRequest&，空引用不可能存在；C 里指针可以为空，
-    //    因此补一条防御性判断。返回 NULL 的语义就是“沿用原 envp”，与其它失败路径一致。
     if (request == NULL) {
         return NULL;
     }
     box_exec_env_scratch_t *s = &g_env_scratch;
 
-    // C: 旧实现用数组引用绑定到 scratch 成员（char (&ld_library_path)[N] = s.x）。
-    //    C 里直接用指针，读写仍是同一块 .bss 内存。
     char *ld_library_path = s->ld_library_path;
     char *ld_preload = s->ld_preload;
     const size_t ld_library_path_size = sizeof(s->ld_library_path);
@@ -333,7 +326,7 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
         }
         const size_t name_length = (size_t)(equals - entry);
 
-        if (entry_name_is(entry, name_length, "LD_LIBRARY_PATH")) {
+        if (BOX_EXEC_ENV_IS(entry, name_length, "LD_LIBRARY_PATH")) {
             const bool changed = map_path_list_into(equals + 1, ':', s->mapped_library_path,
                                                     sizeof(s->mapped_library_path),
                                                     request->shim);
@@ -341,7 +334,7 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
                                changed ? s->mapped_library_path : equals + 1);
             has_ld_library_path = true;
             env_changed = env_changed || changed;
-        } else if (entry_name_is(entry, name_length, "LD_PRELOAD")) {
+        } else if (BOX_EXEC_ENV_IS(entry, name_length, "LD_PRELOAD")) {
             const bool changed = map_preload_list_into(equals + 1, s->mapped_preload,
                                                        sizeof(s->mapped_preload),
                                                        request->shim);
@@ -365,10 +358,12 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
 
     if (request->inject_guest && request->shim != NULL &&
         request->shim->library[0] != '\0') {
-        colon_list_add(&library_list, request->shim->directory);
-        has_ld_library_path = true;
-        if (!library_list.ok) {
-            return NULL;
+        if (request->shim->directory[0] != '\0') {
+            colon_list_add(&library_list, request->shim->directory);
+            has_ld_library_path = true;
+            if (!library_list.ok) {
+                return NULL;
+            }
         }
 
         if (!preload_list_has(ld_preload, request->shim->library)) {
@@ -402,15 +397,15 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
         const size_t name_length = equals != NULL ? (size_t)(equals - entry) : 0;
 
         if (request->inject_guest && equals != NULL &&
-            entry_name_is(entry, name_length, BOX_PRELOAD_VPID_ENV_NAME)) {
+            BOX_EXEC_ENV_IS(entry, name_length, BOX_PRELOAD_VPID_ENV_NAME)) {
             continue;
         }
         if (equals != NULL && has_ld_library_path &&
-            entry_name_is(entry, name_length, "LD_LIBRARY_PATH")) {
+            BOX_EXEC_ENV_IS(entry, name_length, "LD_LIBRARY_PATH")) {
             continue;
         }
         if (equals != NULL && has_ld_preload &&
-            entry_name_is(entry, name_length, "LD_PRELOAD")) {
+            BOX_EXEC_ENV_IS(entry, name_length, "LD_PRELOAD")) {
             continue;
         }
         if (env_count >= BOX_EXEC_ENV_CAPACITY) {
@@ -425,7 +420,6 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
         if (env_count + BOX_EXEC_INJECTED_ENV_ENTRIES > BOX_EXEC_ENV_CAPACITY) {
             overflow = true;
         } else {
-            // vpid 为 -1 时不下发，子进程按非虚拟进程处理。
             const int vpid = config != NULL ? config->vpid : BOX_PRELOAD_VPID_UNKNOWN;
             if (vpid >= 0) {
                 if (env_count >= BOX_EXEC_ENV_CAPACITY) {
@@ -439,6 +433,8 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
                     box_fixed_buffer_append_decimal(&writer, vpid);
                     if (writer.ok) {
                         final_env[env_count++] = s->box_vpid_entry;
+                    } else {
+                        overflow = true;
                     }
                 }
             }
@@ -446,8 +442,6 @@ char *const *box_exec_build_exec_env(const box_exec_env_request_t *request) {
     }
 
     if (!overflow && has_ld_library_path) {
-        // 非 inject_guest 分支没有上面那条 +INJECTED_ENV_ENTRIES 的粗粒度检查：
-        // envp 本身接近上限时，这里必须逐条确认还有槽位（含结尾 NULL 那格）。
         if (env_count >= BOX_EXEC_ENV_CAPACITY) {
             overflow = true;
         } else {

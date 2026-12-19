@@ -11,24 +11,19 @@
 #include "common/syscall_util.h"
 #include "io/io.h"
 
-// 模板必须一开始就是虚拟路径；真实路径更长，故放线程局部，返回前只等长拷回随机化尾部。
-
+// 模板在进入 libc 前替换成虚拟路径；返回后只把尾部随机段等长拷回调用方缓冲。
 #define BOX_IO_TEMP_MIN_PLACEHOLDERS 6
 #define BOX_IO_TEMP_ATTEMPTS 100
 static const char g_temp_alphabet[] =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-// 线程局部：hook 线程栈可能很小。重入时透传原模板。
 typedef struct template_scratch {
     char buffer[PATH_MAX];
     bool in_use;
 } box_io_template_scratch_t;
 
-// C: 旧的 thread_local TemplateScratch 换成 _Thread_local（零初始化，in_use = false）。
 static _Thread_local box_io_template_scratch_t g_template_scratch;
 
-// C: 旧的 class TemplatePath（RAII：构造时取线程局部 scratch、析构时释放）改成显式的
-//    box_io_template_path_init / box_io_template_path_deinit 一对；每个出口都必须 deinit，与析构等价。
 typedef struct template_path {
     char *original;
     bool mapped;
@@ -39,21 +34,17 @@ typedef struct template_path {
 } box_io_template_path_t;
 
 static void box_io_template_path_init(box_io_template_path_t *path, char *path_template,
-                               int suffix_length) {
+                                      int suffix_length) {
     memset(path, 0, sizeof(*path));
     path->original = path_template;
-    path->mapped = false;
-    path->owns_scratch = false;
     path->tail = BOX_IO_TEMP_MIN_PLACEHOLDERS;
     path->placeholders = BOX_IO_TEMP_MIN_PLACEHOLDERS;
-    path->buffer = NULL;
     if (path_template == NULL) {
         return;
     }
 
     const size_t length = strnlen(path_template, PATH_MAX);
     if (length >= PATH_MAX) {
-        // 超长模板 libc 也只会 ENAMETOOLONG；这里不占 scratch、不做任何改写。
         path->tail = 0;
         path->placeholders = 0;
         return;
@@ -85,12 +76,12 @@ static void box_io_template_path_deinit(box_io_template_path_t *path) {
     }
 }
 
-static char *box_io_template_path_call_path(box_io_template_path_t *path) {
+static char *box_io_template_path_call_path(const box_io_template_path_t *path) {
     return path->mapped ? path->buffer : path->original;
 }
 
 static bool box_io_template_path_placeholder_offset(const box_io_template_path_t *path,
-                                                   size_t *offset, size_t *count) {
+                                                    size_t *offset, size_t *count) {
     if (path->placeholders == 0 || count == NULL) {
         return false;
     }
@@ -125,7 +116,6 @@ static void box_io_template_path_commit(const box_io_template_path_t *path) {
            path->buffer + mapped_length - path->tail, path->tail);
 }
 
-// xorshift64：rand() 内部取锁，这里可能是 vfork 子进程。
 static unsigned next_random(void) {
     struct timespec now;
     memset(&now, 0, sizeof(now));
@@ -134,7 +124,7 @@ static unsigned next_random(void) {
     if (state == 0) {
         state = (unsigned long long)now.tv_sec * 1000000007ull ^
                 (unsigned long long)now.tv_nsec ^
-                ((unsigned long long)getpid() << 32) ^
+                ((unsigned long long)syscall(__NR_getpid) << 32) ^
                 (unsigned long long)(uintptr_t)&state;
         if (state == 0) {
             state = 0x9E3779B97F4A7C15ull;
@@ -254,8 +244,11 @@ static char *generate_temp_name(char *path_template) {
     return NULL;
 }
 
-// *64 与基础符号同址，安装器只发布其中一个，两个槽都查。
 int hooked_mkstemp(char *path_template) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     box_io_mkstemp_fn original =
             (box_io_mkstemp_fn)box_hook_slot_get2(&g_io_mkstemp, &g_io_mkstemp64);
     if (original == NULL) {
@@ -270,6 +263,10 @@ int hooked_mkstemp(char *path_template) {
 }
 
 int hooked_mkostemp(char *path_template, int flags) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     box_io_mkostemp_fn original =
             (box_io_mkostemp_fn)box_hook_slot_get2(&g_io_mkostemp, &g_io_mkostemp64);
     if (original == NULL) {
@@ -284,6 +281,10 @@ int hooked_mkostemp(char *path_template, int flags) {
 }
 
 int hooked_mkstemps(char *path_template, int suffix_length) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     box_io_mkstemps_fn original =
             (box_io_mkstemps_fn)box_hook_slot_get2(&g_io_mkstemps, &g_io_mkstemps64);
     if (original == NULL) {
@@ -298,6 +299,10 @@ int hooked_mkstemps(char *path_template, int suffix_length) {
 }
 
 int hooked_mkostemps(char *path_template, int suffix_length, int flags) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     box_io_mkostemps_fn original =
             (box_io_mkostemps_fn)box_hook_slot_get2(&g_io_mkostemps, &g_io_mkostemps64);
     if (original == NULL) {
@@ -312,6 +317,10 @@ int hooked_mkostemps(char *path_template, int suffix_length, int flags) {
 }
 
 char *hooked_mkdtemp(char *path_template) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
     box_io_mkdtemp_fn original = (box_io_mkdtemp_fn)box_hook_slot_get(&g_io_mkdtemp);
     if (original == NULL) {
         return create_temp_directory(path_template);
@@ -325,6 +334,10 @@ char *hooked_mkdtemp(char *path_template) {
 }
 
 char *hooked_mktemp(char *path_template) {
+    if (path_template == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
     box_io_mktemp_fn original = (box_io_mktemp_fn)box_hook_slot_get(&g_io_mktemp);
     if (original == NULL) {
         return generate_temp_name(path_template);

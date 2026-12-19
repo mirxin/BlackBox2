@@ -46,7 +46,6 @@ int hooked_chown(const char *pathname, uid_t owner, gid_t group) {
 int hooked_lchown(const char *pathname, uid_t owner, gid_t group) {
     const char *path = box_io_apply_redirect_buf(pathname);
 
-    // C: io.h 里 chown/lchown 同签名，共用 box_io_chown_fn。
     box_io_chown_fn original = (box_io_chown_fn)box_hook_slot_get(&g_io_lchown);
     if (original != NULL) {
         return original(path, owner, group);
@@ -85,7 +84,6 @@ int hooked_utime(const char *pathname, const struct utimbuf *times) {
 int hooked_utimes(const char *pathname, const struct timeval times[2]) {
     const char *path = box_io_apply_redirect_buf(pathname);
 
-    // C: io.h 里 utimes/lutimes 同签名，共用 box_io_utimes_fn。
     box_io_utimes_fn original = (box_io_utimes_fn)box_hook_slot_get(&g_io_utimes);
     if (original != NULL) {
         return original(path, times);

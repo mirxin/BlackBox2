@@ -1,10 +1,9 @@
+#include <errno.h>
+
 #include "common/containers.h"
 #include "common/syscall_util.h"
 #include "io/io.h"
 
-// 路径直接进内核，没有 open/stat 可拦截，必须自己映射；不在热点路径，故用 box_buf_t。
-
-// 伪设备名（none/tmpfs）不是路径：只映射绝对路径。
 static const char *redirect_absolute_only(const char *path, box_buf_t *storage) {
     if (path == NULL || path[0] != '/') {
         return path;
@@ -14,7 +13,6 @@ static const char *redirect_absolute_only(const char *path, box_buf_t *storage) 
 
 int hooked_mount(const char *source, const char *target, const char *filesystem_type,
                  unsigned long flags, const void *data) {
-    // C: 旧的 std::string 局部量换成 box_buf_t；出口前必须 box_buf_free（RAII 等价）。
     box_buf_t source_storage = BOX_BUF_INIT;
     const char *final_source = redirect_absolute_only(source, &source_storage);
     box_buf_t target_storage = BOX_BUF_INIT;
@@ -27,8 +25,10 @@ int hooked_mount(const char *source, const char *target, const char *filesystem_
     } else {
         result = sys_mount(final_source, final_target, filesystem_type, flags, data);
     }
+    const int saved_errno = errno;
     box_buf_free(&source_storage);
     box_buf_free(&target_storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -43,7 +43,9 @@ int hooked_umount(const char *target) {
     } else {
         result = sys_umount2(final_target, 0);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -58,7 +60,9 @@ int hooked_umount2(const char *target, int flags) {
     } else {
         result = sys_umount2(final_target, flags);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -73,7 +77,9 @@ int hooked_chroot(const char *path) {
     } else {
         result = sys_chroot(final_path);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -88,7 +94,9 @@ int hooked_acct(const char *pathname) {
     } else {
         result = sys_acct(final_path);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -103,7 +111,9 @@ int hooked_swapon(const char *path, int flags) {
     } else {
         result = sys_swapon(final_path, flags);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -118,7 +128,9 @@ int hooked_swapoff(const char *path) {
     } else {
         result = sys_swapoff(final_path);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }
 
@@ -133,6 +145,8 @@ int hooked_quotactl(int cmd, const char *special, int id, char *addr) {
     } else {
         result = sys_quotactl(cmd, final_special, id, addr);
     }
+    const int saved_errno = errno;
     box_buf_free(&storage);
+    errno = saved_errno;
     return result;
 }

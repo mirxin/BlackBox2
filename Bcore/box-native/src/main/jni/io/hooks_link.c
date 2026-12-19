@@ -11,18 +11,15 @@ static const char *redirect_symlink_target_buf(const char *target) {
     return box_io_apply_redirect_buf(target);
 }
 
-// 反向映射 readlink 结果：截断不补 NUL（bionic 语义），缓冲放线程局部。
 static ssize_t reverse_readlink_result(ssize_t n, char *buf, size_t bufsiz) {
     if (n <= 0 || buf == NULL || (size_t)n >= PATH_MAX || bufsiz == 0) {
         return n;
     }
 
-    // 目标串与反向串都只在本次调用内有效：借 PathArena 槽，少两份 PATH_MAX TLS。
     char *target = box_io_scratch_path_slot();
     memcpy(target, buf, (size_t)n);
     target[n] = '\0';
 
-    // crc 的镜像路径由 path_view 过滤器改回模块路径。
     const char *view = box_io_filter_path_view(target);
     if (view != NULL) {
         const size_t view_length = strlen(view);
@@ -109,14 +106,13 @@ ssize_t hooked_readlinkat(int dirfd, const char *pathname, char *buf, size_t buf
     return reverse_readlink_result(n, buf, bufsiz);
 }
 
-// FORTIFY：上限取 buflen/bufsiz 较小值，否则反向映射会写穿调用者缓冲。
 ssize_t hooked_readlink_chk(const char *pathname, char *buf, size_t bufsiz, size_t buflen) {
     const char *path = box_io_apply_redirect_buf(pathname);
     const size_t limit = bufsiz < buflen ? bufsiz : buflen;
 
     box_io_readlink_chk_fn original =
             (box_io_readlink_chk_fn)box_hook_slot_get(&g_io_readlink_chk);
-    const ssize_t n = original != NULL ? original(path, buf, limit, buflen)
+    const ssize_t n = original != NULL ? original(path, buf, bufsiz, buflen)
                                        : sys_readlink(path, buf, limit);
     return reverse_readlink_result(n, buf, limit);
 }
@@ -129,7 +125,7 @@ ssize_t hooked_readlinkat_chk(int dirfd, const char *pathname, char *buf, size_t
 
     box_io_readlinkat_chk_fn original =
             (box_io_readlinkat_chk_fn)box_hook_slot_get(&g_io_readlinkat_chk);
-    const ssize_t n = original != NULL ? original(at.dirfd, path, buf, limit, buflen)
+    const ssize_t n = original != NULL ? original(at.dirfd, path, buf, bufsiz, buflen)
                                        : sys_readlinkat(at.dirfd, path, buf, limit);
     return reverse_readlink_result(n, buf, limit);
 }

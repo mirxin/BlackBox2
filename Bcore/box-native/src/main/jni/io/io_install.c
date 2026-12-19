@@ -1,18 +1,5 @@
 #include "io/io.h"
 
-// 这里只管「谁换成谁、原始实现放哪个槽」；符号解析、同址去重、补丁空间检查、
-// trampoline 发布都在 hook/libc。
-//
-// C: 旧实现是
-//      static Hook::Once g_install_once;
-//      const Hook::Spec g_path_hooks[] = { Hook::make_spec("open",
-//          reinterpret_cast<dobby_dummy_func_t>(&Io::hooked_open), Io::g_open), ... };
-//    C 里换成：
-//      - `box_hook_once_t g_install_once = BOX_HOOK_ONCE_INIT;`
-//      - 显式初始化器的 `box_hook_spec_t g_path_hooks[]`。逐字段等价于
-//        box_hook_make_spec() 的产物：publish 固定是 box_hook_publish_to_slot（它把
-//        original 写进 context 指向的槽），context 就是槽指针，force_inline 全部保持
-//        默认 false。用初始化器而不是运行时填表，是因为表是 const 静态数据。
 
 static box_hook_once_t g_install_once = BOX_HOOK_ONCE_INIT;
 
@@ -83,7 +70,6 @@ static const box_hook_spec_t g_path_hooks[] = {
          &g_io_scandirat, false},
         {"scandirat64", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_scandirat,
          &g_io_scandirat64, false},
-    // 隐藏条目只能在 getdents64 这层：opendir/scandir 只决定打开哪个目录。
         {"getdents64", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_getdents64,
          &g_io_getdents64, false},
         {"link", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_link,
@@ -118,7 +104,6 @@ static const box_hook_spec_t g_path_hooks[] = {
          &g_io_utimensat, false},
         {"futimesat", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_futimesat,
          &g_io_futimesat, false},
-    // bionic 用 __RENAME 让调用者引用 truncate64，但 truncate 符号仍在：两个都覆盖。
         {"truncate64", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_truncate,
          &g_io_truncate, false},
         {"truncate", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_truncate,
@@ -157,7 +142,6 @@ static const box_hook_spec_t g_path_hooks[] = {
          &g_io_fchmodat, false},
         {"realpath", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_realpath,
          &g_io_realpath, false},
-    // 模板在 libc 内部被反复重试：必须一开始就是虚拟路径。
         {"mkstemp", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_mkstemp,
          &g_io_mkstemp, false},
         {"mkostemp", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_mkostemp,
@@ -194,7 +178,6 @@ static const box_hook_spec_t g_path_hooks[] = {
          &g_io_swapoff, false},
         {"quotactl", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_quotactl,
          &g_io_quotactl, false},
-    // 相对路径由内核按 cwd 解析：cwd 不虚拟化就会绕过全部重定向。
         {"chdir", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_chdir,
          &g_io_chdir, false},
         {"getcwd", &box_hook_publish_to_slot, (dobby_dummy_func_t) &hooked_getcwd,
@@ -240,6 +223,5 @@ void box_io_init_file_redirect_hooks(void) {
 }
 
 void box_io_preload_init(void) {
-    // 配置不读环境变量：link（preload 里最先执行）已按 vpid 取回 clientconfig 写入快照。
     box_io_init_file_redirect_hooks();
 }
