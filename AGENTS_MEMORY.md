@@ -649,6 +649,9 @@ Xposed 存在**。完整文档见 `docs/struct/40-plugins/04-plugin-xposed.md`�
 - `<virtual>/cache/plugin-data/xposed/`（`PluginApi.getPluginDataDir()`，`XposedPaths.root()`）。
   `config.json`、模块归档 `xxx.apk` 都在这一层；解压产物在 `lib/<id>/`（native）与 `odex/<id>/`
   （DexClassLoader），只在 chmod 只读失败时才用 `dex/<id>/`。整个宿主**共享一份**。
+  **nativePath 只能包含本模块的 `lib/<id>`**，不能把共享的 `<root>/lib` 再拼进
+  DexClassLoader 的 `librarySearchPath`：`<root>/lib/arm64-v8a/libplugin.so` 是历史布局，
+  多个模块/旧版本会互相顶替同名 so（日志里的加载路径就是它），必须由 `lib/<id>/` 独占。
 - **老目录 `<virtual>/cache/xposed/` 会被自动迁移**（`XposedPaths.migrateLegacy`：新目录还没有
   `config.json` 时把老目录的 `config.json` 与 `*.apk` 拷过来，失败静默），否则老用户升级后「模块全没了」。
 - **config.json schema**：`{apiVersion:1, enabled:bool, modules:[{id, apk, enabled, scope}]}`。
@@ -787,7 +790,9 @@ Serializable`，`serialVersionUID = 1L` 包装任意对象塞进 Bundle）。**�
 - **解压 native 库的 EACCES 坑**：旧实现把 `.so` chmod 成 `0444` 后，下次 `new FileOutputStream(target)`
   直接 EACCES，且第一处异常会 `throw` 掉整个循环（一个无关的 `libandroidx.graphics.path.so` 失败
   就导致所有 native 库都没解出来）。现在：已有且大小一致就跳过 → 否则先 `delete()` 再写 →
-  单个文件失败只记日志继续。
+  单个文件失败只记日志继续。**跳过条件必须是「大小 + CRC32（`extractedMatches`）都一致」**，
+  只比大小会让模块升级后同尺寸的新 so 被旧文件顶替：Java 是新版、native 是旧版，在模块自己的
+  混淆代码里固定偏移崩溃。
 - **别用 `Bundle.getString()` 读 meta-data**：类型不符时它会调 `typeWarning` 打一条带完整调用栈的
   `W Bundle`，栈里全是本框架的类名，看起来像错误。改用 `Bundle.get()`。
 - **`assets/xposed_init` 的解析要健壮**：去 UTF-8 BOM（Windows 记事本会写，不去掉第一个类名就带
@@ -3220,6 +3225,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 本版（待发） | — | **修 Xposed 模块 native 库加载到历史共享目录 + 同尺寸不重解压**：日志（13:39:37）里模块 `System.loadLibrary("plugin")` 从 `plugin-data/xposed/lib/arm64-v8a/libplugin.so`（旧布局共享目录）加载，而不是当前布局的 `lib/<moduleId>/libplugin.so`；旧共享目录里的同名 so 或同尺寸旧文件会让新模块 Java 配旧 native（可在模块混淆 native 里固定偏移崩）。`XposedModuleLoader` 的 `nativePath` 去掉 `<root>/lib` 只留 `nativeDir`；解压跳过条件由大小相等改为大小+CRC32 相等（`extractedMatches`）。设备上若仍跑旧版 plugin-xposed，需要重新构建安装插件。 |
 | 本版（待发） | — | **修 non-Java exec 子进程 preload 的 SIGSEGV（hide 装 PLT hook 早于 lsplt 的 C++ 静态构造）**：`vm_preload_init` 在 `.init_array` 中段执行，先于 `lsplt.cc` 的 `_GLOBAL__sub_I_lsplt.cc`，`box_hide_install_map_hider → lsplt::RegisterHook` 拿到未构造的 `std::list` 零值对象，`emplace_back` 写 sentinel 时 `fault addr 0x8`（`sh`/`which` 等子进程全崩）。`lsplt/lsplt.cc` 的 `hook_mutex` / `register_info` / `hook_info` 改为函数内静态（首次使用构造），`kPageSize` 改为函数内 `getpagesize()`；`preload.c` 的构造器加注释写明该约束。详见 §4.1 |
 | 0.10.9（待发） | — | **native io/exec 加固**：`exec_env.c` 的 `final_env` 追加条目逐条检查 511 槽容量（修非 inject 分支 `final_env[512]` 越界写）；`io` 的路径映射/filter 入口保存并恢复 `errno`；`box_io_apply_redirect` 的 `box_buf` OOM 时退回原路径而非空串；`box_io_fallback_realpath` 空路径返回 ENOENT；`hooks_temp` 超长模板跳过 commit/映射；`build_argv` 不再在 `argv[0]==NULL` 时读 `argv[1]`；`trace_exec_failure` 修复 CAS 失败时的 fd 泄漏；去掉/合并 3 份 `PATH_MAX` 静态 TLS（每线程约 -16KB）；`box_util_pread_exact` 遇 EINTR 重试。详见 §5.7R |
 | 0.10.11（待发） | — | **native io/exec 二次加固**：新增 `box_io_configure_redirect()` 整组原子提交（`link_client.c::apply_remote_config` 不再逐个 setter 发布半成品快照，避免并发 hook 把宿主 `/data/data/<host>` 映射进虚拟树）；`hooks_cwd`/`hooks_link` 的临时路径改用 `PathArena` 槽（`box_io_reverse_redirect_buf`/`box_io_scratch_path_slot`，再省约 12KB/线程静态 TLS）；`path_util.c` 去掉 vfork 路径里的 `snprintf`；`hooks_exec.c` 失败轨迹改裸 `SYS_getpid`/`SYS_write`；`exec_util.c`/`exec_shim.c` 的读取与写入遇 EINTR 重试。详见 §5.7R |

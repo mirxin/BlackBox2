@@ -3,12 +3,14 @@ package com.blackbox.plugin.xposed.loader;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -90,11 +92,12 @@ final class XposedModuleLoader {
 
         File odexDir = XposedPaths.odexDir(moduleId);
         FileUtils.mkdirs(odexDir);
-        // nativePath 是「库目录列表」（File.pathSeparator 分隔）。这里同时给
-        // 本模块解压目录和共享的 <plugin-data>/lib：后者是历史版本落地的位置，
-        // 老用户目录里可能还有 so，一并保留让 System.loadLibrary 找得到。
-        String nativePath = nativeDir.getAbsolutePath() + File.pathSeparator
-                + new File(XposedPaths.root(), "lib").getAbsolutePath();
+        // 只给本模块自己的解压目录：共享的 <plugin-data>/lib 是历史布局，里面
+        // 可能留着其它模块或旧版本的 libplugin.so（同名），System.loadLibrary
+        // 会按搜索顺序把它当成本模块的 native 库加载，表现是模块的 native 代码
+        // 在固定偏移崩溃（日志里的加载路径是 lib/arm64-v8a/libplugin.so 而不是
+        // lib/<moduleId>/libplugin.so）。这里不做向后兼容。
+        String nativePath = nativeDir.getAbsolutePath();
 
         // APK 必须是只读的，否则 ART 直接拒绝：
         //   SecurityException: Writable dex file '<path>' is not allowed.
@@ -343,9 +346,11 @@ final class XposedModuleLoader {
                     throw new IOException("unable to create " + nativeDir);
                 }
                 File target = new File(nativeDir, fileName);
-                // 已解压过且大小对得上就跳过：省掉重复写盘，也避开「上次 chmod 成
-                // 0444、这次 open 写不进去」的 EACCES（下面就是兜底删掉重写）。
-                if (target.isFile() && target.length() == entry.getSize() && entry.getSize() > 0) {
+                // 已解压过且内容一致才跳过。不能只比大小：模块升级后 native 库
+                // 同尺寸很常见，旧文件留下来会让新模块的 Java 配旧 native，
+                // 在模块自己的混淆代码里崩。校验用中央目录里的 CRC32，省一次
+                // 解压；不一致就删掉重写（也避开上次 chmod 0444 的写不进去）。
+                if (extractedMatches(target, entry)) {
                     continue;
                 }
                 // 必须显式删掉旧文件：它是上次 chmod 过的 0444 只读文件，
@@ -387,5 +392,32 @@ final class XposedModuleLoader {
                         "native 库已就绪 " + nativeDir);
             }
         }
+    }
+
+    /**
+     * 目标文件是否就是这个 zip 条目的完整内容（大小 + CRC32）。
+     *
+     * <p>{@link ZipEntry#getCrc()} 对 {@link ZipFile} 读出的条目总是可用的；取不到
+     * （-1）或读文件失败一律当作不匹配，宁可多解压一次。</p>
+     */
+    private static boolean extractedMatches(File target, ZipEntry entry) {
+        if (!target.isFile() || entry.getSize() <= 0 || target.length() != entry.getSize()) {
+            return false;
+        }
+        final long expected = entry.getCrc();
+        if (expected < 0) {
+            return false;
+        }
+        final CRC32 crc = new CRC32();
+        try (InputStream input = new FileInputStream(target)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                crc.update(buffer, 0, read);
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return crc.getValue() == expected;
     }
 }

@@ -77,6 +77,17 @@ ext.registerPluginPackageTask = { Map config = [:] ->
                             }
                         }
                     }
+
+                    // assets/ 也随插件下发：插件没有资源表（没有 apk / resources.arsc），
+                    // 但 zip 会被原样解压到 <pluginDir>，插件可以直接读
+                    // <pluginDir>/assets/... 里的图片等素材（见 plugin-mc 的 ModuleRes）。
+                    def assetEntries = zipIn.entries()
+                    while (assetEntries.hasMoreElements()) {
+                        ZipEntry entry = assetEntries.nextElement()
+                        if (!entry.isDirectory() && entry.name.startsWith('assets/')) {
+                            copyZipEntry(zipIn, entry, zipOut)
+                        }
+                    }
                 }
 
                 if (!pluginJsonFile.isFile()) {
