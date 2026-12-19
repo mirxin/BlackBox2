@@ -86,6 +86,11 @@ bool box_preload_is_enabled(void) {  // is_client-subprocess
 }
 
 // ABI：宿主 exec hook 依赖这个符号名把构造函数指过来，改名即失效。
+//
+// 注意执行时机：non-Java exec 子进程里本函数是 .init_array 中段的一项，早于同一
+// DSO 中其它翻译单元的 C++ 静态构造器（`_GLOBAL__sub_I_*`）。它调用的模块不得依赖
+// 命名空间作用域且带动态初始化的 C++ 对象（例如 lsplt.cc 的 list/map），这类状态
+// 一律用函数内静态（首次使用时构造）。
 __attribute__((constructor)) void vm_preload_init(void) {
     if (!box_preload_is_enabled()) {
         return;

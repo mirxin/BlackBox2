@@ -1003,6 +1003,7 @@ LD_PRELOAD 进会 fork 的访客进程，fork 落在 `pthread_once` 的 in-progr
   （`box_preload_is_enabled()`（`:105`）只读这一个变量，`strtol >= 0` 即启用）。读 `BOX_*` 的 `getenv`
   只剩两处：`preload.c:106` 与 `link/link_client.c:418`，读的都是同一个 `BOX_PRELOAD_VPID_ENV_NAME`。
   **`is_enabled()` 是 env 门，不是能力开关** —— 不要把它和已删除的那些运行期 boolean 开关混为一谈。
+- **preload 构造函数早于同 DSO 的 C++ 静态构造器**：non-Java exec 子进程里 `vm_preload_init` 是 `.init_array` 中段的一项，而 lsplt.cc 的 `_GLOBAL__sub_I_lsplt.cc` 在它之后 → hide 的 map hider 一装 PLT hook 就进 `lsplt::RegisterHook`，`register_info`（std::list）还是零值，`emplace_back` 写 sentinel 的 `+8` 直接 SIGSEGV（`fault addr 0x8`）。规则：preload 调用的代码不得依赖命名空间作用域的动态初始化 C++ 对象，`lsplt.cc` 的 mutex/list/map 已改函数内静态，页大小改按需 `getpagesize()`；实测栈（`libvmpreload.so`: `box_hide_install_map_hider` → `box_hook_installer_install` → `box_lsplt_bridge_register_hook` → `RegisterHook` → `list::__link_nodes_at_back`）。
 - ⚠️ 代码注释里关于「终止接收者 quit 必须无条件安装」「fatal 模块」的描述是**历史遗留**，
   与实际不符（`fatal/` 目录和 quit 已在 `0.7.66` / `0.7.80-W` 删除）。
 - registry / mutex 放在堆上且**永不析构**：本库被 LD_PRELOAD 进访客进程后，`__cxa_finalize` 在 fork
@@ -3219,6 +3220,7 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 
 | 版本 | commit | 内容 |
 |---|---|---|
+| 本版（待发） | — | **修 non-Java exec 子进程 preload 的 SIGSEGV（hide 装 PLT hook 早于 lsplt 的 C++ 静态构造）**：`vm_preload_init` 在 `.init_array` 中段执行，先于 `lsplt.cc` 的 `_GLOBAL__sub_I_lsplt.cc`，`box_hide_install_map_hider → lsplt::RegisterHook` 拿到未构造的 `std::list` 零值对象，`emplace_back` 写 sentinel 时 `fault addr 0x8`（`sh`/`which` 等子进程全崩）。`lsplt/lsplt.cc` 的 `hook_mutex` / `register_info` / `hook_info` 改为函数内静态（首次使用构造），`kPageSize` 改为函数内 `getpagesize()`；`preload.c` 的构造器加注释写明该约束。详见 §4.1 |
 | 0.10.9（待发） | — | **native io/exec 加固**：`exec_env.c` 的 `final_env` 追加条目逐条检查 511 槽容量（修非 inject 分支 `final_env[512]` 越界写）；`io` 的路径映射/filter 入口保存并恢复 `errno`；`box_io_apply_redirect` 的 `box_buf` OOM 时退回原路径而非空串；`box_io_fallback_realpath` 空路径返回 ENOENT；`hooks_temp` 超长模板跳过 commit/映射；`build_argv` 不再在 `argv[0]==NULL` 时读 `argv[1]`；`trace_exec_failure` 修复 CAS 失败时的 fd 泄漏；去掉/合并 3 份 `PATH_MAX` 静态 TLS（每线程约 -16KB）；`box_util_pread_exact` 遇 EINTR 重试。详见 §5.7R |
 | 0.10.11（待发） | — | **native io/exec 二次加固**：新增 `box_io_configure_redirect()` 整组原子提交（`link_client.c::apply_remote_config` 不再逐个 setter 发布半成品快照，避免并发 hook 把宿主 `/data/data/<host>` 映射进虚拟树）；`hooks_cwd`/`hooks_link` 的临时路径改用 `PathArena` 槽（`box_io_reverse_redirect_buf`/`box_io_scratch_path_slot`，再省约 12KB/线程静态 TLS）；`path_util.c` 去掉 vfork 路径里的 `snprintf`；`hooks_exec.c` 失败轨迹改裸 `SYS_getpid`/`SYS_write`；`exec_util.c`/`exec_shim.c` 的读取与写入遇 EINTR 重试。详见 §5.7R |
 | 0.10.12（待发） | — | **SIGBUS 根因修复 + 调试 API**：`ControlApiReceiver` 新增 `launch_app/exit_app/exit_all/list_apps/tap/key/screenshot/dump_ui/state/wake/lock_overlay`（`DebugInputBridge` 在访客进程转发，`exit_app` 走 `LinkRepository.quit(pid)` 按包名+parentVpid 收子孙）；修 `hook/hook.h` 因 enum 不能用于 `#if` 导致后端配置全部失效（改 `#define`，当前 DOBBY+BYTEHOOK；LSPLT 启动 SIGSEGV 暂禁用）；**定位到游戏 libanogs.so 用裸 `rt_sigaction(SIGBUS)` 写入未初始化 handler，导致下一次 SIGBUS 跳垃圾地址 PC 对齐死亡**；在 `preload.c` 预加载构造函数安装 SIGSYS+seccomp 过滤器，只拦 libc/linker64 之外的裸 `rt_sigaction(SIGBUS)` 写并模拟成功，Unity/WebView/ART/debuggerd 的合法 handler 调用不受影响；修 `BProcessManager` exit-info 的 processName 陈旧匹配兜底。 |

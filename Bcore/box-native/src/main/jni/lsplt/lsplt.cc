@@ -17,10 +17,17 @@
 #include "logging.hpp"
 
 namespace {
-const uintptr_t kPageSize = getpagesize();
+// 页大小按需查询，不能做成命名空间作用域的 `const uintptr_t`：它会带动态初始化，
+// 而 libvmpreload 的 vm_preload_init 是 .init_array 中段的 constructor，早于本
+// 翻译单元的 C++ 静态构造器运行。preload 路径（非 Java 子进程的构造函数）调用
+// RegisterHook/CommitHook 时，命名空间作用域的对象全部还是零值。
+inline uintptr_t PageSize() {
+    return static_cast<uintptr_t>(getpagesize());
+}
 
 inline auto PageStart(uintptr_t addr) {
-    return reinterpret_cast<char *>(addr / kPageSize * kPageSize);
+    const uintptr_t page_size = PageSize();
+    return reinterpret_cast<char *>(addr / page_size * page_size);
 }
 
 struct RegisterInfo {
@@ -109,7 +116,7 @@ public:
         const auto original_perms = info.perms;
         const bool need_writable = (original_perms & PROT_WRITE) == 0;
         if (need_writable &&
-            mprotect(page, kPageSize, original_perms | PROT_READ | PROT_WRITE) != 0) {
+            mprotect(page, PageSize(), original_perms | PROT_READ | PROT_WRITE) != 0) {
             return false;
         }
         auto *the_addr = reinterpret_cast<uintptr_t *>(addr);
@@ -119,7 +126,7 @@ public:
             if (backup) *backup = the_backup;
         }
         if (need_writable) {
-            mprotect(page, kPageSize, original_perms);
+            mprotect(page, PageSize(), original_perms);
         }
         return true;
     }
@@ -151,9 +158,25 @@ public:
 
 };
 
-std::mutex hook_mutex;
-std::list<RegisterInfo> register_info;
-HookInfos hook_info;
+// 以下三个全局状态都是函数内静态（惰性构造）：Java 进程里 vm_preload_init 因
+// BOX_VPID 未设置而跳过，之后由 box_preload_run() 使用；non-Java exec 子进程里
+// 它是 .init_array 中的 constructor，先于 `_GLOBAL__sub_I_lsplt.cc` 执行。直接
+// 访问命名空间作用域的 std::list / map 会拿到未构造的零值对象，emplace_back
+// 立刻在写 sentinel 指针时 SIGSEGV（fault addr 0x8）。
+std::mutex &HookMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::list<RegisterInfo> &RegisterInfos() {
+    static std::list<RegisterInfo> infos;
+    return infos;
+}
+
+HookInfos &HookInfoMap() {
+    static HookInfos info;
+    return info;
+}
 }  // namespace
 
 namespace lsplt::inline v2 {
@@ -199,10 +222,10 @@ namespace lsplt::inline v2 {
                                    void **backup) {
     if (dev == 0 || inode == 0 || symbol.empty() || !callback) return false;
 
-    const std::unique_lock lock(hook_mutex);
+    const std::unique_lock lock(HookMutex());
     static_assert(std::numeric_limits<uintptr_t>::min() == 0);
     static_assert(std::numeric_limits<uintptr_t>::max() == -1);
-    [[maybe_unused]] const auto &info = register_info.emplace_back(
+    [[maybe_unused]] const auto &info = RegisterInfos().emplace_back(
         dev, inode,
         std::pair{std::numeric_limits<uintptr_t>::min(), std::numeric_limits<uintptr_t>::max()},
         std::string{symbol}, callback, backup);
@@ -215,10 +238,10 @@ namespace lsplt::inline v2 {
                                    std::string_view symbol, void *callback, void **backup) {
     if (dev == 0 || inode == 0 || symbol.empty() || !callback) return false;
 
-    const std::unique_lock lock(hook_mutex);
+    const std::unique_lock lock(HookMutex());
     static_assert(std::numeric_limits<uintptr_t>::min() == 0);
     static_assert(std::numeric_limits<uintptr_t>::max() == -1);
-    [[maybe_unused]] const auto &info = register_info.emplace_back(
+    [[maybe_unused]] const auto &info = RegisterInfos().emplace_back(
         dev, inode, std::pair{offset, offset + size}, std::string{symbol}, callback, backup);
 
     LOGV("RegisterHook %lu %" PRIxPTR "-%" PRIxPTR " %s", info.inode, info.offset_range.first,
@@ -227,19 +250,19 @@ namespace lsplt::inline v2 {
 }
 
 [[maybe_unused]] bool CommitHook() {
-    const std::unique_lock lock(hook_mutex);
-    if (register_info.empty()) return true;
+    const std::unique_lock lock(HookMutex());
+    if (RegisterInfos().empty()) return true;
 
     auto new_hook_info = HookInfos::ScanHookInfo();
     if (new_hook_info.empty()) return false;
 
-    new_hook_info.Filter(register_info);
+    new_hook_info.Filter(RegisterInfos());
 
-    new_hook_info.Merge(hook_info);
+    new_hook_info.Merge(HookInfoMap());
     // update to new map info
-    hook_info = std::move(new_hook_info);
+    HookInfoMap() = std::move(new_hook_info);
 
-    return hook_info.DoHook(register_info);
+    return HookInfoMap().DoHook(RegisterInfos());
 }
 
 }  // namespace lsplt::inline v2
