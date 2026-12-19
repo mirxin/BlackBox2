@@ -661,6 +661,7 @@ public class BClient extends IBClient.Stub {
                     packageName, processName, application);
 
             registerReceivers(initialApplication);
+            DebugInputBridge.install(application);
             application.registerActivityLifecycleCallbacks(new ActivityLifecycleDelegate());
             HookManager.get().checkEnv(HCallbackStub.class);
         } catch (Exception e) {

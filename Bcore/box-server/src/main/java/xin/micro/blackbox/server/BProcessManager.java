@@ -164,14 +164,10 @@ public class BProcessManager {
                             break;
                         }
                     }
-                    if (match == null && processName != null) {
-                        for (android.app.ApplicationExitInfo info : history) {
-                            if (processName.equals(info.getProcessName())) {
-                                match = info;
-                                break;
-                            }
-                        }
-                    }
+                    // 不能按 processName 兜底匹配：历史记录里可能有同进程名的旧条目
+                    // （或者进程改名后的同名记录），会拿到一条 reason 非 0 的陈旧记录并
+                    // 立刻结束重试，把真正的 EXIT_SELF / SIGNALED 误报成旧崩溃。按 pid
+                    // 精确匹配，拿不到就继续重试到 AMS 补全记录。
                     if (match != null && match.getReason() != 0) {
                         break;
                     }

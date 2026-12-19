@@ -16,17 +16,17 @@ extern "C" {
 // 策略是编译期常量，运行期没有开关：同一进程只有一套后端库，运行期切换必然出现
 // 「一半 hook 走 Dobby、一半走 ShadowHook」的撕裂状态。
 
-typedef enum box_hook_inline_framework {
-    BOX_HOOK_INLINE_NONE,
-    BOX_HOOK_INLINE_DOBBY,
-    BOX_HOOK_INLINE_SHADOWHOOK,
-} box_hook_inline_framework_t;
+// 必须是 #define 数值，不能是 enum：下面 hook_backend.c 用 `#if ... == ...` 做
+// 编译期选择，而未定义成宏的 enum 标识符在 #if 里一律等于 0 —— 所有分支都会命中
+// 第一个 `==`，宏配置完全失效（曾长期把 SHADOWHOOK+LSPLT 编成 SHADOWHOOK+BYTEHOOK，
+// 日志里的 backend 名也是错的）。
+#define BOX_HOOK_INLINE_NONE 0
+#define BOX_HOOK_INLINE_DOBBY 1
+#define BOX_HOOK_INLINE_SHADOWHOOK 2
 
-typedef enum box_hook_plt_framework {
-    BOX_HOOK_PLT_NONE,
-    BOX_HOOK_PLT_BYTEHOOK,
-    BOX_HOOK_PLT_LSPLT,
-} box_hook_plt_framework_t;
+#define BOX_HOOK_PLT_NONE 0
+#define BOX_HOOK_PLT_BYTEHOOK 1
+#define BOX_HOOK_PLT_LSPLT 2
 
 // 「装没装上」与「入口是否原始字节」必须分开：否则 PLT 腿会把已跳向替换实现的
 // 入口当原始实现发布。
@@ -38,8 +38,8 @@ typedef enum box_hook_inline_outcome {
 } box_hook_inline_outcome_t;
 
 // kDobby 需 12/16 字节补丁空间；kShadowhook 只写 4 字节但对短函数更安全，island 池有限。
-#define BOX_HOOK_INLINE_FRAMEWORK BOX_HOOK_INLINE_SHADOWHOOK
-#define BOX_HOOK_PLT_FRAMEWORK BOX_HOOK_PLT_LSPLT
+#define BOX_HOOK_INLINE_FRAMEWORK BOX_HOOK_INLINE_DOBBY
+#define BOX_HOOK_PLT_FRAMEWORK BOX_HOOK_PLT_BYTEHOOK
 
 
 // true = 所有已加载 ELF 的 GOT 都改；false = 只改访客 so 的（按 caller 过滤）。

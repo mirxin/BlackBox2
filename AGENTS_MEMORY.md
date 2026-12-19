@@ -2773,6 +2773,135 @@ fd N is owned by Parcel 0x..., was expected to be unowned` → `fdsan_error` →
   `hooks_exec.c::trace_exec_failure` 改裸 `syscall(SYS_getpid/SYS_write)`；`exec_util.c`
   的直接 `sys_pread` 与 `exec_shim.c` 的 `sys_read`/`write` 遇 EINTR 重试。
 
+**S. hook.h 的后端选择必须用 `#define` 数值；SIGBUS 真凶是 libanogs.so 裸 syscall 装未初始化 SIGBUS handler，preload 已加 seccomp guard**
+- `hook/hook.h` 里 `BOX_HOOK_INLINE_*` / `BOX_HOOK_PLT_*` 原来是 `enum`，而
+  `hook_backend.c` 用 `#if BOX_HOOK_INLINE_FRAMEWORK == BOX_HOOK_INLINE_SHADOWHOOK` 做编译期选择。
+  未定义成宏的 enum 标识符在 `#if` 里恒为 0，所有比较都命中第一个分支：实际一直是
+  **ShadowHook inline + ByteHook PLT**，`hook backend: inline=dobby plt=bytehook` 的名字也是错的。
+  改成 `#define` 数值后配置才真正生效；当前（0.10.12 待发）选 **DOBBY inline + BYTEHOOK PLT**。
+- **LSPLT 后端当前不可用**：配置成 `SHADOWHOOK+LSPLT` 后 guest 启动 2s 内
+  `Fatal signal 11 ... liblsplt.so (CommitHook())`，回退 ByteHook；修好前不要选 LSPLT。
+- **SIGBUS 根因（0.10.12 调试会话实测）**：
+  - 锁屏设备上需要让访客 Activity 显示在锁屏之上（`ControlApiReceiver lock_overlay` +
+    `DebugInputBridge` 读 `files/force_show_when_locked` 标记）才能跑到游戏加载；
+    崩溃就在 `LoadInitBundles` / `WeaponInfoLoad` 附近（后段能进登录 UI/Lua 初始化）。
+  - 用 seccomp `SECCOMP_RET_TRAP` 临时抓**所有** `rt_sigaction(SIGBUS)` 的 `si_call_addr`/LR 后，
+    抓到真凶：**游戏自带的 `libanogs.so`** 线程从它自己的代码里发出裸 `svc`：
+    `rt_sigaction(SIGBUS, &act, NULL)`，其中 `act.handler=0x7c94...` 是一个未对齐的 libc
+    代码地址（不同 run 落在 `wcstof+277` / `wcstod` / `iswupper_l` 等），`sa_flags=0`。
+    `libanogs.so` 是应用 native 库，不走 libc/libsigchain 的 `sigaction`/`signal`/`sigaction64`，
+    所以之前这些用户态 hook 和 logger 都抓不到。它把 kernel SIGBUS handler 换成这个垃圾地址后，
+    UnityMain 等线程下一次收到 SIGBUS 就被内核直接跳到该地址，PC 对齐异常（`BUS_ADRALN`）死亡
+    （`esr=PC Alignment`，`lr=vdso`，backtrace #00 是该 libc 符号）。
+  - 不能把 `rt_sigaction(SIGBUS)` 全堵：全堵会连 bionic debuggerd/linker64 的
+    `have_siginfo()` 测试和 Unity/WebView/ART 的合法安装也拦掉，出现
+    `F DEBUG` 每 0.3s 循环并最终 SIGSEGV。只拦 **raw/非 libc/linker** 的安装是对的。
+- **最终修复**：`Bcore/box-native/src/main/jni/preload.c` 的 `run_modules()` 最前面
+  `box_sigbus_guard_install()`：
+  - 在 guest `LD_PRELOAD` 构造函数（比 Java `VMCore.load` 更早、代码加载前）解析
+    `/proc/self/maps` 中 `libc.so`/`linker64` 的可执行区间，安装 SIGSYS 处理器和 seccomp 过滤器
+    （`PR_SET_NO_NEW_PRIVS` + `SECCOMP_SET_MODE_FILTER`，优先 `TSYNC`，失败退回当前线程；
+    构造函数时进程单线程，后续线程会继承）。
+  - BPF：`nr==__NR_rt_sigaction && args[0]==SIGBUS && args[1]!=0` 且
+    `instruction_pointer` **不在** libc/linker64 可执行区间内时 `SECCOMP_RET_TRAP`；其余 allow。
+    这样 libc `sigaction`/`signal` 走 libc 的实现、linker64 `__dl_sigaction`、debuggerd 全部照常，
+    只有 `libanogs.so` 这类应用库直接发的裸 syscall 被拦。
+  - SIGSYS handler 校验 `si_code==SYS_SECCOMP && si_syscall==__NR_rt_sigaction && x0==SIGBUS`，
+    记录 `blocked raw rt_sigaction(SIGBUS)`（最多 8 条，含 caller/act/handler/flags），
+    然后 `x0=0`、`pc=si_call_addr+4` 跳过该 syscall，假装成功（调用方 oldact 为空）。
+    其他 SIGSYS 链回安装前的 handler；`SA_ONSTACK` 使用 64KB 静态 altstack。
+  - 不要回收成“全堵 SIGBUS handler”：那会把 debuggerd/Unity/WebView 一起拦死。
+- 调试期看到的 `Scudo ERROR: invalid chunk state` / `stack corruption (-fstack-protector)` 只在
+  额外装了 crash-logger、信号 hook、seccomp 调试的构建里出现；去掉这些调试注入后，崩溃稳定是
+  PC 对齐的 SIGBUS，不能把调试注入的伴生破坏当成根因。
+- `BProcessManager.logGuestExitReasonAsync()` 原来按 `processName` 兜底匹配历史 exit-info，
+  会命中旧记录（错误显示 CRASH_NATIVE/旧 timestamp）；已删掉该兜底，只按 pid 精确匹配。
+- 验证要点（开发者手动）：logcat grep `sigbus guard: installed with` 应看到装上了几条 libc/linker
+  区间；跑游戏若再出现 `sigbus guard: blocked raw rt_sigaction(SIGBUS) ... handler=0x...` 说明拦住了
+  libanogs 的 bad handler，预期不再在 WeaponInfoLoad 后闪退，并能进入登录 UI。若仍崩，下一嫌疑是
+  Unity/WebView 覆盖了 incfs/ART 的 SIGBUS 链，而不是 libanogs。
+- 当前 ControlApiReceiver 额外保留 `lock_overlay`（写标记文件让访客 Activity 在锁屏上显示，默认关闭）；
+  `wake`/`launch_app`/`exit_app` 等调试 API 见 changelog。更早的 crash logger / signal hooks /
+  seccomp tracer 调试代码已全部撤掉。
+
+- **后续真机进展（0.10.12 调试续）**：
+  - TSYNC + NEW_LISTENER 必须同时带 `SECCOMP_FILTER_FLAG_TSYNC_ESRCH`，否则 EINVAL；带上后主线程一次
+    `seccomp(...NEW_LISTENER|TSYNC|TSYNC_ESRCH)` 可把所有已存在线程同步到同一个 listener。
+    Linux 5.10 不允许同一线程叠加两个带 listener 的 filter（EBUSY）；fork/exec 子进程会继承 filter
+    但共享父进程 listener，supervisor 需按 `request.pid` 查 `/proc/<tgid>/maps` 并读目标进程内存，
+    对非本进程的 SIG_DFL/handler 放宽，否则会误拦正常子进程。
+  - 只拦 `SIGBUS` 不够：libanogs 在登录前用同一未初始化 struct 连续给 **SIGABRT/SIGSEGV/SIGILL/
+    SIGTRAP/SIGBUS (6/11/4/5/7)** 装垃圾 handler。只拦 SIGBUS 时真实 SIGSEGV 仍会跳垃圾地址。
+    现在过滤器 trap 所有 `rt_sigaction(act!=NULL)`；supervisor 对致命信号要求
+    `flags & SA_SIGINFO`、handler 对齐且在目标进程可执行映射内（libc 内也允许，靠 flags/对齐），
+    `SIG_DFL/SIG_IGN` 直接放行。自测（主线程传 handler=0x1000 flags=0）已验证：返回 0 且内核
+    SIGBUS handler 保持 incfs（0x7c870ccb18 flags=4），说明 USER_NOTIF 的“假成功”确实没执行 syscall。
+  - 堵掉致命信号垃圾 handler 后，游戏能过 `LoadInitBundles`/`WeaponInfoLoad` 并到 `now Scene_Login`，
+    但暴露 **真实崩溃**：ByteHook+fakeBuild 开时在 `libGLESv2_adreno.so+0x2e7034`（UnityGfxDeviceW，
+    LR 像被破坏）、fakeBuild 关时在 `system/lib64/libgui.so`（binder/RenderThread 的 BufferQueue
+    BLAST/ConsumerBase 空指针，多线程）；DOBBY+PLT NONE 时在 libunity 附近 PC=0。说明这是
+    load 末尾/进入登录场景时的真实内存/图形问题，不是 libanogs handler 本身；fakeBuild 与 PLT
+    开关都会改变现场。NativeBinderHook 不能整体关闭（否则 ShortcutService 抛 package mismatch，
+    Java 进程直接死）。
+  - 锁屏覆盖层（`DebugInputBridge` 读 `force_show_when_locked` + `showWhenLocked`）可能是图形崩溃的
+    变量：设备 `deviceSecure=true`，自动锁屏后无人工解锁跑不到登录段。新增调试命令
+    `keep_awake`（DebugWakeActivity 保持前台+`FLAG_KEEP_SCREEN_ON` 并请求解除 keyguard）和
+    `launch_real --es package com.ChillyRoom.DungeonShooter`（宿主按真实安装包直启，绕过 BlackBox），
+    需人工解锁一次后做两组对比：①解锁后关 lock_overlay 跑虚拟游戏；②直启真实包看是否同样在
+    Scene_Login/GL 崩。若真实包也崩 → 游戏/mod/ROM（Adreno/ACE）问题；若不崩 → BlackBox 侧。
+  - 当前 `preload.c` guard 仍保留自测/最多 128 条 allow/block 诊断日志，便于这轮对比；结论明确后再收敛。
+- **0.10.12 续（round 5，解锁对比）**：
+  - guard 已升级为拦截**所有** `rt_sigaction(act!=NULL)`；致命信号要求 `SA_SIGINFO`+对齐+可执行映射。
+    自测通过；libanogs 的 SIGABRT/SIGSEGV/SIGILL/SIGTRAP/SIGBUS 垃圾 handler 全部被拦。
+  - 设备已人工解锁后，**去掉 lock_overlay 在非锁屏下跑虚拟游戏仍然崩**（`pid 23857`，0.1s 死在
+    LoadInitBundles 后，CheckJNI `CheckMethodID` 调 libunity 的 jmethodID），故锁屏覆盖层不是根因。
+  - 非 debuggable debug 构建（临时 `debug { debuggable false }`，已回退）确认**不再出现
+    `Late-enabling -Xcheck:jni`**，但仍崩在 UnityGfxDeviceW PC=0 + libgui BLAST 空指针；CheckJNI 不是根因。
+  - 逐个排除：fakeBuild（关仍崩 libgui）、ByteHook PLT（NONE 仍崩 libunity PC=0）、WindowSessionStub
+    （关仍崩 EGL/BLAST）、`libYourSaviour.so` 原生（loader hook debug-block 成功但游戏仍崩，已移除
+    该临时阻断代码）、libanogs/libanort 整体（loader block 后游戏直接 CRASH(4)，**必须加载**）。
+  - 当前大量崩溃现场是**跨子系统的内存破坏**表现：Scudo `invalid chunk state when deallocating` 于
+    `art::jni::JniIdManager::EncodeMethodId`（UnityMain），以及 EGL/Adreno、libgui/BLAST、
+    libunity 空函数指针。`Scudo` 地址形如 `0x200007bcc...`（不合法 top-byte tag），疑似堆/栈被改写。
+  - **真实安装包可直启**：`ControlApiReceiver launch_real` 改为经前台 `DebugWakeActivity` 中转
+    `startActivity`（后台广播直启被 BAL 拦），日志确认 `DebugWake: launched real package`，设备
+    显示方向切到 2196x1080。真实包 UID=**10210**（宿主/guest 是 10205），现有 logcat `--uid=10205`
+    看不到真实包日志；`getHistoricalProcessExitReasons` 对 10210 返回 SecurityException（需要 DUMP）。
+    需要用真实包日志或人工观察确认它是否也崩。
+  - 新增调试命令：`launch_real --es package <包名>`、`keep_awake`、`real_status --es package <包名>`
+    （最后一个读 own uid 进程/ps/proc，受 hidepid 限制看不到别的 uid）。`lock_overlay` 默认关；
+    DebugInputBridge 在 marker 存在时于 `onActivityCreated` 应用 showWhenLocked + `FLAG_KEEP_SCREEN_ON`。
+  - **重点疑点**：设备 SystemWebView `148.0.7778.120`（Chromium M148，§5.7E 已知高崩溃版本）。
+    WebView 无法禁用（block_webview 后 UniWebView/WebView 构造直接崩）。若真实包也崩，优先
+    downgrade/uninstall-system-updates WebView 或升级 provider；若真实包正常，则继续查 BlackBox
+    的 NativeBinderHook/JNI（box_binder_java_dispatch + Parcel 包装）是否破坏 ART 堆。
+- **0.10.12 续（round 6，真机对比与根因收敛）**：
+  - 用户提供真实包 `real.log`（uid 10210），确认**真实安装包正常进入 Scene_Login 并持续运行**；
+    同样加载 `libanogs/libanort`、WebView 148.0.7778.120、Mono/IL2CPP、模型/Adreno，Mod 正常 attach。
+  - 解锁 / 非 debuggable / 关 fakeBuild / 关 WindowSession / 关 binder（`binder_off` 连 ShortcutService 异常一起吞）/ 关 io（`no_io`）/ 关 exec（`no_exec`）/ 关 hide / 关 guard（`no_guard`）逐一组合测试，**访客进程都在 WeaponInfoLoad 后 0.2~1s 崩**；`no_guard` 时直接是
+    `status=7(SIGBUS)`，说明真实故障（SIGSEGV）早于/独立于 guard，guard 只是阻止 libanogs 垃圾
+    handler 把 SIGSEGV 二次变成 SIGBUS。
+  - 所有崩溃现场都是**跨子系统随机内存破坏**：`BufferQueueProducer::dequeueBuffer→RefBase::decStrong`、
+    `ConsumerBase::onFrameAvailable`、`BLASTBufferQueue::makeReleaseBufferCallbackThunk`、
+    `eglSubDriverAndroid/eglSwapBuffers`、`libGLESv2_adreno` LR 高位畸形（如 `0x0025e2f9...`）、
+    `CheckJNI CheckMethodID` 坏 jmethodID、`Scudo invalid chunk`（`JniIdManager`）。
+  - `DebugInputBridge` 加 ActivityLifecycle/SurfaceView/WindowFocus 观测：崩溃前 **Activity 一直
+    resumed、surface 未 destroyed、windowFocus=true、布局 2340x1080 与真实包一致**，排除锁屏/
+    surface 正常销毁；崩溃前 0.1~0.4s 总有 WebView chromium 子进程启动（但即使 no_exec/no_io 该子进程
+    不加载 VmCore、父进程仍崩，非 exec hook 因果）。
+  - **libanogs 在 `LoadInitBundles` 完成时再次批量调用裸 `rt_sigaction(6/11/4/5/7)` 装垃圾 handler**
+    （guard 日志 `blocked invalid signal=...`），紧接 0.1~1.4s 内进程 SIGSEGV/SIGBUS；ACE 已知策略：
+    检测到虚拟环境「立即闪退」（Tencent ACE 官方反虚拟机说明）。真实包正常，虚拟包在 ACE 检查点后
+    随机崩，怀疑点已收敛到 **Tencent ACE 反虚拟化/自毁反应**，而非 BlackBox hook 写坏内存。
+  - 尝试启用 hide（`box_hide_preload_init()`，map_hider 3 hooks/self-check ok/fake_prop/phdr）后仍崩；
+    map_hider 仅拦 libc `read`，ACE 可用裸 syscall 读 maps，且父进程/UID 等仍可被识别。
+  - guard BPF 已收敛为**只通知标准信号 1..31**，放行实时信号（如 33，Unity/Adreno 渲染线程会反复
+    rt_sigaction，USER_NOTIF 会同步阻塞并刷日志），保留对 4/5/6/7/11 垃圾 handler 的拦截。
+  - 所有临时诊断开关（binder_off/no_io/no_exec/enable_hide/no_guard/minimal_binder/block_*/rename_file/
+    real_status）及 DebugInputBridge 的观测日志已清理；保留 SIGBUS guard、所需 debug API（含 `launch_real`/`keep_awake`/`lock_overlay`）与干净构建通过。
+  - 结论：**SIGBUS 根因已修复**（libanogs 垃圾 handler）；若要访客游戏继续运行，需解决 Tencent ACE
+    的反虚拟化检测/响应（可能超出纯 BlackBox userland 修复范围，需产品层面规避或如 ACE 所允许的
+    白名单/环境），或改测无 ACE 的应用验证 BlackBox 本体。
 ### 5.8 「所有文件访问」对访客一律伪造为已授予（`AllFilesAccess`）
 `MANAGE_EXTERNAL_STORAGE`：访客与宿主同 uid、包名却是访客自己的，系统按访客包名查 appops/权限必然回未授予，
 MT 管理器这类 App 会因此禁用整个文件管理功能。落点（全部只在 `isVirtualProcess()` 内生效）：
@@ -3092,6 +3221,8 @@ SDK 平台目录是 `android-37.0`（不是 `android-37`）；`xin.micro.blackbo
 |---|---|---|
 | 0.10.9（待发） | — | **native io/exec 加固**：`exec_env.c` 的 `final_env` 追加条目逐条检查 511 槽容量（修非 inject 分支 `final_env[512]` 越界写）；`io` 的路径映射/filter 入口保存并恢复 `errno`；`box_io_apply_redirect` 的 `box_buf` OOM 时退回原路径而非空串；`box_io_fallback_realpath` 空路径返回 ENOENT；`hooks_temp` 超长模板跳过 commit/映射；`build_argv` 不再在 `argv[0]==NULL` 时读 `argv[1]`；`trace_exec_failure` 修复 CAS 失败时的 fd 泄漏；去掉/合并 3 份 `PATH_MAX` 静态 TLS（每线程约 -16KB）；`box_util_pread_exact` 遇 EINTR 重试。详见 §5.7R |
 | 0.10.11（待发） | — | **native io/exec 二次加固**：新增 `box_io_configure_redirect()` 整组原子提交（`link_client.c::apply_remote_config` 不再逐个 setter 发布半成品快照，避免并发 hook 把宿主 `/data/data/<host>` 映射进虚拟树）；`hooks_cwd`/`hooks_link` 的临时路径改用 `PathArena` 槽（`box_io_reverse_redirect_buf`/`box_io_scratch_path_slot`，再省约 12KB/线程静态 TLS）；`path_util.c` 去掉 vfork 路径里的 `snprintf`；`hooks_exec.c` 失败轨迹改裸 `SYS_getpid`/`SYS_write`；`exec_util.c`/`exec_shim.c` 的读取与写入遇 EINTR 重试。详见 §5.7R |
+| 0.10.12（待发） | — | **SIGBUS 根因修复 + 调试 API**：`ControlApiReceiver` 新增 `launch_app/exit_app/exit_all/list_apps/tap/key/screenshot/dump_ui/state/wake/lock_overlay`（`DebugInputBridge` 在访客进程转发，`exit_app` 走 `LinkRepository.quit(pid)` 按包名+parentVpid 收子孙）；修 `hook/hook.h` 因 enum 不能用于 `#if` 导致后端配置全部失效（改 `#define`，当前 DOBBY+BYTEHOOK；LSPLT 启动 SIGSEGV 暂禁用）；**定位到游戏 libanogs.so 用裸 `rt_sigaction(SIGBUS)` 写入未初始化 handler，导致下一次 SIGBUS 跳垃圾地址 PC 对齐死亡**；在 `preload.c` 预加载构造函数安装 SIGSYS+seccomp 过滤器，只拦 libc/linker64 之外的裸 `rt_sigaction(SIGBUS)` 写并模拟成功，Unity/WebView/ART/debuggerd 的合法 handler 调用不受影响；修 `BProcessManager` exit-info 的 processName 陈旧匹配兜底。 |
+
 | 0.10.0-pre5（待发） | — | **修 `AidlParcelCodec` 的 `Map<K,V>` 与 `CharSequence` 线上格式**：`notifyDexLoad` 的 `Map<String,String>` 以前按 `Parcel#readHashMap` 解（AIDL 泛型 Map 实为「长度 + `writeString(key)` + 按 V 声明类型编码 value」），`enqueueTextToast` 等 CharSequence 参数/返回值以前按 `writeString/readString` 处理（实为 presence + `TextUtils.writeToParcel` / `CHAR_SEQUENCE_CREATOR`）→ 日志里反复 `AidlParcelCodec: cannot decode args of ... fallback to forward`。新增 `readMap/writeMap/writeValue/writeListUntyped` 与 CharSequence 编解码分支（§3.4、§4.10 第 25 条）。同时修 `ShortcutManagerStub` / `WindowSessionStub` 用 `interfaceClass.getMethod(name)`（零参变参）找带参 AIDL 方法必然失败、hook 静默不登记的回归，改 `findMethod(Class, String)` 遍历匹配；**回退了 0.9.7 的 `/data/app/~~*/oat` 真实路径放行**（`PathRedirect.isRealOatPath` / `redirect_map.c::is_real_oat_path` 删除）：它会让客户应用的 Dex cookie[0] 从 0 变成 `OatFile*`，导致 `com.calvin.sigcheck` 这类按旧布局解析 cookie 的 native 校验空指针（0x71）；详见 §4.3.1 / §5.2 ；**整理 `box-client` 源码**（task-2）：① 新增 `NativeCalls.callUnchecked`，替换 17 处重复的 `try { call } catch(RuntimeException/Error/Throwable)` 包装（其中 4 处是 `callReal` 私有 helper 的 body，随后 helper 删除、调用点内联）；② 提取共享 hook 到 `hook/proxies/`：`ConstantHook`（13 个 stub 原样重复的内部类）、`ReplaceLastPkgHook`（3）、`ReplaceCallingPkgHook`（4，多收 `PermissionManagerStub`）、`ReplaceFirstPkgHook`（3，callQuietly+恒截断，多收 `AppOpsManagerStub`）、`ReplacePkgHook`（4：ISub/PhoneSubInfo 的 FIRST/LAST + Mms/Telecom 的 FIRST，ThreadLocal 截断语义不变）；③ 新增 `hook/HookUtils`：`findMethod` 收口 8 处 `find/findMethod`，另收 `isVirtualPackage` / `firstComponent` / `lastString` / `resolveDescriptor`（原在 6 个 Stub 各一份）；④ 删除 `arthook/Loader.java`（lsplant 示例、无调用方），`QQHacker` 注释同步去掉 `{@link Loader}`；⑤ 删死代码：`ActivityLifecycleDelegate.toToken`、`AppInstrumentation.isOrientationLandscape`、`FileProviderHandler.convertFileUri`、`MethodParameterUtils.getParamsIndex/getAllInterface(s)`、`VirtualIdentity.androidIdFloat`、`NativeBinderRegistry.Interface.getInterfaceClass`；`VirtualRuntime` 只留 `setupRuntime(String)`（去掉 `appInfo` 参数与未用的 getter/crash/exit/is64bit/isArt，`BClient` 两处调用同步）；⑥ 清 `HookManager` 62 个迁移后残留 import 与其余 10 余个未用 import |
 | 0.10.0-pre2+（待发） | — | **全量迁到 native binder 拦截（dynamic proxy 路线整体删除）**：62 个服务 stub 全部 `public static void register()` → `NativeBinderInterceptors.install()` 登记、`HookManager` 只留 6 个非 binder 注入器、`NativeCalls` ask-real、`AidlParcelCodec` 支持 `AttributionSource` 与 `out/inout` 方向表（并统一带 `PARCELABLE_WRITE_RETURN_VALUE`）、registry 容量 64→128；删除 `BinderInvocationStub`/`ClassInvocationStub`/`InvocationBridgeBinder`/`MethodHook`/`BinderProxy`/`hook/base/**`/`OsStub`/`WindowManagerStub`/`VContentProvider`/`ServiceConnectionDelegate`/`IServiceConnectionBaklava`+`O`/`ON_PREPARE_PROXY`；`ServiceConnectionStubX` 改真实 `IServiceConnection.Stub` 子类；`ContentProviderStub`/`SettingsProviderStub` 改静态 `wrap` + 真实 Binder 外壳；`consumer-rules.pro` 删 BinderProxy keep、加 `BinderMethodHook` 子类 keep。验证仅 javac/clang 静态语法检查。 |
 | 0.9.35-W（待发） | — | **新增 `jni/binder/`：在 native 拦 `IPCThreadState::transact` 做框架 AIDL 拦截，取代 `java.lang.reflect.Proxy`**（稳定性驱动的重构）。`BinderInvocationStub` 把 reflect.Proxy 塞进 `ServiceManager.sCache`，只要有一段 native 代码通过 JNI 回调那个 proxy，CheckJNI 就因 proxy 的 `GetDexCache()` 与接口方法 `dex_method_index` 不同源而 abort，**Java 层无解**。新路线把拦截点挪到 `IPCThreadState::transact`（`_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j`，Android 8→16 修饰名未变）：它在 `BpBinder::transact` 之下、`writeTransactionData` 之上，请求还没进驱动，就地解参数 → 跑 Java hook → 写好 reply 并返回 `NO_ERROR`，与「真的往返了一趟内核」等价，因此不需要「谁是真正的 IBinder」，既不碰 proxy 也不改 `sCache`。文件：`binder_parcel.{h,c}`（**纯字节**解析 AIDL 信封 `strictModePolicy\|workSourceUid\|'SYST'/'VNDR'\|String16 描述符`，绝不用 `readInt32`/`readString16` —— 会推进 `mDataPos` 而 `writeTransactionData` 送的长度是 `max(mDataSize,mDataPos)`）、`binder_registry.c`（定长静态表，读无锁）、`binder_java.c`（`Parcel.obtain(long)` 复用真实 `Parcel*`，不能用 unmarshall：它不重建 object 表）、`binder_hook.c`（replacement + `_Thread_local` 同接口重入闸门 + 空 Parcel 直通）、`binder_api.c`。CMake 上**刻意不进 `VM_C_SOURCE_DIRS`**（`binder_java.c` include `<jni.h>`，不能进被 `LD_PRELOAD` 到无 ART 子进程的 `libvmpreload.so`），单独 GLOB 只挂 `vmcore`。Java 侧 `NativeBinderInterceptor` / `NativeBinderRegistry` / `hook/binder/NativeBinderInterceptors`，`AidlParcelCodec` 原样复用；`HookManager.init()` 第一行装它。已迁移 `IDeviceIdentifiersPolicyService`（`DeviceIdentifiersPolicyStub` 已删）。`vmcore.c` native 4→7。能力边界：只能截断型 hook、只对已 attach ART 的线程生效。详见 §4.10 / §5.1 / `docs/struct/30-native/10-binder-interception.md` |

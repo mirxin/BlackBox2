@@ -36,6 +36,14 @@
             </intent-filter>
         </activity>
         <activity android:name=".view.list.ListActivity" />
+        <!-- 调试用：wake 命令点亮屏幕/解除无密码锁屏后立即结束 -->
+        <activity
+            android:name=".DebugWakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!--
             命令行控制入口。android:permission 是 AMS 对「发送方」做的校验

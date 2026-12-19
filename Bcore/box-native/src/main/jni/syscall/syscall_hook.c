@@ -4,6 +4,7 @@
 
 #include "syscall.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>

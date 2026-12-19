@@ -6,6 +6,9 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.app.KeyguardManager;
+import android.content.pm.PackageInfo;
+import android.os.PowerManager;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -23,6 +26,10 @@ import java.util.concurrent.Executors;
 
 import xin.micro.blackbox.share.plugins.PluginDescriptor;
 import xin.micro.blackbox.share.plugins.PluginManager;
+import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.entity.pm.InstalledPackage;
+import xin.micro.blackboxa.data.LinkProcess;
+import xin.micro.blackboxa.data.LinkRepository;
 
 /**
  * 命令行控制入口：把插件管理能力（安装 / 卸载 / 启用 / 停用 / 列举）暴露成一条广播，
@@ -105,6 +112,12 @@ public class ControlApiReceiver extends BroadcastReceiver {
     private static final String EXTRA_PATH = "path";
     private static final String EXTRA_ID = "id";
     private static final String EXTRA_ENABLED = "enabled";
+    private static final String EXTRA_PACKAGE = "package";
+    private static final String EXTRA_USER = "user";
+    private static final String EXTRA_X = "x";
+    private static final String EXTRA_Y = "y";
+    private static final String EXTRA_KEY = "key";
+    private static final String DEBUG_INPUT_ACTION = "xin.micro.blackboxa64.DEBUG_INPUT";
 
     /** 成功。 */
     private static final int RESULT_OK_CODE = 0;
@@ -144,6 +157,11 @@ public class ControlApiReceiver extends BroadcastReceiver {
         final String path = trim(intent.getStringExtra(EXTRA_PATH));
         final String id = trim(intent.getStringExtra(EXTRA_ID));
         final boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, true);
+        final String packageName = trim(intent.getStringExtra(EXTRA_PACKAGE));
+        final int userId = intent.getIntExtra(EXTRA_USER, 0);
+        final int x = intent.getIntExtra(EXTRA_X, -1);
+        final int y = intent.getIntExtra(EXTRA_Y, -1);
+        final int key = intent.getIntExtra(EXTRA_KEY, -1);
         final Context appContext = context.getApplicationContext() != null
                 ? context.getApplicationContext() : context;
         final PendingResult pendingResult = goAsync();
@@ -162,7 +180,8 @@ public class ControlApiReceiver extends BroadcastReceiver {
             JSONObject response;
             int code;
             try {
-                response = execute(appContext, cmd, path, id, enabled, ordered);
+                response = execute(appContext, cmd, path, id, enabled, packageName, userId,
+                        x, y, key, ordered);
                 code = RESULT_OK_CODE;
             } catch (Throwable error) {
                 response = errorResponse(cmd, error);
@@ -177,7 +196,8 @@ public class ControlApiReceiver extends BroadcastReceiver {
     // ------------------------------------------------------------------
 
     private static JSONObject execute(Context context, String cmd, String path, String id,
-            boolean enabled, boolean ordered) throws Exception {
+            boolean enabled, String packageName, int userId, int x, int y, int key,
+            boolean ordered) throws Exception {
         if (cmd == null || cmd.isEmpty() || "help".equalsIgnoreCase(cmd)) {
             return help(context, ordered);
         }
@@ -202,6 +222,38 @@ public class ControlApiReceiver extends BroadcastReceiver {
             case "list_plugins":
             case "list":
                 return listPlugins(context);
+            case "launch_app":
+            case "launch":
+                return launchApp(packageName, userId);
+            case "exit_app":
+            case "kill_app":
+            case "close_app":
+            case "exit":
+                return exitApp(packageName, userId);
+            case "exit_all":
+            case "kill_all":
+                return exitAll();
+            case "list_apps":
+            case "apps":
+                return listApps(userId);
+            case "tap":
+                return sendDebugInput(context, x, y, -1);
+            case "key":
+                return sendDebugInput(context, x, y, key);
+            case "screenshot":
+                return sendDebugExtra(context, "shot");
+            case "dump_ui":
+                return sendDebugExtra(context, "dump");
+            case "state":
+                return state(context);
+            case "wake":
+                return wake(context);
+            case "keep_awake":
+                return keepAwake(context);
+            case "launch_real":
+                return launchReal(context, packageName);
+            case "lock_overlay":
+                return lockOverlay(context, enabled);
             default:
                 throw new IllegalArgumentException("未知命令：" + cmd + "（可用命令见 cmd=help）");
         }
@@ -309,6 +361,217 @@ public class ControlApiReceiver extends BroadcastReceiver {
         return ok("list_plugins", data);
     }
 
+    /** 启动一个已安装到虚拟空间的访客应用。 */
+    private static JSONObject launchApp(String packageName, int userId) throws Exception {
+        if (packageName == null || packageName.isEmpty()) {
+            throw new IllegalArgumentException("缺少 package 参数");
+        }
+        boolean launched;
+        try {
+            launched = BlackBoxCore.get().launchApk(packageName, userId);
+        } catch (Throwable error) {
+            throw new IllegalStateException("启动失败：" + packageName + " (user=" + userId + ")："
+                    + error, error);
+        }
+        if (!launched) {
+            throw new IllegalStateException("无法解析启动 Intent：" + packageName
+                    + "（确认应用已安装到用户 " + userId + " 且存在 LAUNCHER/INFO Activity）");
+        }
+        JSONObject data = new JSONObject();
+        data.put("package", packageName);
+        data.put("userId", userId);
+        data.put("launched", true);
+        return ok("launch_app", data);
+    }
+
+    /** 结束一个虚拟应用在该用户下的全部进程（主进程与子孙进程）。 */
+    private static JSONObject exitApp(String packageName, int userId) throws Exception {
+        if (packageName == null || packageName.isEmpty()) {
+            throw new IllegalArgumentException("缺少 package 参数");
+        }
+        List<LinkProcess> processes = LinkRepository.getProcesses();
+        // 先找包名精确匹配的进程，再沿 parentVpid 把 exec 出来的 native 子进程也收进来
+        // （它们的 packageName 可能是空的，只能靠祖先链归属）。
+        java.util.Set<Integer> vpids = new java.util.HashSet<>();
+        for (LinkProcess process : processes) {
+            if (packageName.equals(process.packageName) && process.userId == userId) {
+                vpids.add(process.vpid);
+            }
+        }
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (LinkProcess process : processes) {
+                if (vpids.contains(process.parentVpid) && vpids.add(process.vpid)) {
+                    changed = true;
+                }
+            }
+        }
+        JSONArray killed = new JSONArray();
+        int delivered = 0;
+        for (LinkProcess process : processes) {
+            if (!vpids.contains(process.vpid)) {
+                continue;
+            }
+            int count = LinkRepository.quit(process.pid);
+            delivered += count;
+            killed.put(process.pid);
+        }
+        JSONObject data = new JSONObject();
+        data.put("package", packageName);
+        data.put("userId", userId);
+        data.put("matched", vpids.size());
+        data.put("pids", killed);
+        data.put("delivered", delivered);
+        data.put("note", "已请求结束该虚拟应用在用户下的全部进程");
+        return ok("exit_app", data);
+    }
+
+    /** 结束全部虚拟应用进程（不杀宿主自身进程）。 */
+    private static JSONObject exitAll() throws Exception {
+        int delivered = LinkRepository.quitAll();
+        JSONObject data = new JSONObject();
+        data.put("delivered", delivered);
+        data.put("note", "已请求结束全部虚拟应用进程");
+        return ok("exit_all", data);
+    }
+
+    /** 列出某用户下已安装到虚拟空间的包名，便于脚本发现 package 参数。 */
+    private static JSONObject listApps(int userId) throws Exception {
+        List<InstalledPackage> packages =
+                BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId);
+        JSONArray names = new JSONArray();
+        if (packages != null) {
+            for (InstalledPackage installed : packages) {
+                if (installed != null && installed.packageName != null) {
+                    names.put(installed.packageName);
+                }
+            }
+        }
+        JSONObject data = new JSONObject();
+        data.put("userId", userId);
+        data.put("count", names.length());
+        data.put("packages", names);
+        return ok("list_apps", data);
+    }
+
+    /** 把 tap / key 通过应用内广播交给访客进程的 DebugInputBridge。 */
+    private static JSONObject sendDebugInput(Context context, int x, int y, int key)
+            throws Exception {
+        Intent input = new Intent(DEBUG_INPUT_ACTION);
+        input.putExtra(EXTRA_X, (float) x);
+        input.putExtra(EXTRA_Y, (float) y);
+        input.putExtra(EXTRA_KEY, key);
+        context.sendBroadcast(input);
+        JSONObject data = new JSONObject();
+        data.put("x", x);
+        data.put("y", y);
+        data.put("key", key);
+        data.put("note", "已转发到访客进程（DebugInputBridge）");
+        return ok(key >= 0 ? "key" : "tap", data);
+    }
+
+    private static JSONObject sendDebugExtra(Context context, String extra) throws Exception {
+        Intent input = new Intent(DEBUG_INPUT_ACTION);
+        input.putExtra(extra, true);
+        context.sendBroadcast(input);
+        JSONObject data = new JSONObject();
+        data.put("extra", extra);
+        data.put("note", "已转发到访客进程（DebugInputBridge），结果见 logcat 的 DebugInput 标签");
+        return ok(extra, data);
+    }
+
+    private static JSONObject lockOverlay(Context context, boolean enabled) throws Exception {
+        File flag = new File(context.getFilesDir(), "force_show_when_locked");
+        if (enabled) {
+            FileOutputStream out = new FileOutputStream(flag);
+            out.write(1);
+            out.close();
+        } else {
+            if (flag.exists() && !flag.delete()) {
+                throw new IOException("删除标记文件失败：" + flag);
+            }
+        }
+        JSONObject data = new JSONObject();
+        data.put("enabled", enabled);
+        data.put("path", flag.getAbsolutePath());
+        data.put("note", "仅调试：访客 Activity resume 时检查此文件，存在则 setShowWhenLocked/turnScreenOn");
+        return ok("lock_overlay", data);
+    }
+
+    private static JSONObject state(Context context) throws Exception {
+        JSONObject data = new JSONObject();
+        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        KeyguardManager keyguard =
+                (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        data.put("interactive", power != null && power.isInteractive());
+        data.put("keyguardLocked", keyguard != null && keyguard.isKeyguardLocked());
+        data.put("deviceSecure", keyguard != null && keyguard.isDeviceSecure());
+        android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        data.put("display", metrics.widthPixels + "x" + metrics.heightPixels);
+        PackageInfo info = context.getPackageManager().getPackageInfo(
+                context.getPackageName(), 0);
+        data.put("lastUpdateTime", info.lastUpdateTime);
+        data.put("sourceDir", info.applicationInfo.sourceDir);
+        data.put("nativeLibraryDir", info.applicationInfo.nativeLibraryDir);
+        JSONArray processes = new JSONArray();
+        for (LinkProcess process : LinkRepository.getProcesses()) {
+            JSONObject item = new JSONObject();
+            item.put("pid", process.pid);
+            item.put("vpid", process.vpid);
+            item.put("package", process.packageName);
+            item.put("process", process.processName);
+            item.put("userId", process.userId);
+            processes.put(item);
+        }
+        data.put("processes", processes);
+        return ok("state", data);
+    }
+
+    private static JSONObject wake(Context context) throws Exception {
+        Intent wake = new Intent(context, DebugWakeActivity.class);
+        wake.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        context.startActivity(wake);
+        JSONObject data = new JSONObject();
+        data.put("note", "已拉起 DebugWakeActivity：点亮屏幕并尝试解除无密码锁屏，800ms 后结束");
+        return ok("wake", data);
+    }
+
+    private static JSONObject keepAwake(Context context) throws Exception {
+        Intent wake = new Intent(context, DebugWakeActivity.class);
+        wake.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        wake.putExtra("keep", true);
+        context.startActivity(wake);
+        JSONObject data = new JSONObject();
+        data.put("note", "DebugWakeActivity 保持前台并 FLAG_KEEP_SCREEN_ON；解锁后屏幕不会自动熄灭");
+        return ok("keep_awake", data);
+    }
+
+    private static JSONObject launchReal(Context context, String packageName) throws Exception {
+        if (packageName == null || packageName.isEmpty()) {
+            throw new IllegalArgumentException("缺少 package 参数");
+        }
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(packageName);
+        if (launch == null) {
+            throw new IllegalStateException("找不到真实安装包的启动 Intent：" + packageName);
+        }
+        // 广播接收器是后台上下文，Android 12 会拦截后台 startActivity；借一个前台 Activity
+        // 中转，确保真实包的 Activity 真正能拉起。
+        Intent relay = new Intent(context, DebugWakeActivity.class);
+        relay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        relay.putExtra("launch_package", packageName);
+        context.startActivity(relay);
+        JSONObject data = new JSONObject();
+        data.put("package", packageName);
+        data.put("component", launch.getComponent() != null
+                ? launch.getComponent().flattenToShortString() : null);
+        data.put("note", "按真实安装包直接启动（绕过 BlackBox 虚拟空间），用于对比宿主环境崩溃");
+        return ok("launch_real", data);
+    }
+
     private static JSONObject help(Context context, boolean ordered) throws Exception {
         JSONArray commands = new JSONArray();
         commands.put("ping             自检：只回进程与广播通道信息，不碰 PluginManager");
@@ -318,6 +581,19 @@ public class ControlApiReceiver extends BroadcastReceiver {
         commands.put("disable_plugin   --es id <插件 ID>");
         commands.put("set_plugin_enabled --es id <插件 ID> --ez enabled true|false");
         commands.put("list_plugins");
+        commands.put("launch_app       --es package <包名> [--ei user 0]   启动虚拟应用");
+        commands.put("exit_app         --es package <包名> [--ei user 0]   结束该虚拟应用的全部进程");
+        commands.put("exit_all                                            结束全部虚拟应用进程");
+        commands.put("list_apps        [--ei user 0]                      列出用户下已安装到虚拟空间的包名");
+        commands.put("tap              [--ei x 540 --ei y 1200]           向当前访客 Activity 注入一次触摸（缺省点屏幕中间）");
+        commands.put("key              --ei key 4                         向当前访客 Activity 注入一次按键（4=BACK）");
+        commands.put("screenshot       截图并缩放为 360 宽 JPEG，base64 分块写 logcat 的 DebugInput 标签");
+        commands.put("dump_ui          把当前 Activity 的 View 树与坐标写 logcat 的 DebugInput 标签");
+        commands.put("state           报屏幕/锁屏/安装包版本与当前 link 进程");
+        commands.put("wake            点亮屏幕并尝试解除无密码锁屏（DebugWakeActivity，800ms 后自动结束）");
+        commands.put("keep_awake      点亮屏幕并保持 FLAG_KEEP_SCREEN_ON（需人工解锁一次，方便无锁屏对比测试）");
+        commands.put("launch_real     --es package <包名>                 按真实系统安装包直接启动（绕过虚拟空间）");
+        commands.put("lock_overlay    --ez enabled true|false     调试：允许访客 Activity 显示在锁屏之上");
         JSONObject data = new JSONObject();
         data.put("commands", commands);
         // 运行时取真实值：applicationId 与 namespace 不同，手写 `<applicationId>/.Cls`
