@@ -1063,8 +1063,54 @@ public final class ActivityManagerStub {
         }
     }
 
+    // Android 13 起动态接收器的 flags（与 android.content.Context 同名常量逐值一致）。
+    private static final int RECEIVER_VISIBLE_TO_INSTANT_APPS = 0x1;
+    private static final int RECEIVER_EXPORTED = 0x2;
+    private static final int RECEIVER_NOT_EXPORTED = 0x4;
+
     /**
-     * {@code registerReceiver}：换掉 callerPackage，并清空 requiredPermission（同广播）。
+     * 归一化 registerReceiver 家族的 flags，避免把访客给的互斥组合原样送给 AMS。
+     *
+     * <p>AMS 对动态接收器会直接抛 {@link IllegalArgumentException}：
+     * {@code RECEIVER_EXPORTED} 与 {@code RECEIVER_NOT_EXPORTED} 互斥，而
+     * {@code RECEIVER_VISIBLE_TO_INSTANT_APPS} 只对导出的接收器有意义、同样不能和
+     * {@code RECEIVER_NOT_EXPORTED} 同时出现。访客（或其 AndroidX 兼容层）可能把旧 flag
+     * 和新 flag 叠在一起，宿主进程转发前必须先收敛：</p>
+     *
+     * <ul>
+     *   <li>带了 {@code RECEIVER_NOT_EXPORTED}：清掉 {@code RECEIVER_EXPORTED} 与
+     *       {@code RECEIVER_VISIBLE_TO_INSTANT_APPS}，保留「不导出」的安全语义，
+     *       避免宿主的 receiver 暴露给其它应用；</li>
+     *   <li>只带了 {@code RECEIVER_VISIBLE_TO_INSTANT_APPS}（没有指定导出状态）：
+     *       补 {@code RECEIVER_EXPORTED}（框架语义：对 instant app 可见的接收器必须导出）；</li>
+     *   <li>两者都没带：补 {@code RECEIVER_NOT_EXPORTED}。宿主 targetSdk 已大于等于 33，
+     *       不补的话 AMS 会因缺少显式导出状态抛 {@code SecurityException}。</li>
+     * </ul>
+     */
+    private static int normalizeReceiverFlags(int flags) {
+        if ((flags & RECEIVER_NOT_EXPORTED) != 0) {
+            return flags & ~(RECEIVER_EXPORTED | RECEIVER_VISIBLE_TO_INSTANT_APPS);
+        }
+        if ((flags & RECEIVER_EXPORTED) != 0) {
+            return flags;
+        }
+        if ((flags & RECEIVER_VISIBLE_TO_INSTANT_APPS) != 0) {
+            return flags | RECEIVER_EXPORTED;
+        }
+        return flags | RECEIVER_NOT_EXPORTED;
+    }
+
+    private static void normalizeReceiverFlags(Object[] args, int flagsIndex) {
+        if (args == null || flagsIndex < 0 || flagsIndex >= args.length
+                || !(args[flagsIndex] instanceof Integer)) {
+            return;
+        }
+        args[flagsIndex] = normalizeReceiverFlags((Integer) args[flagsIndex]);
+    }
+
+    /**
+     * {@code registerReceiver}：换掉 callerPackage，清空 requiredPermission（同广播），
+     * 并归一化 flags。
      */
     private static final class RegisterReceiver extends ActivityHook {
         @Override
@@ -1073,6 +1119,8 @@ public final class ActivityManagerStub {
             if (args != null && args.length > 4) {
                 args[4] = null;
             }
+            // 签名：..., userId, flags —— flags 在 args[6]。
+            normalizeReceiverFlags(args, 6);
             return askReal("registerReceiver", args);
         }
     }
@@ -1080,22 +1128,22 @@ public final class ActivityManagerStub {
     // =================================================================== Uri
 
     /**
-     * {@code registerReceiverWithFeature}：换 callerPackage、把 flags 补成
-     * {@code RECEIVER_NOT_EXPORTED}、userId 收敛到宿主用户。
+     * {@code registerReceiverWithFeature}：换 callerPackage，并归一化 flags。
      *
      * <p>不换 callerPackage 的话 AMS 会看到「访客包名在宿主进程中注册」并抛
      * SecurityException。</p>
+     *
+     * <p>签名（IActivityManager.aidl）：caller、callerPackage、callingFeatureId、
+     * receiverId、receiver、filter、requiredPermission、userId、flags。最后一个参数是
+     * flags 而不是 userId，所以这里不能调 {@link MethodParameterUtils#replaceLastUserId}：
+     * 那会把 flags 当成 vuid 改写，既改坏 userId，也可能把 flags 改成含互斥位的值。</p>
      */
     private static final class RegisterReceiverWithFeature extends ActivityHook {
         @Override
         protected Object beforeHook(Object[] args) {
             MethodParameterUtils.replaceFirstAppPkg(args);
-            // flags is args[8], set to RECEIVER_NOT_EXPORTED if 0
-            if (args != null && args.length >= 9 && args[8] instanceof Integer
-                    && ((Integer) args[8]) == 0) {
-                args[8] = 2; // RECEIVER_NOT_EXPORTED
-            }
-            MethodParameterUtils.replaceLastUserId(args);
+            // flags is args[8]
+            normalizeReceiverFlags(args, 8);
             return askReal("registerReceiverWithFeature", args);
         }
     }

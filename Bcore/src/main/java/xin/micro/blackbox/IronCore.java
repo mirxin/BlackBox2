@@ -4,22 +4,38 @@ import static xin.micro.blackbox.BEnvironmentX.JUNIT_JAR;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.util.Log;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
 
 import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.HookManager;
 import xin.micro.blackbox.client.hook.delegate.ContentProviderDelegate;
+import xin.micro.blackbox.client.managers.BActivityManager;
+import xin.micro.blackbox.client.managers.BJobManager;
+import xin.micro.blackbox.client.managers.BLocationManager;
+import xin.micro.blackbox.client.managers.BPackageManager;
+import xin.micro.blackbox.client.managers.BStorageManager;
+import xin.micro.blackbox.client.managers.BUserManager;
 import xin.micro.blackbox.client.managers.ServicesMain;
+import xin.micro.blackbox.entity.pm.InstallOption;
+import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.DaemonService;
 import xin.micro.blackbox.server.ServiceCore;
 import xin.micro.blackbox.server.link.LinkEncapsulation;
+import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.share.ServicesNames;
 import xin.micro.blackbox.share.model.ProcessType;
 import xin.micro.blackbox.share.process.ProcessCore;
@@ -54,7 +70,6 @@ public class IronCore {
         }
         // Legacy Init
         ProcessCore.getInstance().init(context,processType);
-        BlackBoxCore.get().doAttachBaseContext(context);
 
 
         // every process try start DaemonService
@@ -100,7 +115,7 @@ public class IronCore {
             try {
                 servicesMain.getService(serviceName);
             } catch (Exception e) {
-                Log.e(TAG, "[BlackBoxCore] initService: failed to fetch " + serviceName, e);
+                Log.e(TAG, "[IronCore] initService: failed to fetch " + serviceName, e);
             }
         }
     }
@@ -116,7 +131,37 @@ public class IronCore {
         }
     }
 
-    // getter & setter
+    /*
+     * getter & setter
+     */
+    public Context getContext() {
+        return context;
+    }
+
+    public PackageManager getPackageManager() {
+        return context.getPackageManager();
+    }
+
+    public BJobManager getBJobManager() {
+        return BJobManager.get();
+    }
+
+    public BPackageManager getBPackageManager() {
+        return BPackageManager.get();
+    }
+
+    public BActivityManager getBActivityManager() {
+        return BActivityManager.get();
+    }
+
+    public BStorageManager getBStorageManager() {
+        return BStorageManager.get();
+    }
+
+    public BLocationManager getBLocationManager() {
+        return BLocationManager.get();
+    }
+
     public String getHostPackageName() {
         return context.getPackageName();
     }
@@ -132,6 +177,80 @@ public class IronCore {
     public boolean isServerProcess() {
         return processType == ProcessType.Server;
     }
+
+    /*
+     * IronCore API
+     */
+    public void startActivity(Intent intent, int userId) {
+        getBActivityManager().startActivity(intent, userId);
+    }
+
+    public boolean launchApk(String packageName, int userId) {
+        Intent launchIntentForPackage = BPackageManager.get().getLaunchIntentForPackage(packageName, userId, this.context);
+        if (launchIntentForPackage == null) {
+            return false;
+        }
+        startActivity(launchIntentForPackage, userId);
+        return true;
+    }
+
+    public boolean isInstalled(String packageName, int userId) {
+        return BPackageManager.get().isInstalled(packageName, userId);
+    }
+
+    public void uninstallPackageAsUser(String packageName, int userId) {
+        BPackageManager.get().uninstallPackageAsUser(packageName, userId);
+    }
+
+    public void uninstallPackage(String packageName) {
+        BPackageManager.get().uninstallPackage(packageName);
+    }
+
+    public InstallResult installPackageAsUser(String packageName, int userId) {
+        try {
+            PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
+            return BPackageManager.get().installPackageAsUser(packageInfo.applicationInfo.sourceDir,
+                    InstallOption.installBySystem(), userId);
+        } catch (PackageManager.NameNotFoundException e) {
+            e.printStackTrace();
+            return new InstallResult().installError(e.getMessage());
+        }
+    }
+
+    public InstallResult installPackageAsUser(File apk, int userId) {
+        return BPackageManager.get().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(),
+                userId);
+    }
+
+    public InstallResult installPackageAsUser(Uri apk, int userId) {
+        return BPackageManager.get().installPackageAsUser(apk.toString(),
+                InstallOption.installByStorage().makeUriFile(),
+                userId);
+    }
+
+    public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
+        return BPackageManager.get().getInstalledApplications(flags, userId);
+    }
+
+    public List<PackageInfo> getInstalledPackages(int flags, int userId) {
+        return BPackageManager.get().getInstalledPackages(flags, userId);
+    }
+
+    public List<BUserInfo> getUsers() {
+        return BUserManager.get().getUsers();
+    }
+
+    public BUserInfo createUser(int userId) {
+        return BUserManager.get().createUser(userId);
+    }
+
+    public void deleteUser(int userId) {
+        BUserManager.get().deleteUser(userId);
+    }
+
+    /*
+     * Utils
+     */
     private static String getProcessName(Context context) {
         int pid = Process.myPid();
         String processName = null;

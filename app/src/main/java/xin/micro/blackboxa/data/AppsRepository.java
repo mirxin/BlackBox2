@@ -11,7 +11,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.IronCore;
 import xin.micro.blackbox.entity.pm.InstallResult;
 import xin.micro.blackbox.server.user.BUserInfo;
 import xin.micro.blackbox.utils.AbiUtils;
@@ -27,10 +27,10 @@ public class AppsRepository {
             previewingLiveData.postValue(true);
             List<ApplicationInfo> installedApplications;
             try {
-                installedApplications = BlackBoxCore.getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
+                installedApplications = IronCore.getInstance().getContext().getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
             } catch (Exception e) {
                 e.printStackTrace();
-                installedApplications = BlackBoxCore.getPackageManager().getInstalledApplications(0);
+                installedApplications = IronCore.getInstance().getContext().getPackageManager().getInstalledApplications(0);
             }
 
             List<AppInfo> installedList = new ArrayList<>();
@@ -46,8 +46,8 @@ public class AppsRepository {
                         continue;
                     }
                     AppInfo info = new AppInfo(
-                            installedApplication.loadLabel(BlackBoxCore.getPackageManager()).toString(),
-                            installedApplication.loadIcon(BlackBoxCore.getPackageManager()),
+                            installedApplication.loadLabel(IronCore.getInstance().getContext().getPackageManager()).toString(),
+                            installedApplication.loadIcon(IronCore.getInstance().getContext().getPackageManager()),
                             installedApplication.packageName,
                             installedApplication.sourceDir
                     );
@@ -81,11 +81,11 @@ public class AppsRepository {
     }
 
     public void getVmInstallList(int userId, MutableLiveData<List<AppInfo>> appsLiveData) {
-        List<xin.micro.blackbox.entity.pm.InstalledPackage> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId);
+        List<xin.micro.blackbox.entity.pm.InstalledPackage> installedPackages = IronCore.getInstance().getBPackageManager().getInstalledPackagesAsUser(userId);
         List<AppInfo> appInfoList = new ArrayList<>();
         for (xin.micro.blackbox.entity.pm.InstalledPackage installedPackage : installedPackages) {
             try {
-                PackageManager packageManager = BlackBoxCore.getPackageManager();
+                PackageManager packageManager = IronCore.getInstance().getContext().getPackageManager();
                 String packageName = installedPackage.packageName;
                 ApplicationInfo applicationInfo = packageManager.getApplicationInfo(packageName, 0);
                 AppInfo info = new AppInfo(
@@ -103,13 +103,13 @@ public class AppsRepository {
     }
 
     public void installApk(String source, int userId, MutableLiveData<String> resultLiveData) {
-        BlackBoxCore blackBoxCore = BlackBoxCore.get();
+        IronCore ironCore = IronCore.getInstance();
         InstallResult installResult;
         if (URLUtil.isValidUrl(source)) {
             Uri uri = Uri.parse(source);
-            installResult = blackBoxCore.installPackageAsUser(uri, userId);
+            installResult = ironCore.installPackageAsUser(uri, userId);
         } else {
-            installResult = blackBoxCore.installPackageAsUser(source, userId);
+            installResult = ironCore.installPackageAsUser(source, userId);
         }
 
         if (installResult.success) {
@@ -121,25 +121,25 @@ public class AppsRepository {
     }
 
     public void launchApk(String packageName, int userId, MutableLiveData<Boolean> launchLiveData) {
-        boolean result = BlackBoxCore.get().launchApk(packageName, userId);
+        boolean result = IronCore.getInstance().launchApk(packageName, userId);
         launchLiveData.postValue(result);
     }
 
     public void unInstall(String packageName, int userId, MutableLiveData<String> resultLiveData) {
-        BlackBoxCore.get().uninstallPackageAsUser(packageName, userId);
+        IronCore.getInstance().uninstallPackageAsUser(packageName, userId);
         scanUser();
         resultLiveData.postValue("卸载成功");
     }
 
     private void scanUser() {
-        BlackBoxCore blackBoxCore = BlackBoxCore.get();
-        List<BUserInfo> userList = blackBoxCore.getUsers();
+        IronCore ironCore = IronCore.getInstance();
+        List<BUserInfo> userList = ironCore.getUsers();
         if (userList.isEmpty()) {
             return;
         }
         int id = userList.get(userList.size() - 1).id;
-        if (BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(id).isEmpty()) {
-            blackBoxCore.deleteUser(id);
+        if (ironCore.getBPackageManager().getInstalledPackagesAsUser(id).isEmpty()) {
+            ironCore.deleteUser(id);
             scanUser();
         }
     }

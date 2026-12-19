@@ -21,7 +21,7 @@ import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.List;
 
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.IronCore;
 import xin.micro.blackboxa.R;
 import xin.micro.blackboxa.databinding.ActivityMainBinding;
 import xin.micro.blackboxa.util.RequestPermissions;
@@ -92,7 +92,7 @@ public class MainActivity extends BaseActivity {
     }
 
     private void initViewPager() {
-        List<xin.micro.blackbox.server.user.BUserInfo> userList = BlackBoxCore.get().getUsers();
+        List<xin.micro.blackbox.server.user.BUserInfo> userList = IronCore.getInstance().getUsers();
         for (xin.micro.blackbox.server.user.BUserInfo user : userList) {
             fragmentList.add(new AppsFragment(user.id));
         }
@@ -114,7 +114,7 @@ public class MainActivity extends BaseActivity {
     }
 
     public void scanUser() {
-        List<xin.micro.blackbox.server.user.BUserInfo> userList = BlackBoxCore.get().getUsers();
+        List<xin.micro.blackbox.server.user.BUserInfo> userList = IronCore.getInstance().getUsers();
         if (fragmentList.size() == userList.size()) {
             fragmentList.add(new AppsFragment(fragmentList.size()));
         } else if (fragmentList.size() > userList.size() + 1) {

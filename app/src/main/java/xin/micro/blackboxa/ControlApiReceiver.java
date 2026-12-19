@@ -26,7 +26,7 @@ import java.util.concurrent.Executors;
 
 import xin.micro.blackbox.share.plugins.PluginDescriptor;
 import xin.micro.blackbox.share.plugins.PluginManager;
-import xin.micro.blackbox.BlackBoxCore;
+import xin.micro.blackbox.IronCore;
 import xin.micro.blackbox.entity.pm.InstalledPackage;
 import xin.micro.blackboxa.data.LinkProcess;
 import xin.micro.blackboxa.data.LinkRepository;
@@ -368,7 +368,7 @@ public class ControlApiReceiver extends BroadcastReceiver {
         }
         boolean launched;
         try {
-            launched = BlackBoxCore.get().launchApk(packageName, userId);
+            launched = IronCore.getInstance().launchApk(packageName, userId);
         } catch (Throwable error) {
             throw new IllegalStateException("启动失败：" + packageName + " (user=" + userId + ")："
                     + error, error);
@@ -439,7 +439,7 @@ public class ControlApiReceiver extends BroadcastReceiver {
     /** 列出某用户下已安装到虚拟空间的包名，便于脚本发现 package 参数。 */
     private static JSONObject listApps(int userId) throws Exception {
         List<InstalledPackage> packages =
-                BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId);
+                IronCore.getInstance().getBPackageManager().getInstalledPackagesAsUser(userId);
         JSONArray names = new JSONArray();
         if (packages != null) {
             for (InstalledPackage installed : packages) {

@@ -23,6 +23,7 @@ public class ProcessCore {
 
     public void init(Context context, ProcessType type) {
         this.context = context;
+        this.type = type;
     
         Slog.i("[CoreApp]", "Process "+Process.myPid()+" T:"+this.type);
 
