@@ -72,7 +72,7 @@
 
 ## 7. 2026-12 native 全面升级（0.10.20 后续未提交改动）
 - 代码注释已按要求压到约 1%（只留极少数不变量）；不要把这些大段说明加回来。
-- io：`redirect_map.c` 与 `PathRedirect.java` 已同步修复 `..` 路径逃逸；映射前/短路判据都拒绝带 `..` 段，虚拟根判断改为含根相等的边界比较，并移除 `strstr` marker 子串误判。改映射必须继续两边同步；新增 `box_util_path_has_parent_segment`。
+- io：`redirect_map.c` 与 `PathRedirect.java` 已同步修复 `..` 路径逃逸；映射前/短路判据都拒绝带 `..` 段；新增 `box_util_path_has_parent_segment`。**虚拟根防重入必须保留 `strstr` marker 检查与配置前缀 `contains` 检查**（0.10.21 曾删掉 marker 检查，导致虚拟应用内路径被反复前置 `files/virtual`，MT 管理器内所有目录看起来变成文件/ENOENT）；改映射必须继续两边同步。
 - hook：`hook_backend.c` 移除了 `INLINE_NONE` 时对 PLT-only 的提前拒绝；LSPlt 后端每次重建映射范围、校验 ELF/dynamic/hash 边界、CommitHook 失败返回失败以触发 inline 回退，symbol 复制进表；ShadowHook 页权限捕获不完整直接失败。
 - link：客户端校验 `SO_PEERCRED` uid；SCM_RIGHTS 多余 fd 全关；连接 fd 由读线程独占关闭；shm 校验 fstat 大小；同连接读线程禁止同步请求（`_Thread_local` 闸门）；fork 子进程补 `report_as_child`。
 - crc：svc gate/observer 路径先用 `box_syscall_read_self_memory` 安全读取；stub patch 加互斥；镜像填充/校验不直接解引用可能已 unmap 的源内存；memfd 加 CLOEXEC；svcbridge 不再重复注册 openat observer。

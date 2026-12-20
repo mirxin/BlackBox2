@@ -5,6 +5,8 @@
 #include "common/util.h"
 
 // 与 PathRedirect.java 一一对应，必须同步修改。
+static const char g_virtual_marker[] = "/xin.micro.blackboxa64/virtual";
+static const char g_virtual_files_marker[] = "/xin.micro.blackboxa64/files/virtual";
 static const char g_data_data[] = "/data/data";
 static const char g_data_user[] = "/data/user";
 static const char g_data_user_de[] = "/data/user_de";
@@ -41,6 +43,10 @@ static bool under_or_equal(const char *path, const char *root) {
         return false;
     }
     return has_boundary(path, root);
+}
+
+static bool contains_root(const char *path, const char *root) {
+    return root_usable(root) && strstr(path, root) != NULL;
 }
 
 static const char *uid_end(const char *path, const char *prefix) {
@@ -126,6 +132,14 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
         return false;
     }
     if (config == NULL) {
+        return false;
+    }
+    if (strstr(path, g_virtual_marker) != NULL ||
+        strstr(path, g_virtual_files_marker) != NULL) {
+        return false;
+    }
+    if (contains_root(path, config->internal_prefix) ||
+        contains_root(path, config->external_prefix)) {
         return false;
     }
     if (under_or_equal(path, config->internal_prefix) ||

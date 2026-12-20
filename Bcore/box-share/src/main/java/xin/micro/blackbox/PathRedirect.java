@@ -25,6 +25,9 @@ public final class PathRedirect {
     private PathRedirect() {
     }
 
+    private static final String VIRTUAL_MARKER = "/xin.micro.blackboxa64/virtual";
+    private static final String VIRTUAL_MARKER2 = "/xin.micro.blackboxa64/files/virtual";
+
     private static final String[] USER_ROOTS = {"/data/user/", "/data/user_de/"};
     private static final String[] EXTERNAL_ALIASES = {
             "/sdcard",
@@ -133,6 +136,15 @@ public final class PathRedirect {
         final String inV = config.internalPrefix;
         final String exV = config.externalPrefix;
 
+        if (path.contains(VIRTUAL_MARKER) || path.contains(VIRTUAL_MARKER2)) {
+            return null;
+        }
+        if (!inV.isEmpty() && !"/".equals(inV) && path.contains(inV)) {
+            return null;
+        }
+        if (!exV.isEmpty() && !"/".equals(exV) && path.contains(exV)) {
+            return null;
+        }
         if (hasPathPrefix(path, inV) || hasPathPrefix(path, exV)) {
             return null;
         }
