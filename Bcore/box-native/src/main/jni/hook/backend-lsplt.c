@@ -13,26 +13,16 @@
 #include "log.h"
 #include "syscall/syscall.h"
 
+typedef struct box_hook_pending_hook {
+    const char *symbol;
+    void *replacement;
+} box_hook_pending_hook_t;
+
 #define BOX_HOOK_LSPLT_MAX_HOOKS 256
 #define BOX_HOOK_LSPLT_MAX_ELVES 512
 #define BOX_HOOK_LSPLT_MAX_SKIPPED 128
 #define BOX_HOOK_LSPLT_MAX_LOADS 32
-#define BOX_HOOK_LSPLT_MAX_RANGES 24
-#define BOX_HOOK_LSPLT_MAX_DYNAMIC 4096
-#define BOX_HOOK_LSPLT_MAX_SYMBOLS (1u << 20)
-#define BOX_HOOK_SYMBOL_TABLE_SIZE 512
-#define BOX_HOOK_SYMBOL_NAME_MAX 255
 #define LSPLT_BITMAP_WORDS ((BOX_HOOK_LSPLT_MAX_HOOKS + 63) / 64)
-
-typedef struct box_hook_pending_hook {
-    char symbol[BOX_HOOK_SYMBOL_NAME_MAX + 1];
-    void *replacement;
-} box_hook_pending_hook_t;
-
-typedef struct box_hook_vaddr_range {
-    uintptr_t start;
-    uintptr_t end;
-} box_hook_vaddr_range_t;
 
 typedef struct box_hook_known_elf {
     dev_t dev;
@@ -41,34 +31,17 @@ typedef struct box_hook_known_elf {
     uintptr_t header_size;
     uint64_t registered[LSPLT_BITMAP_WORDS];
     uint64_t pending[LSPLT_BITMAP_WORDS];
-    box_hook_vaddr_range_t ranges[BOX_HOOK_LSPLT_MAX_RANGES];
-    int range_count;
-    bool ranges_overflow;
-    bool validated;
-    bool seen;
 } box_hook_known_elf_t;
-
-typedef struct box_hook_elf_layout {
-    const box_hook_known_elf_t *elf;
-    uintptr_t bias;
-    box_hook_vaddr_range_t loads[BOX_HOOK_LSPLT_MAX_LOADS];
-    int load_count;
-    uintptr_t dynamic_addr;
-    uintptr_t dynamic_size;
-} box_hook_elf_layout_t;
-
-typedef struct box_hook_skipped_elf {
-    dev_t dev;
-    ino_t inode;
-} box_hook_skipped_elf_t;
-
-typedef void (*box_hook_symbol_visitor_t)(const char *name, void *context);
 
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 static box_hook_pending_hook_t g_hooks[BOX_HOOK_LSPLT_MAX_HOOKS];
 static int g_hook_count = 0;
 static box_hook_known_elf_t g_elves[BOX_HOOK_LSPLT_MAX_ELVES];
 static int g_elf_count = 0;
+typedef struct box_hook_skipped_elf {
+    dev_t dev;
+    ino_t inode;
+} box_hook_skipped_elf_t;
 static box_hook_skipped_elf_t g_skipped[BOX_HOOK_LSPLT_MAX_SKIPPED];
 static int g_skipped_count = 0;
 static int g_batch_depth = 0;
@@ -81,57 +54,6 @@ static bool bit_get(const uint64_t *bits, int index) {
 
 static void bit_set(uint64_t *bits, int index) {
     bits[index / 64] |= (uint64_t) 1 << (index % 64);
-}
-
-static bool range_contains(const box_hook_vaddr_range_t *ranges, int count,
-                           uintptr_t address, uintptr_t size) {
-    if (size == 0) {
-        size = 1;
-    }
-    if (address > UINTPTR_MAX - size) {
-        return false;
-    }
-    const uintptr_t end = address + size;
-    for (int i = 0; i < count; ++i) {
-        if (ranges[i].end <= ranges[i].start) {
-            continue;
-        }
-        if (address >= ranges[i].start && end <= ranges[i].end) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static uintptr_t range_limit(const box_hook_vaddr_range_t *ranges, int count,
-                             uintptr_t address) {
-    uintptr_t limit = 0;
-    for (int i = 0; i < count; ++i) {
-        if (ranges[i].end <= ranges[i].start) {
-            continue;
-        }
-        if (address >= ranges[i].start && address < ranges[i].end && ranges[i].end > limit) {
-            limit = ranges[i].end;
-        }
-    }
-    return limit;
-}
-
-static bool readable_contains(const box_hook_elf_layout_t *layout, uintptr_t address,
-                              uintptr_t size) {
-    return range_contains(layout->loads, layout->load_count, address, size) &&
-           range_contains(layout->elf->ranges, layout->elf->range_count, address, size);
-}
-
-static uintptr_t readable_limit(const box_hook_elf_layout_t *layout, uintptr_t address) {
-    if (!range_contains(layout->loads, layout->load_count, address, 1) ||
-        !range_contains(layout->elf->ranges, layout->elf->range_count, address, 1)) {
-        return 0;
-    }
-    const uintptr_t load_limit = range_limit(layout->loads, layout->load_count, address);
-    const uintptr_t map_limit = range_limit(layout->elf->ranges, layout->elf->range_count,
-                                            address);
-    return load_limit < map_limit ? load_limit : map_limit;
 }
 
 static bool map_entry_is_target(dev_t dev, ino_t inode, unsigned perms, bool is_private,
@@ -148,6 +70,7 @@ static bool map_entry_is_target(dev_t dev, ino_t inode, unsigned perms, bool is_
     if (box_config_is_self_library(slash != NULL ? slash + 1 : clean)) {
         return false;
     }
+
     if (!box_syscall_path_has_shared_object_suffix(clean)) {
         return false;
     }
@@ -159,16 +82,30 @@ static bool map_entry_is_target(dev_t dev, ino_t inode, unsigned perms, bool is_
     return true;
 }
 
-static bool elf_build_layout(uintptr_t start, uintptr_t header_size,
-                             const box_hook_known_elf_t *elf,
-                             box_hook_elf_layout_t *layout) {
-    if (elf == NULL || layout == NULL || header_size < sizeof(Elf64_Ehdr)) {
+typedef struct box_hook_elf_load {
+    uintptr_t start;
+    uintptr_t end;
+} box_hook_elf_load_t;
+
+static bool load_contains(const box_hook_elf_load_t *loads, int count, uintptr_t vaddr,
+                          uintptr_t size) {
+    if (size == 0) {
+        size = 1;
+    }
+    if (vaddr > UINTPTR_MAX - size) {
         return false;
     }
-    if (header_size > UINTPTR_MAX - start) {
-        return false;
+    const uintptr_t end = vaddr + size;
+    for (int i = 0; i < count; ++i) {
+        if (vaddr >= loads[i].start && end <= loads[i].end) {
+            return true;
+        }
     }
-    if (!range_contains(elf->ranges, elf->range_count, start, header_size)) {
+    return false;
+}
+
+static bool elf_layout_is_sane(uintptr_t start, uintptr_t end) {
+    if (end <= start || end - start < sizeof(Elf64_Ehdr)) {
         return false;
     }
     const Elf64_Ehdr *header = (const Elf64_Ehdr *) start;
@@ -181,103 +118,58 @@ static bool elf_build_layout(uintptr_t start, uintptr_t header_size,
         return false;
     }
     if (header->e_phentsize < sizeof(Elf64_Phdr) || header->e_phnum == 0 ||
-        header->e_phnum > 4096 || header->e_phoff == 0) {
+        header->e_phoff == 0) {
         return false;
     }
-    const uint64_t phdr_table_size =
-            (uint64_t) header->e_phnum * (uint64_t) header->e_phentsize;
-    if (header->e_phoff > header_size ||
-        phdr_table_size > (uint64_t) (header_size - (uintptr_t) header->e_phoff)) {
+    const uint64_t mapped_size = end - start;
+    if (header->e_phoff > mapped_size ||
+        (uint64_t) header->e_phnum * header->e_phentsize >
+                mapped_size - header->e_phoff) {
         return false;
     }
-    const uintptr_t phdr_addr = start + (uintptr_t) header->e_phoff;
-    if (phdr_table_size > UINTPTR_MAX - phdr_addr ||
-        (phdr_addr % _Alignof(Elf64_Phdr)) != 0 ||
-        !range_contains(elf->ranges, elf->range_count, phdr_addr,
-                        (uintptr_t) phdr_table_size)) {
-        return false;
-    }
-    const uint8_t *phdr_bytes = (const uint8_t *) phdr_addr;
+    const uint8_t *phdr_bytes = (const uint8_t *) (start + header->e_phoff);
     uintptr_t bias = 0;
     bool have_bias = false;
     uintptr_t dynamic_vaddr = 0;
     uintptr_t dynamic_size = 0;
     bool have_dynamic = false;
+    box_hook_elf_load_t loads[BOX_HOOK_LSPLT_MAX_LOADS];
+    int load_count = 0;
     for (uint16_t i = 0; i < header->e_phnum; ++i) {
         const Elf64_Phdr *phdr =
                 (const Elf64_Phdr *) (phdr_bytes + (size_t) i * header->e_phentsize);
         if (phdr->p_type == PT_LOAD) {
-            if (phdr->p_filesz > phdr->p_memsz) {
+            if (phdr->p_vaddr > UINTPTR_MAX - phdr->p_memsz) {
                 return false;
             }
-            if (!have_bias && phdr->p_offset == 0 && phdr->p_memsz != 0) {
-                if (phdr->p_vaddr > start) {
-                    return false;
-                }
+            if (load_count < BOX_HOOK_LSPLT_MAX_LOADS) {
+                loads[load_count].start = (uintptr_t) phdr->p_vaddr;
+                loads[load_count].end = (uintptr_t) (phdr->p_vaddr + phdr->p_memsz);
+                load_count++;
+            }
+            if (phdr->p_offset == 0 && start >= phdr->p_vaddr) {
                 bias = start - (uintptr_t) phdr->p_vaddr;
                 have_bias = true;
             }
-        } else if (phdr->p_type == PT_DYNAMIC && !have_dynamic && phdr->p_memsz != 0) {
+        } else if (phdr->p_type == PT_DYNAMIC) {
             dynamic_vaddr = (uintptr_t) phdr->p_vaddr;
             dynamic_size = (uintptr_t) phdr->p_memsz;
             have_dynamic = true;
         }
     }
-    if (!have_bias || bias == 0 || !have_dynamic ||
-        dynamic_size < sizeof(Elf64_Dyn)) {
-        return false;
-    }
-
-    layout->elf = elf;
-    layout->bias = bias;
-    layout->load_count = 0;
-    for (uint16_t i = 0; i < header->e_phnum; ++i) {
-        const Elf64_Phdr *phdr =
-                (const Elf64_Phdr *) (phdr_bytes + (size_t) i * header->e_phentsize);
-        if (phdr->p_type != PT_LOAD || phdr->p_memsz == 0) {
-            continue;
-        }
-        if (phdr->p_vaddr > UINTPTR_MAX - bias) {
-            return false;
-        }
-        const uintptr_t seg_start = bias + (uintptr_t) phdr->p_vaddr;
-        if (phdr->p_memsz > UINTPTR_MAX - seg_start) {
-            return false;
-        }
-        if (layout->load_count >= BOX_HOOK_LSPLT_MAX_LOADS) {
-            return false;
-        }
-        layout->loads[layout->load_count].start = seg_start;
-        layout->loads[layout->load_count].end = seg_start + (uintptr_t) phdr->p_memsz;
-        layout->load_count++;
-    }
-    if (layout->load_count == 0) {
-        return false;
-    }
-    if (dynamic_vaddr > UINTPTR_MAX - bias) {
+    if (!have_bias || !have_dynamic || bias == 0 ||
+        dynamic_vaddr > UINTPTR_MAX - bias ||
+        dynamic_size < sizeof(Elf64_Dyn) ||
+        !load_contains(loads, load_count, dynamic_vaddr, dynamic_size)) {
         return false;
     }
     const uintptr_t dynamic_addr = bias + dynamic_vaddr;
-    if (dynamic_size > UINTPTR_MAX - dynamic_addr ||
-        (dynamic_addr % _Alignof(Elf64_Dyn)) != 0) {
+    if (dynamic_addr <= start || dynamic_size > UINTPTR_MAX - dynamic_addr) {
         return false;
     }
-    const uintptr_t dynamic_limit = readable_limit(layout, dynamic_addr);
-    if (dynamic_limit == 0) {
-        return false;
-    }
-    uintptr_t dynamic_bytes = dynamic_limit - dynamic_addr;
-    if (dynamic_size < dynamic_bytes) {
-        dynamic_bytes = dynamic_size;
-    }
-    if (dynamic_bytes < sizeof(Elf64_Dyn)) {
-        return false;
-    }
-    size_t dynamic_count = dynamic_bytes / sizeof(Elf64_Dyn);
-    if (dynamic_count > BOX_HOOK_LSPLT_MAX_DYNAMIC) {
-        dynamic_count = BOX_HOOK_LSPLT_MAX_DYNAMIC;
-    }
+
     const Elf64_Dyn *dynamic = (const Elf64_Dyn *) dynamic_addr;
+    const size_t dynamic_count = dynamic_size / sizeof(Elf64_Dyn);
     for (size_t i = 0; i < dynamic_count; ++i) {
         const Elf64_Sxword tag = dynamic[i].d_tag;
         if (tag == DT_NULL) {
@@ -315,19 +207,12 @@ static bool elf_build_layout(uintptr_t start, uintptr_t header_size,
             return false;
         }
         const uintptr_t target = bias + (uintptr_t) pointer;
-        if (!readable_contains(layout, target, need)) {
+        if (target <= start ||
+            !load_contains(loads, load_count, (uintptr_t) pointer, need)) {
             return false;
         }
     }
-    layout->dynamic_addr = dynamic_addr;
-    layout->dynamic_size = dynamic_size;
     return true;
-}
-
-static bool elf_layout_is_sane(uintptr_t start, uintptr_t header_size,
-                               const box_hook_known_elf_t *elf) {
-    box_hook_elf_layout_t layout;
-    return elf_build_layout(start, header_size, elf, &layout);
 }
 
 static bool skipped_contains_locked(dev_t dev, ino_t inode) {
@@ -348,42 +233,16 @@ static void mark_skipped_locked(dev_t dev, ino_t inode) {
     g_skipped_count++;
 }
 
-static void append_range_locked(box_hook_known_elf_t *elf, uintptr_t start, uintptr_t end) {
-    if (end <= start) {
-        return;
-    }
-    for (int i = 0; i < elf->range_count;) {
-        if (start <= elf->ranges[i].end && end >= elf->ranges[i].start) {
-            if (elf->ranges[i].start < start) {
-                start = elf->ranges[i].start;
-            }
-            if (elf->ranges[i].end > end) {
-                end = elf->ranges[i].end;
-            }
-            elf->ranges[i] = elf->ranges[--elf->range_count];
-            i = 0;
-            continue;
-        }
-        ++i;
-    }
-    if (elf->range_count >= BOX_HOOK_LSPLT_MAX_RANGES) {
-        elf->ranges_overflow = true;
-        return;
-    }
-    elf->ranges[elf->range_count].start = start;
-    elf->ranges[elf->range_count].end = end;
-    elf->range_count++;
-}
-
 typedef struct box_hook_discover_ctx {
-    bool stopped;
+    const char *overflow_path;
 } box_hook_discover_ctx_t;
 
 static bool discover_visit(dev_t dev, ino_t inode, uintptr_t start, uintptr_t end,
                            unsigned perms, bool is_private, uint64_t offset,
                            const char *path, void *context) {
     box_hook_discover_ctx_t *ctx = (box_hook_discover_ctx_t *) context;
-    if (dev == 0 || inode == 0 || path == NULL || path[0] == '\0') {
+    if (!map_entry_is_target(dev, inode, perms, is_private, offset, path) || dev == 0 ||
+        inode == 0) {
         return true;
     }
 
@@ -396,94 +255,48 @@ static bool discover_visit(dev_t dev, ino_t inode, uintptr_t start, uintptr_t en
     }
     if (index >= 0) {
         box_hook_known_elf_t *known = &g_elves[index];
-        if (!known->seen) {
-            known->seen = true;
-            known->range_count = 0;
-            known->ranges_overflow = false;
+        if (known->start != start) {
+            known->start = start;
+            memset(known->registered, 0, sizeof(known->registered));
+            memset(known->pending, 0, sizeof(known->pending));
         }
-        if (offset == 0 && (perms & PROT_READ) != 0) {
-            const uintptr_t size = end > start ? end - start : 0;
-            if (known->start != start || known->header_size != size) {
-                known->start = start;
-                known->header_size = size;
-                memset(known->registered, 0, sizeof(known->registered));
-                memset(known->pending, 0, sizeof(known->pending));
-                known->range_count = 0;
-                known->ranges_overflow = false;
-                known->validated = false;
-            }
-        }
-        if ((perms & PROT_READ) != 0) {
-            append_range_locked(known, start, end);
-        }
-        return true;
-    }
-
-    if (!map_entry_is_target(dev, inode, perms, is_private, offset, path)) {
         return true;
     }
     if (skipped_contains_locked(dev, inode)) {
         return true;
     }
     if (g_elf_count >= BOX_HOOK_LSPLT_MAX_ELVES) {
-        LOGW("hook lsplt: ELF table full (%d), %s will not be patched",
-             BOX_HOOK_LSPLT_MAX_ELVES, path);
-        if (ctx != NULL) {
-            ctx->stopped = true;
+        if (ctx->overflow_path == NULL) {
+            ctx->overflow_path = path;
         }
         return false;
     }
-    box_hook_known_elf_t *known = &g_elves[g_elf_count++];
-    memset(known, 0, sizeof(*known));
-    known->dev = dev;
-    known->inode = inode;
-    known->start = start;
-    known->header_size = end > start ? end - start : 0;
-    known->seen = true;
-    known->validated = false;
-    if ((perms & PROT_READ) != 0) {
-        append_range_locked(known, start, end);
+    if (!elf_layout_is_sane(start, end)) {
+        mark_skipped_locked(dev, inode);
+        LOGW("hook lsplt: skip ELF with unusable dynamic layout: %s", path);
+        return true;
     }
+    box_hook_known_elf_t *elf = &g_elves[g_elf_count++];
+    elf->dev = dev;
+    elf->inode = inode;
+    elf->start = start;
+    elf->header_size = end - start;
     return true;
 }
 
-static bool discover_elves_locked(void) {
-    for (int i = 0; i < g_elf_count; ++i) {
-        g_elves[i].seen = false;
-    }
+static void discover_elves_locked(void) {
     box_hook_discover_ctx_t ctx;
-    ctx.stopped = false;
-    const bool scan_ok = box_lsplt_bridge_scan_maps(&discover_visit, &ctx);
-    if (!scan_ok) {
-        LOGW("hook lsplt: unable to scan process maps; retry later");
-        return false;
+    ctx.overflow_path = NULL;
+    (void) box_lsplt_bridge_scan_maps(&discover_visit, &ctx);
+    if (ctx.overflow_path != NULL) {
+        LOGW("hook lsplt: ELF table full (%d), %s will not be patched", BOX_HOOK_LSPLT_MAX_ELVES,
+             ctx.overflow_path);
     }
-    if (!ctx.stopped) {
-        for (int i = 0; i < g_elf_count;) {
-            if (!g_elves[i].seen) {
-                g_elves[i] = g_elves[--g_elf_count];
-                continue;
-            }
-            ++i;
-        }
-    }
-    for (int i = 0; i < g_elf_count;) {
-        box_hook_known_elf_t *elf = &g_elves[i];
-        if (!elf->validated) {
-            if (elf->ranges_overflow ||
-                !elf_layout_is_sane(elf->start, elf->header_size, elf)) {
-                LOGW("hook lsplt: skip ELF with unusable dynamic layout (inode=%llu)",
-                     (unsigned long long) elf->inode);
-                mark_skipped_locked(elf->dev, elf->inode);
-                g_elves[i] = g_elves[--g_elf_count];
-                continue;
-            }
-            elf->validated = true;
-        }
-        ++i;
-    }
-    return true;
 }
+
+#define BOX_HOOK_SYMBOL_TABLE_SIZE 512
+
+typedef void (*box_hook_symbol_visitor_t)(const char *name, void *context);
 
 static uint32_t symbol_name_hash(const char *name) {
     uint32_t hash = 2166136261u;
@@ -494,222 +307,137 @@ static uint32_t symbol_name_hash(const char *name) {
     return hash;
 }
 
-static bool gnu_hash_symbol_count(const box_hook_elf_layout_t *layout, uintptr_t addr,
-                                  uint32_t *count_out) {
-    const uintptr_t limit = readable_limit(layout, addr);
-    if (limit == 0 || (addr & 3u) != 0 || limit - addr < 4 * sizeof(uint32_t)) {
+static bool elf_dynamic_info(uintptr_t start, uintptr_t header_size, uintptr_t *bias_out,
+                             uintptr_t *dynamic_addr_out, uintptr_t *dynamic_size_out) {
+    if (header_size < sizeof(Elf64_Ehdr)) {
         return false;
     }
-    const uint32_t *raw = (const uint32_t *) addr;
-    const uint32_t bucket_count = raw[0];
-    const uint32_t symbol_offset = raw[1];
-    const uint32_t bloom_size = raw[2];
-    if (bucket_count == 0 || bloom_size == 0 ||
-        bucket_count > BOX_HOOK_LSPLT_MAX_SYMBOLS ||
-        bloom_size > BOX_HOOK_LSPLT_MAX_SYMBOLS ||
-        symbol_offset > BOX_HOOK_LSPLT_MAX_SYMBOLS) {
+    const Elf64_Ehdr *header = (const Elf64_Ehdr *) start;
+    if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0 ||
+        header->e_ident[EI_CLASS] != ELFCLASS64 ||
+        header->e_ident[EI_DATA] != ELFDATA2LSB ||
+        header->e_phentsize < sizeof(Elf64_Phdr) || header->e_phnum == 0 ||
+        header->e_phoff == 0 || header->e_phoff > header_size ||
+        (uint64_t) header->e_phnum * header->e_phentsize >
+                header_size - header->e_phoff) {
         return false;
     }
-    const uint64_t bloom_bytes = (uint64_t) bloom_size * sizeof(uint64_t);
-    const uint64_t bucket_bytes = (uint64_t) bucket_count * sizeof(uint32_t);
-    if (bloom_bytes > UINTPTR_MAX - 16 ||
-        bucket_bytes > UINTPTR_MAX - 16 - bloom_bytes) {
+    const uint8_t *phdr_bytes = (const uint8_t *) (start + header->e_phoff);
+    uintptr_t bias = 0;
+    bool have_bias = false;
+    uintptr_t dynamic_vaddr = 0;
+    uintptr_t dynamic_size = 0;
+    bool have_dynamic = false;
+    for (uint16_t i = 0; i < header->e_phnum; ++i) {
+        const Elf64_Phdr *phdr =
+                (const Elf64_Phdr *) (phdr_bytes + (size_t) i * header->e_phentsize);
+        if (phdr->p_type == PT_LOAD && phdr->p_offset == 0 && start >= phdr->p_vaddr) {
+            bias = start - (uintptr_t) phdr->p_vaddr;
+            have_bias = true;
+        } else if (phdr->p_type == PT_DYNAMIC) {
+            dynamic_vaddr = (uintptr_t) phdr->p_vaddr;
+            dynamic_size = (uintptr_t) phdr->p_memsz;
+            have_dynamic = true;
+        }
+    }
+    if (!have_bias || !have_dynamic || bias == 0 || dynamic_vaddr > UINTPTR_MAX - bias ||
+        dynamic_size < sizeof(Elf64_Dyn) ||
+        dynamic_size > UINTPTR_MAX - (bias + dynamic_vaddr)) {
         return false;
     }
-    const uint64_t header_bytes = 16 + bloom_bytes + bucket_bytes;
-    if (header_bytes > (uint64_t) (limit - addr) ||
-        header_bytes > UINTPTR_MAX - addr) {
-        return false;
+    *bias_out = bias;
+    *dynamic_addr_out = bias + dynamic_vaddr;
+    *dynamic_size_out = dynamic_size;
+    return true;
+}
+
+static uint32_t gnu_hash_symbol_count(const uint32_t *header) {
+    const uint32_t bucket_count = header[0];
+    const uint32_t symbol_offset = header[1];
+    const uint32_t bloom_size = header[2];
+    if (bucket_count == 0 || bloom_size == 0) {
+        return 0;
     }
-    const uintptr_t chain_base = addr + (uintptr_t) header_bytes;
-    const uintptr_t chain_limit = readable_limit(layout, chain_base);
-    if (chain_limit == 0 || chain_limit - chain_base < sizeof(uint32_t)) {
-        return false;
-    }
-    uintptr_t chain_entries = (chain_limit - chain_base) / sizeof(uint32_t);
-    if (chain_entries > BOX_HOOK_LSPLT_MAX_SYMBOLS) {
-        chain_entries = BOX_HOOK_LSPLT_MAX_SYMBOLS;
-    }
-    const uint32_t *buckets =
-            (const uint32_t *) (addr + 16 + (uintptr_t) bloom_bytes);
-    const uint32_t *chains = (const uint32_t *) chain_base;
-    uint64_t count = symbol_offset;
+    const uint64_t *bloom = (const uint64_t *) (header + 4);
+    const uint32_t *buckets = (const uint32_t *) (bloom + bloom_size);
+    const uint32_t *chains = buckets + bucket_count;
+    uint32_t count = symbol_offset;
     for (uint32_t i = 0; i < bucket_count; ++i) {
         const uint32_t bucket = buckets[i];
         if (bucket < symbol_offset) {
             continue;
         }
-        uint64_t index = (uint64_t) bucket - symbol_offset;
-        if (index >= chain_entries) {
-            return false;
-        }
+        uint32_t chain = bucket - symbol_offset;
         uint32_t steps = 0;
-        while ((chains[index] & 1u) == 0) {
-            ++index;
-            ++steps;
-            if (index >= chain_entries || steps > BOX_HOOK_LSPLT_MAX_SYMBOLS) {
-                return false;
+        while ((chains[chain] & 1u) == 0) {
+            if (++chain > (1u << 20) || ++steps > (1u << 20)) {
+                return 0;
             }
         }
-        const uint64_t last = (uint64_t) bucket + steps + 1;
-        if (last > BOX_HOOK_LSPLT_MAX_SYMBOLS) {
-            return false;
-        }
+        const uint32_t last = symbol_offset + chain + 1;
         if (last > count) {
             count = last;
         }
     }
-    if (count > UINT32_MAX) {
-        return false;
-    }
-    *count_out = (uint32_t) count;
-    return true;
-}
-
-static bool sysv_hash_symbol_count(const box_hook_elf_layout_t *layout, uintptr_t addr,
-                                   uint32_t *count_out) {
-    const uintptr_t limit = readable_limit(layout, addr);
-    if (limit == 0 || (addr & 3u) != 0 || limit - addr < 2 * sizeof(uint32_t)) {
-        return false;
-    }
-    const uint32_t *raw = (const uint32_t *) addr;
-    const uint32_t buckets = raw[0];
-    const uint32_t chains = raw[1];
-    if (buckets == 0 || chains == 0 || buckets > BOX_HOOK_LSPLT_MAX_SYMBOLS ||
-        chains > BOX_HOOK_LSPLT_MAX_SYMBOLS) {
-        return false;
-    }
-    const uint64_t total =
-            8 + ((uint64_t) buckets + chains) * sizeof(uint32_t);
-    if (total > (uint64_t) (limit - addr)) {
-        return false;
-    }
-    *count_out = chains;
-    return true;
+    return count > (1u << 20) ? 0 : count;
 }
 
 static bool elf_visit_dynamic_symbols(uintptr_t start, uintptr_t header_size,
-                                      const box_hook_known_elf_t *elf,
                                       box_hook_symbol_visitor_t visit, void *context) {
-    if (visit == NULL) {
+    uintptr_t bias = 0;
+    uintptr_t dynamic_addr = 0;
+    uintptr_t dynamic_size = 0;
+    if (!elf_dynamic_info(start, header_size, &bias, &dynamic_addr, &dynamic_size)) {
         return false;
     }
-    box_hook_elf_layout_t layout;
-    if (!elf_build_layout(start, header_size, elf, &layout)) {
-        return false;
-    }
-    const uintptr_t dynamic_limit = readable_limit(&layout, layout.dynamic_addr);
-    if (dynamic_limit == 0) {
-        return false;
-    }
-    uintptr_t dynamic_bytes = dynamic_limit - layout.dynamic_addr;
-    if (layout.dynamic_size < dynamic_bytes) {
-        dynamic_bytes = layout.dynamic_size;
-    }
-    size_t dynamic_count = dynamic_bytes / sizeof(Elf64_Dyn);
-    if (dynamic_count > BOX_HOOK_LSPLT_MAX_DYNAMIC) {
-        dynamic_count = BOX_HOOK_LSPLT_MAX_DYNAMIC;
-    }
-    const Elf64_Dyn *dynamic = (const Elf64_Dyn *) layout.dynamic_addr;
+    const Elf64_Dyn *dynamic = (const Elf64_Dyn *) dynamic_addr;
+    const size_t dynamic_count = dynamic_size / sizeof(Elf64_Dyn);
     uintptr_t symtab_vaddr = 0;
     uintptr_t strtab_vaddr = 0;
     uintptr_t gnu_hash_vaddr = 0;
     uintptr_t hash_vaddr = 0;
-    uintptr_t strtab_size = 0;
-    uintptr_t syment = 0;
     for (size_t i = 0; i < dynamic_count; ++i) {
         const Elf64_Sxword tag = dynamic[i].d_tag;
         if (tag == DT_NULL) {
             break;
         }
+        const uint64_t value = dynamic[i].d_un.d_ptr;
         switch (tag) {
             case DT_SYMTAB:
-                symtab_vaddr = (uintptr_t) dynamic[i].d_un.d_ptr;
+                symtab_vaddr = (uintptr_t) value;
                 break;
             case DT_STRTAB:
-                strtab_vaddr = (uintptr_t) dynamic[i].d_un.d_ptr;
+                strtab_vaddr = (uintptr_t) value;
                 break;
             case DT_GNU_HASH:
-                gnu_hash_vaddr = (uintptr_t) dynamic[i].d_un.d_ptr;
+                gnu_hash_vaddr = (uintptr_t) value;
                 break;
             case DT_HASH:
-                hash_vaddr = (uintptr_t) dynamic[i].d_un.d_ptr;
-                break;
-            case DT_STRSZ:
-                strtab_size = (uintptr_t) dynamic[i].d_un.d_val;
-                break;
-            case DT_SYMENT:
-                syment = (uintptr_t) dynamic[i].d_un.d_val;
+                hash_vaddr = (uintptr_t) value;
                 break;
             default:
                 break;
         }
     }
     if (symtab_vaddr == 0 || strtab_vaddr == 0 ||
-        symtab_vaddr > UINTPTR_MAX - layout.bias ||
-        strtab_vaddr > UINTPTR_MAX - layout.bias) {
-        return false;
-    }
-    if (syment != 0 && syment != sizeof(Elf64_Sym)) {
-        return false;
-    }
-    const uintptr_t sym_addr = layout.bias + symtab_vaddr;
-    const uintptr_t str_addr = layout.bias + strtab_vaddr;
-    if ((sym_addr % _Alignof(Elf64_Sym)) != 0) {
-        return false;
-    }
-    const uintptr_t str_limit = readable_limit(&layout, str_addr);
-    if (str_limit == 0 || str_limit <= str_addr) {
-        return false;
-    }
-    uintptr_t str_bytes = str_limit - str_addr;
-    if (strtab_size != 0 && strtab_size < str_bytes) {
-        str_bytes = strtab_size;
-    }
-    if (str_bytes == 0) {
+        symtab_vaddr > UINTPTR_MAX - bias || strtab_vaddr > UINTPTR_MAX - bias) {
         return false;
     }
     uint32_t symbol_count = 0;
-    if (gnu_hash_vaddr != 0) {
-        if (gnu_hash_vaddr > UINTPTR_MAX - layout.bias) {
-            return false;
-        }
-        if (!gnu_hash_symbol_count(&layout, layout.bias + gnu_hash_vaddr, &symbol_count)) {
-            return false;
-        }
+    if (gnu_hash_vaddr != 0 && gnu_hash_vaddr <= UINTPTR_MAX - bias) {
+        symbol_count = gnu_hash_symbol_count((const uint32_t *) (bias + gnu_hash_vaddr));
     }
-    if (symbol_count == 0 && hash_vaddr != 0) {
-        if (hash_vaddr > UINTPTR_MAX - layout.bias) {
-            return false;
-        }
-        if (!sysv_hash_symbol_count(&layout, layout.bias + hash_vaddr, &symbol_count)) {
-            return false;
-        }
+    if (symbol_count == 0 && hash_vaddr != 0 && hash_vaddr <= UINTPTR_MAX - bias) {
+        symbol_count = ((const uint32_t *) (bias + hash_vaddr))[1];
     }
-    if (symbol_count <= 1 ||
-        (uint64_t) symbol_count > UINTPTR_MAX / sizeof(Elf64_Sym)) {
+    if (symbol_count <= 1) {
         return false;
     }
-    const uintptr_t sym_bytes = (uintptr_t) symbol_count * sizeof(Elf64_Sym);
-    if (!readable_contains(&layout, sym_addr, sym_bytes)) {
-        return false;
-    }
-    const Elf64_Sym *symbols = (const Elf64_Sym *) sym_addr;
-    const char *strings = (const char *) str_addr;
+    const Elf64_Sym *symbols = (const Elf64_Sym *) (bias + symtab_vaddr);
+    const char *strings = (const char *) (bias + strtab_vaddr);
     for (uint32_t i = 1; i < symbol_count; ++i) {
-        const Elf64_Sym *symbol = &symbols[i];
-        if (symbol->st_name == 0 || symbol->st_shndx != SHN_UNDEF) {
-            continue;
-        }
-        const uint32_t name_offset = symbol->st_name;
-        if ((uintptr_t) name_offset >= str_bytes) {
-            continue;
-        }
-        const char *name = strings + name_offset;
-        if (memchr(name, '\0', str_bytes - name_offset) == NULL) {
-            continue;
-        }
-        visit(name, context);
+        const uint32_t name_offset = symbols[i].st_name;
+        visit(strings + name_offset, context);
     }
     return true;
 }
@@ -744,12 +472,7 @@ static void register_matching_symbol(const char *name, void *context) {
 }
 
 static bool commit_locked(void) {
-    if (!discover_elves_locked()) {
-        return false;
-    }
-    if (g_hook_count == 0) {
-        return true;
-    }
+    discover_elves_locked();
 
     int slots[BOX_HOOK_SYMBOL_TABLE_SIZE];
     for (int i = 0; i < BOX_HOOK_SYMBOL_TABLE_SIZE; ++i) {
@@ -766,9 +489,6 @@ static bool commit_locked(void) {
     int pending_total = 0;
     for (int e = 0; e < g_elf_count; ++e) {
         box_hook_known_elf_t *elf = &g_elves[e];
-        if (!elf->seen) {
-            continue;
-        }
         memset(elf->pending, 0, sizeof(elf->pending));
         bool has_unregistered = false;
         for (int h = 0; h < g_hook_count; ++h) {
@@ -784,10 +504,11 @@ static bool commit_locked(void) {
         ctx.elf = elf;
         ctx.slots = slots;
         ctx.pending_total = &pending_total;
-        if (!elf_visit_dynamic_symbols(elf->start, elf->header_size, elf,
+        if (!elf_visit_dynamic_symbols(elf->start, elf->header_size,
                                        &register_matching_symbol, &ctx)) {
+
             for (int h = 0; h < g_hook_count; ++h) {
-                if (bit_get(elf->registered, h) || bit_get(elf->pending, h)) {
+                if (bit_get(elf->registered, h)) {
                     continue;
                 }
                 if (box_lsplt_bridge_register_hook(elf->dev, elf->inode, g_hooks[h].symbol,
@@ -836,30 +557,18 @@ static bool commit_locked(void) {
 }
 
 static int add_hook_locked(const box_hook_install_t *request) {
-    if (request == NULL || request->symbol == NULL || request->replacement == NULL) {
-        return -1;
-    }
-    const size_t length = strnlen(request->symbol, BOX_HOOK_SYMBOL_NAME_MAX + 1);
-    if (length == 0 || length > BOX_HOOK_SYMBOL_NAME_MAX) {
-        LOGE("hook lsplt: invalid symbol name");
-        return -1;
-    }
     for (int i = 0; i < g_hook_count; ++i) {
-        if (strcmp(g_hooks[i].symbol, request->symbol) == 0) {
-            if (g_hooks[i].replacement == (void *) request->replacement) {
-                return i;
-            }
-            LOGE("hook lsplt: %s already registered with a different replacement",
-                 request->symbol);
-            return -1;
+        if (g_hooks[i].replacement == (void *) request->replacement &&
+            strcmp(g_hooks[i].symbol, request->symbol) == 0) {
+            return i;
         }
     }
     if (g_hook_count >= BOX_HOOK_LSPLT_MAX_HOOKS) {
-        LOGE("hook lsplt: hook table full (%d), %s not installed",
-             BOX_HOOK_LSPLT_MAX_HOOKS, request->symbol);
+        LOGE("hook lsplt: hook table full (%d), %s not installed", BOX_HOOK_LSPLT_MAX_HOOKS,
+             request->symbol);
         return -1;
     }
-    memcpy(g_hooks[g_hook_count].symbol, request->symbol, length + 1);
+    g_hooks[g_hook_count].symbol = request->symbol;
     g_hooks[g_hook_count].replacement = (void *) request->replacement;
     return g_hook_count++;
 }
@@ -912,51 +621,33 @@ bool box_hook_lsplt_install(const box_hook_install_t *request, bool *registered)
     if (registered != NULL) {
         *registered = false;
     }
-    if (request == NULL || request->symbol == NULL || request->replacement == NULL) {
-        return false;
-    }
     if (!ensure_initialized()) {
         return false;
     }
 
-    bool accepted = false;
-    bool publish = false;
-    bool publish_conflict = false;
-    void (*publish_fn)(dobby_dummy_func_t original, void *context) = NULL;
-    void *publish_context = NULL;
-    dobby_dummy_func_t publish_original = NULL;
-
     pthread_mutex_lock(&g_mutex);
-    const bool batched = g_batch_depth > 0;
     if (add_hook_locked(request) < 0) {
         pthread_mutex_unlock(&g_mutex);
         return false;
     }
-    accepted = batched ? true : commit_locked();
-    if (accepted && request->publish != NULL && request->target != NULL) {
+    if (registered != NULL) {
+        *registered = true;
+    }
+    if (g_batch_depth == 0) {
+        (void) commit_locked();
+    }
+
+    if (request->publish != NULL && request->target != NULL) {
         if (request->target == (void *) request->replacement) {
-            publish_conflict = true;
+            LOGE("hook lsplt: %s: refusing to publish the replacement itself as the "
+                 "original implementation",
+                 request->symbol);
         } else {
-            publish = true;
-            publish_fn = request->publish;
-            publish_context = request->context;
-            publish_original = (dobby_dummy_func_t) request->target;
+            request->publish((dobby_dummy_func_t) request->target, request->context);
         }
     }
     pthread_mutex_unlock(&g_mutex);
-
-    if (registered != NULL) {
-        *registered = accepted;
-    }
-    if (publish_conflict) {
-        LOGE("hook lsplt: %s: refusing to publish the replacement itself as the "
-             "original implementation",
-             request->symbol);
-    }
-    if (publish) {
-        publish_fn(publish_original, publish_context);
-    }
-    return accepted;
+    return true;
 }
 
 void box_hook_lsplt_batch_begin(void) {

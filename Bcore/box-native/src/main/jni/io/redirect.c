@@ -32,6 +32,51 @@ static char *acquire_path_slot(void) {
     return slot;
 }
 
+static const char *root_rest(const char *path, const char *root) {
+    if (path == NULL || root == NULL || root[0] == '\0' ||
+        (root[0] == '/' && root[1] == '\0')) {
+        return NULL;
+    }
+    const size_t length = strlen(root);
+    if (strncmp(path, root, length) != 0) {
+        return NULL;
+    }
+    if (path[length] != '\0' && path[length] != '/') {
+        return NULL;
+    }
+    return path + length;
+}
+
+static const char *collapse_duplicate_roots(const char *path,
+                                            const box_io_redirect_snapshot_t *config) {
+    if (path == NULL || config == NULL) {
+        return NULL;
+    }
+    const char *first = root_rest(path, config->internal_prefix);
+    if (first == NULL) {
+        first = root_rest(path, config->external_prefix);
+    }
+    if (first == NULL) {
+        return NULL;
+    }
+    if (root_rest(first, config->internal_prefix) == NULL &&
+        root_rest(first, config->external_prefix) == NULL) {
+        return NULL;
+    }
+    const char *cursor = path;
+    for (;;) {
+        const char *rest = root_rest(cursor, config->internal_prefix);
+        if (rest == NULL) {
+            rest = root_rest(cursor, config->external_prefix);
+        }
+        if (rest == NULL) {
+            break;
+        }
+        cursor = rest;
+    }
+    return cursor;
+}
+
 static void copy_trimmed(char *out, size_t capacity, const box_buf_t *value) {
     size_t length = value->size;
     while (length > 1 && value->data[length - 1] == '/') {
@@ -202,6 +247,10 @@ const char *box_io_apply_redirect(const char *path, box_buf_t *storage) {
         errno = saved_errno;
         return path;
     }
+    const char *collapsed = collapse_duplicate_roots(path, config);
+    if (collapsed != NULL) {
+        return box_io_apply_redirect(collapsed, storage);
+    }
 
     char *mapped = acquire_path_slot();
     const char *result = redirect_path(mapped, PATH_MAX, path, config);
@@ -230,6 +279,14 @@ const char *box_io_apply_redirect_into(const char *path, char *out, size_t out_s
     const int saved_errno = errno;
     out[0] = '\0';
     const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config != NULL) {
+        const char *collapsed = collapse_duplicate_roots(path, config);
+        if (collapsed != NULL) {
+            const char *result = apply_redirect_into_config(collapsed, out, out_size, config);
+            errno = saved_errno;
+            return result;
+        }
+    }
     if (config == NULL || box_io_path_is_virtual_under(path, config)) {
         errno = saved_errno;
         return path;
@@ -273,6 +330,15 @@ const char *box_io_apply_redirect_buf(const char *path) {
     }
     const int saved_errno = errno;
     const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+    if (config != NULL) {
+        const char *collapsed = collapse_duplicate_roots(path, config);
+        if (collapsed != NULL) {
+            char *slot = acquire_path_slot();
+            const char *result = apply_redirect_into_config(collapsed, slot, PATH_MAX, config);
+            errno = saved_errno;
+            return result != NULL ? result : path;
+        }
+    }
     if (config == NULL || box_io_path_is_virtual_under(path, config)) {
         errno = saved_errno;
         return path;
@@ -290,6 +356,20 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
     }
     const int saved_errno = errno;
     if (pathname[0] == '/') {
+        const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+        if (config != NULL) {
+            const char *collapsed = collapse_duplicate_roots(pathname, config);
+            if (collapsed != NULL) {
+                char *slot = acquire_path_slot();
+                const char *mapped = box_io_apply_redirect_into(collapsed, slot, PATH_MAX);
+                if (mapped != NULL) {
+                    at.mapped = mapped;
+                    at.dirfd = AT_FDCWD;
+                }
+                errno = saved_errno;
+                return at;
+            }
+        }
         if (box_io_is_virtual_path(pathname)) {
             return at;
         }
@@ -306,6 +386,22 @@ box_io_at_path_view_t box_io_redirect_at_path_buf(int dirfd, const char *pathnam
     if (!box_io_resolve_at_path_into(dirfd, pathname, full, PATH_MAX)) {
         errno = saved_errno;
         return at;
+    }
+    {
+        const box_io_redirect_snapshot_t *config = box_io_redirect_snapshot();
+        if (config != NULL) {
+            const char *collapsed = collapse_duplicate_roots(full, config);
+            if (collapsed != NULL) {
+                char *slot = acquire_path_slot();
+                const char *mapped = box_io_apply_redirect_into(collapsed, slot, PATH_MAX);
+                if (mapped != NULL) {
+                    at.mapped = mapped;
+                    at.dirfd = AT_FDCWD;
+                }
+                errno = saved_errno;
+                return at;
+            }
+        }
     }
     if (box_io_is_virtual_path(full)) {
         errno = saved_errno;

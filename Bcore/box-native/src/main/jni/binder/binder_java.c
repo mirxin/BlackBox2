@@ -134,7 +134,6 @@ bool box_binder_java_attach(JNIEnv *env) {
     g_on_transact = on_transact;
     g_vm = vm;
     atomic_store_explicit(&g_ready, true, memory_order_release);
-    LOGI("binder: java bridge attached");
     attached = true;
 
 done:

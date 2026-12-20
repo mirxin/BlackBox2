@@ -132,6 +132,11 @@ public final class PathRedirect {
         if (hasParentSegment(path)) {
             path = normalizePath(path);
         }
+        final String collapsed = collapseRepeatedRoots(path, config);
+        if (collapsed != null) {
+            final String mapped = mapPath(collapsed, config);
+            return mapped != null ? mapped : collapsed;
+        }
 
         final String inV = config.internalPrefix;
         final String exV = config.externalPrefix;
@@ -151,6 +156,9 @@ public final class PathRedirect {
 
         if (!config.hostPackage.isEmpty()
                 && config.hostPackage.equals(dataPathPackage(path))) {
+            return null;
+        }
+        if (externalBelongsToHost(path, config.hostPackage)) {
             return null;
         }
 
@@ -287,7 +295,15 @@ public final class PathRedirect {
             if (path.startsWith(root)
                     && (path.length() == root.length()
                         || path.charAt(root.length()) == '/')) {
-                return path.length() == root.length() ? "/" : path.substring(root.length());
+                String rest = path.length() == root.length() ? "/" : path.substring(root.length());
+                for (;;) {
+                    final String next = stripRoot(rest, root);
+                    if (next == null) {
+                        break;
+                    }
+                    rest = next;
+                }
+                return rest.isEmpty() ? "/" : rest;
             }
         }
         return path;
@@ -377,6 +393,47 @@ public final class PathRedirect {
         return false;
     }
 
+    @Nullable
+    private static String stripRoot(String path, String root) {
+        if (root == null || root.isEmpty() || "/".equals(root)) {
+            return null;
+        }
+        if (path == null || !path.startsWith(root)) {
+            return null;
+        }
+        if (path.length() > root.length() && path.charAt(root.length()) != '/') {
+            return null;
+        }
+        return path.substring(root.length());
+    }
+
+    @Nullable
+    private static String collapseRepeatedRoots(String path, Snapshot config) {
+        String first = stripRoot(path, config.internalPrefix);
+        if (first == null) {
+            first = stripRoot(path, config.externalPrefix);
+        }
+        if (first == null) {
+            return null;
+        }
+        if (stripRoot(first, config.internalPrefix) == null
+                && stripRoot(first, config.externalPrefix) == null) {
+            return null;
+        }
+        String cursor = path;
+        for (;;) {
+            String rest = stripRoot(cursor, config.internalPrefix);
+            if (rest == null) {
+                rest = stripRoot(cursor, config.externalPrefix);
+            }
+            if (rest == null) {
+                break;
+            }
+            cursor = rest;
+        }
+        return cursor;
+    }
+
     /** path 是否等于 prefix 或位于 prefix 之下（边界必须是 '/'）。 */
     private static boolean hasPathPrefix(String path, String prefix) {
         if (prefix.isEmpty() || path.length() < prefix.length()) {
@@ -445,6 +502,51 @@ public final class PathRedirect {
                     : path.substring(packageStart, packageSlash);
         }
         return "";
+    }
+
+    private static boolean externalAppDirBelongsToHost(String suffix, String hostPackage) {
+        if (suffix == null || hostPackage == null || hostPackage.isEmpty()) {
+            return false;
+        }
+        final String[] types = {"/Android/data/", "/Android/obb/", "/Android/media/"};
+        for (String type : types) {
+            if (!suffix.startsWith(type)) {
+                continue;
+            }
+            final String rest = suffix.substring(type.length());
+            return rest.equals(hostPackage) || rest.startsWith(hostPackage + "/");
+        }
+        return false;
+    }
+
+    private static boolean externalBelongsToHost(String path, String hostPackage) {
+        if (hostPackage == null || hostPackage.isEmpty()) {
+            return false;
+        }
+        final String prefix = "/storage/emulated/";
+        if (path.startsWith(prefix)) {
+            int cursor = prefix.length();
+            final int start = cursor;
+            while (cursor < path.length() && isDigits(path.substring(cursor, cursor + 1))) {
+                cursor++;
+            }
+            if (cursor > start && cursor < path.length() && path.charAt(cursor) == '/') {
+                return externalAppDirBelongsToHost(path.substring(cursor), hostPackage);
+            }
+        }
+        for (String alias : EXTERNAL_ALIASES) {
+            if (!path.startsWith(alias)) {
+                continue;
+            }
+            if (path.length() > alias.length() && path.charAt(alias.length()) != '/') {
+                continue;
+            }
+            final String suffix = path.substring(alias.length());
+            if (externalAppDirBelongsToHost(suffix, hostPackage)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** /data/app/~~** 下必须按真实路径打开的安装包：base.apk 与 split_*.apk。 */

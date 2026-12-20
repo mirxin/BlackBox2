@@ -63,7 +63,6 @@ bool box_binder_register_interface(const char *descriptor) {
         box_binder_java_release_token(token);
         return true;
     }
-    LOGI("binder: registered interface %s", descriptor);
     return true;
 }
 

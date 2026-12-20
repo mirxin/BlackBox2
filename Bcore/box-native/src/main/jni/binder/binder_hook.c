@@ -155,7 +155,6 @@ bool box_binder_hook_install(void) {
     }
 
     installed = true;
-    LOGI("binder: hooked IPCThreadState::transact at %p", target);
 
 done:
     box_hook_once_finish(&g_install_once);

@@ -86,8 +86,6 @@ Java_xin_micro_blackbox_client_VMCore_native_1initBinderInterceptor(JNIEnv *env,
                             "initBinderInterceptor: hook installation failed");
         return JNI_FALSE;
     }
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
-                        "initBinderInterceptor: interception active");
     return JNI_TRUE;
 }
 

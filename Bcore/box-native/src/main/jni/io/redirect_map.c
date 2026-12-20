@@ -85,6 +85,54 @@ static const char *alias_suffix(const char *path, const char *alias) {
     return path[length] == '\0' || path[length] == '/' ? path + length : NULL;
 }
 
+static bool external_app_dir_belongs_to_host(const char *suffix, const char *host_package) {
+    if (suffix == NULL || host_package == NULL || host_package[0] == '\0') {
+        return false;
+    }
+    static const char *const g_types[] = {
+            "/Android/data/",
+            "/Android/obb/",
+            "/Android/media/",
+    };
+    const size_t host_length = strlen(host_package);
+    for (size_t i = 0; i < sizeof(g_types) / sizeof(g_types[0]); ++i) {
+        const size_t type_length = strlen(g_types[i]);
+        if (strncmp(suffix, g_types[i], type_length) != 0) {
+            continue;
+        }
+        const char *rest = suffix + type_length;
+        return strncmp(rest, host_package, host_length) == 0 &&
+               (rest[host_length] == '\0' || rest[host_length] == '/');
+    }
+    return false;
+}
+
+static bool external_belongs_to_host(const char *path, const char *host_package) {
+    if (host_package == NULL || host_package[0] == '\0') {
+        return false;
+    }
+    static const char g_emulated_prefix[] = "/storage/emulated/";
+    const size_t prefix_length = sizeof(g_emulated_prefix) - 1;
+    if (strncmp(path, g_emulated_prefix, prefix_length) == 0) {
+        const char *cursor = path + prefix_length;
+        if (*cursor >= '0' && *cursor <= '9') {
+            while (*cursor >= '0' && *cursor <= '9') {
+                ++cursor;
+            }
+            if (*cursor == '/') {
+                return external_app_dir_belongs_to_host(cursor, host_package);
+            }
+        }
+    }
+    for (size_t i = 0; i < sizeof(g_external_aliases) / sizeof(g_external_aliases[0]); ++i) {
+        const char *suffix = alias_suffix(path, g_external_aliases[i]);
+        if (external_app_dir_belongs_to_host(suffix, host_package)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool belongs_to_host(const char *path, const char *host_package) {
     if (host_package == NULL || host_package[0] == '\0') {
         return false;
@@ -114,7 +162,15 @@ static const char *reverse_under_root(const char *path, const char *root, char *
     if (!under_or_equal(path, root)) {
         return NULL;
     }
-    const char *suffix = path + strlen(root);
+    const size_t root_length = strlen(root);
+    const char *suffix = path + root_length;
+    for (;;) {
+        if (strncmp(suffix, root, root_length) != 0 ||
+            (suffix[root_length] != '\0' && suffix[root_length] != '/')) {
+            break;
+        }
+        suffix += root_length;
+    }
     if (*suffix == '\0') {
         suffix = g_root;
     }
@@ -147,6 +203,9 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
         return false;
     }
     if (belongs_to_host(path, config->host_package)) {
+        return false;
+    }
+    if (external_belongs_to_host(path, config->host_package)) {
         return false;
     }
     if (strncmp(path, g_data_app_tmp, sizeof(g_data_app_tmp) - 1) == 0 &&

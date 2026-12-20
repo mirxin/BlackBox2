@@ -73,11 +73,12 @@
 ## 7. 2026-12 native 全面升级（0.10.20 后续未提交改动）
 - 代码注释已按要求压到约 1%（只留极少数不变量）；不要把这些大段说明加回来。
 - io：`redirect_map.c` 与 `PathRedirect.java` 已同步修复 `..` 路径逃逸；映射前/短路判据都拒绝带 `..` 段；新增 `box_util_path_has_parent_segment`。**虚拟根防重入必须保留 `strstr` marker 检查与配置前缀 `contains` 检查**（0.10.21 曾删掉 marker 检查，导致虚拟应用内路径被反复前置 `files/virtual`，MT 管理器内所有目录看起来变成文件/ENOENT）；改映射必须继续两边同步。
-- hook：`hook_backend.c` 移除了 `INLINE_NONE` 时对 PLT-only 的提前拒绝；LSPlt 后端每次重建映射范围、校验 ELF/dynamic/hash 边界、CommitHook 失败返回失败以触发 inline 回退，symbol 复制进表；ShadowHook 页权限捕获不完整直接失败。
+- io（0.10.22 后补充）：对已存在的重复虚拟根路径（如 `files/virtual/files/virtual/...`）做**折叠后重新映射**，可修复 MT 管理器等已持久化的坏路径；宿主自身的外置目录 `/storage/emulated/<uid>/Android/{data,obb,media}/<host>` 及其 `/sdcard` 别名**不映射**，避免把宿主 external files（虚拟根父目录）映射进虚拟树。
+- hook：`hook_backend.c` 移除了 `INLINE_NONE` 时对 PLT-only 的提前拒绝；ShadowHook 页权限捕获不完整直接失败。**pt2 对 `backend-lsplt.c` 的重写导致 PLT hook 整体失效（0.10.22 后已恢复为 pt1 实现）——不要直接启用那份 ELF 范围/UNDEF-only 重写，除非重新在真机验证 PLT 安装成功。**
 - link：客户端校验 `SO_PEERCRED` uid；SCM_RIGHTS 多余 fd 全关；连接 fd 由读线程独占关闭；shm 校验 fstat 大小；同连接读线程禁止同步请求（`_Thread_local` 闸门）；fork 子进程补 `report_as_child`。
 - crc：svc gate/observer 路径先用 `box_syscall_read_self_memory` 安全读取；stub patch 加互斥；镜像填充/校验不直接解引用可能已 unmap 的源内存；memfd 加 CLOEXEC；svcbridge 不再重复注册 openat observer。
 - exec/binder：zip shim 强制 STORED 且校验 local header；包名白名单校验；exec trace 每次 open/write/close；binder dispatch 拒绝超过 INT32_MAX 的 code/argsOffset。
-- lsplt/lsplant：GNU hash `bloom_shift` 校验；CommitHook 无匹配/解析失败不再报成功；GOT 写入部分失败会逆序回滚；xz 解压设 64MB/256MB 上限。
+- lsplt/lsplant：pt2 对 `lsplt/`（`elf_util`/`lsplt.cc`）的收紧同样已随 PLT 修复回退到 pt1 版本；lsplant xz 解压上限等其余改动保留。
 - 静态验证：68 个 native 源文件已用 NDK clang `-fsyntax-only` 全过；仍需开发者真机编译回归。
 
 ---
