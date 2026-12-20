@@ -5,8 +5,6 @@
 #include "common/util.h"
 
 // 与 PathRedirect.java 一一对应，必须同步修改。
-static const char g_virtual_marker[] = "/xin.micro.blackboxa64/virtual";
-static const char g_virtual_files_marker[] = "/xin.micro.blackboxa64/files/virtual";
 static const char g_data_data[] = "/data/data";
 static const char g_data_user[] = "/data/user";
 static const char g_data_user_de[] = "/data/user_de";
@@ -36,14 +34,6 @@ static bool has_boundary(const char *path, const char *prefix) {
         return false;
     }
     return path[length] == '\0' || path[length] == '/';
-}
-
-static bool strictly_under(const char *path, const char *root) {
-    if (!root_usable(root)) {
-        return false;
-    }
-    const size_t length = strlen(root);
-    return strncmp(path, root, length) == 0 && path[length] == '/';
 }
 
 static bool under_or_equal(const char *path, const char *root) {
@@ -138,12 +128,8 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
     if (config == NULL) {
         return false;
     }
-    if (strstr(path, g_virtual_marker) != NULL ||
-        strstr(path, g_virtual_files_marker) != NULL) {
-        return false;
-    }
-    if (strictly_under(path, config->internal_prefix) ||
-        strictly_under(path, config->external_prefix)) {
+    if (under_or_equal(path, config->internal_prefix) ||
+        under_or_equal(path, config->external_prefix)) {
         return false;
     }
     if (belongs_to_host(path, config->host_package)) {
@@ -210,7 +196,7 @@ bool box_io_map_guest_path(const char *path, const box_io_redirect_snapshot_t *c
 }
 
 bool box_io_path_is_virtual_under(const char *path, const box_io_redirect_snapshot_t *config) {
-    if (path == NULL || config == NULL) {
+    if (path == NULL || config == NULL || box_util_path_has_parent_segment(path)) {
         return false;
     }
     return under_or_equal(path, config->internal_prefix) ||

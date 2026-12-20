@@ -128,12 +128,13 @@ size_t box_hook_bytehook_install(const box_hook_install_t *request, bool *regist
         LOGE("hook plt: out of memory for %s", request->symbol);
         return 0;
     }
-    if (strnlen(request->symbol, sizeof(record->symbol)) >= sizeof(record->symbol)) {
-        LOGE("hook plt: symbol name too long: %s", request->symbol);
+    const size_t symbol_length = strnlen(request->symbol, sizeof(record->symbol));
+    if (symbol_length == 0 || symbol_length >= sizeof(record->symbol)) {
+        LOGE("hook plt: invalid symbol name: %s", request->symbol);
         free(record);
         return 0;
     }
-    memcpy(record->symbol, request->symbol, strnlen(request->symbol, sizeof(record->symbol)) + 1);
+    memcpy(record->symbol, request->symbol, symbol_length + 1);
 
     bytehook_stub_t stub = create_task(record, request);
 

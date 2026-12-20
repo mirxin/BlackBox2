@@ -20,6 +20,8 @@ const char *box_util_base_name(const char *path);
 
 void box_util_normalize_path_in_place(char *path);
 
+bool box_util_path_has_parent_segment(const char *path);
+
 bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset);
 
 typedef struct box_fixed_buffer {

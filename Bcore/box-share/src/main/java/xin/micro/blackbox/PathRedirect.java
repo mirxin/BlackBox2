@@ -25,9 +25,6 @@ public final class PathRedirect {
     private PathRedirect() {
     }
 
-    private static final String VIRTUAL_MARKER = "/xin.micro.blackboxa64/virtual";
-    private static final String VIRTUAL_MARKER2 = "/xin.micro.blackboxa64/files/virtual";
-
     private static final String[] USER_ROOTS = {"/data/user/", "/data/user_de/"};
     private static final String[] EXTERNAL_ALIASES = {
             "/sdcard",
@@ -129,14 +126,14 @@ public final class PathRedirect {
         if (path == null || path.isEmpty() || path.charAt(0) != '/') {
             return null;
         }
-        if (path.contains(VIRTUAL_MARKER) || path.contains(VIRTUAL_MARKER2)) {
-            return null;
+        if (hasParentSegment(path)) {
+            path = normalizePath(path);
         }
 
         final String inV = config.internalPrefix;
         final String exV = config.externalPrefix;
 
-        if (isUnderRoot(path, inV) || isUnderRoot(path, exV)) {
+        if (hasPathPrefix(path, inV) || hasPathPrefix(path, exV)) {
             return null;
         }
 
@@ -234,6 +231,9 @@ public final class PathRedirect {
             }
             lookup = absolute;
         }
+        if (hasParentSegment(lookup)) {
+            lookup = normalizePath(lookup);
+        }
 
         final String mapped = mapPath(lookup);
         if (mapped == null) {
@@ -292,6 +292,9 @@ public final class PathRedirect {
         if (path == null || path.isEmpty() || path.charAt(0) != '/') {
             return false;
         }
+        if (hasParentSegment(path)) {
+            return false;
+        }
         final Snapshot config = snapshot();
         for (String root : new String[]{config.internalPrefix, config.externalPrefix}) {
             if (root.isEmpty() || "/".equals(root)) {
@@ -341,10 +344,25 @@ public final class PathRedirect {
         return true;
     }
 
-    /** path 是否位于 root 之下的子路径（root 自身不算）。 */
-    private static boolean isUnderRoot(String path, String root) {
-        return !root.isEmpty() && path.length() > root.length()
-                && path.startsWith(root) && path.charAt(root.length()) == '/';
+    private static boolean hasParentSegment(String path) {
+        int index = 0;
+        final int length = path.length();
+        while (index < length) {
+            while (index < length && path.charAt(index) == '/') {
+                index++;
+            }
+            if (index >= length) {
+                break;
+            }
+            final int start = index;
+            while (index < length && path.charAt(index) != '/') {
+                index++;
+            }
+            if (index - start == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** path 是否等于 prefix 或位于 prefix 之下（边界必须是 '/'）。 */

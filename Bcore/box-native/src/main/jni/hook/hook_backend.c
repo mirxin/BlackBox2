@@ -89,10 +89,10 @@ static box_hook_inline_outcome_t patch_inline_entry(const box_hook_install_t *re
         const size_t page_size = box_syscall_page_size_bytes();
         const uintptr_t address = (uintptr_t) request->target;
         size_t expected_pages = 0;
-        if (page_size != 0 && (page_size & (page_size - 1)) == 0 &&
+        if (page_size >= 16 && (page_size & (page_size - 1)) == 0 &&
             address <= UINTPTR_MAX - 15) {
             const uintptr_t offset = address & (page_size - 1);
-            expected_pages = (offset + 16 + page_size - 1) / page_size;
+            expected_pages = (offset + 15) >= page_size ? 2 : 1;
         }
         if (expected_pages == 0 || expected_pages > 2) {
             return BOX_HOOK_INLINE_FAILED;

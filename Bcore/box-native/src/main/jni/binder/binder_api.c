@@ -49,7 +49,7 @@ bool box_binder_register_interface(const char *descriptor) {
 
     const ptrdiff_t index = box_binder_registry_add(descriptor, token);
     if (index < 0) {
-        LOGI("binder: failed to register interface %s", descriptor);
+        LOGE("binder: failed to register interface %s", descriptor);
         box_binder_java_release_token(token);
         return false;
     }

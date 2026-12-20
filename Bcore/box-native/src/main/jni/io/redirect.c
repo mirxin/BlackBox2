@@ -75,6 +75,16 @@ static const char *redirect_path(char *out, size_t out_size, const char *path,
         if (!box_io_resolve_at_path_into(AT_FDCWD, path, resolved, PATH_MAX)) {
             return NULL;
         }
+        box_util_normalize_path_in_place(resolved);
+        absolute = resolved;
+    } else if (box_util_path_has_parent_segment(path)) {
+        const size_t length = strlen(path);
+        if (length >= PATH_MAX) {
+            return NULL;
+        }
+        resolved = acquire_path_slot();
+        memcpy(resolved, path, length + 1);
+        box_util_normalize_path_in_place(resolved);
         absolute = resolved;
     }
 
@@ -85,7 +95,6 @@ static const char *redirect_path(char *out, size_t out_size, const char *path,
     if (path[0] == '/') {
         return NULL;
     }
-    box_util_normalize_path_in_place(resolved);
     return resolved;
 }
 

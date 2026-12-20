@@ -30,6 +30,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     }
 
     if (!InitLsplant(env)) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
         __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
                             "LSPlant initialization failed; continuing without it");
     }

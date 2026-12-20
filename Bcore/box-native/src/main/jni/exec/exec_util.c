@@ -9,10 +9,9 @@
 #include "common/util.h"
 #include "exec/exec.h"
 
-// 全走 sys_*：在 execve hook 内不能再触发 open/stat/pread 重定向与递归。
-
-// C: 旧实现是 constexpr size_t kMaxLoadSegments；C 里用宏（数组长度需为编译期常量）。
 #define BOX_EXEC_MAX_LOAD_SEGMENTS 16
+#define BOX_EXEC_MAX_PROGRAM_HEADERS 1024
+#define BOX_EXEC_MAX_DYNAMIC_ENTRIES 1024
 
 static ssize_t pread_retry(int fd, void *buffer, size_t count, off_t offset) {
     ssize_t result;
@@ -45,7 +44,7 @@ static size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capac
     uint64_t cursor = offset;
     char chunk[256];
     while (written + 1 < capacity) {
-        const ssize_t n = pread_retry(fd, chunk, sizeof(chunk), (off_t)cursor);
+        const ssize_t n = pread_retry(fd, chunk, sizeof(chunk), (off_t) cursor);
         if (n <= 0) {
             break;
         }
@@ -56,14 +55,13 @@ static size_t read_cstring_into(int fd, uint64_t offset, char *out, size_t capac
             }
             out[written++] = chunk[i];
         }
-        cursor += (uint64_t)n;
+        cursor += (uint64_t) n;
     }
     out[written] = '\0';
     return written;
 }
 
 void box_exec_inspect_exec_file(const char *path, box_exec_file_info_t *info) {
-    // C: 旧实现是 ExecFileInfo&，空引用不可能存在；C 里指针可以为空，补一条防御性判断。
     if (info == NULL) {
         return;
     }
@@ -135,7 +133,7 @@ bool box_exec_is_elf_file_fast(const char *path) {
     unsigned char magic[4];
     const ssize_t n = pread_retry(fd, magic, sizeof(magic), 0);
     sys_close(fd);
-    return n == (ssize_t)sizeof(magic) && magic[0] == 0x7f && magic[1] == 'E' &&
+    return n == (ssize_t) sizeof(magic) && magic[0] == 0x7f && magic[1] == 'E' &&
            magic[2] == 'L' && magic[3] == 'F';
 }
 
@@ -160,6 +158,7 @@ size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capaci
         header.e_ident[EI_MAG2] == ELFMAG2 && header.e_ident[EI_MAG3] == ELFMAG3 &&
         header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_ident[EI_DATA] == ELFDATA2LSB &&
         header.e_phoff != 0 && header.e_phnum > 0 &&
+        header.e_phnum <= BOX_EXEC_MAX_PROGRAM_HEADERS &&
         header.e_phentsize == sizeof(Elf64_Phdr)) {
         Elf64_Phdr loads[BOX_EXEC_MAX_LOAD_SEGMENTS];
         size_t load_count = 0;
@@ -168,8 +167,8 @@ size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capaci
 
         for (unsigned int i = 0; i < header.e_phnum; ++i) {
             Elf64_Phdr phdr;
-            const uint64_t at = header.e_phoff + (uint64_t)i * header.e_phentsize;
-            if (!box_util_pread_exact(fd, &phdr, sizeof(phdr), (off_t)at)) {
+            const uint64_t at = header.e_phoff + (uint64_t) i * header.e_phentsize;
+            if (!box_util_pread_exact(fd, &phdr, sizeof(phdr), (off_t) at)) {
                 break;
             }
             if (phdr.p_type == PT_LOAD) {
@@ -187,11 +186,18 @@ size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capaci
             uint64_t runpath_offset = 0;
             uint64_t rpath_offset = 0;
 
-            const uint64_t max_entries = dynamic_size / sizeof(Elf64_Dyn);
-            for (uint64_t i = 0; i < max_entries && i < 1024; ++i) {
+            uint64_t max_entries = dynamic_size / sizeof(Elf64_Dyn);
+            if (max_entries > BOX_EXEC_MAX_DYNAMIC_ENTRIES) {
+                max_entries = BOX_EXEC_MAX_DYNAMIC_ENTRIES;
+            }
+            for (uint64_t i = 0; i < max_entries; ++i) {
                 Elf64_Dyn entry;
-                const uint64_t at = dynamic_offset + i * sizeof(Elf64_Dyn);
-                if (!box_util_pread_exact(fd, &entry, sizeof(entry), (off_t)at)) {
+                const uint64_t delta = i * sizeof(Elf64_Dyn);
+                if (delta > UINT64_MAX - dynamic_offset) {
+                    break;
+                }
+                const uint64_t at = dynamic_offset + delta;
+                if (!box_util_pread_exact(fd, &entry, sizeof(entry), (off_t) at)) {
                     break;
                 }
                 if (entry.d_tag == DT_NULL) {
@@ -213,13 +219,16 @@ size_t box_exec_read_elf_runpath_into(const char *path, char *out, size_t capaci
                 for (size_t i = 0; i < load_count; ++i) {
                     const Elf64_Phdr *phdr = &loads[i];
                     if (string_table >= phdr->p_vaddr &&
-                        string_table < phdr->p_vaddr + phdr->p_filesz) {
-                        file_offset = phdr->p_offset + (string_table - phdr->p_vaddr);
-                        mapped = true;
-                        break;
+                        string_table - phdr->p_vaddr < phdr->p_filesz) {
+                        const uint64_t delta = string_table - phdr->p_vaddr;
+                        if (delta <= UINT64_MAX - phdr->p_offset) {
+                            file_offset = phdr->p_offset + delta;
+                            mapped = true;
+                            break;
+                        }
                     }
                 }
-                if (mapped) {
+                if (mapped && name_offset <= UINT64_MAX - file_offset) {
                     result = read_cstring_into(fd, file_offset + name_offset, out, capacity);
                 }
             }

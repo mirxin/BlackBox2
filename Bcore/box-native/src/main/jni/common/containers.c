@@ -1,7 +1,5 @@
 #include "common/containers.h"
 
-#include <errno.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -136,7 +134,7 @@ bool box_buf_append_fmt(box_buf_t *buf, const char *format, ...) {
 }
 
 void box_buf_move(box_buf_t *dst, box_buf_t *src) {
-    if (dst == NULL || src == NULL) {
+    if (dst == NULL || src == NULL || dst == src) {
         return;
     }
     box_buf_free(dst);
@@ -521,6 +519,9 @@ size_t box_name_list_copy(box_name_list_t *dst, const box_name_list_t *src) {
     if (dst == NULL || src == NULL) {
         return 0;
     }
+    if (dst == src) {
+        return src->count;
+    }
     const size_t limit = dst->count_capacity < src->count ? dst->count_capacity : src->count;
     size_t written = 0;
     for (size_t i = 0; i < limit; ++i) {
@@ -548,6 +549,9 @@ bool box_name_list_contains(const box_name_list_t *list, const char *text) {
 
 bool box_ptr_list_push(box_ptr_list_t *list, void *item) {
     if (list == NULL) {
+        return false;
+    }
+    if (list->count > list->capacity || (list->capacity > 0 && list->items == NULL)) {
         return false;
     }
     if (list->count < list->capacity) {

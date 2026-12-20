@@ -1,4 +1,5 @@
 #pragma once
+// Vendored LSPlt 2.1 (LSPosed/LSPlt, LGPL-3.0-or-later), modified.
 #include <link.h>
 #include <stdint.h>
 #include <cstddef>
@@ -18,9 +19,6 @@ class Elf {
 
     ElfW(Ehdr) *header_ = nullptr;
     ElfW(Phdr) *program_header_ = nullptr;
-
-    ElfW(Dyn) *dynamic_ = nullptr;
-    size_t dynamic_size_ = 0;
 
     const char *dyn_str_ = nullptr;
     size_t dyn_str_size_ = 0;
@@ -62,6 +60,6 @@ class Elf {
 
 public:
     std::vector<uintptr_t> FindPltAddr(std::string_view name) const;
-    Elf(uintptr_t base_addr, size_t map_size = 0);
+    Elf(uintptr_t base_addr, size_t map_size);
     bool Valid() const { return valid_; }
 };

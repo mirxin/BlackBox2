@@ -204,6 +204,9 @@ int box_binder_java_dispatch(const box_binder_interface_t *iface, uint32_t code,
     if (iface == NULL || iface->java_token == NULL || g_on_transact == NULL) {
         return BOX_BINDER_NOT_HANDLED;
     }
+    if (code > (uint32_t) INT32_MAX || args_offset > (size_t) INT32_MAX) {
+        return BOX_BINDER_NOT_HANDLED;
+    }
 
     JNIEnv *env = NULL;
     if ((*g_vm)->GetEnv(g_vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK || env == NULL) {

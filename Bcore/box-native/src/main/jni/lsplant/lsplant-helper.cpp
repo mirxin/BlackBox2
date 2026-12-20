@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -148,7 +149,7 @@ private:
         char *copy = (info_ok && path != nullptr) ? DupString(path, strlen(path)) : nullptr;
         box_xdl_close(handle);
 
-        if (copy == nullptr || phdr == nullptr || phnum == 0) {
+        if (copy == nullptr || phdr == nullptr || phnum == 0 || phnum > 65535) {
             free(copy);
             return false;
         }
@@ -287,10 +288,13 @@ private:
                     }
                     const ElfW(Shdr) &str = sections[sh.sh_link];
                     if (!RangeValid(str.sh_offset, str.sh_size, image_size)) break;
+                    const size_t count =
+                            static_cast<size_t>(sh.sh_size) / sizeof(ElfW(Sym));
+                    if (count == 0 || count > UINT32_MAX) break;
                     dynstr_ = reinterpret_cast<const char *>(image_address + str.sh_offset);
                     dynstr_size_ = static_cast<size_t>(str.sh_size);
                     dynsym_ = reinterpret_cast<const ElfW(Sym) *>(section_address);
-                    dynsym_count_ = static_cast<size_t>(sh.sh_size) / sizeof(ElfW(Sym));
+                    dynsym_count_ = count;
                     break;
                 }
 
@@ -348,7 +352,11 @@ private:
                     const uint32_t buckets = raw[0];
                     const uint32_t symndx = raw[1];
                     const uint32_t bloom_size = raw[2];
-                    if (buckets == 0 || bloom_size == 0 || buckets > (1u << 20)) break;
+                    const uint32_t bloom_shift = raw[3];
+                    if (buckets == 0 || bloom_size == 0 || buckets > (1u << 20) ||
+                        bloom_shift >= 32) {
+                        break;
+                    }
                     const uint64_t bloom_bytes =
                             static_cast<uint64_t>(bloom_size) * sizeof(ElfW(Addr));
                     const uint64_t bucket_bytes = static_cast<uint64_t>(buckets) * 4;
@@ -361,15 +369,15 @@ private:
                     gnu_hash_buckets_ = buckets;
                     gnu_hash_symndx_ = symndx;
                     gnu_hash_bloom_size_ = bloom_size;
-                    gnu_hash_shift_ = raw[3];
+                    gnu_hash_shift_ = bloom_shift;
                     gnu_hash_bloom_ =
                             reinterpret_cast<const ElfW(Addr) *>(section_address + 16);
                     gnu_hash_bucket_ = reinterpret_cast<const uint32_t *>(
                             section_address + 16 + bloom_bytes);
                     gnu_hash_chain_ = reinterpret_cast<const uint32_t *>(
                             section_address + header_size);
-                    gnu_hash_chain_count_ = static_cast<uint32_t>(
-                            (sh.sh_size - header_size) / sizeof(uint32_t));
+                    gnu_hash_chain_count_ = static_cast<uint32_t>(std::min<uint64_t>(
+                            (sh.sh_size - header_size) / sizeof(uint32_t), UINT32_MAX));
                     gnu_hash_ = true;
                     break;
                 }
@@ -446,7 +454,7 @@ private:
         if (out == nullptr) return false;
 
         lzma_stream stream = LZMA_STREAM_INIT;
-        if (lzma_stream_decoder(&stream, UINT64_MAX, 0) != LZMA_OK) {
+        if (lzma_stream_decoder(&stream, 64u * 1024u * 1024u, 0) != LZMA_OK) {
             LOGE("ElfImage: lzma_stream_decoder init failed");
             free(out);
             return false;
@@ -531,7 +539,7 @@ private:
                                      ((hash >> gnu_hash_shift_) % bits));
             if ((bloom & mask) == mask) {
                 uint32_t index = gnu_hash_bucket_[hash % gnu_hash_buckets_];
-                uint32_t visited = 0;
+                size_t visited = 0;
                 while (index >= gnu_hash_symndx_ && index < dynsym_count_) {
                     const uint64_t pos =
                             static_cast<uint64_t>(index) - gnu_hash_symndx_;
@@ -560,7 +568,7 @@ private:
                 hash &= ~high;
             }
             uint32_t index = elf_hash_data_[hash % elf_hash_buckets_];
-            uint32_t visited = 0;
+            size_t visited = 0;
             while (index != 0) {
                 if (index >= dynsym_count_ || index >= elf_hash_chain_count_ ||
                     ++visited > elf_hash_chain_count_) {

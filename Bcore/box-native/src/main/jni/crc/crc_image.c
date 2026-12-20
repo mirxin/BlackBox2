@@ -533,15 +533,12 @@ size_t box_crc_add_image_module(const char *path) {
         raw_close(fd);
         return SIZE_MAX;
     }
-    if (box_crc_find_image_module_by_identity((uint64_t)st.st_dev, (uint64_t)st.st_ino) !=
-        SIZE_MAX) {
+    size_t existing_identity = box_crc_find_image_module_by_identity((uint64_t)st.st_dev,
+                                                                     (uint64_t)st.st_ino);
+    if (existing_identity != SIZE_MAX) {
         raw_close(fd);
-        size_t found = box_crc_find_image_module_by_identity((uint64_t)st.st_dev,
-                                                             (uint64_t)st.st_ino);
-        if (found != SIZE_MAX) {
-            box_crc_ensure_image_container(found);
-        }
-        return found;
+        box_crc_ensure_image_container(existing_identity);
+        return existing_identity;
     }
 
     ElfW(Ehdr) eh;

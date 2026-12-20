@@ -99,3 +99,5 @@ scripts/
 libduckdetector.so
 /plugins
 box-plugins/
+
+VAT/

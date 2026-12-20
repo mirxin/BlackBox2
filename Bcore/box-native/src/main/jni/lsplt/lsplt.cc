@@ -88,7 +88,14 @@ bool PatchSlot(uintptr_t addr, uintptr_t value, const HookInfo &info, uintptr_t 
     if (backup != nullptr) *backup = old_value;
     *slot = value;
     if (need_writable && mprotect(page, page_size, original_perms) != 0) {
-        LOGE("restore mprotect(%p) failed: %s", static_cast<void *>(page), strerror(errno));
+        const int saved_errno = errno;
+        *slot = old_value;
+        if (mprotect(page, page_size, original_perms) != 0) {
+            LOGE("restore mprotect(%p) failed: %s", static_cast<void *>(page),
+                 strerror(errno));
+        }
+        errno = saved_errno;
+        return false;
     }
     return true;
 }
@@ -186,8 +193,11 @@ public:
                     for (auto it = undo.rbegin(); it != undo.rend(); ++it) {
                         auto target = lower_bound(it->addr);
                         if (target != end() && target->second.end > it->addr) {
-                            PatchSlot(it->addr, it->old_value, target->second, nullptr,
-                                      nullptr);
+                            if (!PatchSlot(it->addr, it->old_value, target->second, nullptr,
+                                           nullptr)) {
+                                LOGE("rollback slot %p failed: %s",
+                                     reinterpret_cast<void *>(it->addr), strerror(errno));
+                            }
                         }
                     }
                     if (reg.backup != nullptr) *reg.backup = nullptr;

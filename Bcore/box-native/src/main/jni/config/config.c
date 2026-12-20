@@ -226,8 +226,11 @@ static void fill_from_sets(config_snapshot_t *snapshot, const box_config_library
                 break;
             }
             const char *raw = box_name_list_at(&sets->self, i);
+            if (raw == NULL || raw[0] == '\0') {
+                continue;
+            }
             const char *base = basename_of(raw);
-            if (raw == NULL || raw[0] == '\0' || base == NULL || base[0] == '\0') {
+            if (base == NULL || base[0] == '\0') {
                 continue;
             }
             copy_text(snapshot->self[snapshot->self_count], BOX_CONFIG_MAX_LIBRARY_NAME, base);
@@ -243,8 +246,11 @@ static void fill_from_sets(config_snapshot_t *snapshot, const box_config_library
                 break;
             }
             const char *raw = box_name_list_at(&sets->shim, i);
+            if (raw == NULL || raw[0] == '\0') {
+                continue;
+            }
             const char *base = basename_of(raw);
-            if (raw == NULL || raw[0] == '\0' || base == NULL || base[0] == '\0') {
+            if (base == NULL || base[0] == '\0') {
                 continue;
             }
             copy_text(snapshot->shim[snapshot->shim_count], BOX_CONFIG_MAX_LIBRARY_NAME, base);

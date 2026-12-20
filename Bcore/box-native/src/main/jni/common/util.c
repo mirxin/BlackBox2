@@ -82,6 +82,26 @@ void box_util_normalize_path_in_place(char *path) {
     path[out] = '\0';
 }
 
+bool box_util_path_has_parent_segment(const char *path) {
+    if (path == NULL) {
+        return false;
+    }
+    const char *cursor = path;
+    while (*cursor != '\0') {
+        while (*cursor == '/') {
+            ++cursor;
+        }
+        const char *segment = cursor;
+        while (*cursor != '\0' && *cursor != '/') {
+            ++cursor;
+        }
+        if (cursor - segment == 2 && segment[0] == '.' && segment[1] == '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool box_util_pread_exact(int fd, void *buffer, size_t count, off_t offset) {
     if (count == 0) {
         return true;

@@ -70,8 +70,11 @@ int sys_dup2(int old_fd, int new_fd) {
         }
         return old_fd;
     }
-    fdsan_forget_owner(new_fd);
-    return (int)syscall(SYS_dup3, old_fd, new_fd, 0);
+    const int result = (int)syscall(SYS_dup3, old_fd, new_fd, 0);
+    if (result >= 0) {
+        fdsan_forget_owner(new_fd);
+    }
+    return result;
 }
 
 void sys_fd_forget_owner(int fd) {
@@ -144,7 +147,9 @@ int sys_statvfs(const char *pathname, struct statvfs *buf) {
     buf->f_files = raw.f_files;
     buf->f_ffree = raw.f_ffree;
     buf->f_favail = raw.f_ffree;
-    buf->f_fsid = raw.f_fsid.__val[0] | ((uint64_t)(unsigned)raw.f_fsid.__val[1] << 32);
+    const uint64_t fsid = (uint64_t)(uint32_t)raw.f_fsid.__val[0] |
+                          ((uint64_t)(uint32_t)raw.f_fsid.__val[1] << 32);
+    buf->f_fsid = (unsigned long)fsid;
     buf->f_flag = raw.f_flags;
     buf->f_namemax = raw.f_namelen;
     return 0;
