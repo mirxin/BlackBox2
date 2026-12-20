@@ -4,14 +4,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.RemoteException;
+import android.util.Log;
 
 import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.stub.record.StubBroadcastRecord;
 import xin.micro.blackbox.entity.am.PendingResultData;
 
-/**
- * Created by BlackBox on 2022/2/25.
- */
 public class StubBroadcastReceiver extends BroadcastReceiver {
     public static final String TAG = "StubBroadcastReceiver";
 
@@ -28,6 +26,7 @@ public class StubBroadcastReceiver extends BroadcastReceiver {
                     .scheduleBroadcastReceiver(
                             record.intent, new PendingResultData(pendingResult), record.userId);
         } catch (RemoteException e) {
+            Log.w(TAG, "scheduleBroadcastReceiver failed", e);
             pendingResult.finish();
         }
     }

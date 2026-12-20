@@ -13,27 +13,9 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.managers.BAccountManager;
 
-/**
- * Account manager ({@code IAccountManager})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code account/AccountManagerStub}. BlackBox had a complete
- * server-side account subsystem ({@code BAccountManagerService}, token cache, visibility) but it was
- * never wired: the service was not registered, there was no client wrapper and no proxy. This stub
- * routes the account operations to {@code BAccountManager}.</p>
- *
- * <p>This first slice covers the unambiguous account/token/user-data operations; the
- * callback-based session flows are added in a follow-up.</p>
- *
- * <p>旧实现里 {@code Account == null} 时走 {@code method.invoke(who, args)}（交给真实
- * IAccountManager）；native 拦截下「不认领」等价于原样转发，因此这些分支返回 null 且不声明
- * 认领即可。已处理的分支（含 void 方法）用 ThreadLocal 标记「本次已处理」，由
- * {@link #returnsNullResult()} 返回 true，避免 native 把原始事务再转发一遍。</p>
- */
+// IAccountManager backed by BAccountManager; a missing Account forwards to the real service.
 public final class AccountManagerStub {
     private static final String TAG = "AccountManagerStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.accounts.IAccountManager";
 
     private AccountManagerStub() {
@@ -91,8 +73,6 @@ public final class AccountManagerStub {
             Log.e(TAG, "unable to register account hooks", t);
         }
     }
-
-    // ---------------------------------------------------------------- 静态辅助
 
     static Account firstAccount(Object[] args) {
         if (args != null) {
@@ -216,15 +196,8 @@ public final class AccountManagerStub {
         return 0;
     }
 
-    // ---------------------------------------------------------------- 通用 hook 基类
-
-    /**
-     * 账号接口 hook 基类。
-     *
-     * <p>{@link #claim(Object)}：本次已本地处理（含 void / 答案就是 null 的情况），
-     * {@code returnsNullResult()} 返回 true 让 dispatch 认领；{@link #forward()}：不处理，
-     * 返回 null 让 native 原样转发（等价旧代码的 {@code method.invoke(who, args)}）。</p>
-     */
+    // claim(result) marks the transaction handled (required when result is null);
+    // forward() returns null without claiming so native forwards the original transaction.
     abstract static class AccountHook extends BinderMethodHook {
         private final ThreadLocal<Boolean> claimed = new ThreadLocal<>();
 
@@ -232,8 +205,7 @@ public final class AccountManagerStub {
             if (result == null) {
                 claimed.set(Boolean.TRUE);
             } else {
-                // 有实际返回值时 dispatch 不会问 returnsNullResult()，别把标记留在
-                // ThreadLocal 里（binder 线程池是复用的）。
+                // Only null results need the claim flag; binder threads are reused.
                 claimed.remove();
             }
             return result;
@@ -323,7 +295,7 @@ public final class AccountManagerStub {
         protected Object beforeHook(Object[] args) {
             Account account = firstAccount(args);
             if (account == null) {
-                // 旧代码是 `account == null ? null : ...`：直接返回 null，不转发。
+                // Old behavior: account == null -> null without forwarding.
                 return claim(null);
             }
             return claim(BAccountManager.get().getPassword(account));

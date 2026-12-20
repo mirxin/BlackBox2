@@ -22,11 +22,7 @@ import xin.micro.blackbox.client.hook.fixer.ActivityFixer;
 import xin.micro.blackbox.client.hook.fixer.ContextFixer;
 import xin.micro.blackbox.client.hook.proxies.app.HCallbackStub;
 
-/**
- * @author Lody
- */
 public final class AppInstrumentation extends InstrumentationDelegate implements IInjectHook {
-
     private static final String TAG = AppInstrumentation.class.getSimpleName();
 
     private static AppInstrumentation gDefault;
@@ -45,7 +41,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         return gDefault;
     }
 
-    //AddInject核心方法 可理解runOnVirtualApplication
     @Override
     public void injectHook() {
         try {
@@ -56,7 +51,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             root = (Instrumentation) instrumentation;
             ActivityThread.mInstrumentation.set(BClient.mainThread(), this);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.w(TAG, "injectHook failed", e);
         }
     }
 
@@ -108,11 +103,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextFixer.fix(context);
-        // 这里曾调用 loadXposed（老版本 VirtualApp 的 Xposed 装载点）。现在统一由
-        // BClient.handleBindApplication 在 makeApplication 之前派发
-        // PluginEvent.BEFORE_APPLICATION_CREATE：
-        // 本方法会被 LoadedApk.makeApplication 调用，那时 Xposed 模块的
-        // handleLoadPackage 已经执行完毕，再挂 hook 就晚了。
+
         return super.newApplication(cl, className, context);
     }
 
@@ -124,9 +115,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         if (themeId == 0) {
             return 0;
         }
-        // Resource IDs from a bogus/host-resolved theme can show up as 0xFFFFFFFF,
-        // which is not a valid Android resource package ID. Those IDs crash the theme
-        // inflation path before AppCompat can create the widget factory.
+        // 0xFFFFFFFF 不是有效资源包 ID，会崩主题 inflate。
         if ((themeId & 0xFF000000) == 0xFF000000) {
             return 0;
         }
@@ -144,9 +133,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         if (themeId != 0) {
             activity.setTheme(themeId);
         } else {
-            // Some guest apps rely on AppCompat widgets but do not resolve an explicit theme.
-            // Falling back to the plain Android default theme breaks these views; use an
-            // AppCompat theme so the widget factory can initialize correctly.
+            // 无显式主题时退回 AppCompat 主题，否则 AppCompat 控件工厂无法初始化。
             activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat);
         }
         activity.setRequestedOrientation(info.screenOrientation);
@@ -167,7 +154,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     public void callActivityOnPause(Activity activity) {
         super.callActivityOnPause(activity);
     }
-
 
     @Override
     public void callApplicationOnCreate(Application app) {
@@ -212,5 +198,4 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             return root.newActivity(cl, className, intent);
         }
     }
-
 }

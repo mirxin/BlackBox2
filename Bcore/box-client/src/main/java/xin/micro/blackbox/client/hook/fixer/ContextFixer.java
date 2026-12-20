@@ -12,15 +12,7 @@ import mirror.android.app.ContextImplKitkat;
 import mirror.android.content.ContentResolverJBMR2;
 import xin.micro.blackbox.client.ClientCore;
 
-
-/**
- * Created by Milk on 3/31/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
+/** 把虚拟应用 Context 的包名/Op 包名/AttributionSource 改成宿主包名，避免系统服务权限拒绝。 */
 public class ContextFixer {
     public static final String TAG = "ContextFixer";
 
@@ -40,34 +32,23 @@ public class ContextFixer {
             try {
                 context.getPackageManager();
             } catch (Throwable e) {
-                e.printStackTrace();
+                Log.w(TAG, "recreate PackageManager failed", e);
             }
 
             ContextImpl.mBasePackageName.set(context, hostPackageName);
             ContextImplKitkat.mOpPackageName.set(context, hostPackageName);
-            // Android 12+ 的 ContextImpl#getOpPackageName() 不再读取 mOpPackageName，
-            // 而是返回 mAttributionSource.getPackageName()。只改上面的旧字段时，虚拟应用
-            // 仍会以虚拟包名作为 callingPackage 调用系统服务；Android 16 的
-            // ActivityTaskManagerService 会因此抛出
-            // "Permission Denial: package=xxx does not belong to uid=yyy"。
+            // Android 12+ getOpPackageName 读 mAttributionSource，必须同步改包名。
             fixAttributionSource(context, hostPackageName);
 
             ContentResolverJBMR2.mPackageName.set(context.getContentResolver(), hostPackageName);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.w(TAG, "fix context failed", e);
         }
     }
 
-    /**
-     * 把虚拟应用 Context 的 AttributionSource 包名替换为宿主包名。
-     * <p>
-     * AttributionSource 本身是只读的，优先使用它的 {@code withPackageName(String)} 生成一份
-     * 新对象；部分 ROM 上该隐藏方法不可反射调用，此时退回到直接修改
-     * {@code AttributionSourceState#packageName} 的方式。
-     */
     private static void fixAttributionSource(Context context, String hostPackageName) {
         if (ContextImpl.mAttributionSource == null) {
-            // Android 11 及以下没有该字段，getOpPackageName() 使用 mOpPackageName。
+            // Android 11- 没有该字段。
             return;
         }
         Object attributionSource = ContextImpl.mAttributionSource.get(context);
@@ -84,7 +65,7 @@ public class ContextFixer {
                 return;
             }
         } catch (Throwable ignored) {
-            // fall through：改用修改 state 的方式
+            // withPackageName 不可用时退回直接改 state。
         }
 
         try {

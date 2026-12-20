@@ -23,58 +23,27 @@ import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
 /**
- * Created by Milk on 4/18/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- *
- * <p>访客 URI → 宿主 FileProvider URI 的转换层。</p>
- *
- * <p>为什么必须有这一层：真正做授权的是系统 server 的
- * {@code UriGrantsManagerService#checkGrantUriPermissionFromIntentUnlocked}，它按
- * 「authority 属于哪个应用的 uid」判断发起这次 Binder 调用的进程（宿主 uid）有没有资格
- * 把该 URI 授权给第三方。访客的 provider 在真实 PMS 里从未安装，所以宿主对
- * {@code content://<访客包名>.xxx} 没有任何授权资格，一走到真实系统就抛
- * {@code SecurityException: UID <host> does not have permission to content://...}，
- * 而且它抛在 Binder 事务里（表现为 InvocationTargetException 包裹的 RuntimeException），
- * 访客进程直接被杀。</p>
- *
- * <p>访客的 provider 本身是装在虚拟环境里的（{@code BClient.getProviders()}），文件内容
- * 也真实存在，所以正确做法是：把访客 URI 反解成文件，再换成宿主自己那个
- * {@code <host>.blackbox.FileProvider} 的 URI —— 宿主是它的 owner，系统授权检查自然通过。</p>
+ * Guest URI -> host FileProvider URI. Real PMS has never installed guest providers, so the host
+ * (the caller uid) has no grant rights for guest authorities and UriGrantsManagerService would
+ * throw SecurityException over Binder; guest file URIs fail the same check. Resolve the file and
+ * re-encode it under the host's own FileProvider authority instead.
  */
 public class FileProviderHandler {
 
     private static final String TAG = "FileProviderHandler";
 
-    /**
-     * 递归处理 chooser 内层 intent 的深度上限。正常分享最多是
-     * {@code ACTION_CHOOSER[EXTRA_INTENT = ACTION_SEND[EXTRA_STREAM]]} 两层，
-     * 留一层余量就够；再深的只可能是恶意构造的自引用结构。
-     */
+    // Chooser nesting cap: ACTION_CHOOSER > ACTION_SEND > EXTRA_STREAM plus one spare.
     private static final int MAX_DEPTH = 3;
 
-    /**
-     * intent 上所有与 URI 授权相关的标志位（判断「访客原本是否要授权给接收方」）。
-     */
+    // Flags meaning the guest intended to grant the URI to the receiver.
     private static final int URI_GRANT_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
 
     /**
-     * 把 intent 里所有属于访客的 content:// / file:// URI 换成宿主 FileProvider 的 URI。
-     *
-     * <p>覆盖位置：{@code Intent#getData()}、{@code ClipData}、{@code EXTRA_STREAM}
-     * （单个 Uri 或 {@code ArrayList<Uri>}）、以及递归处理 chooser 的
-     * {@code EXTRA_INTENT} 与 {@code EXTRA_INITIAL_INTENTS}。分享/安装的 URI 几乎都分布在
-     * 后三处 —— 框架在 {@code Intent#migrateExtraStreamToClipData()} 里会把 EXTRA_STREAM
-     * 搬到 ClipData，所以两处都得看。</p>
-     *
-     * <p>返回原对象表示什么都没改；有改动时返回浅拷贝，避免污染访客还在复用的 Intent
-     * （访客拿到 startActivity 返回后可能继续用同一个 intent 对象）。</p>
+     * Rewrites guest URIs in data, ClipData, EXTRA_STREAM and nested chooser intents; returns a
+     * shallow copy only when something changed (the guest may still be using the original).
      */
     public static Intent sanitizeIntent(Intent intent) {
         if (intent == null || !BuildCompat.isN()) {
@@ -83,12 +52,7 @@ public class FileProviderHandler {
         return sanitizeDepth(intent, 0);
     }
 
-    /**
-     * 单条 URI 的转换入口。
-     *
-     * @return 转换后的宿主 URI；{@code null} 表示这条 URI 不需要转换（不是访客的）或
-     * 转换不出来 —— 调用方需要自己决定是保留原样还是丢弃。
-     */
+    /** Returns the host URI, or null if the URI is not a guest URI or cannot be resolved. */
     public static Uri convertGuestUri(Context context, Uri uri) {
         if (uri == null || !BuildCompat.isN()) {
             return null;
@@ -96,9 +60,6 @@ public class FileProviderHandler {
         return convertGuestUriInternal(context, uri);
     }
 
-    /**
-     * 这个 URI 是否指向访客自己（虚拟环境内）的 provider。
-     */
     public static boolean isGuestUri(Uri uri) {
         if (uri == null) {
             return false;
@@ -128,8 +89,7 @@ public class FileProviderHandler {
 
     private static Intent sanitizeDepth(Intent intent, int depth) {
         Intent copy = new Intent(intent);
-        // Intent(Intent) 只做 Bundle 的浅拷贝，不继承 ClassLoader：不补这一步，
-        // 访客 Intent 里带的自定义 Parcelable extra 在新的 Bundle 里会反序列化失败。
+        // Intent(Intent) shallow-copies extras and drops the ClassLoader; guest Parcelable extras fail without it.
         Bundle source = intent.getExtras();
         if (source != null) {
             ClassLoader loader = source.getClassLoader();
@@ -152,13 +112,12 @@ public class FileProviderHandler {
         if (data != null) {
             Uri converted = convertGuestUriInternal(context, data);
             if (converted != null) {
-                // 必须用 setDataAndType：setData 会把 mType 清空，APK 安装这类靠
-                // type 命中 resolveActivity 的 intent 会因此解析失败。
+                // setData() clears the type, which APK-install intents rely on.
                 intent.setDataAndType(converted, intent.getType());
                 changed = true;
             } else if (isGuestUri(data)) {
                 Log.w(TAG, "drop unconvertible intent data: " + data);
-                // setData(null) 会顺手把 mType 清空，这里用 setDataAndType 保住 type。
+                // Keep the type when clearing data.
                 intent.setDataAndType(null, intent.getType());
                 changed = true;
             }
@@ -168,8 +127,7 @@ public class FileProviderHandler {
         changed |= sanitizeExtras(intent, context, depth);
 
         if (changed && !grantUris) {
-            // 换成了宿主 FileProvider 的 URI，但访客原本没带授权标志：目标应用拿到
-            // 一个读不了的 URI 等于分享失败，补一个读权限（写权限仍由访客自己决定）。
+            // No guest grant flag: target would get an unreadable URI, so add a read grant.
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
         return changed;
@@ -194,7 +152,7 @@ public class FileProviderHandler {
                 items.add(new ClipData.Item(converted));
                 changed = true;
             } else if (isGuestUri(uri)) {
-                // 反解不出文件的访客 URI 留着必然会崩（见类注释），只能丢弃这一条。
+                // Unconvertible guest URI would fail real grant checks; drop the item.
                 Log.w(TAG, "drop unconvertible clip uri: " + uri);
                 changed = true;
             } else {
@@ -216,7 +174,7 @@ public class FileProviderHandler {
         return true;
     }
 
-    @SuppressWarnings("deprecation") // Bundle#get 是唯一能取到 ArrayList<Uri> 原值的方式
+    @SuppressWarnings("deprecation") // Bundle#get is the only way to get ArrayList<Uri> without ClassCastException
     private static boolean sanitizeExtras(Intent intent, Context context, int depth) {
         Bundle extras = intent.getExtras();
         if (extras == null) {
@@ -224,9 +182,7 @@ public class FileProviderHandler {
         }
         boolean changed = false;
 
-        // EXTRA_STREAM 在 Android 6+ 会被 migrateExtraStreamToClipData 搬进 ClipData，
-        // 但搬不搬取决于标志位与调用路径，两处都得处理。注意用 Bundle#get 取原值：
-        // getParcelableExtra 遇到 ArrayList<Uri> 会直接 ClassCastException。
+        // EXTRA_STREAM may also be mirrored into ClipData; handle both.
         Object stream = extras.get(Intent.EXTRA_STREAM);
         if (stream instanceof Uri uri) {
             Uri converted = convertGuestUriInternal(context, uri);
@@ -307,9 +263,7 @@ public class FileProviderHandler {
             return file == null ? null : toHostUri(file);
         }
         if ("file".equals(scheme)) {
-            // file:// 也必须换：带 grant 标志的 file URI 交给真实系统时，
-            // UriGrantsManagerService 同样按「路径是否在调用方自己的目录下」查，
-            // 访客的虚拟路径不在宿主的真实目录里，一样抛 SecurityException。
+            // file:// grants fail real checks too: guest paths live outside the host's real dirs.
             String path = uri.getPath();
             if (path == null || path.isEmpty() || path.charAt(0) != '/') {
                 return null;
@@ -318,9 +272,7 @@ public class FileProviderHandler {
             if (!file.isAbsolute()) {
                 return null;
             }
-            // 必须先确认访客自己看得见这个文件。host 侧 FileProvider 是拿宿主 uid 打开的，
-            // 不加这道判断，访客就能把一个自己读不到的绝对路径（比如别的应用的私有目录）
-            // 包成宿主 URI 骗宿主替它读出来。
+            // Host FileProvider opens with host uid; only proxy files the guest itself can see.
             if (!file.exists()) {
                 return null;
             }
@@ -329,9 +281,6 @@ public class FileProviderHandler {
         return null;
     }
 
-    /**
-     * 访客逻辑路径 → 宿主能直接打开的虚拟真实路径（未命中映射时原样返回）。
-     */
     private static String mapToRealPath(String path) {
         String mapped = PathRedirect.mapPath(path);
         return mapped != null ? mapped : path;
@@ -344,8 +293,6 @@ public class FileProviderHandler {
             for (ProviderInfo provider : providers) {
                 if (provider == null || provider.authority == null
                         || !provider.authority.equals(authority)) {
-                    // 按 authority 预过滤：以前是拿每条 URI 去试每个 provider，
-                    // 全靠 getFileForUri 抛异常兜底，既慢又会把匹配错误的文件算进来。
                     continue;
                 }
                 try {
@@ -354,7 +301,7 @@ public class FileProviderHandler {
                         return file;
                     }
                 } catch (Throwable ignored) {
-                    // provider 的 <paths> 没覆盖到这个文件，走下面的兜底
+                    // Provider <paths> does not cover this file; try fallbacks.
                 }
             }
         }
@@ -362,15 +309,7 @@ public class FileProviderHandler {
         return byPath != null ? byPath : resolveFileByOpening(context, uri);
     }
 
-    /**
-     * 兜底二：把 URI 的 path 当绝对路径试试。
-     *
-     * <p>很多第三方 FileProvider（MT 管理器这类）直接把绝对路径拼进 URI，
-     * {@code content://pkg.fp/storage/emulated/0/a/b} 对应文件 {@code /storage/emulated/0/a/b}。
-     * 这种 provider 的 {@code <paths>} 往往只有 {@code <root-path path="."/>}，
-     * 走 {@link FileProvider#getFileForUri} 也能解出来，但当它把 root 命名为
-     * {@code storage} 之类的别名时，两步都对不上，这里按路径直读最省事。</p>
-     */
+    // Fallback: treat the URI path as an absolute path (MT-style providers).
     private static File resolveFileByPath(Uri uri) {
         String path = uri.getPath();
         if (path == null || path.isEmpty() || path.charAt(0) != '/') {
@@ -384,12 +323,7 @@ public class FileProviderHandler {
         }
     }
 
-    /**
-     * 兜底：让访客自己的 provider 真打开一次，再从 {@code /proc/self/fd/<n>} 反查真实路径。
-     *
-     * <p>为什么需要它：{@code <paths>} 里没声明的路径（MT 管理器这类会把一长串内部目录
-     * 编进 URI）反解时直接抛 IllegalArgumentException，可文件确实存在、也确实该共享出去。</p>
-     */
+    // Fallback: open through the guest provider and resolve the real path via /proc/self/fd.
     private static File resolveFileByOpening(Context context, Uri uri) {
         ParcelFileDescriptor pfd = null;
         try {
@@ -414,19 +348,13 @@ public class FileProviderHandler {
                 try {
                     pfd.close();
                 } catch (Throwable ignored) {
+                    // Close is best effort.
                 }
             }
         }
     }
 
-    /**
-     * 文件 → 宿主 FileProvider URI。
-     *
-     * <p>为什么先 {@link PathRedirect#mapPath}：访客进程里 {@code getCanonicalPath()} 会被
-     * native 的 readlink 反查改回逻辑路径（{@code /storage/emulated/0/...}），而真正能
-     * 读到这份数据的是虚拟树里的那份文件。server 侧 FileProvider 的 root 含
-     * {@code root-path "/"}，所以虚拟绝对路径可以直接编码进 URI。</p>
-     */
+    // PathRedirect maps logical paths back to the virtual tree; server FileProvider has root-path "/".
     private static Uri toHostUri(File file) {
         String path = mapToRealPath(file.getAbsolutePath());
         try {
@@ -435,7 +363,7 @@ public class FileProviderHandler {
                 return viaService;
             }
         } catch (Throwable ignored) {
-            // 服务端没起来 / binder 断开，退回本地构造
+            // Service unavailable; fall back to local construction.
         }
         Context context = hostContext();
         if (context == null) {

@@ -5,18 +5,9 @@ import android.content.ComponentName;
 import java.util.ArrayList;
 import java.util.List;
 
-
-/**
- * Created by Milk on 4/21/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
 public class ClientSystemEnv {
+    // 允许穿透到真实系统的包。
     private static final List<String> systemPackages = new ArrayList<>();
-    private static final List<String> suPackages = new ArrayList<>();
     private static final List<String> preInstallPackages = new ArrayList<>();
 
     static {
@@ -28,16 +19,7 @@ public class ClientSystemEnv {
         systemPackages.add("com.android.webview");
         systemPackages.add("com.android.camera");
 
-        // 华为
         systemPackages.add("com.huawei.webview");
-
-        // su
-        suPackages.add("com.noshufou.android.su");
-        suPackages.add("com.noshufou.android.su.elite");
-        suPackages.add("eu.chainfire.supersu");
-        suPackages.add("com.koushikdutta.superuser");
-        suPackages.add("com.thirdparty.superuser");
-        suPackages.add("com.yellowes.su");
 
         preInstallPackages.add("com.huawei.hwid");
     }

@@ -6,19 +6,11 @@ import java.util.Locale;
 
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
-/**
- * Best-effort port of VirtualBox {@code location.MockLocationHelper}'s
- * {@code invokeSvStatusChanged} / {@code invokeNmeaReceived}.
- *
- * <p>VirtualBox derives the payload from a fabricated constellation
- * ({@code VirtualGPSSatalines}). BlackBox has no such class, so a small fixed set of satellites is
- * used here — enough for apps that only need plausible GNSS status/NMEA while fake location is on.</p>
- */
+// Fixed 4-satellite GNSS payload for fake-location callbacks.
 final class FakeGpsStatus {
 
     private static final int SV_COUNT = 4;
     private static final int[] PRNS = {12, 15, 19, 31};
-    private static final int[] PRN_WITH_FLAGS = {12, 15, 19, 31};
     private static final float[] SNRS = {36f, 15f, 30f, 19f};
     private static final float[] ELEVATIONS = {5f, 41f, 38f, 56f};
     private static final float[] AZIMUTHS = {159f, 87f, 262f, 146f};
@@ -31,7 +23,7 @@ final class FakeGpsStatus {
     private FakeGpsStatus() {
     }
 
-    static void invokeSvStatusChanged(Object transport, double latitude, double longitude) {
+    static void invokeSvStatusChanged(Object transport) {
         if (transport == null) {
             return;
         }
@@ -42,10 +34,10 @@ final class FakeGpsStatus {
                 if (BuildCompat.isOreo()
                         && mirror.android.location.LocationManager.GnssStatusListenerTransportO.onSvStatusChanged != null) {
                     mirror.android.location.LocationManager.GnssStatusListenerTransportO.onSvStatusChanged
-                            .call(transport, SV_COUNT, PRN_WITH_FLAGS, SNRS, ELEVATIONS, AZIMUTHS, CARRIER_FREQS);
+                            .call(transport, SV_COUNT, PRNS, SNRS, ELEVATIONS, AZIMUTHS, CARRIER_FREQS);
                 } else if (mirror.android.location.LocationManager.GnssStatusListenerTransport.onSvStatusChanged != null) {
                     mirror.android.location.LocationManager.GnssStatusListenerTransport.onSvStatusChanged
-                            .call(transport, SV_COUNT, PRN_WITH_FLAGS, SNRS, ELEVATIONS, AZIMUTHS);
+                            .call(transport, SV_COUNT, PRNS, SNRS, ELEVATIONS, AZIMUTHS);
                 }
             } else if (mirror.android.location.LocationManager.GpsStatusListenerTransport.TYPE != null
                     && type == mirror.android.location.LocationManager.GpsStatusListenerTransport.TYPE) {

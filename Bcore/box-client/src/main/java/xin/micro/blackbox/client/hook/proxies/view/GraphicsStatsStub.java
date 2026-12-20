@@ -7,24 +7,13 @@ import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.ReplaceCallingPkgHook;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
-/**
- * Graphics-stats service ({@code graphicsstats})，走 native binder 拦截。
- *
- * <p>{@code requestBufferForProcess(String packageName, IGraphicsStatsCallback)}：把第一个包名参数
- * 换成宿主包名后问真实服务。</p>
- */
+// IGraphicsStats hooks: requestBufferForProcess with callingPackage rewritten.
 public final class GraphicsStatsStub {
     private static final String TAG = "GraphicsStatsStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.view.IGraphicsStats";
-    /**
-     * ServiceManager 里的名字。
-     */
     private static final String SERVICE = "graphicsstats";
 
     private GraphicsStatsStub() {
@@ -38,24 +27,12 @@ public final class GraphicsStatsStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            hooks.put("requestBufferForProcess", new RequestBufferForProcessHook());
+            hooks.put("requestBufferForProcess",
+                    new ReplaceCallingPkgHook(SERVICE, "requestBufferForProcess"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
             Log.e(TAG, "unable to register graphicsstats hooks", t);
-        }
-    }
-
-    static final class RequestBufferForProcessHook extends BinderMethodHook {
-        @Override
-        protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return NativeCalls.callUnchecked(SERVICE, "requestBufferForProcess", args);
-        }
-
-        @Override
-        protected boolean returnsNullResult() {
-            return true;
         }
     }
 }

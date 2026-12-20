@@ -1,4 +1,4 @@
-package xin.micro.blackbox.client;
+package xin.micro.blackbox.client.debug;
 
 import android.app.Activity;
 import android.app.Application;
@@ -30,15 +30,9 @@ import java.io.File;
 import java.util.Map;
 
 import mirror.android.app.ActivityThread;
+import xin.micro.blackbox.client.BClient;
 
-/**
- * 调试用：在访客进程内接收 ControlApiReceiver 转发过来的 tap / key 指令，并直接调用
- * 当前 Activity 的 dispatchTouchEvent / dispatchKeyEvent 注入输入。
- *
- * 走应用自己的 Activity 分发而不是 InputManager，不需要 INJECT_EVENTS 权限，适合 adb
- * 被限制为只能发广播的自动化调试。只在释放版会随 BClient 注册，开销是一对
- * lifecycle 回调 + 一个 exported 动态广播接收器（action 唯一，同 uid）。
- */
+/** Injects debug tap/key input into the resumed guest Activity via its own dispatch path. */
 public final class DebugInputBridge {
     private static final String TAG = "DebugInput";
     public static final String ACTION = "xin.micro.blackboxa64.DEBUG_INPUT";
@@ -58,8 +52,7 @@ public final class DebugInputBridge {
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-                // 在 decor 真正加到 WindowManager 之前设置，避免 resume 后再改窗口标志
-                // 触发 Surface/BLASTBufferQueue 重排。
+                // Set before decor attaches to WindowManager to avoid a Surface relayout.
                 applyLockOverlay(activity);
             }
 
@@ -142,7 +135,7 @@ public final class DebugInputBridge {
         }
     }
 
-    // 仅调试：主进程通过 lock_overlay 命令写标记文件时，让访客 Activity 在锁屏上显示。
+    // Debug only: show the guest Activity above the keyguard when the host sets lock_overlay.
     private static void applyLockOverlay(Activity activity) {
         try {
             File flag = new File(
@@ -150,8 +143,7 @@ public final class DebugInputBridge {
             if (!flag.exists()) {
                 return;
             }
-            // 调试复现期间不能靠人工触摸保持亮屏：锁屏超时会让 Surface 销毁，Unity GL
-            // 线程仍在渲染时就会在 EGL/Adreno/libgui 随机崩。访客 Activity 自己持锁。
+            // Keep the screen on: lock timeout destroys the Surface while GL threads still render.
             activity.getWindow().addFlags(
                     android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -301,6 +293,7 @@ public final class DebugInputBridge {
             }
             Log.i(TAG, "UI " + builder);
         } catch (Throwable ignored) {
+            // Debug view dump is best-effort.
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;

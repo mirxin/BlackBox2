@@ -12,26 +12,10 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.server.user.BUserHandle;
 
-/**
- * Battery-stats service ({@code batterystats})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.battery_stats.BatteryStatsHub}. {@code takeUidSnapshot} needs
- * the BATTERY_STATS permission, so a vapp would get a {@code SecurityException}; the hook rewrites
- * the uid and returns {@code null} instead of crashing.</p>
- *
- * <p>迁移后不再写 {@code ServiceManager.sCache}，也不再反射写
- * {@code SystemHealthManager.mBatteryStats}。</p>
- */
+/** IBatteryStats.takeUidSnapshot: maps guest uid to host uid, replies null on failure. */
 public final class BatteryStatsHub {
     private static final String TAG = "BatteryStatsHub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.app} 包下）。
-     */
     private static final String DESCRIPTOR = "com.android.internal.app.IBatteryStats";
-    /**
-     * ServiceManager 里的名字。
-     */
     private static final String SERVICE = "batterystats";
 
     private BatteryStatsHub() {
@@ -49,18 +33,12 @@ public final class BatteryStatsHub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register battery stats hooks", t);
         }
     }
 
-    /**
-     * {@code takeUidSnapshot(int uid)}：把虚拟 uid 改写成宿主 uid 后问真实服务；真实服务抛异常
-     * （典型是 {@code SecurityException}）时返回 {@code null}，不让异常冒到访客进程。
-     *
-     * <p>旧实现靠 {@code ReplaceLastUidMethodHook} 只改最后一个 Integer；这里保留同样的判据，
-     * 并始终认领（{@code returnsNullResult} 为 true，避免降级返回 null 时 native 又转发原始
-     * 参数再抛一次）。</p>
-     */
+    /** takeUidSnapshot(int uid): rewrite the virtual uid, swallow SecurityException as null. */
     static final class TakeUidSnapshotHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

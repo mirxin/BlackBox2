@@ -11,25 +11,10 @@ import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 
-/**
- * Telephony registry ({@code ITelephonyRegistry})，走 native binder 拦截。
- *
- * <p>把参数里所有匹配虚拟包名的 String 替换成宿主包名，绕过 system_server 的 UID 校验，
- * 然后用改写后的参数再问一次真实服务（native 侧同接口重入闸门保证不递归）。</p>
- *
- * <p>旧代码里的 {@code listen} / {@code listenForSubscriber} 两个方法在 Android 16 的
- * {@code ITelephonyRegistry.aidl} 中已经不存在（被 {@code listenWithEventList} 取代）；
- * 按契约「hooks 的 key 必须是 AIDL 里真实存在的方法名」，这两个方法不再登记。</p>
- */
+// ITelephonyRegistry hooks: replace the guest package name in args, then ask the real service.
 public final class TelephonyRegistryStub {
     private static final String TAG = "TelephonyRegistryStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "com.android.internal.telephony.ITelephonyRegistry";
-    /**
-     * ServiceManager 里的名字。
-     */
     private static final String SERVICE = "telephony.registry";
 
     private TelephonyRegistryStub() {
@@ -53,9 +38,6 @@ public final class TelephonyRegistryStub {
         }
     }
 
-    /**
-     * 把 args 里所有匹配虚拟包名的 String 替换成宿主包名，绕过 system_server 的 UID 校验。
-     */
     static void replacePackageInArgs(Object[] args) {
         if (args == null) {
             return;
@@ -77,10 +59,7 @@ public final class TelephonyRegistryStub {
         return BClient.getVPackageName() != null && s.equals(BClient.getVPackageName());
     }
 
-    /**
-     * 改包名后问真实服务。这些方法都是 void，改写成功就必须认领，否则 native 会把原始参数
-     * 再转发一遍（改写白做）。
-     */
+    // Methods are void; after rewriting args always claim so the original args are not forwarded.
     static final class ReplacePkgHook extends BinderMethodHook {
         private final String methodName;
         private final ThreadLocal<Boolean> intercepted = new ThreadLocal<>();
@@ -102,7 +81,6 @@ public final class TelephonyRegistryStub {
         protected Object beforeHook(Object[] args) {
             intercepted.remove();
             if (args == null || !mentionsVirtualPackage(args)) {
-                // 没有虚拟包名可改：不认领，原样转发。
                 return null;
             }
             replacePackageInArgs(args);

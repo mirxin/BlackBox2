@@ -10,32 +10,15 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.ReplaceLastPkgHook;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.share.StubManifest;
 
-/**
- * Autofill service ({@code autofill})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.view.AutoFillManagerStub}. The ComponentName is redirected to
- * BlackBox's stub activity (deliberate host-side redirection), session lifecycle entry points get
- * the user id / package rewritten before asking the real service.</p>
- *
- * <p><b>AIDL 方法名核对（AOSP 16 / rec）</b>：{@code IAutoFillManager.aidl} 是 {@code oneway}
- * 接口，旧代码登记的 {@code updateOrRestartSession} 不存在（被拆成
- * {@code restartSession} / {@code updateSession}），这里丢弃。所有登记的方法都是 void，所以
- * {@code returnsNullResult()} 恒为 true。</p>
- */
+// IAutoFillManager hooks: redirect ComponentName to a stub activity, rewrite caller pkg/userId.
 public final class AutofillManagerStub {
     private static final String TAG = "AutofillManagerStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.view.autofill.IAutoFillManager";
-    /**
-     * ServiceManager 里的名字（{@code Context.AUTOFILL_MANAGER_SERVICE}）。
-     */
     private static final String SERVICE = "autofill";
 
     private AutofillManagerStub() {
@@ -50,7 +33,7 @@ public final class AutofillManagerStub {
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
             hooks.put("startSession", new ReplaceComponentHook("startSession"));
-            hooks.put("isServiceEnabled", new ReplaceLastPkgHook("isServiceEnabled"));
+            hooks.put("isServiceEnabled", new ReplaceLastPkgHook(SERVICE, "isServiceEnabled"));
             hooks.put("addClient", new ReplaceLastUserIdHook("addClient"));
             hooks.put("removeClient", new ReplaceLastUserIdHook("removeClient"));
             hooks.put("updateSession", new ReplaceLastUserIdHook("updateSession"));
@@ -69,19 +52,16 @@ public final class AutofillManagerStub {
         }
     }
 
-    /**
-     * 把最后一个 String（callingPackage）换成宿主包名后问真实服务。
-     */
-    static class ReplaceLastPkgHook extends BinderMethodHook {
+    // All methods are void; args are rewritten before the real call.
+    abstract static class RealCallHook extends BinderMethodHook {
         final String method;
 
-        ReplaceLastPkgHook(String method) {
+        RealCallHook(String method) {
             this.method = method;
         }
 
         @Override
         protected Object beforeHook(Object[] args) {
-            MethodParameterUtils.replaceLastAppPkg(args);
             return NativeCalls.callUnchecked(SERVICE, method, args);
         }
 
@@ -91,10 +71,7 @@ public final class AutofillManagerStub {
         }
     }
 
-    /**
-     * 把最后一个 user id（虚拟 uid）换成宿主 uid 后问真实服务。
-     */
-    static final class ReplaceLastUserIdHook extends ReplaceLastPkgHook {
+    static final class ReplaceLastUserIdHook extends RealCallHook {
         ReplaceLastUserIdHook(String method) {
             super(method);
         }
@@ -106,11 +83,7 @@ public final class AutofillManagerStub {
         }
     }
 
-    /**
-     * 把所有 {@link ComponentName} 参数改写成宿主 stub activity（对齐旧
-     * {@code ReplaceComponentMethodHook}），同时换调用方包名，然后问真实服务。
-     */
-    static final class ReplaceComponentHook extends ReplaceLastPkgHook {
+    static final class ReplaceComponentHook extends RealCallHook {
         ReplaceComponentHook(String method) {
             super(method);
         }

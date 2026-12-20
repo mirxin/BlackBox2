@@ -9,16 +9,8 @@ import java.util.TimerTask;
 
 import xin.micro.blackbox.client.config.DeviceConfig;
 
-/**
- * Ported from VirtualBox {@code location.GPSListenerThread}: while fake location is enabled, a
- * background timer pushes the configured fake {@link Location} to every registered
- * {@code LocationManager$ListenerTransport}.
- *
- * <p>BlackBox previously dropped {@code requestLocationUpdates} entirely when fake location was on.
- * This makes the fake location actually reach listeners. Only the location callback is delivered;
- * GNSS status / NMEA callbacks are not (VirtualBox's {@code MockLocationHelper} would need the
- * SvStatus/NMEA construction, which is not ported).</p>
- */
+// Pushes the configured fake location to registered listener transports while fake location is on.
+// Known: Android 16 renamed ListenerTransport, so mirror.onLocationChanged is null there.
 final class FakeLocationDispatcher {
 
     private static final FakeLocationDispatcher INSTANCE = new FakeLocationDispatcher();
@@ -138,7 +130,7 @@ final class FakeLocationDispatcher {
                             .call(transport, location);
                 }
             } catch (Throwable ignored) {
-                // a dead transport; it will be dropped on removeUpdates
+                // Dead transport; it is dropped on removeUpdates.
             }
         }
         double latitude = location.getLatitude();
@@ -148,7 +140,7 @@ final class FakeLocationDispatcher {
             statusTransports = new ArrayList<>(this.statusTransports);
         }
         for (Object transport : statusTransports) {
-            FakeGpsStatus.invokeSvStatusChanged(transport, latitude, longitude);
+            FakeGpsStatus.invokeSvStatusChanged(transport);
         }
         List<Object> nmeaTransports;
         synchronized (this.nmeaTransports) {

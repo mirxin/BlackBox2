@@ -15,18 +15,7 @@ import mirror.android.os.ServiceManager;
 import xin.micro.blackbox.client.hook.IInjectHook;
 import xin.micro.blackbox.utils.Slog;
 
-/**
- * Ported from VirtualBox {@code com.fun.vbox.client.hook.proxies.system.WifiScannerStub}.
- *
- * <p>An empty Wi-Fi scanner is a workaround so GMS can run inside a vapp. Only installed when the
- * ROM has no {@code wifiscanner} service.</p>
- *
- * <p>迁移说明：按契约 §7.1 改成不继承代理基类的普通类，{@link #inject()} 只在
- * {@code ServiceManager.checkService("wifiscanner") == null} 时把真实 Binder 子类
- * {@link IWifiScanner.Stub} 的子类塞进 {@code ServiceManager.sCache}，
- * 不再产生 {@code java.lang.reflect.Proxy}。{@link IInjectHook} 仅用于留在
- * {@code HookManager.injectors} 里。</p>
- */
+/** Installs an empty wifiscanner service only when the ROM has none (GMS workaround). */
 public final class WifiScannerStub implements IInjectHook {
 
     private static final String TAG = "WifiScannerStub";
@@ -51,6 +40,7 @@ public final class WifiScannerStub implements IInjectHook {
             }
             cache.put(SERVICE_NAME, new EmptyWifiScannerImpl());
         } catch (Throwable t) {
+            // must not break HookManager.init()
             Slog.w(TAG, "unable to install empty " + SERVICE_NAME + " service", t);
         }
     }
@@ -73,7 +63,7 @@ public final class WifiScannerStub implements IInjectHook {
         public Bundle getAvailableChannels(int band) {
             Bundle bundle = new Bundle();
             String key = WifiScanner.GET_AVAILABLE_CHANNELS_EXTRA != null
-                    ? WifiScanner.GET_AVAILABLE_CHANNELS_EXTRA.get() : DEFAULT_CHANNELS_KEY;
+                    ? WifiScanner.GET_AVAILABLE_CHANNELS_EXTRA.get() : null;
             if (key == null) {
                 key = DEFAULT_CHANNELS_KEY;
             }

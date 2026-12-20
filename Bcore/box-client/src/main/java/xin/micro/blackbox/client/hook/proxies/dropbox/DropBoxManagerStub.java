@@ -6,29 +6,14 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.ConstantHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
-/**
- * DropBox service ({@code dropbox})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.dropbox.DropBoxManagerStub}. Prevents a vapp from reading the
- * system dropbox (crash/ANR logs leaking other apps).</p>
- *
- * <p>迁移后不再写 {@code ServiceManager.sCache}，也不再反射写 {@code DropBoxManager.mService}。</p>
- */
+/** IDropBoxManagerService: hides the system dropbox entries. */
 public final class DropBoxManagerStub {
     private static final String TAG = "DropBoxManagerStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}（注意在 {@code com.android.internal.os} 包下）。
-     */
     private static final String DESCRIPTOR = "com.android.internal.os.IDropBoxManagerService";
-    /**
-     * ServiceManager 里的名字（{@code Context.DROPBOX_SERVICE}）。
-     */
-    private static final String SERVICE = "dropbox";
 
     private DropBoxManagerStub() {
     }
@@ -45,8 +30,8 @@ public final class DropBoxManagerStub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register dropbox hooks", t);
         }
     }
-
 }

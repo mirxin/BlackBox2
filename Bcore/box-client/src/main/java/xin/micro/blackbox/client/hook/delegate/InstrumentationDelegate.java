@@ -1,6 +1,5 @@
 package xin.micro.blackbox.client.hook.delegate;
 
-
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.Application;
@@ -23,11 +22,7 @@ import android.view.MotionEvent;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 
-/**
- * @author Lody
- */
 public class InstrumentationDelegate extends Instrumentation {
-
     protected Instrumentation base;
     protected Instrumentation root;
 

@@ -10,10 +10,8 @@ import xin.micro.blackbox.share.StubManifest;
 import xin.micro.blackbox.utils.compat.BundleCompat;
 import xin.micro.blackbox.utils.provider.ProviderCall;
 
-// Micro
-// frameworks下使用此
-// client以ipc调用BlackBoxService??
 public class ServicesMain {
+    // Guards against re-entrant resolution while the BindProvider call is in flight.
     private static final ThreadLocal<Boolean> resolvingService = ThreadLocal.withInitial(() -> false);
     private static final ServicesMain instance = new ServicesMain();
     private final Map<String, IBinder> services = new ConcurrentHashMap<>();
@@ -26,7 +24,6 @@ public class ServicesMain {
         return instance;
     }
 
-    // getService 通过ipc跨进程binder
     public IBinder getService(String name) {
         IBinder binder = services.get(name);
         if (binder != null && binder.isBinderAlive()) {
@@ -53,15 +50,7 @@ public class ServicesMain {
         }
     }
 
-    /**
-     * 丢弃某个服务端的缓存 binder。
-     *
-     * <p>当服务端进程被系统冻结或重启后，旧 binder 可能仍然
-     * {@code isBinderAlive() == true}（冻结时进程没死），导致客户端一直拿着它重试并
-     * 持续失败。收到 {@code DeadObjectException} 后调用这里，下一次 getService()
-     * 会重新通过 BindProvider 拿 binder —— 这一步会顺带让系统把服务端进程重新拉回
-     * 前台/重新启动。</p>
-     */
+    /** Drop a cached binder; a frozen/restarted server process can still report isBinderAlive(). */
     public void invalidate(String name) {
         services.remove(name);
     }

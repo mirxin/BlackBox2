@@ -1,27 +1,18 @@
-package xin.micro.blackbox.client.record.service;
+package xin.micro.blackbox.client.stub.record;
 
 import android.app.Service;
 import android.content.Intent;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Created by Milk on 4/7/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
-
-/**
- * 用于管理 Android Service 绑定的记录类
- */
 public class ServiceRecord {
+    public static final String TAG = "ServiceRecord";
+
     private Service service;
     private final Map<Intent.FilterComparison, BoundInfo> bounds = new HashMap<>();
     private boolean rebind;
@@ -56,10 +47,6 @@ public class ServiceRecord {
     public void addBinder(Intent intent, final IBinder iBinder) {
         final Intent.FilterComparison filterComparison = new Intent.FilterComparison(intent);
         BoundInfo boundInfo = getOrCreateBoundInfo(intent);
-        if (boundInfo == null) {
-            boundInfo = new BoundInfo();
-            bounds.put(filterComparison, boundInfo);
-        }
         boundInfo.setIBinder(iBinder);
         try {
             iBinder.linkToDeath(new IBinder.DeathRecipient() {
@@ -70,7 +57,7 @@ public class ServiceRecord {
                 }
             }, 0);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Log.w(TAG, "unable to watch service binder death", e);
         }
     }
 
@@ -85,7 +72,6 @@ public class ServiceRecord {
         if (boundInfo == null)
             return true;
         int i = boundInfo.decrementAndGetBindCount();
-        //            bounds.remove(filterComparison);
         return i <= 0;
     }
 

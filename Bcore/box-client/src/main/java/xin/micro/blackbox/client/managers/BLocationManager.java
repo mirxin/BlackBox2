@@ -1,6 +1,6 @@
 package xin.micro.blackbox.client.managers;
 
-import android.os.RemoteException;
+import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,16 +13,6 @@ import xin.micro.blackbox.entity.location.BLocationConfig;
 import xin.micro.blackbox.server.location.IBLocationManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 
-/**
- * Ported from the upstream snapshot's {@code fake/frameworks/BLocationManager} and localised to
- * BlackBox-Main.
- *
- * <p>Client handle for the fake-location store. BlackBox-Main previously exposed no API at all: the
- * client-side fake-location support ({@code LocationManagerStub} + {@code FakeLocationDispatcher})
- * reads {@code DeviceConfig}, but nothing ever wrote it. With this manager the host can configure a
- * per-app or global fake location at runtime, and {@link #applyToDeviceConfig(String, int)} copies
- * the effective value into the bound guest process.</p>
- */
 public class BLocationManager extends BlackManager<IBLocationManagerService> {
 
     public static final int CLOSE_MODE = BLocationConfig.CLOSE_MODE;
@@ -34,9 +24,6 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         return instance;
     }
 
-    /**
-     * Whether the current guest app has fake location enabled.
-     */
     public static boolean isFakeLocationEnable() {
         return get().getPattern(BClient.getUserId(), BClient.getVPackageName()) != CLOSE_MODE;
     }
@@ -51,162 +38,55 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
     }
 
     public void setPattern(int userId, String pkg, int pattern) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setPattern(userId, pkg, pattern);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setPattern(userId, pkg, pattern));
     }
 
     public int getPattern(int userId, String pkg) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return CLOSE_MODE;
-        }
-        try {
-            return service.getPattern(userId, pkg);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return CLOSE_MODE;
+        return call(s -> s.getPattern(userId, pkg), CLOSE_MODE);
     }
 
     public void setLocation(int userId, String pkg, BLocation location) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setLocation(userId, pkg, location);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setLocation(userId, pkg, location));
     }
 
     public BLocation getLocation(int userId, String pkg) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return null;
-        }
-        try {
-            return service.getLocation(userId, pkg);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return null;
+        return call(s -> s.getLocation(userId, pkg), null);
     }
 
     public BLocation getGlobalLocation() {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return null;
-        }
-        try {
-            return service.getGlobalLocation();
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return null;
+        return call(s -> s.getGlobalLocation(), null);
     }
 
     public void setGlobalLocation(BLocation location) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setGlobalLocation(location);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setGlobalLocation(location));
     }
 
     public void setCell(int userId, String pkg, BCell cell) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setCell(userId, pkg, cell);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setCell(userId, pkg, cell));
     }
 
     public BCell getCell(int userId, String pkg) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return null;
-        }
-        try {
-            return service.getCell(userId, pkg);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return null;
+        return call(s -> s.getCell(userId, pkg), null);
     }
 
     public void setAllCell(int userId, String pkg, List<BCell> cells) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setAllCell(userId, pkg, cells);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setAllCell(userId, pkg, cells));
     }
 
     public List<BCell> getAllCell(int userId, String pkg) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return new ArrayList<>();
-        }
-        try {
-            List<BCell> result = service.getAllCell(userId, pkg);
-            return result != null ? result : new ArrayList<BCell>();
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return new ArrayList<>();
+        List<BCell> cells = call(s -> s.getAllCell(userId, pkg), null);
+        return cells != null ? cells : new ArrayList<>();
     }
 
     public void setNeighboringCell(int userId, String pkg, List<BCell> cells) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
-            service.setNeighboringCell(userId, pkg, cells);
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
+        run(s -> s.setNeighboringCell(userId, pkg, cells));
     }
 
     public List<BCell> getNeighboringCell(int userId, String pkg) {
-        IBLocationManagerService service = getService();
-        if (service == null) {
-            return new ArrayList<>();
-        }
-        try {
-            List<BCell> result = service.getNeighboringCell(userId, pkg);
-            return result != null ? result : new ArrayList<BCell>();
-        } catch (RemoteException e) {
-            onRemoteException();
-        }
-        return new ArrayList<>();
+        List<BCell> cells = call(s -> s.getNeighboringCell(userId, pkg), null);
+        return cells != null ? cells : new ArrayList<>();
     }
 
-    /**
-     * Copies the effective server-side configuration into this process's {@link DeviceConfig}, which
-     * is what the already-ported {@code LocationManagerStub} / {@code FakeLocationDispatcher} read.
-     * Called from {@code BClient} when a guest process is bound.
-     */
     public void applyToDeviceConfig(String pkg, int userId) {
         DeviceConfig config = DeviceConfig.get();
         try {
@@ -224,12 +104,13 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
             }
         } catch (Throwable t) {
             config.fakeLocationEnabled = false;
+            Log.w(TAG, "apply fake location failed", t);
         }
     }
 
-    private void onRemoteException() {
-        // The server process may have been restarted; drop the cached binder so the next call
-        // re-resolves it through BindProvider.
+    @Override
+    protected void onRemoteException(Exception e) {
+        resetService();
         ServicesMain.getInstance().invalidate(ServicesNames.LOCATION_MANAGER);
     }
 }

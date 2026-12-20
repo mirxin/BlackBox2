@@ -2,14 +2,12 @@ package xin.micro.blackbox.client.managers;
 
 import android.os.IBinder;
 import android.os.IInterface;
+import android.util.Log;
 
 import java.lang.reflect.ParameterizedType;
 
 import xin.micro.blackbox.utils.Reflector;
 
-/**
- * Created by BlackBox on 2022/3/23.
- */
 public abstract class BlackManager<Service extends IInterface> {
     public static final String TAG = "BlackManager";
 
@@ -17,14 +15,15 @@ public abstract class BlackManager<Service extends IInterface> {
 
     protected abstract String getServiceName();
 
-    /**
-     * 丢弃缓存的代理。
-     *
-     * <p>只在「缓存的 binder 一定不可用」时调用：{@link #getService()} 自己会校验
-     * {@code isBinderAlive()}，但服务进程被 Cached Apps Freezer 冻结时 binder 仍然
-     * "活着"，识别不出来。收到 {@code DeadObjectException} / 冻结错误后由子类清空，
-     * 下一次 {@link #getService()} 会重新走 {@link ServicesMain} 解析。</p>
-     */
+    protected interface RemoteCall<S, T> {
+        T call(S service) throws Exception;
+    }
+
+    protected interface VoidCall<S> {
+        void call(S service) throws Exception;
+    }
+
+    /** Drop the cached proxy so the next getService() re-resolves it. */
     protected void resetService() {
         service = null;
     }
@@ -53,11 +52,69 @@ public abstract class BlackManager<Service extends IInterface> {
                     service = null;
                 }
             }, 0);
+            onServiceResolved(service);
             return service;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.w(TAG, "unable to resolve " + getServiceName(), e);
             return null;
         }
+    }
+
+    protected void onServiceResolved(Service service) {
+    }
+
+    protected <T> T call(RemoteCall<Service, T> action, T fallback) {
+        return execute(action, fallback, false);
+    }
+
+    protected <T> T callRetry(RemoteCall<Service, T> action, T fallback) {
+        return execute(action, fallback, true);
+    }
+
+    protected void run(VoidCall<Service> action) {
+        execute(s -> {
+            action.call(s);
+            return null;
+        }, null, false);
+    }
+
+    protected void runRetry(VoidCall<Service> action) {
+        execute(s -> {
+            action.call(s);
+            return null;
+        }, null, true);
+    }
+
+    private <T> T execute(RemoteCall<Service, T> action, T fallback, boolean retry) {
+        Service service = getService();
+        if (service == null) {
+            return fallback;
+        }
+        try {
+            return action.call(service);
+        } catch (Exception e) {
+            Log.w(TAG, getServiceName() + " call failed", e);
+            onRemoteException(e);
+            if (!retry) {
+                return fallback;
+            }
+        }
+        service = getService();
+        if (service == null) {
+            return fallback;
+        }
+        try {
+            return action.call(service);
+        } catch (Exception e) {
+            Log.w(TAG, getServiceName() + " retry failed", e);
+            onRemoteException(e);
+            return fallback;
+        }
+    }
+
+    /** Called after a failed call; subclasses may also drop the ServicesMain cache. */
+    protected void onRemoteException(Exception e) {
+        resetService();
     }
 
     private Class<Service> getTClass() {

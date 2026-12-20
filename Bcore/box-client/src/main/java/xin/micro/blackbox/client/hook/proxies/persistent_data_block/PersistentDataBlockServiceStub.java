@@ -6,28 +6,15 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.ConstantHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
-/**
- * Persistent data block service ({@code persistent_data_block})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.persistent_data_block.PersistentDataBlockServiceStub}. Hides the
- * persistent data block (factory reset protection / OEM unlock state) from virtual apps.</p>
- */
+/** IPersistentDataBlockService: hides FRP / OEM unlock state. */
 public final class PersistentDataBlockServiceStub {
     private static final String TAG = "PersistentDataBlockServiceStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR =
             "android.service.persistentdata.IPersistentDataBlockService";
-    /**
-     * ServiceManager 里的名字。
-     */
-    private static final String SERVICE = "persistent_data_block";
 
     private PersistentDataBlockServiceStub() {
     }
@@ -44,16 +31,14 @@ public final class PersistentDataBlockServiceStub {
             hooks.put("read", new ConstantHook(new byte[0]));
             hooks.put("wipe", new ConstantHook(null, true));
             hooks.put("getDataBlockSize", new ConstantHook(0));
-            // 旧代码给 getMaximumDataBlockSize 返回 int 0（AIDL 返回 long，会按声明类型回写）。
             hooks.put("getMaximumDataBlockSize", new ConstantHook(0L));
-            // setOemUnlockEnabled 在 AIDL 里是 void，截断成功即可；旧代码返回 0 只是占位。
             hooks.put("setOemUnlockEnabled", new ConstantHook(null, true));
             hooks.put("getOemUnlockEnabled", new ConstantHook(Boolean.FALSE));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register persistent data block hooks", t);
         }
     }
-
 }

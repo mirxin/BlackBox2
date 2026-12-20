@@ -5,14 +5,6 @@ import android.content.pm.ActivityInfo;
 
 import java.util.ArrayList;
 
-/**
- * Created by Milk on 4/7/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
 public class StubBroadcastRecord {
     public Intent intent;
     public ArrayList<ActivityInfo> activityInfo;

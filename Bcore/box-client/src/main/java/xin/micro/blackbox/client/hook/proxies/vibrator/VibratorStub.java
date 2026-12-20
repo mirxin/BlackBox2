@@ -11,24 +11,10 @@ import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
 import xin.micro.blackbox.client.utils.MethodParameterUtils;
 
-/**
- * Legacy vibrator service ({@code vibrator})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.vibrator.VibratorStub}. Only used before Android 12; the
- * interface is {@code android.os.IVibratorService} (there is no .aidl in the rec tree because the
- * service itself was removed in S+). On ROMs without the interface {@link
- * NativeCalls#interfaceOf(String)} returns null and the hooks are skipped.</p>
- */
+/** IVibratorService (pre-Android 12): rewrites uid and calling package to the host identity. */
 public final class VibratorStub {
     private static final String TAG = "VibratorStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}（老 ROM 上 {@code IVibratorService} 的定义）。
-     */
     private static final String DESCRIPTOR = "android.os.IVibratorService";
-    /**
-     * ServiceManager 里的名字（{@code Context.VIBRATOR_SERVICE}）。
-     */
     private static final String SERVICE = "vibrator";
 
     private VibratorStub() {
@@ -42,7 +28,7 @@ public final class VibratorStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            // Samsung 的四个振动入口；签名都是 (uid, ..., packageName, ...)。
+            // signatures are (uid, ..., packageName, ...)
             hooks.put("vibrateMagnitude", new VibrateHook("vibrateMagnitude"));
             hooks.put("vibratePatternMagnitude", new VibrateHook("vibratePatternMagnitude"));
             hooks.put("vibrate", new VibrateHook("vibrate"));
@@ -50,14 +36,11 @@ public final class VibratorStub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register vibrator hooks", t);
         }
     }
 
-    /**
-     * {@code (uid, ...)}：把第一个 int 参数归一成宿主 uid，再把第一个包名参数换成宿主包名，
-     * 然后问真实服务。
-     */
     static final class VibrateHook extends BinderMethodHook {
         private final String method;
 

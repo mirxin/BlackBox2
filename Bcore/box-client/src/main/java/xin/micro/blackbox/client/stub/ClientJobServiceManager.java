@@ -3,6 +3,7 @@ package xin.micro.blackbox.client.stub;
 import android.app.job.JobParameters;
 import android.app.job.JobService;
 import android.content.res.Configuration;
+import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -11,16 +12,9 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BJobManager;
 import xin.micro.blackbox.entity.JobRecord;
 
-/**
- * Created by Milk on 4/1/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
-//原位于server目录 后micro迁移（包名与目录已对齐）
 public class ClientJobServiceManager {
+    public static final String TAG = "ClientJobServiceManager";
+
     private static final ClientJobServiceManager serviceManager = new ClientJobServiceManager();
     private final Map<Integer, JobRecord> jobRecords = new HashMap<>();
 
@@ -28,9 +22,7 @@ public class ClientJobServiceManager {
         return serviceManager;
     }
 
-    /**
-     * 把生命周期回调广播给所有已创建的虚拟 JobService，单个失败不影响其它。
-     */
+    // One failing virtual JobService must not stop the rest.
     private void forEachJobService(JobServiceAction action) {
         for (JobRecord jobRecord : jobRecords.values()) {
             JobService jobService = jobRecord.jobService;
@@ -40,7 +32,7 @@ public class ClientJobServiceManager {
             try {
                 action.apply(jobService);
             } catch (Throwable e) {
-                e.printStackTrace();
+                Log.w(TAG, "job service lifecycle callback failed", e);
             }
         }
     }
@@ -53,7 +45,7 @@ public class ClientJobServiceManager {
         try {
             return jobService.onStartJob(params);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.w(TAG, "jobService.onStartJob failed", e);
         }
         return false;
     }
@@ -71,11 +63,7 @@ public class ClientJobServiceManager {
         return b;
     }
 
-    /**
-     * StubJobService 被销毁时的回调。
-     * 这里刻意保持空实现：JobService 的存活由 {@link #onStopJob} 的 jobId 生命周期驱动，
-     * 而 stub 组件的销毁粒度与虚拟 JobService 不一致，在这里统一 onDestroy 会造成重复销毁。
-     */
+    /** No-op: JobService lifetime is driven by onStopJob's jobId, not by stub destruction. */
     public void onDestroy() {
     }
 
@@ -115,14 +103,13 @@ public class ClientJobServiceManager {
             try {
                 JobRecord record = BJobManager.get().queryJobRecord(BClient.getClientConfig().processName, jobId);
                 if (record == null) {
-                    // 服务端没有该 job 的记录（已取消/进程重启过），直接放弃，避免 NPE
                     return null;
                 }
                 record.jobService = BClient.getClient().createJobService(record.serviceInfo);
                 jobRecords.put(jobId, record);
                 return record.jobService;
             } catch (Throwable t) {
-                t.printStackTrace();
+                Log.w(TAG, "unable to create job service " + jobId, t);
             }
             return null;
         }

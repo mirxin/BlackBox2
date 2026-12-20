@@ -4,7 +4,6 @@ import android.accounts.Account;
 import android.accounts.AuthenticatorDescription;
 import android.accounts.IAccountManagerResponse;
 import android.os.Bundle;
-import android.os.RemoteException;
 
 import java.util.Map;
 
@@ -12,10 +11,6 @@ import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.server.accounts.IBAccountManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 
-/**
- * Client wrapper for BlackBox's previously-unwired account subsystem
- * ({@code BAccountManagerService}); ported from VirtualBox {@code client.ipc.VAccountManager}.
- */
 public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
     private static final BAccountManager manager = new BAccountManager();
@@ -30,290 +25,138 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
     }
 
     public String getPassword(Account account) {
-        try {
-            return getService().getPassword(account, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getPassword(account, BClient.getUserId()), null);
     }
 
     public String getUserData(Account account, String key) {
-        try {
-            return getService().getUserData(account, key, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getUserData(account, key, BClient.getUserId()), null);
     }
 
     public AuthenticatorDescription[] getAuthenticatorTypes() {
-        try {
-            return getService().getAuthenticatorTypes(BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getAuthenticatorTypes(BClient.getUserId()), null);
     }
 
     public Account[] getAccountsForPackage(String packageName, int uid) {
-        try {
-            return getService().getAccountsForPackage(packageName, uid, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getAccountsForPackage(packageName, uid, BClient.getUserId()), null);
     }
 
     public Account[] getAccountsByTypeForPackage(String type, String packageName) {
-        try {
-            return getService().getAccountsByTypeForPackage(type, packageName, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getAccountsByTypeForPackage(type, packageName, BClient.getUserId()), null);
     }
 
     public Account[] getAccountsAsUser(String accountType) {
-        try {
-            return getService().getAccountsAsUser(accountType, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getAccountsAsUser(accountType, BClient.getUserId()), null);
     }
 
     public void getAccountByTypeAndFeatures(IAccountManagerResponse response, String accountType, String[] features) {
-        try {
-            getService().getAccountByTypeAndFeatures(response, accountType, features, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.getAccountByTypeAndFeatures(response, accountType, features, BClient.getUserId()));
     }
 
     public void getAccountsByFeatures(IAccountManagerResponse response, String accountType, String[] features) {
-        try {
-            getService().getAccountsByFeatures(response, accountType, features, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.getAccountsByFeatures(response, accountType, features, BClient.getUserId()));
     }
 
     public boolean addAccountExplicitly(Account account, String password, Bundle extras) {
-        try {
-            return getService().addAccountExplicitly(account, password, extras, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return false;
+        return call(s -> s.addAccountExplicitly(account, password, extras, BClient.getUserId()), false);
     }
 
     public void removeAccountAsUser(IAccountManagerResponse response, Account account, boolean expectActivityLaunch) {
-        try {
-            getService().removeAccountAsUser(response, account, expectActivityLaunch, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.removeAccountAsUser(response, account, expectActivityLaunch, BClient.getUserId()));
     }
 
     public boolean removeAccountExplicitly(Account account) {
-        try {
-            return getService().removeAccountExplicitly(account, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return false;
+        return call(s -> s.removeAccountExplicitly(account, BClient.getUserId()), false);
     }
 
     public void copyAccountToUser(IAccountManagerResponse response, Account account, int userFrom, int userTo) {
-        try {
-            getService().copyAccountToUser(response, account, userFrom, userTo);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.copyAccountToUser(response, account, userFrom, userTo));
     }
 
     public void invalidateAuthToken(String accountType, String authToken) {
-        try {
-            getService().invalidateAuthToken(accountType, authToken, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.invalidateAuthToken(accountType, authToken, BClient.getUserId()));
     }
 
     public String peekAuthToken(Account account, String authTokenType) {
-        try {
-            return getService().peekAuthToken(account, authTokenType, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.peekAuthToken(account, authTokenType, BClient.getUserId()), null);
     }
 
     public void setAuthToken(Account account, String authTokenType, String authToken) {
-        try {
-            getService().setAuthToken(account, authTokenType, authToken, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.setAuthToken(account, authTokenType, authToken, BClient.getUserId()));
     }
 
     public void setPassword(Account account, String password) {
-        try {
-            getService().setPassword(account, password, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.setPassword(account, password, BClient.getUserId()));
     }
 
     public void clearPassword(Account account) {
-        try {
-            getService().clearPassword(account, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.clearPassword(account, BClient.getUserId()));
     }
 
     public void setUserData(Account account, String key, String value) {
-        try {
-            getService().setUserData(account, key, value, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.setUserData(account, key, value, BClient.getUserId()));
     }
 
     public void updateAppPermission(Account account, String authTokenType, int uid, boolean value) {
-        try {
-            getService().updateAppPermission(account, authTokenType, uid, value);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.updateAppPermission(account, authTokenType, uid, value));
     }
 
     public void getAuthToken(IAccountManagerResponse response, Account account, String authTokenType, boolean notifyOnAuthFailure, boolean expectActivityLaunch, Bundle options) {
-        try {
-            getService().getAuthToken(response, account, authTokenType, notifyOnAuthFailure, expectActivityLaunch, options, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.getAuthToken(response, account, authTokenType, notifyOnAuthFailure, expectActivityLaunch, options, BClient.getUserId()));
     }
 
     public void addAccount(IAccountManagerResponse response, String accountType, String authTokenType, String[] requiredFeatures, boolean expectActivityLaunch, Bundle options) {
-        try {
-            getService().addAccount(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.addAccount(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BClient.getUserId()));
     }
 
     public void addAccountAsUser(IAccountManagerResponse response, String accountType, String authTokenType, String[] requiredFeatures, boolean expectActivityLaunch, Bundle options) {
-        try {
-            getService().addAccountAsUser(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.addAccountAsUser(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BClient.getUserId()));
     }
 
     public void updateCredentials(IAccountManagerResponse response, Account account, String authTokenType, boolean expectActivityLaunch, Bundle options) {
-        try {
-            getService().updateCredentials(response, account, authTokenType, expectActivityLaunch, options, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.updateCredentials(response, account, authTokenType, expectActivityLaunch, options, BClient.getUserId()));
     }
 
     public void editProperties(IAccountManagerResponse response, String accountType, boolean expectActivityLaunch) {
-        try {
-            getService().editProperties(response, accountType, expectActivityLaunch, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.editProperties(response, accountType, expectActivityLaunch, BClient.getUserId()));
     }
 
     public void confirmCredentialsAsUser(IAccountManagerResponse response, Account account, Bundle options, boolean expectActivityLaunch) {
-        try {
-            getService().confirmCredentialsAsUser(response, account, options, expectActivityLaunch, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.confirmCredentialsAsUser(response, account, options, expectActivityLaunch, BClient.getUserId()));
     }
 
     public boolean accountAuthenticated(Account account) {
-        try {
-            return getService().accountAuthenticated(account, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return false;
+        return call(s -> s.accountAuthenticated(account, BClient.getUserId()), false);
     }
 
     public void getAuthTokenLabel(IAccountManagerResponse response, String accountType, String authTokenType) {
-        try {
-            getService().getAuthTokenLabel(response, accountType, authTokenType, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.getAuthTokenLabel(response, accountType, authTokenType, BClient.getUserId()));
     }
 
     public Map getPackagesAndVisibilityForAccount(Account account) {
-        try {
-            return getService().getPackagesAndVisibilityForAccount(account, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getPackagesAndVisibilityForAccount(account, BClient.getUserId()), null);
     }
 
     public boolean addAccountExplicitlyWithVisibility(Account account, String password, Bundle extras, Map visibility) {
-        try {
-            return getService().addAccountExplicitlyWithVisibility(account, password, extras, visibility, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return false;
+        return call(s -> s.addAccountExplicitlyWithVisibility(account, password, extras, visibility, BClient.getUserId()), false);
     }
 
     public boolean setAccountVisibility(Account a, String packageName, int newVisibility) {
-        try {
-            return getService().setAccountVisibility(a, packageName, newVisibility, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return false;
+        return call(s -> s.setAccountVisibility(a, packageName, newVisibility, BClient.getUserId()), false);
     }
 
     public int getAccountVisibility(Account a, String packageName) {
-        try {
-            return getService().getAccountVisibility(a, packageName, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return 0;
+        return call(s -> s.getAccountVisibility(a, packageName, BClient.getUserId()), 0);
     }
 
     public Map getAccountsAndVisibilityForPackage(String packageName, String accountType) {
-        try {
-            return getService().getAccountsAndVisibilityForPackage(packageName, accountType, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
-        return null;
+        return call(s -> s.getAccountsAndVisibilityForPackage(packageName, accountType, BClient.getUserId()), null);
     }
 
     public void registerAccountListener(String[] accountTypes, String opPackageName) {
-        try {
-            getService().registerAccountListener(accountTypes, opPackageName, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.registerAccountListener(accountTypes, opPackageName, BClient.getUserId()));
     }
 
     public void unregisterAccountListener(String[] accountTypes, String opPackageName) {
-        try {
-            getService().unregisterAccountListener(accountTypes, opPackageName, BClient.getUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        run(s -> s.unregisterAccountListener(accountTypes, opPackageName, BClient.getUserId()));
     }
-
 }

@@ -15,20 +15,10 @@ import java.util.Map;
 
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.managers.BActivityManager;
-import xin.micro.blackbox.client.record.service.ServiceRecord;
+import xin.micro.blackbox.client.stub.record.ServiceRecord;
 import xin.micro.blackbox.client.stub.record.StubServiceRecord;
 import xin.micro.blackbox.entity.UnbindRecord;
 
-
-/**
- * Created by Milk on 4/1/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
-//原位于client根目录 后迁回stub目录（与 StubService 同包）
 public class ClientServiceManager {
     public static final String TAG = "ClientServiceManager";
 
@@ -66,7 +56,7 @@ public class ClientServiceManager {
             record.addBinder(intent, iBinder);
             return iBinder;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.w(TAG, "service.onBind failed", e);
         }
         return null;
     }
@@ -86,11 +76,12 @@ public class ClientServiceManager {
             BActivityManager.get().onStartCommand(proxyIntent, stubRecord.userId);
             return i;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.w(TAG, "service.onStartCommand failed", e);
         }
         return START_NOT_STICKY;
     }
 
+    // One failing virtual service must not stop the rest.
     private void forEachService(ServiceAction action) {
         for (ServiceRecord record : service.values()) {
             Service service = record.getService();
@@ -100,7 +91,7 @@ public class ClientServiceManager {
             try {
                 action.apply(service);
             } catch (Throwable e) {
-                e.printStackTrace();
+                Log.w(TAG, "service lifecycle callback failed", e);
             }
         }
     }
@@ -171,7 +162,7 @@ public class ClientServiceManager {
                 record.setRebind(true);
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.w(TAG, "service.onUnbind failed", e);
         }
         return false;
     }
@@ -185,22 +176,6 @@ public class ClientServiceManager {
     }
 
     public void stopService(ComponentName componentName) {
-//        if (componentName == null)
-//            return;
-//        Log.d(TAG, "stopService：" + componentName.toString());
-//        ServiceRecord record = findRecord(componentName);
-//        if (record == null)
-//            return;
-//        if (record.getService() != null) {
-//            boolean destroy = record.getStartId() > 0;
-//            try {
-//                if (destroy) {
-//                    record.getService().onDestroy();
-//                }
-//            } catch (Throwable e) {
-//                e.printStackTrace();
-//            }
-//        }
     }
 
     private ServiceRecord findRecord(Intent intent) {
@@ -219,10 +194,6 @@ public class ClientServiceManager {
         return service;
     }
 
-    /**
-     * 把 Service 生命周期回调广播给当前进程内所有虚拟 Service。
-     * 单个虚拟 Service 抛异常不能影响其它 Service，因此逐条 try/catch。
-     */
     private interface ServiceAction {
         void apply(Service service);
     }

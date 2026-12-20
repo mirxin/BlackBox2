@@ -6,32 +6,16 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.ConstantHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
-import xin.micro.blackbox.utils.compat.BuildCompat;
 
-/**
- * Context hub (low-power sensor hub) service，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.context_hub.ContextHubServiceStub}.</p>
- */
+/** IContextHubService: fixed empty results. */
 public final class ContextHubServiceStub {
     private static final String TAG = "ContextHubServiceStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.hardware.location.IContextHubService";
 
     private ContextHubServiceStub() {
-    }
-
-    /**
-     * service 名随版本变化：O 起是 {@code contexthub}，更早是 {@code contexthub_service}。
-     */
-    private static String serviceName() {
-        return BuildCompat.isOreo() ? "contexthub" : "contexthub_service";
     }
 
     public static void register() {
@@ -48,8 +32,8 @@ public final class ContextHubServiceStub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register contexthub hooks", t);
         }
     }
-
 }

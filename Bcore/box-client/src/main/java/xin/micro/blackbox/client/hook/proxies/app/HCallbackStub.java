@@ -5,7 +5,6 @@ import android.content.pm.ActivityInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Message;
-import android.os.RemoteException;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -24,15 +23,6 @@ import xin.micro.blackbox.client.managers.BActivityManager;
 import xin.micro.blackbox.client.stub.record.StubActivityRecord;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
-
-/**
- * Created by Milk on 3/31/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
 public class HCallbackStub implements IInjectHook, Handler.Callback {
     public static final String TAG = "HCallbackStub";
     private static final String ITEM_RESUME = "android.app.servertransaction.ResumeActivityItem";
@@ -76,13 +66,10 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
     public boolean handleMessage(@NonNull Message msg) {
         if (!being.getAndSet(true)) {
             try {
-                // Ported from VirtualBox HCallbackStub: swallow the system's SCHEDULE_CRASH
-                // message so a vapp crash is not reported back to the system server.
+                // Swallow SCHEDULE_CRASH so a vapp crash is not reported to the system server.
                 int scheduleCrash = scheduleCrashWhat();
                 if (scheduleCrash != -1 && msg.what == scheduleCrash) {
-                    Object reason = msg.obj;
-                    new RemoteException(reason instanceof String ? (String) reason : String.valueOf(reason))
-                            .printStackTrace();
+                    Log.w(TAG, "SCHEDULE_CRASH: " + msg.obj);
                     return true;
                 }
                 if (BuildCompat.isPie()) {
@@ -91,10 +78,8 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return true;
                         }
-                        // The lifecycle binder calls (activityResumed / activityDestroyed) are not
-                        // always routed through our service proxy, so report from here as well:
-                        // without it the server keeps believing a closed activity is still alive
-                        // and later launches silently target a dead token.
+                        // Lifecycle binders do not always route through our proxy; report here too
+                        // or the server keeps a closed activity alive.
                         reportLifecycle(msg.obj);
                     }
                 } else {
@@ -138,11 +123,6 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
         return null;
     }
 
-    /**
-     * Reports resume / destroy to the server from the transaction itself. Doing it here does not
-     * depend on the guest reaching the activity task manager proxy, and it runs before the state
-     * actually changes, so the server never keeps a closed activity as the current top.
-     */
     private void reportLifecycle(Object clientTransaction) {
         if (clientTransaction == null) {
             return;
@@ -220,14 +200,13 @@ public class HCallbackStub implements IInjectHook, Handler.Callback {
             }
 
             int taskId = IActivityManager.getTaskForActivity.call(ActivityManagerNative.getDefault.call(), token, false);
-            // Ported from VirtualBox HCallbackStub: apply the target activity's requested
-            // orientation, which the system only knows about for the real (stub) activity.
+            // Apply the target activity's requested orientation (system only knows the stub's).
             if (activityInfo.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
                 try {
                     IActivityManager.setRequestedOrientation.call(
                             ActivityManagerNative.getDefault.call(), token, activityInfo.screenOrientation);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Log.w(TAG, "setRequestedOrientation failed", e);
                 }
             }
             BActivityManager.get().onActivityCreated(taskId, token, stubRecord.activityRecordId);

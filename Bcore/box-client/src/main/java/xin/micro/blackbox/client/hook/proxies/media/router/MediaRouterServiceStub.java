@@ -8,24 +8,12 @@ import java.util.Map;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ReplaceCallingPkgHook;
+import xin.micro.blackbox.client.hook.ReplaceCallingPkgHook;
 
-/**
- * Media router service ({@code media_router})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.media.router.MediaRouterServiceStub}. The first installed
- * package argument is rewritten for {@code registerClientAsUser} and {@code registerRouter2}.</p>
- */
+// IMediaRouterService hooks: rewrite the first installed package argument.
 public final class MediaRouterServiceStub {
     private static final String TAG = "MediaRouterServiceStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.media.IMediaRouterService";
-    /**
-     * ServiceManager 里的名字（{@code Context.MEDIA_ROUTER_SERVICE}）。
-     */
     private static final String SERVICE = "media_router";
 
     private MediaRouterServiceStub() {
@@ -40,7 +28,6 @@ public final class MediaRouterServiceStub {
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
             hooks.put("registerClientAsUser", new ReplaceCallingPkgHook(SERVICE, "registerClientAsUser"));
-            // Ported from the upstream snapshot's IMediaRouterServiceProxy.
             hooks.put("registerRouter2", new ReplaceCallingPkgHook(SERVICE, "registerRouter2"));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));

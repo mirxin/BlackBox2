@@ -6,35 +6,14 @@ import java.util.HashMap;
 import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.ConstantHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
-/**
- * Backup service ({@code backup})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.backup.BackupManagerStub}. Backup callbacks are swallowed and
- * transports appear empty.</p>
- *
- * <p><b>AIDL 方法名核对（AOSP 16 / rec）</b>：旧代码里的
- * {@code setBackupProvisioned} / {@code fullTransportBackup} / {@code fullBackup} /
- * {@code fullRestore} / {@code beginRestoreSession} / {@code selectBackupTransportAsync} /
- * {@code updateTransportAttributes} 在 rec 的 {@code IBackupManager.aidl} 中已不存在（被
- * {@code *ForUser} 版本或其它接口取代）。这些名字无法登记（登记了也永远匹配不到），这里只
- * 保留仍存在的方法。{@code selectBackupTransport} / {@code getCurrentTransport} 仍存在，
- * 继续按旧语义返回 null。</p>
- */
+/** IBackupManager: backup callbacks swallowed, transports appear empty. */
 public final class BackupManagerStub {
     private static final String TAG = "BackupManagerStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.app.backup.IBackupManager";
-    /**
-     * ServiceManager 里的名字。
-     */
-    private static final String SERVICE = "backup";
 
     private BackupManagerStub() {
     }
@@ -47,7 +26,6 @@ public final class BackupManagerStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            // void 方法：直接吞掉（截断）。ConstantHook(null, true) 让 null 也认领。
             hooks.put("dataChanged", new ConstantHook(null, true));
             hooks.put("clearBackupData", new ConstantHook(null, true));
             hooks.put("agentConnected", new ConstantHook(null, true));
@@ -66,8 +44,8 @@ public final class BackupManagerStub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register backup hooks", t);
         }
     }
-
 }

@@ -84,3 +84,10 @@
 ---
 
 说明：DSH 的上下文压缩功能是聊天界面的 `/compact` 命令（人工触发，agent 无法自行调用）。上面是我对记忆文件内容的压缩；如果你要的是把整个会话历史替换为摘要，请在输入框执行 `/compact`。
+
+## 8. 2026-12 box-client 清理（结构/注释收敛）
+- `BClient` 已拆为「身份/配置静态访问 + IBClient AIDL 端点 + 进程状态门面」约 300 行；应用绑定逻辑移入 `client/app/`：`GuestApplication`（bind 主流程 + 状态）、`GuestApk`（split/资源/network-security-config/诊断日志）、`ProviderInstaller`（provider 安装与延迟重试）、`ServiceFactory`（createService/createJobService 去重）、`GuestReceivers`（静态 receiver 注册 + scheduleReceiver 投递）。
+- `BClient.mainThread()` 结果已缓存；`LoadedApk.getClassLoader` 在 bind 阶段只解析一次并缓存在 `GuestApplication`（`getClassLoader()` 按需兜底重试），服务创建复用该缓存。`BClient.handleBindApplication`、`registerReceivers`、`getParentVpid`、`HANDLE_*` 常量、`CrashHandler`、嵌套 `AppBindData` 已删除；`BClient.getClientConfig` 依赖 volatile 字段，不再 synchronized。
+- 目录调整：`DebugInputBridge` → `client.debug`；共享 hook 小工具（`ConstantHook`/`ReplaceCallingPkgHook`/`ReplaceFirstPkgHook`/`ReplaceLastPkgHook`/`ReplacePkgHook`）从 `hook.proxies` 移到 `hook`，`PermissionCacheCompat` → `hook`；`record/service/ServiceRecord` → `stub/record`；`hook.proxies.global` 删除（`AntiDetectHelper`+`ClassLoaderStub` 合并为 `hook/provider/ProviderClassFilter`，`VirtualIdentity` 删除、IMSI 直接读 `DeviceConfig`）；`DeviceConfig.androidId` 字段删除。
+- 注释：client 全量从约 6350 行压到约 730 行（~3.7%），只留 1 行不变量；`printStackTrace` 92→0；manager 层统一走 `BlackManager` 的 `call/run/callRetry/runRetry`（业务异常兜底返回 fallback，不再 NPE）；`NativeBinderInterceptors` 改方法引用登记；删除 `NativeBinderInterceptor.dumpStats/registeredInterfaceCount`、`NativeBinderRegistry.Interface.getDescriptor`、`ClientSystemEnv.suPackages`、`ServiceConnectionStubX.Connection.guestBinder`（`VMCore.native_binderStats` 暂无 Java 调用方）。新代码不要把这些注释/回退逻辑加回来。
+- 静态验证：box-client 全量用 `javac`（android-36 + 已构建模块 classes.jar）通过；跨模块引用（Bcore/IronCore、box-server 引用 client 的 8 个文件）同样编译通过。仍需开发者真机回归。

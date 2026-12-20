@@ -7,28 +7,13 @@ import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.ReplaceFirstPkgHook;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ReplaceFirstPkgHook;
 
-/**
- * 魅族 Flyme 权限服务（{@code flyme_permission}）的 hook。
- *
- * <p>入口只有一个 {@code noteIntentOperation}，语义与 appops 的 note 相同：包名参数是调用者
- * 身份，访客传自己的包名会被 {@code checkCallerIsSameApp} 拒。旧实现用
- * {@code ReplaceCallingPkgMethodHook}（即 {@code replaceFirstAppPkg}）解决，这里保持同样的
- * 改写策略，但必须「改写后自己问一次真实服务」—— native 转发用的是调用方的原始
- * {@code Parcel}，改 {@code args} 对转发无效。</p>
- *
- * <p>服务只在 Flyme 上存在，别的机器 {@code Class.forName} 直接失败，跳过即可。</p>
- */
 public final class FlymePermissionServiceStub {
 
     private static final String TAG = "FlymePermissionServiceStub";
-
     private static final String SERVICE = "flyme_permission";
-    /**
-     * 产生描述符的接口全限定名，见仓库内 {@code mirror.oem.IFlymePermissionService}。
-     */
     private static final String DESCRIPTOR = "meizu.security.IFlymePermissionService";
 
     private FlymePermissionServiceStub() {
@@ -37,7 +22,6 @@ public final class FlymePermissionServiceStub {
     public static void register() {
         final Class<?> interfaceClass = NativeCalls.interfaceOf(DESCRIPTOR);
         if (interfaceClass == null) {
-            // 非魅族 ROM：没有这个服务，正常跳过。
             Log.i(TAG, DESCRIPTOR + " is absent on this ROM, skip");
             return;
         }
@@ -51,5 +35,4 @@ public final class FlymePermissionServiceStub {
             Log.e(TAG, "unable to register flyme_permission hooks", t);
         }
     }
-
 }

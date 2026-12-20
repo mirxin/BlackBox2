@@ -18,353 +18,159 @@ import xin.micro.blackbox.entity.am.RunningServiceInfo;
 import xin.micro.blackbox.server.am.IBActivityManagerService;
 import xin.micro.blackbox.share.ServicesNames;
 
-/**
- * Created by Milk on 4/14/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶 つ０
- * しーＪ
- * 此处无Bug
- */
-public class BActivityManager {
+public class BActivityManager extends BlackManager<IBActivityManagerService> {
     private static final BActivityManager activityManager = new BActivityManager();
-    private IBActivityManagerService service;
 
     public static BActivityManager get() {
         return activityManager;
     }
 
+    @Override
+    protected String getServiceName() {
+        return ServicesNames.ACTIVITY_MANAGER;
+    }
+
     public ClientConfig initProcess(String packageName, String processName, int userId) {
-        try {
-            return getService().initProcess(packageName, processName, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.initProcess(packageName, processName, userId), null);
     }
 
     public void restartProcess(String packageName, String processName, int userId) {
-        try {
-            getService().restartProcess(packageName, processName, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.restartProcess(packageName, processName, userId));
     }
 
     public void startActivity(Intent intent, int userId) {
-        try {
-            getService().startActivity(intent, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.startActivity(intent, userId));
     }
 
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
                                 int requestCode, int flags, Bundle options) {
-        try {
-            return getService().startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
-                    options);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return -1;
+        return call(s -> s.startActivityAms(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
+                options), -1);
     }
 
     public int startActivities(int userId, Intent[] intent, String[] resolvedType, IBinder resultTo, Bundle options) {
-        try {
-            return getService().startActivities(userId, intent, resolvedType, resultTo, options);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return -1;
+        return call(s -> s.startActivities(userId, intent, resolvedType, resultTo, options), -1);
     }
 
     public void scheduleBroadcastReceiver(
             Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {
-        getService().scheduleBroadcastReceiver(intent, pendingResultData, userId);
+        IBActivityManagerService service = getService();
+        if (service == null) {
+            throw new RemoteException("activity manager unavailable");
+        }
+        service.scheduleBroadcastReceiver(intent, pendingResultData, userId);
     }
 
     public void finishBroadcast(PendingResultData data) {
-        try {
-            getService().finishBroadcast(data);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.finishBroadcast(data));
     }
 
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
-        try {
-            return getService().startService(intent, resolvedType, requireForeground, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.startService(intent, resolvedType, requireForeground, userId), null);
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {
-        try {
-            return getService().stopService(intent, resolvedType, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return -1;
+        return call(s -> s.stopService(intent, resolvedType, userId), -1);
     }
 
     public Intent bindService(Intent service, IBinder binder, String resolvedType, int userId) {
-        IBActivityManagerService am = getService();
-        if (am == null) {
-            return null;
-        }
-        try {
-            return am.bindService(service, binder, resolvedType, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-            // 服务端刚才可能被冻结/重启：重新解析 binder 后再试一次。
-            // 冻结时内核是 fail-fast（BR_FROZEN_REPLY），不会阻塞，所以重试是安全的。
-            am = getService();
-            if (am != null) {
-                try {
-                    return am.bindService(service, binder, resolvedType, userId);
-                } catch (RemoteException retry) {
-                    onRemoteException(retry);
-                }
-            }
-        }
-        return null;
+        return callRetry(s -> s.bindService(service, binder, resolvedType, userId), null);
     }
 
     public void unbindService(IBinder binder, int userId) {
-        IBActivityManagerService am = getService();
-        if (am == null) {
-            return;
-        }
-        try {
-            am.unbindService(binder, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-            am = getService();
-            if (am != null) {
-                try {
-                    am.unbindService(binder, userId);
-                } catch (RemoteException retry) {
-                    onRemoteException(retry);
-                }
-            }
-        }
+        runRetry(s -> s.unbindService(binder, userId));
     }
 
     public void onStartCommand(Intent proxyIntent, int userId) {
-        try {
-            getService().onStartCommand(proxyIntent, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onStartCommand(proxyIntent, userId));
     }
 
     public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId) {
-        try {
-            return getService().onServiceUnbind(proxyIntent, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.onServiceUnbind(proxyIntent, userId), null);
     }
 
     public void onServiceDestroy(Intent proxyIntent, int userId) {
-        try {
-            getService().onServiceDestroy(proxyIntent, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onServiceDestroy(proxyIntent, userId));
     }
 
     public IBinder acquireContentProviderClient(ProviderInfo providerInfo) {
-        try {
-            return getService().acquireContentProviderClient(providerInfo);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.acquireContentProviderClient(providerInfo), null);
     }
 
     public Intent sendBroadcast(Intent intent, String resolvedType, int userId) {
-        try {
-            return getService().sendBroadcast(intent, resolvedType, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.sendBroadcast(intent, resolvedType, userId), null);
     }
 
     public IBinder peekService(Intent intent, String resolvedType, int userId) {
-        try {
-            return getService().peekService(intent, resolvedType, userId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.peekService(intent, resolvedType, userId), null);
     }
 
     public void onActivityCreated(int taskId, IBinder token, String activityRecordId) {
-        try {
-            getService().onActivityCreated(BClient.getUserId(), taskId, token, activityRecordId);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onActivityCreated(BClient.getUserId(), taskId, token, activityRecordId));
     }
 
     public void onActivityResumed(IBinder token) {
-        try {
-            getService().onActivityResumed(BClient.getUserId(), token);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onActivityResumed(BClient.getUserId(), token));
     }
 
     public void onActivityDestroyed(IBinder token) {
-        try {
-            getService().onActivityDestroyed(BClient.getUserId(), token);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onActivityDestroyed(BClient.getUserId(), token));
     }
 
     public void onFinishActivity(IBinder token) {
-        try {
-            getService().onFinishActivity(BClient.getUserId(), token);
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.onFinishActivity(BClient.getUserId(), token));
     }
 
     public RunningServiceInfo getRunningServices(String callerPackage) {
-        try {
-            return getService().getRunningServices(callerPackage, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getRunningServices(callerPackage, BClient.getUserId()), null);
     }
 
-    /**
-     * guest 自己的进程列表（每个进程的名字都已换成 guest 进程名）。
-     *
-     * <p>服务端 {@code BActivityManagerService#getRunningAppProcesses} 早就实现了正确逻辑，
-     * 之前 client 侧一直没接。QQ/MSF 靠这张表找同应用的兄弟进程，见
-     * {@code ActivityManagerStub.GetRunningAppProcesses}。</p>
-     */
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage) {
-        try {
-            return getService().getRunningAppProcesses(callerPackage, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getRunningAppProcesses(callerPackage, BClient.getUserId()), null);
     }
 
     public IBinder createActivityRecord(Intent intent, ActivityInfo info) {
-        try {
-            return getService().createActivityRecord(intent, info, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.createActivityRecord(intent, info, BClient.getUserId()), null);
     }
 
     public String getPackageForToken(IBinder token) {
-        try {
-            return getService().getPackageForToken(token, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getPackageForToken(token, BClient.getUserId()), null);
     }
 
     public ComponentName getTaskTopActivity(int taskId) {
-        try {
-            return getService().getTaskTopActivity(taskId, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getTaskTopActivity(taskId, BClient.getUserId()), null);
     }
 
     public ComponentName getTaskBaseActivity(int taskId) {
-        try {
-            return getService().getTaskBaseActivity(taskId, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getTaskBaseActivity(taskId, BClient.getUserId()), null);
     }
 
     public String getCallingPackage(IBinder token) {
-        try {
-            return getService().getCallingPackage(token, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getCallingPackage(token, BClient.getUserId()), null);
     }
 
     public ComponentName getCallingActivity(IBinder token) {
-        try {
-            return getService().getCallingActivity(token, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getCallingActivity(token, BClient.getUserId()), null);
     }
 
     public void recordIntentSender(IBinder target, String packageName, int uid) {
-        try {
-            getService().getIntentSender(target, packageName, uid, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
+        run(s -> s.getIntentSender(target, packageName, uid, BClient.getUserId()));
     }
 
     public String getPackageForIntentSender(IBinder target) {
-        try {
-            return getService().getPackageForIntentSender(target, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return null;
+        return call(s -> s.getPackageForIntentSender(target, BClient.getUserId()), null);
     }
 
     public int getUidForIntentSender(IBinder target) {
-        try {
-            return getService().getUidForIntentSender(target, BClient.getUserId());
-        } catch (RemoteException e) {
-            onRemoteException(e);
-        }
-        return -1;
+        return call(s -> s.getUidForIntentSender(target, BClient.getUserId()), -1);
     }
 
-    /**
-     * 服务端进程被 Cached Apps Freezer 冻结（"Transaction failed because process frozen"）
-     * 或被杀重启时，缓存的 binder 可能仍然 {@code isBinderAlive() == true}。
-     * 收到 {@code DeadObjectException} 后必须丢弃缓存，下一次 getService() 会重新
-     * 通过 BindProvider 获取 binder，这一步会顺带让系统把 :black 拉回前台/重启。
-     */
-    private void onRemoteException(RemoteException e) {
+    @Override
+    protected void onRemoteException(Exception e) {
+        // A frozen/restarted server can still report isBinderAlive(); drop it so the next call re-resolves.
         if (e instanceof DeadObjectException) {
-            service = null;
+            resetService();
             ServicesMain.getInstance().invalidate(ServicesNames.ACTIVITY_MANAGER);
         }
-        e.printStackTrace();
-    }
-
-    private IBActivityManagerService getService() {
-        if (service != null && service.asBinder().isBinderAlive()) {
-            return service;
-        }
-        IBinder binder = ServicesMain.getInstance().getService(ServicesNames.ACTIVITY_MANAGER);
-        if (binder == null) {
-            return null;
-        }
-        service = IBActivityManagerService.Stub.asInterface(binder);
-        return service;
     }
 }

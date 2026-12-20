@@ -17,25 +17,10 @@ import xin.micro.blackbox.client.utils.MethodParameterUtils;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.compat.BuildCompat;
 
-/**
- * Content service ({@code content})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code content/MethodProxies}. Observers/notifications for real
- * authorities are re-asked against the real service (with the target-SDK and user-id fixes),
- * while authorities owned by a virtual app stay blocked (truncated, no real call).</p>
- *
- * <p>迁移后不再写 {@code ServiceManager.sCache}／{@code replaceSystemService}；改参数后问真实
- * 服务走 {@link NativeCalls}（native 侧同接口重入闸门保证不会递归）。</p>
- */
+/** Content service: guest-authority calls are truncated locally; real ones are re-asked via NativeCalls. */
 public final class ContentServiceStub {
     private static final String TAG = "ContentServiceStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}（{@code android.content.IContentService}）。
-     */
     private static final String DESCRIPTOR = "android.content.IContentService";
-    /**
-     * ServiceManager 里的名字。
-     */
     private static final String SERVICE = "content";
 
     private ContentServiceStub() {
@@ -67,6 +52,7 @@ public final class ContentServiceStub {
                 && BPackageManager.get().resolveContentProvider(authority, 0, BClient.getUserId()) != null;
     }
 
+    // Replace 0 placeholder user-id args with the real process user id.
     private static void replaceFirstUserId(Object[] args) {
         int realUserId = BUserHandle.getUserId(Process.myUid());
         if (realUserId == 0 || args == null) {
@@ -93,17 +79,15 @@ public final class ContentServiceStub {
         }
     }
 
-    /**
-     * 虚拟包 authority 的 observer 不进真实服务（旧实现返回 0 截断）。
-     */
     static final class RegisterContentObserverHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
             if (args != null && args.length > 0 && args[0] instanceof Uri && isAppUri((Uri) args[0])) {
-                // void 方法的截断：null + returnsNullResult() == true。
+                // Void truncation: null with returnsNullResult() == true.
                 return null;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && args != null && args.length >= 5) {
+                // targetSdk 22 keeps legacy behavior on the real service.
                 args[4] = Build.VERSION_CODES.LOLLIPOP_MR1;
             }
             replaceFirstUserId(args);
@@ -116,9 +100,6 @@ public final class ContentServiceStub {
         }
     }
 
-    /**
-     * 虚拟包 authority 的 notify 丢弃；真实 authority 带改写后的参数问真实服务。
-     */
     static final class NotifyChangeHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -139,6 +120,7 @@ public final class ContentServiceStub {
             }
             replaceLastUserId(args);
             if (BuildCompat.isR()) {
+                // R+ appends the calling package; replace the last String arg with the host package.
                 MethodParameterUtils.replaceLastAppPkg(args);
             }
             return NativeCalls.callUnchecked(SERVICE, "notifyChange", args);

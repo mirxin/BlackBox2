@@ -7,28 +7,13 @@ import java.util.Map;
 
 import xin.micro.blackbox.client.hook.BinderMethodHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
+import xin.micro.blackbox.client.hook.ReplaceLastPkgHook;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ReplaceLastPkgHook;
 
-/**
- * Clipboard service ({@code clipboard})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.clipboard.ClipBoardStub}. Isolates the clipboard per virtual app
- * by rewriting the calling package to the host package.</p>
- *
- * <p>迁移后不再反射 {@code ClipboardManager.mService} / {@code ClipboardManagerOreo.mService} /
- * {@code sService}，也不再 {@code replaceSystemService}。</p>
- */
+/** IClipboard: rewrites the last argument (calling package) to the host package. */
 public final class ClipBoardStub {
     private static final String TAG = "ClipBoardStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.content.IClipboard";
-    /**
-     * ServiceManager 里的名字（{@code Context.CLIPBOARD_SERVICE}）。
-     */
     private static final String SERVICE = "clipboard";
 
     private ClipBoardStub() {
@@ -55,8 +40,8 @@ public final class ClipBoardStub {
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register clipboard hooks", t);
         }
     }
-
 }

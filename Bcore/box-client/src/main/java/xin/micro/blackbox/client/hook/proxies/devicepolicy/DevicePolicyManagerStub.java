@@ -9,28 +9,14 @@ import java.util.Map;
 import xin.micro.blackbox.client.BClient;
 import xin.micro.blackbox.client.ClientCore;
 import xin.micro.blackbox.client.hook.BinderMethodHook;
+import xin.micro.blackbox.client.hook.ConstantHook;
 import xin.micro.blackbox.client.hook.NativeBinderRegistry;
 import xin.micro.blackbox.client.hook.binder.NativeCalls;
-import xin.micro.blackbox.client.hook.proxies.ConstantHook;
 
-/**
- * Device policy service ({@code device_policy})，走 native binder 拦截。
- *
- * <p>Ported from VirtualBox {@code
- * com.fun.vbox.client.hook.proxies.devicepolicy.DevicePolicyManagerStub}.</p>
- *
- * <p>Reports the vapp itself as device/profile owner and rewrites the package for the
- * storage-encryption query.</p>
- */
+/** IDevicePolicyManager: reports the guest as owner; rewrites package for encryption status. */
 public final class DevicePolicyManagerStub {
     private static final String TAG = "DevicePolicyManagerStub";
-    /**
-     * AIDL 的 {@code DESCRIPTOR}。
-     */
     private static final String DESCRIPTOR = "android.app.admin.IDevicePolicyManager";
-    /**
-     * ServiceManager 里的名字（{@code Context.DEVICE_POLICY_SERVICE}）。
-     */
     private static final String SERVICE = "device_policy";
 
     private DevicePolicyManagerStub() {
@@ -44,27 +30,21 @@ public final class DevicePolicyManagerStub {
         }
         try {
             final Map<String, BinderMethodHook> hooks = new HashMap<>();
-            // 这些值必须在 hook 触发时（而非注册时）取：register() 跑在
-            // HookManager.init() 里，那时 clientConfig 还没下发、BClient.getVPackageName()
-            // 是 null，提前 new ComponentName(null, "") 会在这里直接抛 NPE，导致整个
-            // device_policy 的 hook 一个都登记不上。
+            // Values are read when the hook fires: the guest package name is null during HookManager.init().
             hooks.put("getDeviceOwnerComponent", new VirtualPackageComponentHook());
             hooks.put("getStorageEncryptionStatus", new RewriteFirstArgHook());
-            // Ported from the upstream snapshot's IDevicePolicyManagerProxy: report the virtual
-            // app itself as the owner, so management-aware apps initialise.
             hooks.put("getDeviceOwnerName", new VirtualPackageNameHook());
             hooks.put("getProfileOwnerName", new VirtualPackageNameHook());
             hooks.put("isDeviceProvisioned", new ConstantHook(Boolean.TRUE));
             NativeBinderRegistry.register(
                     new NativeBinderRegistry.Interface(DESCRIPTOR, interfaceClass, hooks));
         } catch (Throwable t) {
+            // registration must not break HookManager.init()
             Log.e(TAG, "unable to register devicepolicy hooks", t);
         }
     }
 
-    /**
-     * {@code getDeviceOwnerComponent} → 访客自己的 {@code ComponentName}（动态取包名）。
-     */
+    /** getDeviceOwnerComponent -> the guest's own ComponentName (package resolved lazily). */
     static final class VirtualPackageComponentHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -72,9 +52,7 @@ public final class DevicePolicyManagerStub {
         }
     }
 
-    /**
-     * {@code getDeviceOwnerName} / {@code getProfileOwnerName} → 访客包名（动态取）。
-     */
+    /** getDeviceOwnerName / getProfileOwnerName -> guest package name. */
     static final class VirtualPackageNameHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {
@@ -82,11 +60,7 @@ public final class DevicePolicyManagerStub {
         }
     }
 
-
-    /**
-     * {@code getStorageEncryptionStatus(String callerPackage, int userHandle)}：把第一个参数
-     * 换成宿主包名再问真实服务。
-     */
+    /** getStorageEncryptionStatus(callerPackage, userHandle): replace arg 0 and ask the real service. */
     static final class RewriteFirstArgHook extends BinderMethodHook {
         @Override
         protected Object beforeHook(Object[] args) {

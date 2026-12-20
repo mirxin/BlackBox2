@@ -3,14 +3,6 @@ package xin.micro.blackbox.client.stub.record;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 
-/**
- * Created by Milk on 4/1/21.
- * * ∧＿∧
- * (`･ω･∥
- * 丶　つ０
- * しーＪ
- * 此处无Bug
- */
 public class StubServiceRecord {
     public Intent serviceIntent;
     public ServiceInfo serviceInfo;

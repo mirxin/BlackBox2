@@ -10,10 +10,6 @@ import xin.micro.blackbox.client.managers.BPackageManager;
 import xin.micro.blackbox.server.user.BUserHandle;
 import xin.micro.blackbox.utils.ArrayUtils;
 
-/**
- * @author Lody
- *
- */
 public class MethodParameterUtils {
 
     public static <T> T getFirstParam(Object[] args, Class<T> tClass) {
@@ -67,17 +63,8 @@ public class MethodParameterUtils {
         }
     }
 
-    /**
-     * 广播接口（broadcastIntent / broadcastIntentWithFeature）的最后一个参数是 Android
-     * 的 userId。访客可以用 sendBroadcastAsUser(..., UserHandle) 指定别的用户（实测传的
-     * 是 user 1），但真正执行这次 Binder 调用的进程永远属于宿主所在的 Android 用户，
-     * 框架会直接拒绝：
-     * Permission Denial: broadcast from <host> asks to run as user 1 but is calling
-     * from uid u0a205; this requires INTERACT_ACROSS_USERS_FULL or
-     * android.permission.INTERACT_ACROSS_USERS
-     * 于是每次广播都抛 SecurityException，访客随即重试，日志被 1ms 一条的堆栈刷满。
-     * 这里统一收敛到宿主用户：虚拟化里的访客本来就不该有能力跨用户。
-     */
+    // The last broadcast arg is the target userId; collapse it to the host user to avoid
+    // INTERACT_ACROSS_USERS denial.
     public static void replaceBroadcastUserId(Object[] args) {
         if (args == null || args.length == 0) {
             return;
@@ -129,29 +116,12 @@ public class MethodParameterUtils {
         return -1;
     }
 
-    /**
-     * 把参数中「恰好等于当前 guest 包名」的值换成宿主包名。
-     *
-     * <p>Android 用 (Binder.getCallingUid(), callingPackage) 共同标识调用方。黑盒里 uid 是宿主的，
-     * 但 guest 传进来的包名是它自己的，AMS/ConnectivityService 等会直接抛
-     * {@code SecurityException: Package xxx does not belong to uid yyy}。
-     * 这正是 Android 16 {@code assertPackageMatchesCallingUid} 会拦的路径。</p>
-     *
-     * <p>刻意比 {@link #replaceLastAppPkg} 严格：只替换值完全等于 guest 包名的项，不会误改
-     * callingAttributionTag / callingFeatureId 这类同类型但语义不同的 String 参数。</p>
-     *
-     * @return 被替换掉的原始 guest 包名，未发生替换时返回 null
-     */
+    // Replace args exactly equal to the guest package (uid is the host's); returns old package.
     public static String replaceGuestCallingPackage(Object[] args) {
         return replaceGuestCallingPackage(null, args);
     }
 
-    /**
-     * 同上，但只处理 {@code method} 签名里声明为 {@code String} 的位置，
-     * 避免把 Bundle/其它容器里的同名字符串误当作包名。
-     *
-     * @param method 真实方法签名，可为 null（此时退化为全量扫描）
-     */
+    // When method is non-null, only rewrite parameters declared as String.
     public static String replaceGuestCallingPackage(Method method, Object[] args) {
         if (args == null || args.length == 0) {
             return null;
