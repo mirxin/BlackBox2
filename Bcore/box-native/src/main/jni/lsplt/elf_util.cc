@@ -112,7 +112,8 @@ bool Elf::Resolve(ElfW(Addr) off, uintptr_t *out, uint32_t flags) const
 
 Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
 {
-    if (base_addr == 0 || map_size < sizeof(ElfW(Ehdr))) return;
+    if (base_addr == 0) return;
+    if (map_size != 0 && map_size < sizeof(ElfW(Ehdr))) return;
     header_ = reinterpret_cast<decltype(header_)>(base_addr);
 
     if (memcmp(header_->e_ident, ELFMAG, SELFMAG) != 0) return;
@@ -146,7 +147,8 @@ Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
     const size_t ph_table_size = static_cast<size_t>(header_->e_phnum) * sizeof(ElfW(Phdr));
     const ElfW(Off) ph_off = header_->e_phoff;
     if (ph_off > std::numeric_limits<uintptr_t>::max() - base_addr_) return;
-    if (ph_off > map_size || ph_table_size > map_size - static_cast<size_t>(ph_off)) {
+    if (map_size != 0 &&
+        (ph_off > map_size || ph_table_size > map_size - static_cast<size_t>(ph_off))) {
         return;
     }
     program_header_ =
@@ -192,13 +194,11 @@ Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
     size_t hash_sym_count = 0;
     size_t strtab_declared = 0;
     const ElfW(Dyn) *dynamic = reinterpret_cast<const ElfW(Dyn) *>(dyn_addr);
-    bool terminated = false;
     for (size_t i = 0; i < dyn_count; ++i) {
         const ElfW(Dyn) &dyn = dynamic[i];
         uintptr_t addr = 0;
         switch (dyn.d_tag) {
             case DT_NULL:
-                terminated = true;
                 i = dyn_count;
                 break;
             case DT_STRTAB:
@@ -259,11 +259,7 @@ Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
                 const uint32_t buckets = raw[0];
                 const uint32_t symndx = raw[1];
                 const uint32_t bloom_size = raw[2];
-                const uint32_t bloom_shift = raw[3];
-                if (buckets == 0 || bloom_size == 0 || buckets > (1u << 20) ||
-                    bloom_shift >= 32) {
-                    return;
-                }
+                if (buckets == 0 || bloom_size == 0 || buckets > (1u << 20)) return;
                 const uint64_t bloom_bytes =
                         static_cast<uint64_t>(bloom_size) * sizeof(ElfW(Addr));
                 const uint64_t bucket_bytes = static_cast<uint64_t>(buckets) * 4;
@@ -283,7 +279,7 @@ Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
                 sym_offset_ = symndx;
                 bloom_ = reinterpret_cast<const ElfW(Addr) *>(addr + 16);
                 bloom_size_ = bloom_size;
-                bloom_shift_ = bloom_shift;
+                bloom_shift_ = raw[3];
                 gnu_bucket_count_ = buckets;
                 gnu_buckets_ = reinterpret_cast<const uint32_t *>(addr + 16 + bloom_bytes);
                 gnu_chain_ = reinterpret_cast<const uint32_t *>(chain_base);
@@ -295,7 +291,6 @@ Elf::Elf(uintptr_t base_addr, size_t map_size) : base_addr_(base_addr)
                 break;
         }
     }
-    if (!terminated) return;
 
     if (dyn_str_ == nullptr || dyn_sym_ == nullptr) return;
     const uintptr_t str_addr = reinterpret_cast<uintptr_t>(dyn_str_);
@@ -375,7 +370,7 @@ uint32_t Elf::ElfLookup(std::string_view name) const
     }
     const uint32_t hash = ElfHashValue(name);
     uint32_t index = bucket_[hash % bucket_count_];
-    size_t visited = 0;
+    uint32_t visited = 0;
     while (index != 0) {
         if (index >= dyn_sym_count_ || index >= chain_count_ || ++visited > chain_count_) break;
         const ElfW(Sym) &sym = dyn_sym_[index];

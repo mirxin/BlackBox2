@@ -1,5 +1,4 @@
 #pragma once
-// Vendored LSPlt 2.1 (LSPosed/LSPlt, LGPL-3.0-or-later), modified.
 
 #include <sys/types.h>
 
