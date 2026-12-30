@@ -1,3 +1,22 @@
+/*
+ * Copyright (C) 2026 Micro(mail@micro.xin)
+ *
+ * This file is part of BlackBox2.
+ *
+ * BlackBox2 is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * BlackBox2 is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with BlackBox2.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package xin.micro.blackbox.entity.location;
 
 import android.os.Parcel;
@@ -6,13 +25,6 @@ import android.os.Parcelable;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Ported from the upstream snapshot's {@code entity/location/BLocationConfig} (missing from that
- * snapshot). Server-side per-application fake-location record.
- *
- * <p>The mode constants live here (in {@code box-share}) so both the client manager and the server
- * service can use them without the server depending on {@code box-client}.</p>
- */
 public class BLocationConfig implements Parcelable {
 
     /** Fake location disabled for this package. */
