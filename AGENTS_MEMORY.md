@@ -109,3 +109,7 @@
 - 上一轮在 `backend-lsplt.c` 跳过 libc.so 导致真机 PLT hook 全部失效（已回退，`backend-bytehook.c` 的 libc ignore 也回退）；不要在 LSPLT/ByteHook 目标发现层排除 libc。
 - 新方案：保留 libc GOT/PLT hook 原样，新增 `crc/crc_bypass.c` 的 `box_crc_install_dynamic_hide()`（crc_init 在镜像填充/安装前调用）：通过 box_xdl_iterate 定位 libc 的 PT_DYNAMIC，mprotect 该页后可写，把内存中 `.dynamic` 的 `DT_PLTRELSZ`/`DT_RELASZ`/`DT_RELRSZ` 改为 0，再恢复原页权限。检测用内存 `.dynamic` 遍历 JUMP_SLOT/GLOB_DAT 时找不到重定位表，GOT/PLT 检查自然为空；libc 的 GOT 仍指向 hook replacement，PLT hook 全部正常。`.dynamic` 位于 RELRO（可写 PT_LOAD 的只读映射），crc 镜像复制活内存且该段不被段级 CRC 判篡改，所以内存/磁盘仍一致。
 - 已用 NDK clang `-fsyntax-only -Wall -Wextra` 检查 `crc_bypass.c`/`crc_init.c`/`hook_backend.c`/`backend-lsplt.c`/`crc_snapshot.c` 通过；待真机回归。
+
+## 12. 2026-12 android-mirror 精简
+- 新增 `scripts/prune_android_mirror.py`：扫描 box-client/share/server 的导入、简单名（按 Java 导入优先级解析）、全限定名与反射字符串，求 android-mirror 传递闭包；默认 dry-run，`--apply` 删除未引用源文件，`--report` 输出 JSON 报告。
+- android-mirror 源码由 288 个（261 java + 27 aidl）精简为 100 个（89 java + 11 aidl），删除 188 个未引用文件；`aidlPackagedList` 中的 `IServiceConnection` / `IAccountManagerResponse` 因构建配置引用被保留。
