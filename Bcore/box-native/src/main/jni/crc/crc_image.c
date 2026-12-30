@@ -28,7 +28,19 @@
 
 #define BOX_CRC_MAX_IMAGE_BYTES (256ull * 1024 * 1024)
 
-static const char *const g_target_modules[] = {"libc.so", "libart.so"};
+static const char *const g_target_modules[] = {
+        "libc.so",
+        "libart.so",
+        "libm.so",
+        "libdl.so",
+        "liblog.so",
+        "libandroid_runtime.so",
+        "libnativehelper.so",
+        "libbinder.so",
+        "libutils.so",
+        "libbase.so",
+        "libcutils.so",
+};
 #define BOX_CRC_TARGET_MODULE_COUNT (sizeof(g_target_modules) / sizeof(g_target_modules[0]))
 
 /* 三缓冲不可变快照：写者只改写读者计数为 0 的非活动缓冲，抢不到就放弃本次发布。 */

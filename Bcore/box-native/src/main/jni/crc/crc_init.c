@@ -25,6 +25,7 @@ void box_crc_preload_init(void) {
     size_t containers = box_crc_prepare_image_files();
     LOGI("crc: %zu range(s), %zu image container(s)", ranges, containers);
 
+    box_crc_install_dynamic_hide();
     box_crc_install_memory_hooks();
     box_crc_install_file_hooks();
 

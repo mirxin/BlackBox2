@@ -16,6 +16,7 @@
 
 typedef struct box_hide_fake_prop {
     _Atomic(uint32_t) version;
+    uint32_t name_hash;
     char name[BOX_HIDE_MAX_FAKE_NAME_LENGTH];
     char value[BOX_HIDE_MAX_FAKE_VALUE_LENGTH];
 } box_hide_fake_prop_t;
@@ -36,10 +37,21 @@ typedef struct box_hide_fake_value {
     char bytes[BOX_HIDE_MAX_FAKE_VALUE_LENGTH];
 } box_hide_fake_value_t;
 
+static uint32_t hash_name(const char *name) {
+    uint32_t hash = 2166136261u;
+    while (name != NULL && *name != '\0') {
+        hash ^= (uint32_t)(unsigned char)*name;
+        hash *= 16777619u;
+        ++name;
+    }
+    return hash;
+}
+
 static bool lookup_value(const char *name, box_hide_fake_value_t *out) {
     if (name == NULL || name[0] == '\0') {
         return false;
     }
+    const uint32_t wanted_hash = hash_name(name);
     for (size_t i = 0; i < BOX_HIDE_MAX_FAKE_PROPS; ++i) {
         box_hide_fake_prop_t *prop = &g_fake_props[i];
         const uint32_t version = atomic_load_explicit(&prop->version, memory_order_acquire);
@@ -47,6 +59,9 @@ static bool lookup_value(const char *name, box_hide_fake_value_t *out) {
             continue;
         }
         if (prop->name[0] == '\0') {
+            continue;
+        }
+        if (prop->name_hash != wanted_hash) {
             continue;
         }
         if (strncmp(prop->name, name, BOX_HIDE_MAX_FAKE_NAME_LENGTH) != 0) {
@@ -310,6 +325,7 @@ bool box_hide_set_fake_property(const char *name, const char *value) {
         atomic_thread_fence(memory_order_release);
         memset(slot->name, 0, sizeof(slot->name));
         memset(slot->value, 0, sizeof(slot->value));
+        slot->name_hash = hash_name(name);
         memcpy(slot->name, name, name_length);
         memcpy(slot->value, value, value_length);
         atomic_store_explicit(&slot->version, (version | 1u) + 1u, memory_order_release);

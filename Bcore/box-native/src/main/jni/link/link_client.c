@@ -164,6 +164,7 @@ static void apply_remote_config(const box_link_remote_config_t *config) {
             .host_package = config->host_package,
     };
     box_io_configure_redirect(&redirect);
+    box_config_set_host_package(config->host_package);
 }
 
 static bool invoke_with_region(link_client_local_state_t *current, int32_t function_id,

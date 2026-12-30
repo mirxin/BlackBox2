@@ -32,16 +32,21 @@ static _Atomic(box_hide_extra_disguise_matcher_t) g_extra_matcher = NULL;
 static char g_own_directory[PATH_MAX];
 static size_t g_own_directory_length = 0;
 
-static uintptr_t g_own_low = 0;
-static uintptr_t g_own_high = 0;
+#define BOX_HIDE_PHDR_MAX_FRAMEWORK_RANGES 32
+static uintptr_t g_framework_low[BOX_HIDE_PHDR_MAX_FRAMEWORK_RANGES];
+static uintptr_t g_framework_high[BOX_HIDE_PHDR_MAX_FRAMEWORK_RANGES];
+static size_t g_framework_range_count = 0;
+
+static bool needs_disguise(const char *path);
 
 static bool own_directory_is_empty(void) {
     return g_own_directory_length == 0;
 }
 
-static void resolve_own_range(uintptr_t load_bias, const void *phdr, size_t phnum) {
+static bool resolve_module_range(uintptr_t load_bias, const void *phdr, size_t phnum,
+                                 uintptr_t *low_out, uintptr_t *high_out) {
     if (phdr == NULL || phnum == 0) {
-        return;
+        return false;
     }
     const ElfW(Phdr) *headers = (const ElfW(Phdr) *)phdr;
     uintptr_t low = UINTPTR_MAX;
@@ -67,10 +72,40 @@ static void resolve_own_range(uintptr_t load_bias, const void *phdr, size_t phnu
         }
     }
     if (low == UINTPTR_MAX || high <= low) {
+        return false;
+    }
+    *low_out = low;
+    *high_out = high;
+    return true;
+}
+
+static void add_framework_range(uintptr_t low, uintptr_t high) {
+    if (high <= low || g_framework_range_count >= BOX_HIDE_PHDR_MAX_FRAMEWORK_RANGES) {
         return;
     }
-    g_own_low = low;
-    g_own_high = high;
+    for (size_t i = 0; i < g_framework_range_count; ++i) {
+        if (g_framework_low[i] == low && g_framework_high[i] == high) {
+            return;
+        }
+    }
+    g_framework_low[g_framework_range_count] = low;
+    g_framework_high[g_framework_range_count] = high;
+    ++g_framework_range_count;
+}
+
+static int collect_framework_range(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    (void)data;
+    if (info == NULL || !needs_disguise(info->dlpi_name)) {
+        return 0;
+    }
+    uintptr_t low = 0;
+    uintptr_t high = 0;
+    if (resolve_module_range((uintptr_t)info->dlpi_addr, info->dlpi_phdr, info->dlpi_phnum,
+                             &low, &high)) {
+        add_framework_range(low, high);
+    }
+    return 0;
 }
 
 static bool needs_disguise(const char *path) {
@@ -82,6 +117,9 @@ static bool needs_disguise(const char *path) {
         return true;
     }
     if (box_config_is_owned_directory(path)) {
+        return true;
+    }
+    if (box_hide_classhide_path(path)) {
         return true;
     }
     if (box_config_is_self_library(box_util_base_name(path))) {
@@ -99,11 +137,16 @@ static const char *disguised_name(const char *path, char *buffer, size_t size) {
 }
 
 static bool callback_is_framework(const void *callback) {
-    if (g_own_low == 0 || g_own_high <= g_own_low) {
+    if (g_framework_range_count == 0) {
         return true;
     }
     const uintptr_t address = (uintptr_t)callback;
-    return address >= g_own_low && address < g_own_high;
+    for (size_t i = 0; i < g_framework_range_count; ++i) {
+        if (address >= g_framework_low[i] && address < g_framework_high[i]) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool read_word(uintptr_t address, uint32_t *out) {
@@ -149,7 +192,6 @@ static int filtered_callback(struct dl_phdr_info *info, size_t size, void *data)
     }
 
     struct dl_phdr_info copy;
-    memset(&copy, 0, sizeof(copy));
     const size_t copy_size = size < sizeof(copy) ? size : sizeof(copy);
     memcpy(&copy, info, copy_size);
     char name[PATH_MAX];
@@ -189,8 +231,14 @@ int box_hide_install_phdr_hider(const char *own_directory) {
     xdl_info_t info;
     memset(&info, 0, sizeof(info));
     if (box_xdl_address_info((void *)(void (*)(void))&box_hide_install_phdr_hider, &info)) {
-        resolve_own_range((uintptr_t)info.dli_fbase, info.dlpi_phdr, info.dlpi_phnum);
+        uintptr_t low = 0;
+        uintptr_t high = 0;
+        if (resolve_module_range((uintptr_t)info.dli_fbase, info.dlpi_phdr, info.dlpi_phnum,
+                                 &low, &high)) {
+            add_framework_range(low, high);
+        }
     }
+    box_xdl_iterate(collect_framework_range, NULL, XDL_FULL_PATHNAME);
 
     bool hooked = false;
 

@@ -45,6 +45,9 @@ bool box_config_is_hidden_library(const char *path_or_name);
 bool box_config_is_owned_directory(const char *path);
 bool box_config_is_shim_library(const char *basename);
 
+void box_config_set_host_package(const char *package_name);
+const char *box_config_host_package(void);
+
 size_t box_config_self_library_count(void);
 const char *box_config_self_library_at(size_t index);
 size_t box_config_hidden_library_count(void);

@@ -16,7 +16,7 @@ extern "C" {
 /* 磁盘侧为主：镜像文件内容等于活内存；仅当容器不可用时才反向伪装内存读取。 */
 #define BOX_CRC_MAX_IMAGE_MODULES 64
 #define BOX_CRC_MAX_IMAGE_RANGES 768
-#define BOX_CRC_IMAGE_SLACK_BYTES 4096
+#define BOX_CRC_IMAGE_SLACK_BYTES 0
 
 typedef struct box_crc_image_range {
     uintptr_t begin;
@@ -79,6 +79,7 @@ size_t box_crc_prepare_image_files(void);
 size_t box_crc_ready_image_file_count(void);
 bool box_crc_image_container_active(size_t module_index);
 bool box_crc_ensure_image_container(size_t module_index);
+const char *box_crc_container_directory(void);
 size_t box_crc_module_index_for_image_path(const char *path);
 
 size_t box_crc_find_redirect_module(int dirfd, const char *path, int flags);
@@ -96,6 +97,7 @@ const char *box_crc_image_view_path(const char *path);
 
 void box_crc_install_memory_hooks(void);
 bool box_crc_memory_hooks_installed(void);
+void box_crc_install_dynamic_hide(void);
 
 void box_crc_preload_init(void);
 

@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "common/syscall_util.h"
+#include "hook/hook.h"
 #include "log.h"
 #include "syscall/syscall.h"
 
@@ -30,6 +31,9 @@
 #endif
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef __NR_getrandom
+#define __NR_getrandom 278
 #endif
 
 #define BOX_CRC_MAX_SLOTS BOX_CRC_MAX_IMAGE_MODULES
@@ -47,32 +51,67 @@ static int64_t monotonic_ns(void) {
 }
 
 static off_t image_container_size(const box_crc_image_module_t *module) {
-    return (off_t)module->file_size + (off_t)BOX_CRC_IMAGE_SLACK_BYTES;
+    return (off_t)module->file_size;
 }
 
-static void image_file_name(char *buffer, size_t size, int pid, size_t index,
+static void image_file_name(char *buffer, size_t size, int pid, uint32_t token, size_t index,
                             const char *suffix) {
-    snprintf(buffer, size, ".art_cache_%d_%zu.%s", pid, index, suffix);
+    snprintf(buffer, size, ".art_cache_%d_%08x_%zu.%s", pid, token, index, suffix);
 }
 
 typedef struct box_crc_snapshot_slot {
     _Atomic bool ready;
     _Atomic bool filled;
     _Atomic int64_t last_refresh_ns;
+    _Atomic uint64_t last_hook_generation;
     bool memfd;
     bool warned;
     int stable_fd;
     int owner_pid;
+    uint32_t token;
     char path[PATH_MAX];
     char temp_path[PATH_MAX];
 } box_crc_snapshot_slot_t;
 
 static box_crc_snapshot_slot_t g_slots[BOX_CRC_MAX_SLOTS];
 static pthread_mutex_t g_slot_mutex = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t g_image_token;
+static char g_container_directory[32];
+
+static uint32_t create_image_token(void) {
+    uint32_t token = 0;
+    if (syscall(__NR_getrandom, &token, sizeof(token), 0) != (long)sizeof(token) ||
+        token == 0) {
+        token = (uint32_t)syscall(__NR_getpid) ^ (uint32_t)monotonic_ns() ^
+                (uint32_t)(uintptr_t)&g_image_token;
+    }
+    return token != 0 ? token : 1u;
+}
+
+static uint32_t ensure_image_token_locked(void) {
+    uint32_t token = atomic_load_explicit(&g_image_token, memory_order_relaxed);
+    if (token == 0) {
+        token = create_image_token();
+        snprintf(g_container_directory, sizeof(g_container_directory), ".art_%08x", token);
+        atomic_store_explicit(&g_image_token, token, memory_order_release);
+    }
+    return token;
+}
+
+const char *box_crc_container_directory(void) {
+    if (atomic_load_explicit(&g_image_token, memory_order_acquire) == 0) {
+        return "";
+    }
+    return g_container_directory;
+}
 
 static bool refresh_not_due(const box_crc_snapshot_slot_t *slot) {
     int64_t last = atomic_load_explicit(&slot->last_refresh_ns, memory_order_acquire);
-    return last != 0 && monotonic_ns() - last < BOX_CRC_MIN_REFRESH_INTERVAL_NS;
+    if (last == 0 || monotonic_ns() - last >= BOX_CRC_MIN_REFRESH_INTERVAL_NS) {
+        return false;
+    }
+    return atomic_load_explicit(&slot->last_hook_generation, memory_order_acquire) ==
+           box_hook_install_generation();
 }
 
 static char g_tmp_dir[PATH_MAX];
@@ -126,7 +165,7 @@ static bool copy_range_all(int dst_fd, int src_fd, uint64_t length) {
 }
 
 static bool write_live_memory_at(int fd, uintptr_t source, size_t length, uint64_t offset) {
-    uint8_t chunk[16384];
+    uint8_t chunk[32768];
     size_t done = 0;
     while (done < length) {
         size_t step = length - done;
@@ -298,9 +337,10 @@ static bool create_memfd_slot_locked(size_t index) {
     if (!box_crc_copy_image_module(index, &module)) {
         return false;
     }
+    const uint32_t token = ensure_image_token_locked();
     int pid = (int)syscall(__NR_getpid);
     char name[64];
-    image_file_name(name, sizeof(name), pid, index, "bin");
+    image_file_name(name, sizeof(name), pid, token, index, "bin");
     int fd = create_memfd(name);
     if (fd < 0) {
         return false;
@@ -312,12 +352,14 @@ static bool create_memfd_slot_locked(size_t index) {
     slot->memfd = true;
     slot->stable_fd = fd;
     slot->owner_pid = pid;
+    slot->token = token;
     snprintf(slot->path, sizeof(slot->path), "/proc/self/fd/%d", fd);
     if (!path_is_openable(slot->path)) {
         sys_close(fd);
         slot->stable_fd = -1;
         slot->memfd = false;
         slot->owner_pid = 0;
+        slot->token = 0;
         slot->path[0] = '\0';
         return false;
     }
@@ -326,9 +368,10 @@ static bool create_memfd_slot_locked(size_t index) {
 
 static bool refresh_memfd_locked(size_t index) {
     box_crc_snapshot_slot_t *slot = &g_slots[index];
+    const uint64_t hook_generation = box_hook_install_generation();
     int pid = slot->owner_pid != 0 ? slot->owner_pid : (int)syscall(__NR_getpid);
     char name[64];
-    image_file_name(name, sizeof(name), pid, index, "bin");
+    image_file_name(name, sizeof(name), pid, slot->token, index, "bin");
     int temp = create_memfd(name);
     if (temp < 0) {
         return false;
@@ -347,11 +390,13 @@ static bool refresh_memfd_locked(size_t index) {
     }
     sys_close(temp);
     syscall(SYS_fcntl, slot->stable_fd, F_SETFD, FD_CLOEXEC);
+    atomic_store_explicit(&slot->last_hook_generation, hook_generation, memory_order_release);
     return true;
 }
 
 static bool refresh_file_locked(size_t index) {
     box_crc_snapshot_slot_t *slot = &g_slots[index];
+    const uint64_t hook_generation = box_hook_install_generation();
     int fd = (int)syscall(__NR_openat, AT_FDCWD, slot->temp_path,
                           O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
@@ -371,6 +416,7 @@ static bool refresh_file_locked(size_t index) {
         errno = rename_error;
         return false;
     }
+    atomic_store_explicit(&slot->last_hook_generation, hook_generation, memory_order_release);
     return true;
 }
 
@@ -405,8 +451,9 @@ static bool try_file_slot_locked(size_t index, const char *dir) {
     if (!box_crc_copy_image_module(index, &module)) {
         return false;
     }
+    const uint32_t token = ensure_image_token_locked();
     char subdir[PATH_MAX];
-    int subdir_length = snprintf(subdir, sizeof(subdir), "%s/.artwork", dir);
+    int subdir_length = snprintf(subdir, sizeof(subdir), "%s/%s", dir, g_container_directory);
     if (subdir_length <= 0 || (size_t)subdir_length >= sizeof(subdir)) {
         return false;
     }
@@ -418,9 +465,9 @@ static bool try_file_slot_locked(size_t index, const char *dir) {
 
     int pid = (int)syscall(__NR_getpid);
     char name[64];
-    image_file_name(name, sizeof(name), pid, index, "bin");
+    image_file_name(name, sizeof(name), pid, token, index, "bin");
     int path_length = snprintf(slot->path, sizeof(slot->path), "%s/%s", subdir, name);
-    image_file_name(name, sizeof(name), pid, index, "tmp");
+    image_file_name(name, sizeof(name), pid, token, index, "tmp");
     int temp_length = snprintf(slot->temp_path, sizeof(slot->temp_path), "%s/%s", subdir, name);
     if (path_length <= 0 || (size_t)path_length >= sizeof(slot->path) || temp_length <= 0 ||
         (size_t)temp_length >= sizeof(slot->temp_path)) {
@@ -445,6 +492,7 @@ static bool try_file_slot_locked(size_t index, const char *dir) {
         return false;
     }
     slot->owner_pid = pid;
+    slot->token = token;
     slot->memfd = false;
     return true;
 }
@@ -568,6 +616,7 @@ static bool init_slot_locked(size_t index) {
         slot->path[0] = '\0';
         slot->temp_path[0] = '\0';
         slot->owner_pid = 0;
+        slot->token = 0;
         g_tmp_dir[0] = '\0';
     }
 
@@ -644,7 +693,13 @@ size_t box_crc_module_index_for_image_path(const char *path) {
         while (*cursor >= '0' && *cursor <= '9') {
             ++cursor;
         }
-        if (cursor != digits && *cursor == '_' && cursor[1] >= '0' && cursor[1] <= '9') {
+        bool candidate = false;
+        if (cursor != digits && *cursor == '_') {
+            const char token_first = cursor[1];
+            candidate = (token_first >= '0' && token_first <= '9') ||
+                        (token_first >= 'a' && token_first <= 'f');
+        }
+        if (candidate) {
             pid_digits = digits;
             break;
         }
@@ -662,6 +717,25 @@ size_t box_crc_module_index_for_image_path(const char *path) {
         ++p;
     }
     if (*p != '_') {
+        return SIZE_MAX;
+    }
+    ++p;
+    uint32_t token_value = 0;
+    const char *token_digits = p;
+    while (1) {
+        const char c = *p;
+        uint32_t digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = (uint32_t)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            digit = (uint32_t)(c - 'a' + 10);
+        } else {
+            break;
+        }
+        token_value = (token_value << 4) | digit;
+        ++p;
+    }
+    if (p == token_digits || *p != '_') {
         return SIZE_MAX;
     }
     ++p;
@@ -691,11 +765,15 @@ size_t box_crc_module_index_for_image_path(const char *path) {
     if (pid_value != (size_t)slot->owner_pid) {
         return SIZE_MAX;
     }
+    if (token_value != slot->token) {
+        return SIZE_MAX;
+    }
     if (slot->memfd) {
         if (strncmp(path, "/memfd:", 7) != 0) {
             return SIZE_MAX;
         }
-    } else if (strstr(path, ".artwork/") == NULL) {
+    } else if (g_container_directory[0] == '\0' ||
+               strstr(path, g_container_directory) == NULL) {
         return SIZE_MAX;
     }
     return index;

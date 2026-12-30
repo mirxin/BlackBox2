@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdatomic.h>
 
 #include "dobby.h"
@@ -100,6 +101,7 @@ bool box_hook_prepare(void);
 void box_hook_log_config(void);
 
 bool box_hook_install_request(const box_hook_install_t *request);
+uint64_t box_hook_install_generation(void);
 
 void box_hook_batch_begin(void);
 void box_hook_batch_end(void);

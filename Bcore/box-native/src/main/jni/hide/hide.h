@@ -28,6 +28,8 @@ int box_hide_install_map_hider(void);
 
 bool box_hide_verify_map_view(void);
 
+bool box_hide_classhide_path(const char *path);
+
 int box_hide_install_fake_prop_hooks(void);
 
 bool box_hide_set_fake_property(const char *name, const char *value);

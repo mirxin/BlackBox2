@@ -17,6 +17,7 @@
 
 static _Atomic(uintptr_t) g_entries[BOX_HOOK_ENTRY_CAPACITY];
 static _Atomic(bool) g_entry_record_complete = true;
+static _Atomic(uint64_t) g_install_generation = 0;
 
 static size_t entry_slot(const void *target) {
     uintptr_t value = (uintptr_t) target >> 2;
@@ -241,15 +242,28 @@ bool box_hook_install_request(const box_hook_install_t *request) {
     }
 
     if (request->force_inline) {
-        return box_hook_uses_inline() && install_inline_leg(request);
+        const bool installed = box_hook_uses_inline() && install_inline_leg(request);
+        if (installed) {
+            atomic_fetch_add_explicit(&g_install_generation, 1, memory_order_release);
+        }
+        return installed;
     }
 
     if (box_hook_uses_plt()) {
         if (install_plt_leg(request)) {
+            atomic_fetch_add_explicit(&g_install_generation, 1, memory_order_release);
             return true;
         }
     }
-    return box_hook_uses_inline() && install_inline_leg(request);
+    const bool installed = box_hook_uses_inline() && install_inline_leg(request);
+    if (installed) {
+        atomic_fetch_add_explicit(&g_install_generation, 1, memory_order_release);
+    }
+    return installed;
+}
+
+uint64_t box_hook_install_generation(void) {
+    return atomic_load_explicit(&g_install_generation, memory_order_acquire);
 }
 
 void box_hook_batch_begin(void) {

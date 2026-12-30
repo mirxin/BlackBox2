@@ -50,6 +50,7 @@ typedef struct config_snapshot {
 static _Atomic(config_snapshot_t *) g_bootstrap = NULL;
 static _Atomic(config_snapshot_t *) g_snapshot = NULL;
 static _Atomic(box_config_publish_listener_t) g_listener = NULL;
+static _Atomic(char *) g_host_package = NULL;
 static pthread_mutex_t g_publish_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void copy_text(char *out, size_t size, const char *source) {
@@ -412,6 +413,37 @@ bool box_config_is_owned_directory(const char *path) {
         }
     }
     return false;
+}
+
+void box_config_set_host_package(const char *package_name) {
+    if (package_name == NULL || package_name[0] == '\0') {
+        return;
+    }
+    char *current = atomic_load_explicit(&g_host_package, memory_order_acquire);
+    if (current != NULL && strcmp(current, package_name) == 0) {
+        return;
+    }
+    const size_t length = strnlen(package_name, 256);
+    if (length == 0 || length >= 256) {
+        return;
+    }
+    char *copy = (char *)calloc(length + 1, 1);
+    if (copy == NULL) {
+        return;
+    }
+    memcpy(copy, package_name, length);
+    char *expected = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&g_host_package, &expected, copy,
+                                                 memory_order_release,
+                                                 memory_order_acquire)) {
+        free(copy);
+        return;
+    }
+    free(expected);
+}
+
+const char *box_config_host_package(void) {
+    return atomic_load_explicit(&g_host_package, memory_order_acquire);
 }
 
 bool box_config_is_shim_library(const char *basename) {

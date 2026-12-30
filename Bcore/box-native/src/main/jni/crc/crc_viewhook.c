@@ -148,6 +148,10 @@ static bool on_dirent_hide(const char *name) {
     }
     static const char g_container_dir[] = ".artwork";
     static const char g_image_prefix[] = ".art_cache_";
+    const char *container = box_crc_container_directory();
+    if (container != NULL && container[0] != '\0' && strcmp(name, container) == 0) {
+        return true;
+    }
     const char *dir = g_container_dir;
     const char *item = name;
     while (*dir != '\0' && *dir == *item) {

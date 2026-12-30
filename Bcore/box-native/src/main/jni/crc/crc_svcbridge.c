@@ -40,6 +40,9 @@
 #ifndef __NR_getdents64
 #define __NR_getdents64 61
 #endif
+#ifndef __NR_faccessat2
+#define __NR_faccessat2 439
+#endif
 
 long crc_syscall_gate(void);
 long crc_syscall_gate_impl(long, long, long, long, long, long, long);
@@ -132,6 +135,57 @@ static const char *register_module_path(size_t module) {
         return NULL;
     }
     return path;
+}
+
+static int self_proc_fd_number(const char *path) {
+    if (path == NULL || strncmp(path, "/proc/", 6) != 0) {
+        return -1;
+    }
+    const char *cursor = path + 6;
+    if (strncmp(cursor, "self/fd/", 8) == 0) {
+        cursor += 8;
+    } else if (strncmp(cursor, "thread-self/fd/", 15) == 0) {
+        cursor += 15;
+    } else {
+        const char *digits = cursor;
+        while (*cursor >= '0' && *cursor <= '9') {
+            ++cursor;
+        }
+        if (cursor == digits || strncmp(cursor, "/fd/", 4) != 0) {
+            return -1;
+        }
+        cursor += 4;
+    }
+    int fd = 0;
+    const char *digits = cursor;
+    while (*cursor >= '0' && *cursor <= '9') {
+        if (fd > 1000000) {
+            return -1;
+        }
+        fd = fd * 10 + (int)(*cursor - '0');
+        ++cursor;
+    }
+    return cursor != digits && *cursor == '\0' ? fd : -1;
+}
+
+static const char *real_module_path_for_image_path(const char *path) {
+    if (path == NULL || path[0] != '/' || strstr(path, ".art_cache_") == NULL) {
+        return NULL;
+    }
+    const char *real = box_crc_image_view_path(path);
+    return real != NULL && real[0] == '/' ? real : NULL;
+}
+
+static const char *real_module_path_for_fd_link(const char *path) {
+    const int fd = self_proc_fd_number(path);
+    if (fd < 0) {
+        return NULL;
+    }
+    const size_t module = resolve_fd_module(fd);
+    if (module == SIZE_MAX) {
+        return NULL;
+    }
+    return register_module_path(module);
 }
 
 static pthread_mutex_t g_stub_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -504,24 +558,24 @@ static void *stub_watchdog_main(void *arg) {
     int since_sweep = 0;
     for (int round = 0;; ++round) {
         if (box_crc_image_module_count() != 0) {
-            const size_t libraries_before = instrumented_library_count();
-            const int sites = instrument_probe_modules();
-            if (sites > 0) {
-                LOGI("crc: watchdog instrumented %d application so syscall site(s)", sites);
-            }
-
-            const size_t libraries_after = instrumented_library_count();
-            if (libraries_after != libraries_before) {
-                since_sweep = 0;
-                const int stubs = sweep_anonymous_stubs();
-                if (stubs > 0) {
-                    LOGI("crc: watchdog redirected %d anonymous syscall stub page(s)", stubs);
+            const int probe_interval = round < 120 ? 2 : (round < 400 ? 10 : 50);
+            if (round % probe_interval == 0) {
+                const size_t libraries_before = instrumented_library_count();
+                const int sites = instrument_probe_modules();
+                if (sites > 0) {
+                    LOGI("crc: watchdog instrumented %d application so syscall site(s)", sites);
+                }
+                if (instrumented_library_count() != libraries_before) {
+                    since_sweep = 0;
+                    const int stubs = sweep_anonymous_stubs();
+                    if (stubs > 0) {
+                        LOGI("crc: watchdog redirected %d anonymous syscall stub page(s)", stubs);
+                    }
                 }
             }
 
             ++since_sweep;
-            const bool early = round < 600;
-            const int sweep_interval = (early || libraries_after == 0) ? 1 : 5;
+            const int sweep_interval = round < 120 ? 5 : (round < 400 ? 20 : 100);
             if (since_sweep >= sweep_interval) {
                 since_sweep = 0;
                 const int stubs = sweep_anonymous_stubs();
@@ -533,14 +587,20 @@ static void *stub_watchdog_main(void *arg) {
 
         struct timespec delay;
         memset(&delay, 0, sizeof(delay));
-        if (round < 600) {
-            delay.tv_nsec = 5000000L;
-        } else if (round < 2100) {
-            delay.tv_nsec = 20000000L;
-        } else if (round < 3000) {
+        if (round < 40) {
+            delay.tv_nsec = 10000000L;
+        } else if (round < 120) {
+            delay.tv_nsec = 25000000L;
+        } else if (round < 300) {
             delay.tv_nsec = 100000000L;
-        } else {
+        } else if (round < 600) {
+            delay.tv_nsec = 250000000L;
+        } else if (round < 1200) {
+            delay.tv_nsec = 500000000L;
+        } else if (round < 2400) {
             delay.tv_sec = 1;
+        } else {
+            delay.tv_sec = 2;
         }
         raw_syscall6(__NR_nanosleep, (long)(intptr_t)&delay, 0, 0, 0, 0, 0);
     }
@@ -599,10 +659,21 @@ static void on_svc_newfstatat(void *site, DobbyRegisterContext *context) {
     if ((int)context->general.regs.x8 != (int)__NR_newfstatat) {
         return;
     }
-    if (((int)context->general.regs.x3 & AT_EMPTY_PATH) == 0) {
-        return;
-    }
-    if (!user_path_is_empty((uintptr_t)context->general.regs.x1)) {
+    const int flags = (int)context->general.regs.x3;
+    if ((flags & AT_EMPTY_PATH) == 0 ||
+        !user_path_is_empty((uintptr_t)context->general.regs.x1)) {
+        if (!read_user_string((uintptr_t)context->general.regs.x1, g_user_path,
+                              sizeof(g_user_path))) {
+            return;
+        }
+        const char *real = real_module_path_for_image_path(g_user_path);
+        if (real == NULL) {
+            real = real_module_path_for_fd_link(g_user_path);
+        }
+        if (real != NULL) {
+            context->general.regs.x0 = (uint64_t)AT_FDCWD;
+            context->general.regs.x1 = (uint64_t)(uintptr_t)real;
+        }
         return;
     }
 
@@ -653,10 +724,21 @@ static void on_svc_statx(void *site, DobbyRegisterContext *context) {
     if ((int)context->general.regs.x8 != (int)__NR_statx) {
         return;
     }
-    if (((int)context->general.regs.x2 & AT_EMPTY_PATH) == 0) {
-        return;
-    }
-    if (!user_path_is_empty((uintptr_t)context->general.regs.x1)) {
+    if (((int)context->general.regs.x2 & AT_EMPTY_PATH) == 0 ||
+        !user_path_is_empty((uintptr_t)context->general.regs.x1)) {
+        if (!read_user_string((uintptr_t)context->general.regs.x1, g_user_path,
+                              sizeof(g_user_path))) {
+            return;
+        }
+        const char *real = real_module_path_for_image_path(g_user_path);
+        if (real == NULL) {
+            real = real_module_path_for_fd_link(g_user_path);
+        }
+        if (real != NULL) {
+            context->general.regs.x0 = (uint64_t)AT_FDCWD;
+            context->general.regs.x1 = (uint64_t)(uintptr_t)real;
+            context->general.regs.x2 = 0;
+        }
         return;
     }
 
@@ -685,6 +767,73 @@ static void on_svc_pkey_mprotect(void *site, DobbyRegisterContext *context) {
     handle_exec_grant(context);
 }
 
+#ifdef __NR_open
+static void on_svc_open(void *site, DobbyRegisterContext *context) {
+    (void)site;
+    if (context == NULL || (int)context->general.regs.x8 != (int)__NR_open) {
+        return;
+    }
+    if (!read_user_string((uintptr_t)context->general.regs.x0, g_user_path,
+                          sizeof(g_user_path))) {
+        return;
+    }
+    const char *image = redirect_path(AT_FDCWD, g_user_path,
+                                      (int)context->general.regs.x1);
+    if (image != NULL) {
+        context->general.regs.x0 = (uint64_t)(uintptr_t)image;
+    }
+}
+#endif
+
+static void on_svc_readlinkat(void *site, DobbyRegisterContext *context) {
+    (void)site;
+    if (context == NULL || (int)context->general.regs.x8 != (int)__NR_readlinkat) {
+        return;
+    }
+    if (!read_user_string((uintptr_t)context->general.regs.x1, g_user_path,
+                          sizeof(g_user_path))) {
+        return;
+    }
+    const int fd = self_proc_fd_number(g_user_path);
+    if (fd < 0) {
+        return;
+    }
+    const size_t module = resolve_fd_module(fd);
+    if (module == SIZE_MAX) {
+        return;
+    }
+    const char *real = register_module_path(module);
+    if (real == NULL) {
+        return;
+    }
+    context->general.regs.x0 = (uint64_t)AT_FDCWD;
+    context->general.regs.x1 = (uint64_t)(uintptr_t)real;
+}
+
+static void on_svc_faccessat(void *site, DobbyRegisterContext *context) {
+    (void)site;
+    if (context == NULL) {
+        return;
+    }
+    const int number = (int)context->general.regs.x8;
+    if (number != (int)__NR_faccessat && number != (int)__NR_faccessat2) {
+        return;
+    }
+    if (!read_user_string((uintptr_t)context->general.regs.x1, g_user_path,
+                          sizeof(g_user_path))) {
+        return;
+    }
+    const char *real = real_module_path_for_image_path(g_user_path);
+    if (real == NULL) {
+        real = real_module_path_for_fd_link(g_user_path);
+    }
+    if (real == NULL) {
+        return;
+    }
+    context->general.regs.x0 = (uint64_t)AT_FDCWD;
+    context->general.regs.x1 = (uint64_t)(uintptr_t)real;
+}
+
 typedef struct box_crc_svc_observer_spec {
     const char *name;
     int number;
@@ -698,20 +847,42 @@ static const box_crc_svc_observer_spec_t g_svc_observers[] = {
         {"fstat", __NR_fstat, &on_svc_fstat},
         {"statx", __NR_statx, &on_svc_statx},
         {"pkey_mprotect", __NR_pkey_mprotect, &on_svc_pkey_mprotect},
+        {"readlinkat", __NR_readlinkat, &on_svc_readlinkat},
+        {"faccessat", __NR_faccessat, &on_svc_faccessat},
+        {"faccessat2", __NR_faccessat2, &on_svc_faccessat},
+#ifdef __NR_open
+        {"open", __NR_open, &on_svc_open},
+#endif
 };
 
 #define BOX_CRC_SVC_OBSERVER_COUNT (sizeof(g_svc_observers) / sizeof(g_svc_observers[0]))
+
+static bool is_bridge_syscall(int syscall_number) {
+    if (syscall_number == (int)__NR_mprotect ||
+        syscall_number == (int)__NR_pkey_mprotect ||
+        syscall_number == (int)__NR_openat ||
+        syscall_number == (int)__NR_openat2 ||
+        syscall_number == (int)__NR_newfstatat ||
+        syscall_number == (int)__NR_fstat ||
+        syscall_number == (int)__NR_statx ||
+        syscall_number == (int)__NR_readlinkat ||
+        syscall_number == (int)__NR_faccessat ||
+        syscall_number == (int)__NR_faccessat2) {
+        return true;
+    }
+#ifdef __NR_open
+    return syscall_number == (int)__NR_open;
+#else
+    return false;
+#endif
+}
 
 static bool collect_svc_site(const char *source, int syscall_number, void *site) {
     (void)source;
     if (site == NULL) {
         return true;
     }
-    if (syscall_number >= 0 && syscall_number != (int)__NR_mprotect &&
-        syscall_number != (int)__NR_pkey_mprotect &&
-        syscall_number != (int)__NR_openat && syscall_number != (int)__NR_openat2 &&
-        syscall_number != (int)__NR_newfstatat && syscall_number != (int)__NR_fstat &&
-        syscall_number != (int)__NR_statx) {
+    if (syscall_number >= 0 && !is_bridge_syscall(syscall_number)) {
         return true;
     }
 
@@ -792,15 +963,55 @@ long crc_syscall_gate_impl(long a0, long a1, long a2, long a3, long a4, long a5,
                 return raw_syscall6(nr, a0, (long)(intptr_t)image, a2, a3, a4, a5);
             }
         }
+#ifdef __NR_open
+    } else if (nr == __NR_open) {
+        if (read_user_string((uintptr_t)a0, g_user_path, sizeof(g_user_path))) {
+            const char *image = redirect_path(AT_FDCWD, g_user_path, (int)a1);
+            if (image != NULL) {
+                return raw_syscall6(nr, (long)(intptr_t)image, a1, a2, a3, a4, a5);
+            }
+        }
+#endif
     } else if (nr == __NR_newfstatat) {
         if (((int)a3 & AT_EMPTY_PATH) != 0 && user_path_is_empty((uintptr_t)a1)) {
             const size_t module = resolve_fd_module((int)a0);
             if (module != SIZE_MAX) {
                 const char *real = register_module_path(module);
                 if (real != NULL) {
-                    return raw_syscall6(__NR_newfstatat, AT_FDCWD, (long)(intptr_t)real, a2, 0,
-                                        0, 0);
+                    return raw_syscall6(__NR_newfstatat, AT_FDCWD, (long)(intptr_t)real, a2, a3,
+                                        a4, a5);
                 }
+            }
+        } else if (read_user_string((uintptr_t)a1, g_user_path, sizeof(g_user_path))) {
+            const char *real = real_module_path_for_image_path(g_user_path);
+            if (real == NULL) {
+                real = real_module_path_for_fd_link(g_user_path);
+            }
+            if (real != NULL) {
+                return raw_syscall6(nr, AT_FDCWD, (long)(intptr_t)real, a2, a3, a4, a5);
+            }
+        }
+    } else if (nr == __NR_readlinkat) {
+        if (read_user_string((uintptr_t)a1, g_user_path, sizeof(g_user_path))) {
+            const int fd = self_proc_fd_number(g_user_path);
+            if (fd >= 0) {
+                const size_t module = resolve_fd_module(fd);
+                if (module != SIZE_MAX) {
+                    const char *real = register_module_path(module);
+                    if (real != NULL) {
+                        return raw_syscall6(nr, AT_FDCWD, (long)(intptr_t)real, a2, a3, a4, a5);
+                    }
+                }
+            }
+        }
+    } else if (nr == __NR_faccessat || nr == __NR_faccessat2) {
+        if (read_user_string((uintptr_t)a1, g_user_path, sizeof(g_user_path))) {
+            const char *real = real_module_path_for_image_path(g_user_path);
+            if (real == NULL) {
+                real = real_module_path_for_fd_link(g_user_path);
+            }
+            if (real != NULL) {
+                return raw_syscall6(nr, AT_FDCWD, (long)(intptr_t)real, a2, a3, a4, a5);
             }
         }
     } else if (nr == __NR_fstat) {
@@ -820,6 +1031,14 @@ long crc_syscall_gate_impl(long a0, long a1, long a2, long a3, long a4, long a5,
                 if (real != NULL) {
                     return raw_syscall6(nr, AT_FDCWD, (long)(intptr_t)real, 0, a3, a4, a5);
                 }
+            }
+        } else if (read_user_string((uintptr_t)a1, g_user_path, sizeof(g_user_path))) {
+            const char *real = real_module_path_for_image_path(g_user_path);
+            if (real == NULL) {
+                real = real_module_path_for_fd_link(g_user_path);
+            }
+            if (real != NULL) {
+                return raw_syscall6(nr, AT_FDCWD, (long)(intptr_t)real, 0, a3, a4, a5);
             }
         }
     } else if (nr == __NR_getdents64) {

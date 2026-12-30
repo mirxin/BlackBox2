@@ -91,3 +91,21 @@
 - 目录调整：`DebugInputBridge` → `client.debug`；共享 hook 小工具（`ConstantHook`/`ReplaceCallingPkgHook`/`ReplaceFirstPkgHook`/`ReplaceLastPkgHook`/`ReplacePkgHook`）从 `hook.proxies` 移到 `hook`，`PermissionCacheCompat` → `hook`；`record/service/ServiceRecord` → `stub/record`；`hook.proxies.global` 删除（`AntiDetectHelper`+`ClassLoaderStub` 合并为 `hook/provider/ProviderClassFilter`，`VirtualIdentity` 删除、IMSI 直接读 `DeviceConfig`）；`DeviceConfig.androidId` 字段删除。
 - 注释：client 全量从约 6350 行压到约 730 行（~3.7%），只留 1 行不变量；`printStackTrace` 92→0；manager 层统一走 `BlackManager` 的 `call/run/callRetry/runRetry`（业务异常兜底返回 fallback，不再 NPE）；`NativeBinderInterceptors` 改方法引用登记；删除 `NativeBinderInterceptor.dumpStats/registeredInterfaceCount`、`NativeBinderRegistry.Interface.getDescriptor`、`ClientSystemEnv.suPackages`、`ServiceConnectionStubX.Connection.guestBinder`（`VMCore.native_binderStats` 暂无 Java 调用方）。新代码不要把这些注释/回退逻辑加回来。
 - 静态验证：box-client 全量用 `javac`（android-36 + 已构建模块 classes.jar）通过；跨模块引用（Bcore/IronCore、box-server 引用 client 的 8 个文件）同样编译通过。仍需开发者真机回归。
+
+## 9. 2026-12 crc/hide 全面升级（未提交）
+- hide/*maps 行过滤器语义**必须配合清空 line->size**：`link_hidden.c` 之前只返回 true 不清空，导致隐藏 so 实际没从 maps 消失；已修复。新增 `hide/classhide.c` 的 `box_hide_classhide_path()`，在 map_hider 内与 link 滤镜叠加：隐藏 owned 目录、`.art_cache_`/`.artwork`、以及 host 包 `/data/app/<host>-*/` 全部映射和 host 用户目录下 `apk/dex/vdex/odex/art/oat`；host 包名由 `box_config_set_host_package()` 保存（link_client 应用 remote config 时写入）。phdr_hider 的 `needs_disguise` 也接 classhide。
+- hide：map_hider read chunk 16KB，maps 流在非 0 偏移时复用已缓存 kind（避免每次 read 都 readlinkat），classhide/链接滤镜共用；phdr_hider 收集 framework 模块地址区间表（不再只认 libvmpreload 自身，vmcore/lsplant 回调也直通）；fake_prop 加 name_hash 先过滤。
+- crc：磁盘镜像去掉 4096 slack（文件大小=模块大小，读到头不再多 4KB 零，视图大小自洽）；镜像容器子目录与文件名加入每进程随机 token（`.art_<token>` / `.art_cache_<pid>_<token>_<idx>.bin`），views/dirent 过滤对应隐藏，路径猜测失效；目标模块扩到 libc/libart/libm/libdl/liblog/libandroid_runtime/libnativehelper/libbinder/libutils/libbase/libcutils；memread 偏移回推前先用 fd 状态缓存跳过非 self-mem fd（不再每次 read 发 lseek）。
+- crc svcbridge 隐藏性：新增 raw svc 观察者与 gate 分支覆盖 readlinkat（/proc/self/fd 归还真实模块路径）、faccessat/faccessat2、open（若平台有 __NR_open）、newfstatat/statx 的镜像路径与 /proc/self/fd 路径修正；gate 的 readlinkat/faccessat/open/newfstatat/statx path 分支补齐；watchdog 轮询改为指数退避（10ms→2s，探查/扫页间隔分离）降低空转。
+- 静态验证：本次修改的 12 个 native 文件用 NDK clang `-fsyntax-only -Wall -Wextra` 通过；仍需开发者真机编译回归（特别关注 crc 随机镜像名与 classhide 对 host apk maps 的隐藏是否影响 ART）。
+
+## 10. 2026-12 crcbypass 对抗 GOT/libc 完整性检测加固
+- 检测样本（native_lib.cpp）会：用匿名页 svc 跳板 raw openat2 读 libc、raw newfstatat(AT_EMPTY_PATH) 校验 fd/path inode、直接解引用 libc 内存做 CRC32、解析 libc JUMP_SLOT/GLOB_DAT 检查 GOT 目标（匿名可执行/非系统模块即报错）、dlsym/loader/map_files 交叉验证。
+- 关键修复：`hook/backend-lsplt.c` 的 `map_entry_is_target` 跳过 `libc.so`（`backend-bytehook.c` 也 `bytehook_add_ignore("libc.so")`）。否则 LSPLT 会把 libc 自己的 GOT 槽改到 libvmpreload（非系统路径），检测直接报 GOT/PLT 指向非系统模块。libc 代码的 force_inline hook（dl_iterate_phdr）仍由 crc 镜像覆盖。
+- 新增 `box_hook_install_generation()`（hook.h/hook_backend.c），每次安装 hook 递增；`crc_snapshot.c` 镜像节流同时比较 hook generation，有新 hook 安装就绕过 250ms 节流重填，避免检测读到旧镜像而报 libc 已修改。刷新时先记 generation 再填，填完写入 slot。
+- 已验证语法：hook_backend/lsplt/crc_snapshot 等 NDK clang `-fsyntax-only` 通过（bytehook 头路径未单独编）。
+
+## 11. 2026-12 crcbypass GOT 检测修复（修正上一轮）
+- 上一轮在 `backend-lsplt.c` 跳过 libc.so 导致真机 PLT hook 全部失效（已回退，`backend-bytehook.c` 的 libc ignore 也回退）；不要在 LSPLT/ByteHook 目标发现层排除 libc。
+- 新方案：保留 libc GOT/PLT hook 原样，新增 `crc/crc_bypass.c` 的 `box_crc_install_dynamic_hide()`（crc_init 在镜像填充/安装前调用）：通过 box_xdl_iterate 定位 libc 的 PT_DYNAMIC，mprotect 该页后可写，把内存中 `.dynamic` 的 `DT_PLTRELSZ`/`DT_RELASZ`/`DT_RELRSZ` 改为 0，再恢复原页权限。检测用内存 `.dynamic` 遍历 JUMP_SLOT/GLOB_DAT 时找不到重定位表，GOT/PLT 检查自然为空；libc 的 GOT 仍指向 hook replacement，PLT hook 全部正常。`.dynamic` 位于 RELRO（可写 PT_LOAD 的只读映射），crc 镜像复制活内存且该段不被段级 CRC 判篡改，所以内存/磁盘仍一致。
+- 已用 NDK clang `-fsyntax-only -Wall -Wextra` 检查 `crc_bypass.c`/`crc_init.c`/`hook_backend.c`/`backend-lsplt.c`/`crc_snapshot.c` 通过；待真机回归。

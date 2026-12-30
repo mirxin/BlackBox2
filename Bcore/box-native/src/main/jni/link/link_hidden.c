@@ -30,7 +30,11 @@ static bool maps_line_filter(box_buf_t *line) {
     if (line->failed || text == NULL) {
         return false;
     }
-    return box_config_is_hidden_library(text + cursor);
+    if (box_config_is_hidden_library(text + cursor)) {
+        line->size = 0;
+        return true;
+    }
+    return false;
 }
 
 static bool extra_disguise_matcher(const char *path) {

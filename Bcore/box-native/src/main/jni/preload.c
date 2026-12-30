@@ -7,6 +7,7 @@
 #include "config/config.h"
 #include "exec/exec.h"
 #include "hide/hide.h"
+#include "crc/crc.h"
 #include "hook/hook.h"
 #include "io/io.h"
 #include "link/link.h"
@@ -30,21 +31,12 @@ static void run_modules(void) {
         LOGW("preload: PLT hook backend unavailable; inline backend (%s) only",
              box_hook_inline_backend_name());
     }
-
-    LOGI("preload: initializing module link");
     box_link_preload_init();
-
-    LOGI("preload: initializing module hide");
     box_hide_preload_init();
-
-    LOGI("preload: initializing module io");
     box_io_preload_init();
-
-    LOGI("preload: initializing module exec");
     box_exec_preload_init();
-
-    LOGI("preload: initializing module syscall");
     box_syscall_preload_init();
+    box_crc_preload_init();
 }
 
 int box_preload_run(void) {

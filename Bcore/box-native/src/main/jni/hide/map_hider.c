@@ -21,7 +21,7 @@
 #include "log.h"
 
 #define BOX_HIDE_MAX_TRACKED_FD (1 << 15)
-#define BOX_HIDE_READ_CHUNK 4096
+#define BOX_HIDE_READ_CHUNK 16384
 #define BOX_HIDE_VERIFY_MAX_BYTES (8u << 20)
 
 typedef ssize_t (*box_hide_read_fn_t)(int, void *, size_t);
@@ -110,15 +110,39 @@ static bool is_vma_header(const uint8_t *line, size_t size) {
 static bool apply_line_filter(box_buf_t *line) {
     box_hide_maps_line_filter_t filter =
             atomic_load_explicit(&g_line_filter, memory_order_acquire);
-    if (filter == NULL) {
-        return false;
-    }
     (void)box_buf_cstr(line);
     if (line->failed) {
         line->failed = false;
         return false;
     }
-    return filter(line);
+    if (filter != NULL && filter(line)) {
+        return true;
+    }
+
+    const uint8_t *text = line->data;
+    size_t end = line->size;
+    if (text == NULL || end == 0) {
+        return false;
+    }
+    while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r')) {
+        --end;
+    }
+    size_t cursor = end;
+    while (cursor > 0 && text[cursor - 1] != ' ') {
+        --cursor;
+    }
+    if (cursor >= end || text[cursor] != '/') {
+        return false;
+    }
+    const char *path = (const char *)text + cursor;
+    char saved = path[end - cursor];
+    ((char *)text)[end - cursor] = '\0';
+    const bool hidden = box_hide_classhide_path(path);
+    ((char *)text)[end - cursor] = saved;
+    if (hidden) {
+        line->size = 0;
+    }
+    return hidden;
 }
 
 static bool handle_smaps_line(box_hide_maps_stream_t *stream, const uint8_t *line,
@@ -441,11 +465,13 @@ static ssize_t hooked_read(int fd, void *buf, size_t count) {
         return passthrough_read(fd, buf, count);
     }
 
-    const box_hide_maps_kind_t current_kind = classify_fd(fd);
-
     char chunk[BOX_HIDE_READ_CHUNK];
     for (;;) {
         const long kernel_offset = syscall(__NR_lseek, fd, 0, SEEK_CUR);
+        const box_hide_maps_kind_t current_kind =
+                kernel_offset <= 0 ? classify_fd(fd)
+                                   : (stream->smaps ? BOX_HIDE_MAPS_KIND_SMAPS
+                                                    : BOX_HIDE_MAPS_KIND_MAPS);
 
         bool recycled = false;
         bool produced = false;

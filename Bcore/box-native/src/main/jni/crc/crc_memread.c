@@ -139,6 +139,22 @@ static bool confirm_self_mem_fd(int fd) {
     return mem;
 }
 
+static bool fd_may_be_self_mem(int fd) {
+    if (fd < 0) {
+        return false;
+    }
+    if (fd < BOX_CRC_FD_TABLE_SIZE) {
+        const uint8_t state = atomic_load_explicit(&g_fd_state[fd], memory_order_relaxed);
+        if (state == BOX_CRC_FD_SELF_MEM) {
+            return true;
+        }
+        if (state == BOX_CRC_FD_OTHER) {
+            return false;
+        }
+    }
+    return confirm_self_mem_fd(fd);
+}
+
 static void on_fd_close(int fd) {
     if (fd < 0 || fd >= BOX_CRC_FD_TABLE_SIZE) {
         return;
@@ -172,6 +188,9 @@ static void sanitize_local_iovecs(const struct iovec *iov, int iovcnt, uintptr_t
 }
 
 static void sanitize_current_offset(int fd, void *buffer, size_t length) {
+    if (!fd_may_be_self_mem(fd)) {
+        return;
+    }
     long long position = (long long)syscall(__NR_lseek, fd, 0, SEEK_CUR);
     if (position < 0 || (unsigned long long)position < length) {
         return;
@@ -198,6 +217,9 @@ static ssize_t hooked_readv(int fd, const struct iovec *iov, int iovcnt) {
     ssize_t n = real != NULL ? real(fd, iov, iovcnt)
                              : (ssize_t)syscall(__NR_readv, fd, iov, iovcnt);
     if (n <= 0 || iov == NULL || iovcnt <= 0) {
+        return n;
+    }
+    if (!fd_may_be_self_mem(fd)) {
         return n;
     }
     long long position = (long long)syscall(__NR_lseek, fd, 0, SEEK_CUR);
