@@ -39,6 +39,9 @@ BlackBox2 经历了完全的重生：**完全**重写、重构与解耦，引入
 - **Link System**：新的跨进程协调处理与进程管理（计划增加 shareMem 通信）
 - **VMPreload**：通过 LD_Preload 与 Hook "fork exec" 等实现子进程及其派生进程的控制
 - **NewNative**：支撑起了整个 IORedirect（虚拟文件系统）与全进程覆盖
+- **RawSyscallHook**：(实验性) 支持扫描内存并Hook所有的syscall
+- **NativeHider**：(实验性) so隐藏 class隐藏 隔离 甚至是crcbypass (不过大概率徒劳罢了)
+- **PluginSystem**：事件驱动的插件系统 (建议利用此完成NonFree的部分)
 
 And **Love**。
 
@@ -89,3 +92,5 @@ Copyright 2025-2026 Micro(mail@micro.xin)
 > 请遵守 LGPL-3.0 协议！
 > 我没有能力维权，
 > 我会伤心和委屈 :(
+
+关于Xposed支持 已经独立为一个插件 又lsplant 支持 Xposed Api 89 稍后开源
