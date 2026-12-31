@@ -135,7 +135,7 @@ public class MainActivity extends BaseActivity {
     public boolean onOptionsItemSelected(MenuItem item) {
         int itemId = item.getItemId();
         if (itemId == R.id.main_git) {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/nnjun/BlackBox"));
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.micro.xin/redirect/blackbox2opensource"));
             startActivity(intent);
         } else if (itemId == R.id.main_setting) {
             Intent intent = new Intent(this, SettingActivity.class);
