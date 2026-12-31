@@ -24,6 +24,9 @@
     <string name="plugin_entries">进程入口：%1$s</string>
     <string name="plugin_open_ui">进入</string>
     <string name="plugin_no_ui">%1$s 没有注册界面</string>
+    <string name="plugin_restart_title">插件已安装</string>
+    <string name="plugin_restart_message">以下插件声明在主进程中运行，请重启应用后生效：\n%1$s</string>
+    <string name="plugin_restart_confirm">知道了</string>
     <string name="hider">伪装</string>
     <string name="hide_root">隐藏Root</string>
     <string name="save_log">保存日志到文件</string>

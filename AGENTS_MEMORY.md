@@ -22,6 +22,7 @@
 - 加载点唯一：`ProcessCore.init(Context)`（Main 同步同步并加载、Server 直接加载、BAppClient 延迟到第一次 `dispatchEvent`，因早于 `VMCore.load()`）。
 - 三进程入口按 `ProcessType` 只加载对应一个；id 不合法/缺必填/入口全空即静默忽略。启用/禁用 = 重命名 `.zip` ↔ `.zip.disable`，无状态文件；**没有卸载**，`LOADED_PLUGINS` 只增不减。
 - 持久化目录 `<cache>/plugin-data/<id>/`（`getPluginDataDir()`），解压目录 `<cache>/<id>` 每次升级删除不能写配置。
+- 首次启动自动安装 `app/src/main/assets/plugins/*.zip`：`BundledPluginInstaller` 在 `WelcomeActivity.onCreate` 调 `PluginManager.importPlugin`，已存在同 id 跳过、assets 无 zip 不置完成标记；本次新装且声明 `mainEntryClass` 的插件弹框提示重启（仅 app 模块改动）。
 - 事件：`ON_MAIN_PROCESS_INIT`、`ON_SERVICE_INIT`、`ON_CLIENT_INIT`、`ON_CLIENT_BIND_APPLICATION`、`BEFORE_APPLICATION_CREATE`（`makeApplication` 之前，参数含访客 ClassLoader + ApplicationInfo，是装 Xposed/ hook 框架的唯一正确时机）、`AFTER_APPLICATION_CREATE`。`onEvent` 不在主线程，插件异常只被吞并记日志。
 - 插件 UI 纯代码 View（zip 无 res）；`ControlApiReceiver` 命令入口：`install_plugin/remove_plugin/enable_plugin/disable_plugin/set_plugin_enabled/list_plugins/ping/help`；`-n` 必须写全限定类名（namespace ≠ applicationId，短写会静默丢失）；接收器清单权限 `android.permission.DUMP`；结果走有序广播 `setResult*`，并落盘 `control-api/{last.json,history.log,delivery.log,startup.log}`；`ping` 是故障分界。隐式广播可能被后台策略拦截，推荐 `-n` 全限定组件。
 
