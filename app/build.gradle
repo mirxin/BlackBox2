@@ -56,12 +56,6 @@ android {
         jniLibs {
             // AGP 9 新 DSL 中 pickFirsts 是只读 Set 属性（无 setter），用 add 而非 +=
             pickFirsts.add('**/libc++_shared.so')
-            // ByteHook / ShadowHook 的 AAR 同时提供了两份同名 .so：
-            //   jni/<abi>/libbytehook.so                        （strip 过的发布版）
-            //   prefab/modules/bytehook/libs/android.<abi>/…    （带 debug_info、未 strip）
-            // 两者 BuildID 完全一致，是同一份二进制。box-native 通过 prefab 参与 CMake 链接，
-            // AGP 会把 prefab 那一份复制进 library_jni，于是与 AAR 自带的 jni/ 目录重复。
-            // ShadowHook 同理（额外还有个 libshadowhook_nothing.so 是 AAR 附带的空壳，不冲突）。
             pickFirsts.add('**/libbytehook.so')
             pickFirsts.add('**/libshadowhook.so')
         }
